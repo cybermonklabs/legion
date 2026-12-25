@@ -29,6 +29,7 @@ var (
 	AcceptNotWrittenByPerson   = both("ACCEPT_NOT_WRITTEN_BY_PERSON", http.StatusConflict)
 	AcceptStale                = both("ACCEPT_STALE", http.StatusConflict)
 	AcceptSuperseded           = both("ACCEPT_SUPERSEDED", http.StatusConflict)
+	AcceptWithdrawn            = both("ACCEPT_WITHDRAWN", http.StatusConflict)
 	AcceptWrittenByAgent       = both("ACCEPT_WRITTEN_BY_AGENT", http.StatusConflict)
 	ActorKind                  = both("ACTOR_KIND", http.StatusBadRequest)
 	ActorSessionMismatch       = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden)

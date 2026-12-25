@@ -7,9 +7,15 @@ import {
 } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
-import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import {
+  DispatchClient,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http";
 import { commentFrame } from "../test/comment-frames";
 import {
+  ACCEPT_WITHDRAWN,
+  type AcceptedUserTurnDelivery,
   acceptUserTurn,
   USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
@@ -136,6 +142,14 @@ function host(
   };
 }
 
+/** What a take accepted, failing the test where Dispatch refused it as withdrawn. */
+function taken(
+  result: AcceptedUserTurnDelivery | "withdrawn" | undefined
+): AcceptedUserTurnDelivery | undefined {
+  if (result === "withdrawn") throw new Error("the take was refused as withdrawn");
+  return result;
+}
+
 test("records the attempt before it asks Dispatch, and injects the stored body", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -143,8 +157,8 @@ test("records the attempt before it asks Dispatch, and injects the stored body",
     ...session,
   });
 
-  expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
-  expect(accepted?.delivery.attempt).toBe(1);
+  expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+  expect(taken(accepted)?.delivery.attempt).toBe(1);
   expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`]);
   expect(session.entries).toEqual([{ attempt: 1, message_id: MESSAGE }]);
   expect(session.refusals).toEqual([]);
@@ -184,7 +198,7 @@ test("measures receipt to accept after the handled write and Dispatch setup", as
         return session.dispatch();
       },
     });
-    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
   } finally {
     now.mockRestore();
   }
@@ -285,6 +299,49 @@ test("an accept that landed with no answer keeps the card under its own reason",
   }
 });
 
+test("a take Dispatch refuses because a Stop of this session withdrew its attempt is withdrawn, not a card", async () => {
+  for (const [frame, route] of [
+    [personSends("Ship it?"), "accept"],
+    [personPosts("Ship it?"), "take"],
+  ] as const) {
+    const refuse = () => {
+      throw new DispatchServiceError(ACCEPT_WITHDRAWN, 409, "a Stop of this session withdrew it");
+    };
+    const session = host({ [route]: refuse });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(frame, SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(accepted).toBe("withdrawn");
+    expect(session.order).toEqual([
+      `handle:${MESSAGE}#1`,
+      `${route}:${MESSAGE}#1`,
+      "warn:withdrawn",
+    ]);
+  }
+});
+
+test("a take refused under any other code keeps the card", async () => {
+  for (const refusal of [
+    new DispatchServiceError("ACCEPT_SUPERSEDED", 409, "attempt 1 is not the latest"),
+    new DispatchServiceError(ACCEPT_WITHDRAWN, 400, "not Dispatch's take refusal"),
+  ]) {
+    const session = host({
+      accept: () => {
+        throw refusal;
+      },
+    });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(accepted).toBeUndefined();
+    expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:failed"]);
+  }
+});
+
 test("a frame no person's direct Send or Aside could be is never recorded or accepted", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -337,8 +394,12 @@ describe("a person's direct post", () => {
       ...session,
     });
 
-    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
-    expect(accepted?.delivery).toMatchObject({ resource: "comment", id: MESSAGE, attempt: 1 });
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    expect(taken(accepted)?.delivery).toMatchObject({
+      resource: "comment",
+      id: MESSAGE,
+      attempt: 1,
+    });
     expect(session.order).toEqual([`handle:${MESSAGE}#1`, `take:${MESSAGE}#1`]);
     expect(session.entries).toEqual([{ attempt: 1, message_id: MESSAGE }]);
     expect(session.refusals).toEqual([]);
@@ -410,7 +471,7 @@ describe("a person's direct post", () => {
       ...session,
     });
 
-    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "aside" });
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "aside" });
     expect(takes).toEqual(
       Array.from({ length: 4 }, () => `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`)
     );
@@ -449,7 +510,7 @@ describe("a person's direct post", () => {
       rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
       frame,
     });
-    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
     return sent;
   }
 

@@ -926,7 +926,9 @@ notification topic.
   a command post it took. A frame whose payload names no `direct_session_id`, no issue and no
   document is a carried post to a role that no session owns yet: the session answers it at the
   same route, and its answer makes that session the post's owner. A Stop withdraws the latest
-  attempt of each such post and appends `comment.withdrawn`.
+  attempt of each such post and appends `comment.withdrawn`. A take of an attempt a Stop withdrew,
+  which no other check refuses, is refused `409 ACCEPT_WITHDRAWN`, at the message take routes too,
+  and the session shows that post neither as its turn nor as a card.
 
 ## The session list
 

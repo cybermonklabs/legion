@@ -14,7 +14,11 @@ import {
   type RenderInboundResult,
   renderInbound,
 } from "@legion/envoy-client/delivery"
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -56,6 +60,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { recordTakenMessage } from "../src/taken-messages"
+import { takeWithdrawn } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
@@ -865,6 +870,26 @@ describe("the Codex router of a person's messages", () => {
     expect(warnings).toEqual([
       `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
     ])
+  })
+
+  test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is neither a turn nor a card", async () => {
+    const { delivered, replies, router, warnings } = await harness("unused", {
+      acceptThrows: new DispatchServiceError(
+        "ACCEPT_WITHDRAWN",
+        409,
+        "a Stop of this session withdrew attempt 1",
+      ),
+    })
+    const write = await router.prepare(
+      frame("steer", "ship it"),
+      () => undefined,
+      () => undefined,
+    )
+    expect(write).toBeDefined()
+    expect(await write?.handoff()).toBe("withdrawn")
+    expect(delivered).toEqual([])
+    expect(replies).toEqual([])
+    expect(warnings).toEqual([takeWithdrawn(MESSAGE)])
   })
 
   for (const mode of ["command", "btw"] as const) {

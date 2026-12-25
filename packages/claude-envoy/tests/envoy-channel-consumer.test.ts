@@ -4,7 +4,7 @@ import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
@@ -20,7 +20,7 @@ import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { createUserTurnRouter } from "../src/user-turn-router"
+import { createUserTurnRouter, takeWithdrawn } from "../src/user-turn-router"
 import {
   FakeNats,
   FakeNotifier,
@@ -430,6 +430,102 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
   const saved = await readReplayState(replayStateFile(directory, SESSION))
   expect(saved.ledger).toEqual([])
   expect(saved.consumer?.resume).toEqual({ stream_id: STREAM, seq: 1 })
+})
+
+test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is answered done, neither a turn nor a card, and is not taken again", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const messageId = "44444444-4444-4444-8444-444444444444"
+  const actor = { id: "alice", kind: "user" }
+  const raw = JSON.stringify({
+    event_id: "evt-take-withdrawn",
+    source: "dispatch",
+    source_event_id: "source-take-withdrawn",
+    topic: DIRECT,
+    issued_at: 1_760_000_000_000,
+    payload_summary: "the untrusted envelope text",
+    payload: JSON.stringify({
+      event: {
+        actor,
+        issue_key: null,
+        type: "message.created",
+        payload: {
+          id: messageId,
+          author: actor,
+          body: "the untrusted envelope text",
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+  })
+  const takes: string[] = []
+  const modCalls: string[] = []
+  const warnings: string[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+      connection: nats,
+      notifier,
+      client,
+      router: (state, reply, taken) =>
+        createUserTurnRouter({
+          state,
+          reply,
+          taken,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            ({
+              acceptMessageDelivery: async (id: string) => {
+                takes.push(id)
+                throw new DispatchServiceError(
+                  "ACCEPT_WITHDRAWN",
+                  409,
+                  "a Stop of this session withdrew attempt 1",
+                )
+              },
+            }) as unknown as DispatchClient,
+          session: modSession({
+            link: {
+              connected: () => true,
+              request: async (call) => {
+                modCalls.push(call)
+                throw new Error("nothing of a withdrawn post reaches Claude Code")
+              },
+            },
+            warn: () => undefined,
+          }),
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: (text) => warnings.push(text),
+        }),
+    }),
+  )
+  try {
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.take-withdrawn" })
+    expect(await nats.settled("_INBOX.take-withdrawn")).toBe("done")
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 1,
+      raw,
+      reply: "_INBOX.take-withdrawn-again",
+      delivered: 2,
+    })
+    expect(await nats.settled("_INBOX.take-withdrawn-again")).toBe("done")
+
+    expect(nats.repliesOn("_INBOX.take-withdrawn")).toEqual(["received", "done"])
+    expect(takes).toEqual([messageId])
+    expect(notifier.notifications).toEqual([])
+    expect(modCalls).toEqual([])
+    expect(warnings).toEqual([takeWithdrawn(messageId)])
+  } finally {
+    await session.shutdown()
+  }
 })
 
 test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {

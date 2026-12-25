@@ -347,6 +347,147 @@ func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 	}
 }
 
+// TestATakeOfAnAttemptAStopWithdrewIsRefused: once a Stop of S records the withdrawal of a direct
+// post's attempt, S's take of that attempt at each take route (the comment take at /api/v1 and
+// /api/v2, the message accept of /api/v1 and the message state of /api/v2) is answered 409
+// ACCEPT_WITHDRAWN, and the attempt keeps its withdrawn_at and no accepted_at, with no
+// comment.accepted. Every earlier refusal keeps its code: S's repeat of a take the Stop followed is
+// answered as a repeat is (200 with nothing written, 409 ACCEPT_ALREADY_ACCEPTED at the message
+// accept of /api/v1), and a withdrawn attempt a Retry superseded is 409 ACCEPT_SUPERSEDED. A take
+// that does not read withdrawn_at fails the first row of each route; one that reads it before the
+// other checks fails the other two.
+func TestATakeOfAnAttemptAStopWithdrewIsRefused(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), relay: true})
+	actor := sessionActorOf(interruptTestSession)
+	turns := 0
+	stop := func(t *testing.T, post string) {
+		t.Helper()
+		turns++
+		turn := fmt.Sprintf("turn-%d", turns)
+		setStopped(t, stream, interruptTestSession, post)
+		expectInterrupt(t, postInterrupt(t, handler, turn), turn, agentstream.Stopped, []string{post}, "")
+	}
+	written := func(t *testing.T, post string, attempt int) string {
+		t.Helper()
+		var withdrawn, accepted bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select withdrawn_at is not null, accepted_at is not null from comment_deliveries where comment_id = $1 and attempt = $2`,
+			post, attempt).Scan(&withdrawn, &accepted); err != nil {
+			t.Fatalf("read attempt %d: %v", attempt, err)
+		}
+		return fmt.Sprintf("withdrawn %t, accepted %t, %d comment.accepted", withdrawn, accepted,
+			len(commentEvents(t, database, "comment.accepted", post)))
+	}
+	// The rows share the one session the Stop's fake listener knows, so they run one by one.
+	for _, route := range []struct {
+		name, method, path string
+		body               map[string]any
+		repeat             directAnswer
+	}{
+		{"the comment take of /api/v1", http.MethodPut, "/api/v1/comments/%s/deliveries/%d/state",
+			map[string]any{"state": "accepted", "actor": actor}, directAnswer{http.StatusOK, ""}},
+		{"the comment take of /api/v2", http.MethodPut, "/api/v2/comments/%s/deliveries/%d/state",
+			map[string]any{"state": "accepted", "actor": actor}, directAnswer{http.StatusOK, ""}},
+		{"the message accept of /api/v1", http.MethodPost, "/api/v1/messages/%s/deliveries/%d/accept",
+			map[string]any{"actor": actor}, directAnswer{http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED"}},
+		{"the message state of /api/v2", http.MethodPut, "/api/v2/messages/%s/deliveries/%d/state",
+			map[string]any{"state": "accepted", "actor": actor}, directAnswer{http.StatusOK, ""}},
+	} {
+		take := func(t *testing.T, post string, attempt int) *httptest.ResponseRecorder {
+			t.Helper()
+			return bearerRequest(t, handler, route.method, fmt.Sprintf(route.path, post, attempt), route.body)
+		}
+		post := func(t *testing.T) string {
+			t.Helper()
+			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+interruptTestSession+"/comments",
+				map[string]any{"body": directText("A Send S's Stop withdrew: " + route.name), "delivery": "steer"}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("the direct post: status=%d body=%s", created.Code, created.Body.String())
+			}
+			id := decodeBody[model.Comment](t, created).ID
+			awaitIntentsSettled(t, database, id)
+			return id
+		}
+		t.Run(route.name, func(t *testing.T) {
+			withdrawn := post(t)
+			stop(t, withdrawn)
+			if took := take(t, withdrawn, 1); !(directAnswer{http.StatusConflict, "ACCEPT_WITHDRAWN"}).holds(took) {
+				t.Errorf("S's take after its Stop: status=%d body=%s, want 409 ACCEPT_WITHDRAWN", took.Code, took.Body.String())
+			}
+			if state, want := written(t, withdrawn, 1), "withdrawn true, accepted false, 0 comment.accepted"; state != want {
+				t.Errorf("the refused take left %s, want %s", state, want)
+			}
+		})
+		t.Run(route.name+", repeated after the Stop that followed it", func(t *testing.T) {
+			taken := post(t)
+			if took := take(t, taken, 1); took.Code != http.StatusOK {
+				t.Fatalf("S's take: status=%d body=%s, want 200", took.Code, took.Body.String())
+			}
+			stop(t, taken)
+			if again := take(t, taken, 1); !route.repeat.holds(again) {
+				t.Errorf("S's repeat after its Stop: status=%d body=%s, want %d %s", again.Code, again.Body.String(), route.repeat.status, route.repeat.code)
+			}
+			if state, want := written(t, taken, 1), "withdrawn true, accepted true, 1 comment.accepted"; state != want {
+				t.Errorf("the repeat left %s, want %s", state, want)
+			}
+		})
+		t.Run(route.name+", of a withdrawn attempt a Retry superseded", func(t *testing.T) {
+			superseded := post(t)
+			stop(t, superseded)
+			retried := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+superseded+"/deliveries",
+				map[string]any{"target": "session:" + interruptTestSession, "delivery": "steer"}, "alice")
+			if retried.Code != http.StatusCreated {
+				t.Fatalf("alice's retry: status=%d body=%s", retried.Code, retried.Body.String())
+			}
+			awaitIntentsSettled(t, database, superseded)
+			if took := take(t, superseded, 1); !(directAnswer{http.StatusConflict, "ACCEPT_SUPERSEDED"}).holds(took) {
+				t.Errorf("S's take of the superseded attempt: status=%d body=%s, want 409 ACCEPT_SUPERSEDED", took.Code, took.Body.String())
+			}
+			if state, want := written(t, superseded, 1), "withdrawn true, accepted false, 0 comment.accepted"; state != want {
+				t.Errorf("the refused take left %s, want %s", state, want)
+			}
+		})
+	}
+}
+
+// TestATakeThatWaitsOnAStopsWithdrawalIsRefused: a take that comes while a Stop records the
+// withdrawal of its attempt, holding the post's lock as recordWithdrawals holds it, waits on that
+// lock, and once the Stop commits it is refused 409 ACCEPT_WITHDRAWN with no acceptance and no
+// comment.accepted. A take that read the attempt without waiting on the Stop's lock would accept it
+// and fail.
+func TestATakeThatWaitsOnAStopsWithdrawalIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	post := rig.post(t, "v1", directSession, directText("A Send whose take waits on its Stop"))
+	ctx := context.Background()
+	stop, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the Stop's transaction: %v", err)
+	}
+	defer stop.Rollback(ctx)
+	if err := lockWithdrawnPosts(ctx, stop, []string{post}); err != nil {
+		t.Fatalf("take the Stop's lock on the post: %v", err)
+	}
+	if _, err := stop.Exec(ctx, `update comment_deliveries set withdrawn_at = now() where comment_id = $1 and attempt = 1`, post); err != nil {
+		t.Fatalf("record the withdrawal: %v", err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.take(t, "v2", post, 1, directSession, nil) }()
+	waitForLockWait(t, rig.database, "%from comments where id = $1 for no key update%", answered)
+	if err := stop.Commit(ctx); err != nil {
+		t.Fatalf("commit the Stop's withdrawal: %v", err)
+	}
+	took := <-answered
+	if took.Code != http.StatusConflict || refusalCode(took.Body.Bytes()) != "ACCEPT_WITHDRAWN" {
+		t.Errorf("the take that waited on the Stop: status=%d body=%s, want 409 ACCEPT_WITHDRAWN", took.Code, took.Body.String())
+	}
+	if state, want := acceptedOf(t, rig.database, post), "(session:"+directSession+",1,f,) | 0"; state != want {
+		t.Errorf("the refused take left %s, want %s", state, want)
+	}
+}
+
 // TestADirectPostCarriesUrgencyInItsAttemptAndFrame: a direct post's urgency is stored on its
 // attempt, answered in its create's attempt, and carried by its send and by its frame's attempt; a
 // post with none carries none. A relay that sent the attempt without reading its urgency, or a

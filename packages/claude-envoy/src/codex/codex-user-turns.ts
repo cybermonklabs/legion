@@ -8,8 +8,10 @@ import {
   postThenRecordTake,
   replyWarning,
   routerWrites,
+  takeWithdrawn,
   type UserTurnRouter,
   type UserTurnRouterOptions,
+  withdrawnTurn,
 } from "../user-turn-router"
 import type { UserTurnState } from "../user-turn-state"
 import type { CodexInboxItem } from "./codex-inbox"
@@ -63,12 +65,17 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             warn(acceptLanded(refusal.delivery.id, refusal.error))
             return
           }
+          if (refusal.reason === "withdrawn") {
+            warn(takeWithdrawn(refusal.delivery.id))
+            return
+          }
           warn(
             `Dispatch message ${refusal.delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
           )
         },
       })
       if (accepted === undefined) return undefined
+      if (accepted === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accepted
       if (turn.body.startsWith("/")) {
         return {

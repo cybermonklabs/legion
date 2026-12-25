@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Both Dispatch OpenAPI documents name `409 ACCEPT_WITHDRAWN` in the descriptions of the take
+  routes. The `/api/v2` document lists it in the `x-refusal-codes` of
+  `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` and
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state`, and in `components.x-refusal-codes`.
+time: 2026-12-25T15:00:00Z
+custom:
+  Issue: INFRA-9373

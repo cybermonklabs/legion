@@ -16492,6 +16492,56 @@ describe("envoy OMP extension", () => {
       });
     }
 
+    for (const kind of ["message", "post"] as const) {
+      test(`is neither a turn nor a card, and is not taken again, when Dispatch refuses the take of a ${kind} because a Stop of this session withdrew it`, async () => {
+        const slug = `direct-take-withdrawn-${kind}`;
+        const takes: string[] = [];
+        const { accepts, agent, fixture, inputs, posts, sends } = await bootDirectSession(slug, {
+          accept: () => ({ code: "ACCEPT_WITHDRAWN", status: 409 }),
+          dispatch: (url, init) => {
+            if (!url.pathname.endsWith("/state")) return undefined;
+            takes.push(`${init?.method} ${url.pathname}`);
+            return Response.json(
+              { code: "ACCEPT_WITHDRAWN", error: "a Stop of this session withdrew attempt 1" },
+              { status: 409 }
+            );
+          },
+        });
+        const envelope =
+          kind === "message"
+            ? directDispatchEnvelope("steer", slug)
+            : directPostEnvelope("steer", slug);
+        const answers = (subject: string): string[] =>
+          natsState.published
+            .filter((packet) => packet.subject === subject)
+            .map((packet) => new TextDecoder().decode(packet.data));
+
+        agent.push(envelope, `${slug}-claim`);
+        await until(
+          "the withdrawn post's frame to settle, or anything of it to reach the host",
+          () => answers(`${slug}-claim`).includes("done") || sends.length > 0
+        );
+        expect(sends).toEqual([]);
+        expect(fixture.userMessages).toEqual([]);
+        expect(fixture.deliveries).toEqual([]);
+        expect(inputs).toEqual([]);
+        expect(answers(`${slug}-claim`)).toEqual(["received", "done"]);
+
+        agent.push(envelope, `${slug}-replay`);
+        await until(
+          "the replayed frame to settle, or anything of it to reach the host",
+          () => answers(`${slug}-replay`).includes("done") || sends.length > 0
+        );
+        expect(sends).toEqual([]);
+        expect([...accepts.map((accept) => `POST ${accept.path}`), ...takes]).toEqual([
+          kind === "message"
+            ? `POST /api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`
+            : `PUT /api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+        ]);
+        expect(posts).toEqual([]);
+      });
+    }
+
     test("stays a card, saying the accept was recorded, when the accept landed with no answer", async () => {
       const warnings: string[] = [];
       const stopSink = logger.registerLogSink((entry) => {

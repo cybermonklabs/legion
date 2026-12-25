@@ -24,7 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this " +
 			"session. Dispatch must verify that handoff occurred within the past minute. Connected-only deliveries " +
 			"(connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses " +
-			"an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as " +
+			"an older attempt without eligible proof (409 ACCEPT_STALE). An attempt a Stop of the session withdrew that " +
+			"passes every check above is 409 ACCEPT_WITHDRAWN. Answers the attempt with accepted_at and accepted_as " +
 			"and the message's stored body; leaves the attempt's state to the send, and appends comment.accepted. The same " +
 			"session accepting an attempt it already accepted answers 200 the same and writes nothing. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
@@ -50,6 +51,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.AcceptOfAttemptAnotherAsked, Code: apicode.AcceptNotRequestedByAuthor},
 			{Condition: apicode.AcceptOfFailedAttempt, Code: apicode.AcceptFailed},
 			{Condition: apicode.AcceptOfStaleAttempt, Code: apicode.AcceptStale},
+			{Condition: apicode.AcceptOfWithdrawnAttempt, Code: apicode.AcceptWithdrawn},
 		},
 	}
 })

@@ -177,6 +177,8 @@ RELEASE_ONE_PARTS = {
         "TestAKeyedMessageWriteRepeatedOnReleaseOneAnswersTheFirstPost",
         "TestALateTakeOfAPersonsDirectSendIsTakenOnItsFirstHandling",
         "TestAMessageWriteAppendsCommentCreated",
+        "TestATakeOfAnAttemptAStopWithdrewIsRefused",
+        "TestATakeThatWaitsOnAStopsWithdrawalIsRefused",
         "TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses",
     ],
     "moved_post_meaning": [

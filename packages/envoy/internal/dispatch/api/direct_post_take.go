@@ -79,8 +79,10 @@ const acceptCommentByAuthor = `coalesce(
 // session an attempt of a direct post went to records that it took the post as its user's own
 // turn, and is answered the post's stored body. It keeps each check the take of a message made,
 // in its order and with its code, holding the take to a post written to the session
-// (acceptDirectComment); a post no session owns is 409 COMMENT_HAS_NO_OWNER. The attempt it
-// already accepted for the same session answers the attempt
+// (acceptDirectComment); a post no session owns is 409 COMMENT_HAS_NO_OWNER. An attempt a Stop of
+// the session withdrew, which no other check refuses, is 409 ACCEPT_WITHDRAWN, since the session
+// dropped the post at that Stop.
+// The attempt it already accepted for the same session answers the attempt
 // and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and
 // DELIVERY_NOT_FOUND at /api/v2. It writes accepted_at as the transaction's now(), the time its
 // comment.accepted event takes, so a read at a cut dates both alike.
@@ -147,6 +149,8 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback(ctx)
+	// A Stop records its withdrawal under this lock too (recordWithdrawals takes the owner's lock and
+	// the post's row), so the attempt read below holds a withdrawal that committed before the take.
 	if _, err := s.lockOwnerOfComment(ctx, tx, comment.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -268,6 +272,13 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 			stale()
 			return
 		}
+	}
+	// After every other refusal, so a take one of them answers keeps the code the plugins already
+	// read, and before the first write.
+	if attempt.WithdrawnAt != nil {
+		writeError(w, r, apicode.AcceptWithdrawn,
+			fmt.Sprintf("a Stop of this session withdrew attempt %d, so the session dropped the post and does not take it", number))
+		return
 	}
 	// The release before takes a moved post on its message, under the message's lock and not this
 	// comment's, and the mirror carries that take here, so it can commit after the check above read

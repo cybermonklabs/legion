@@ -27,7 +27,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"match the listener's record of this attempt's first handoff to this session, and that handoff must have " +
 			"occurred within the past minute. Connected-only deliveries (connected_only) and model or thinking switches " +
 			"expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 " +
-			"ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as and the post's stored body under " +
+			"ACCEPT_STALE). An attempt a Stop of the session withdrew that passes every check above is 409 " +
+			"ACCEPT_WITHDRAWN. Answers the attempt with accepted_at and accepted_as and the post's stored body under " +
 			"comment_id, and appends comment.accepted. The same session taking an attempt it already took answers the " +
 			"same and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 " +
 			"DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no route.",
@@ -53,6 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.AcceptOfAttemptAnotherAsked, Code: apicode.AcceptNotRequestedByAuthor},
 			{Condition: apicode.AcceptOfFailedAttempt, Code: apicode.AcceptFailed},
 			{Condition: apicode.AcceptOfStaleAttempt, Code: apicode.AcceptStale},
+			{Condition: apicode.AcceptOfWithdrawnAttempt, Code: apicode.AcceptWithdrawn},
 		},
 	}
 })

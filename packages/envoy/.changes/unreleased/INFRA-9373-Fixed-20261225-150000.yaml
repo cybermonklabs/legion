@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Each take of a direct post as a session's turn (`PUT /api/v1/comments/{id}/deliveries/{attempt}/state`
+  and its `/api/v2` row, `POST /api/v1/messages/{id}/deliveries/{attempt}/accept` and
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state`) refuses an attempt that a Stop of that
+  session withdrew (`withdrawn_at` set) with `409 ACCEPT_WITHDRAWN`, when no other check refuses the
+  take: every existing refusal keeps its code, and a repeat of a take that the Stop followed keeps
+  its answer. The refusal writes nothing: no `accepted_at` and no `comment.accepted`. The take reads
+  the attempt under the lock that the Stop holds while it records the withdrawal, so a take that
+  lands after the withdrawal is refused. Before, such a take was accepted, and the post was recorded
+  withdrawn and then taken though the session had dropped it. A process of the release before keeps
+  accepting such a take until it ends.
+time: 2026-12-25T15:00:00Z
+custom:
+  Issue: INFRA-9373

@@ -400,6 +400,7 @@ var (
 	AcceptOfAttemptAnotherAsked  = Condition{"accept of an attempt another than the author requested"}
 	AcceptOfFailedAttempt        = Condition{"accept of a failed attempt"}
 	AcceptOfStaleAttempt         = Condition{"accept of an attempt older than a minute"}
+	AcceptOfWithdrawnAttempt     = Condition{"accept of an attempt a stop withdrew"}
 )
 
 // The conditions of a write another write changed the ground under.

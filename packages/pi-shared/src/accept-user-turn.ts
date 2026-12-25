@@ -1,15 +1,23 @@
 import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
 
 export const USER_TURN_ACCEPT_TIMEOUT_MS =
   10_000 + NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0);
 
+/** Dispatch's refusal of a take of an attempt that a Stop of this session withdrew first. */
+export const ACCEPT_WITHDRAWN = "ACCEPT_WITHDRAWN";
+
 export type UserTurnRefusal =
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
+  | { readonly reason: "withdrawn"; readonly delivery: DispatchDelivery }
   | { readonly reason: "no-body"; readonly delivery: DispatchDelivery }
   | {
       readonly reason: "landed";
@@ -75,9 +83,15 @@ function turnFromAccept(
   return { body: parsed.data.body, messageId: parsed.data.id, mode: parsed.data.delivery };
 }
 
+/**
+ * Takes a person's direct Send or Aside as this session's turn. It answers the turn Dispatch
+ * accepted; `"withdrawn"` when Dispatch refused the take because a Stop of this session withdrew
+ * the attempt first, so the session dropped the post and shows it neither as a turn nor as a card;
+ * and undefined for any other refusal or failure, after which the frame arrives as a card.
+ */
 export async function acceptUserTurn(
   options: UserTurnAcceptOptions
-): Promise<AcceptedUserTurnDelivery | undefined> {
+): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> {
   const { rendered } = options;
   if (!isUserTurnCandidate(rendered)) return undefined;
   const { delivery } = rendered;
@@ -127,6 +141,14 @@ export async function acceptUserTurn(
     }
     return { delivery, turn };
   } catch (error) {
+    if (
+      error instanceof DispatchServiceError &&
+      error.status === 409 &&
+      error.code === ACCEPT_WITHDRAWN
+    ) {
+      options.warn({ delivery, reason: "withdrawn" });
+      return "withdrawn";
+    }
     options.warn(
       error instanceof DispatchWriteLandedError
         ? { delivery, error, reason: "landed" }

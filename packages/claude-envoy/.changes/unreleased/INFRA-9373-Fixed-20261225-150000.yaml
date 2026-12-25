@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses the take of a person's direct Send or Aside with `409 ACCEPT_WITHDRAWN`,
+  because a Stop of this session withdrew it first, Claude Code and Codex sessions show the post
+  neither as a turn nor as a card. The take is sent once and the frame is answered done. Every
+  other refusal of a take still leaves the post a card.
+time: 2026-12-25T15:00:00Z
+custom:
+  Issue: INFRA-9373
