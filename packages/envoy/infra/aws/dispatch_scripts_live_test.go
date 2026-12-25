@@ -419,6 +419,7 @@ INSERT INTO issues (title) SELECT 'issue ' || n FROM generate_series(1, 100) n;
 INSERT INTO comments (body) SELECT 'comment ' || n FROM generate_series(1, 100) n;
 ANALYZE issues, comments;
 CREATE FUNCTION public.format(text, name, name) RETURNS text LANGUAGE sql AS 'SELECT ''CREATE TABLE public.planted ()''';`)
+		d.sql(t, "postgres", "CREATE FUNCTION public.format(text, text) RETURNS text LANGUAGE sql AS 'SELECT ''CREATE TABLE public.planted ()'''")
 		d.sql(t, "dispatch", olderVector+"; DELETE FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass)")
 		code, out := d.runBootstrap(t, "dispatch")
 		require.Zero(t, code, out)
@@ -426,8 +427,10 @@ CREATE FUNCTION public.format(text, name, name) RETURNS text LANGUAGE sql AS 'SE
 		require.Equal(t, offered, vectorVersion(t, "dispatch"))
 		require.Equal(t, "comments,issues", d.sql(t, "dispatch",
 			"SELECT string_agg(DISTINCT tablename::text, ',' ORDER BY tablename::text) FROM pg_stats WHERE schemaname = 'public'"))
-		require.Equal(t, "t", d.sql(t, "dispatch", "SELECT to_regclass('public.planted') IS NULL"),
-			"the master does not run the text of a function that Dispatch's login planted")
+		for _, db := range []string{"dispatch", "postgres"} {
+			require.Equal(t, "t", d.sql(t, db, "SELECT to_regclass('public.planted') IS NULL"),
+				"the master does not run the text of a function that another login planted in "+db)
+		}
 	})
 	t.Run("a later run", func(t *testing.T) {
 		const written = `

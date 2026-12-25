@@ -124,8 +124,8 @@ The three share one module, which pins their dependency versions, and one image;
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
   The consumer's explicit AWS provider selects that plugin's version and download URL; the component only inherits the provider and refuses any other version.
 
-- The bootstrap of `aws:Dispatch` runs as the server's master login inside a database that Dispatch's login owns.
-  There it resolves names in `pg_catalog` alone and names the schema `public` for each extension, because a function that Dispatch's login made in `public` would otherwise run as the master.
+- The bootstrap of `aws:Dispatch` runs as the server's master login, and inside a database that Dispatch's login owns.
+  It resolves names in `pg_catalog` alone and names the schema `public` for each extension, because a function that another login made in `public` would otherwise run as the master.
   It runs before the service, the backup and the restore change, so a failed upgrade that left the server below PostgreSQL 17 stops the update while each task still fits that server.
 
 - `infra/eventstore` renders Legion's event store with no cloud's types: the ClickHouse server's files, its logins, the Keeper ensemble's file of a store of several replicas, the backup job's script and login, and the bus reader's configuration and environment.

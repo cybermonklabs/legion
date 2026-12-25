@@ -5,6 +5,7 @@ psql --set=ON_ERROR_STOP=1 \
   --set=dispatch_database="$DISPATCH_DATABASE" \
   --set=dispatch_username="$DISPATCH_DB_USERNAME" \
 {{.Sets}}  --set=dispatch_password="$DISPATCH_DB_PASSWORD" <<'SQL'
+SET search_path = pg_catalog, pg_temp;
 SELECT current_setting('server_version_num')::int < 170000 AS dispatch_server_below_17 \gset
 \if :dispatch_server_below_17
 DO $$ BEGIN
