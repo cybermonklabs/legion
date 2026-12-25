@@ -4,7 +4,7 @@ go_library(
     name = "authreplicas",
     srcs = [
         "authreplicas.go",
-        "pausedfloor.go",
+        "floor.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/authreplicas",
     visibility = ["//visibility:public"],
@@ -23,7 +23,7 @@ go_test(
     size = "small",
     srcs = [
         "authreplicas_test.go",
-        "pausedfloor_test.go",
+        "floor_test.go",
     ],
     deadline = 60,  # keep
     services = ["postgres"],
