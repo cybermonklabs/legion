@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type rerankForTest func(context.Context, string, []rerank.Input) ([]int, error)
@@ -243,6 +245,59 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 			t.Errorf("the provider's issue text still holds %s: %q", removed, texts["issue"])
 		}
 	})
+}
+
+// The reranker's freshness check must cost one probe for each issue it sends, whatever the queue
+// holds: a backfill leaves hundreds of thousands of rows in search_items_queue.
+// If this test fails because it is brittle, delete it.
+func TestTheRerankFreshnessCheckAsksTheQueueAboutThePageAlone(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	const word = "lanternquay"
+	createInteractionIssue(t, handler, "QCOST", fmt.Sprintf("A %s survey 0", word), "Count the boats.")
+	for i := 1; i < searchRerankDepth; i++ {
+		createSearchIssue(t, handler, "QCOST", fmt.Sprintf("A %s survey %d", word, i), "Count the boats.")
+	}
+	// presentKeywordArguments drains the queue to read the candidates (presentSearchArguments), so
+	// both argument sets are taken before the backlog goes in; nothing after this point drains it.
+	parameters := searchParameters{text: word, limit: searchDefaultLimit, viewer: everyProjectViewer, rerank: true}
+	arguments := presentKeywordArguments(t, ctx, database, parameters)
+	plain := searchParameters{text: word, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	plainArguments := presentKeywordArguments(t, ctx, database, plain)
+	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id)
+		 select 'issue', 'NOISE-' || g from generate_series(1, 180000) g`); err != nil {
+		t.Fatalf("fill the queue with unrelated rows: %v", err)
+	}
+	queued := func(t *testing.T, when string) int {
+		t.Helper()
+		var rows int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_queue`).Scan(&rows); err != nil {
+			t.Fatalf("count the queue %s: %v", when, err)
+		}
+		if rows < 180000 {
+			t.Fatalf("the queue holds %d rows %s; this test needs the unrelated ones present, or it measures an empty queue", rows, when)
+		}
+		return rows
+	}
+
+	backlog := queued(t, "before the plans")
+	plan := planWithoutSeqScans(t, database, parameters.keywordStatement(), arguments...)
+	if explaintest.SeqScansRelation(t, plan, "search_items_queue") {
+		t.Fatalf("the rerank statement scans search_items_queue; want one probe for each issue it sends:\n%s", plan)
+	}
+	if scans := explaintest.ScansWithoutIndexCondOf(t, plan, "search_items_queue"); len(scans) != 0 {
+		t.Fatalf("the rerank statement reads search_items_queue without an index condition at %v:\n%s", scans, plan)
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		t.Logf("RERANK_QUEUE_COST hits=%d queue=%d mode=%s\n%s", searchRerankDepth, backlog, mode,
+			explaintest.ExplainBuffered(t, ctx, database.Pool,
+				explaintest.Statement{SQL: parameters.keywordStatement(), Args: arguments}, mode, "text"))
+		t.Logf("RERANK_QUEUE_COST_BASELINE hits=%d queue=%d mode=%s\n%s", searchRerankDepth, backlog, mode,
+			explaintest.ExplainBuffered(t, ctx, database.Pool,
+				explaintest.Statement{SQL: plain.keywordStatement(), Args: plainArguments}, mode, "text"))
+	}
+	queued(t, "after the plans")
 }
 
 func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
