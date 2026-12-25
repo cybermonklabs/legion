@@ -658,7 +658,7 @@ So a maker relies on nothing standing still (`load_events.go`):
 | `kill_nats_server`, `kill_delivering_replica`, `rolling_restart`, `resend_in_process`, `webhook_replay_in_process` | a refused or reset connection, a timeout, no responder, a moved consumer leader, or a 503 or 504 |
 | `revoke_credential` | a refusal of a registration or churn of a session it revoked |
 | `role_lane_refused_revoked` | a refusal of a message or a role send |
-| each event that reloads the NATS authorization, while a server reloads | an action that found no responder, or a refusal that says so |
+| each event that reloads the NATS authorization, while a server reloads | an action that found no responder, a refusal that says so, or a registration refused with `consumer_error`, the listener's answer where its consumer call failed, whose cause only its log gives |
 
 The run's NATS users are static, so an event that changes a grant reloads each server, and a reloading server answers "no responders" for an instant.
 Production admits its clients through an auth callout and reloads no server for one, so these errors are the harness's and never production's.

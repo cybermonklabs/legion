@@ -3348,11 +3348,13 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 			applied := make(chan error, 1)
 			events := &EventContext{SettleBound: time.Minute}
 			events.load.event = ScheduledEvent{Name: "revoke_credential"}
-			roleSend := func(status int, body string) bool {
-				failed, _ := events.load.outages.keep(LoadError{Action: actionRoleSend, StartedAt: time.Now(), EndedAt: time.Now()},
+			explained := func(action string, status int, body string) bool {
+				failed, _ := events.load.outages.keep(LoadError{Action: action, StartedAt: time.Now(), EndedAt: time.Now()},
 					&listenerclient.Refusal{Status: status, Body: []byte(body)})
 				return failed.Event != nil
 			}
+			roleSend := func(status int, body string) bool { return explained(actionRoleSend, status, body) }
+			const noConsumer = `{"error":"the session consumer of ses_a could not be read or created","reason":"consumer_error"}`
 			const noResponder = `{"error":"envoy: the message bus did not answer: nats: no responders available for request"}`
 			if roleSend(http.StatusServiceUnavailable, noResponder) {
 				t.Error("a 503 before the reload is explained by it")
@@ -3364,6 +3366,12 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 			}
 			if !roleSend(http.StatusServiceUnavailable, noResponder) {
 				t.Error("the held reload does not explain a listener's 503 that found no responder")
+			}
+			if !explained(actionRegistration, http.StatusServiceUnavailable, noConsumer) {
+				t.Error("the held reload does not explain a registration whose consumer call found no responder")
+			}
+			if roleSend(http.StatusServiceUnavailable, noConsumer) || explained(actionRegistration, http.StatusForbidden, noConsumer) {
+				t.Error("the held reload explains a consumer error of no registration, or one that is no 503")
 			}
 			if roleSend(http.StatusServiceUnavailable, `{"error":"the listener is stopping"}`) || roleSend(http.StatusForbidden, `{}`) {
 				t.Error("the held reload explains a refusal it does not cause")
@@ -3408,7 +3416,7 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if roleSend(http.StatusServiceUnavailable, noResponder) {
+			if roleSend(http.StatusServiceUnavailable, noResponder) || explained(actionRegistration, http.StatusServiceUnavailable, noConsumer) {
 				t.Error("a 503 after the reload is explained by it")
 			}
 			if sample.err != nil || sample.start.Before(loadedAt) || w.consumerReads.Reads != 1 || w.consumerReads.Missed != 0 {

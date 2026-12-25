@@ -86,10 +86,12 @@ func credentialRevoked(sessions map[string]bool) func(LoadError) bool {
 }
 
 // authReloading is an outage's rule while NATS reloads its authorization, which takes the account's
-// JetStream import away for an instant: it explains an action that found no responder, and a
-// server's refusal that says the server found none.
+// JetStream import away for an instant: it explains an action that found no responder, a server's
+// refusal that says the server found none, and a registration refused because the listener's
+// consumer call failed, whose answer leaves the cause to the listener's log.
 func authReloading(failed LoadError) bool {
-	return failed.Status == loadNoResponder || strings.Contains(failed.Error, nats.ErrNoResponders.Error())
+	return failed.Status == loadNoResponder || strings.Contains(failed.Error, nats.ErrNoResponders.Error()) ||
+		failed.Action == actionRegistration && failed.Status == strconv.Itoa(http.StatusServiceUnavailable) && strings.Contains(failed.Error, `"reason":"consumer_error"`)
 }
 
 // roleLaneRevoked is an outage's rule where the event took the listeners' role lane away: it
