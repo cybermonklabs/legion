@@ -6,7 +6,7 @@ Part two uses real Oh My Pi panes and a real model to prove how agents tell and 
 
 ## Run it
 
-Two small Bazel tests cover part one with managed PostgreSQL and JetStream. Run both tests with the command below.
+Four small Bazel tests cover part one with managed PostgreSQL and JetStream. Run them with the command below.
 
 ```sh
 bazel test //packages/daemon/internal/daemon:approved_version_news_part_one_test
@@ -77,7 +77,7 @@ The driver starts it through the options that helper wraps, so that Dispatch run
 The person `smoke` approves every version through `POST /api/v1/artifacts/{id}/reviews`, which answers the approval request open on the document, when there is one, for every document it names.
 Each tree's architect opens its approval request through `POST /api/v1/artifacts/{id}/approval-requests`, the route `dispatch request-approval` calls, with `include_verification` for a tree with a Verification document, and writes each new version through Dispatch's own edit route, `POST /api/v1/artifacts/{id}/edits`, as its session.
 The daemon is the whole daemon, booted through `run`, the function `legion start` calls, with `dispatch_url` at that server, and hears every document event Dispatch publishes over JetStream, as it does in production.
-The driver gives active-work and merge cases separate `root-issues` fixtures. After the merge cases it stops that daemon and boots another on a separate configuration, database and Dispatch project, with gating disabled, against the same Dispatch.
+Each group boots one daemon in a separate project and database. The groups cover review and admission, verification, merging, and disabled gating. The standalone script runs them in order against the same Dispatch server.
 Every member of every tree is seeded in the daemon's store in its phase, as every daemon test seeds its fixture: an admission slot, its tree's lifecycle open under the workflow, and an open pull request unless it stands in `admitted`.
 These are what the daemon's start path reads, and it writes none of them.
 The claims, their phases rows and their entries are that path's own, so every holder a step tells stands where production's holders stand.

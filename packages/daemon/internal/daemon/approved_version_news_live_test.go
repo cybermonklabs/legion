@@ -116,18 +116,28 @@ func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 		r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.activeWorkFixture)
 		r.run(versionNewsA2, 11, r.a2)
 		r.run(versionNewsA1, 5, r.a1)
+	}) {
+		return
+	}
+	if !t.Run("verification", func(t *testing.T) {
+		r.t = t
+		r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.verificationFixture)
 		r.run(versionNewsA3, 7, r.a3)
 		r.run(versionNewsA5, 9, r.a5)
 	}) {
 		return
 	}
-	t.Run("merge_and_disabled", func(t *testing.T) {
+	if !t.Run("merge", func(t *testing.T) {
 		r.t = t
 		r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.mergeFixture)
 		r.run(versionNewsA6, 5, r.a6)
 		r.run(versionNewsA7, 7, r.a7)
 		r.run(versionNewsR6, 4, r.r6)
-		r.d.stop()
+	}) {
+		return
+	}
+	t.Run("disabled", func(t *testing.T) {
+		r.t = t
 		r.boot("off", config.DesignGateOff.Steps(), "acme/gadgets", r.offFixture)
 		r.run(versionNewsOff, 5, r.off)
 	})
@@ -137,8 +147,12 @@ func newVersionNewsLive(t *testing.T) *versionNewsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		testdb.RequireUnderBazel(t)
 		natsURL = testnats.URL(t)
 	} else if natsURL == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("the approval proof needs the daemon's managed Bazel services")
+		}
 		t.Skipf("%s is unset, so there is no broker to carry Dispatch's events; scripts/e2e/approved-version-news.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
 	checkout := os.Getenv(testbuild.RootEnv)
@@ -274,11 +288,15 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 }
 
 func (r *versionNewsLive) activeWorkFixture() {
-	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
+	architect := claim.RoleArchitect
 	reviewer := claim.RoleReviewer
 	r.tree("a2", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
 	r.tree("a2-unmoved", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
 	r.tree("a1", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}})
+}
+
+func (r *versionNewsLive) verificationFixture() {
+	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
 	r.tree("a3-accepting", true, false, versionNewsMember{phase.Accepting, []claim.Role{architect}})
 	r.tree("a3-implementing", true, true, versionNewsMember{phase.Implementing, []claim.Role{architect, implementer}})
 	r.tree("a5", true, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}})

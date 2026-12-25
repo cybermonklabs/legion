@@ -52,23 +52,22 @@ def daemon_test_parts(daemon_test_env):
         timeout = "short",
         tools = approval_tools,
     )
-    go_test_part(
-        name = "approved_version_news_merge_and_disabled_test",
-        of = "approved_version_news_active_work_test",
-        args = ["-test.run", approval_news + "^merge_and_disabled$$", "-test.v"],
-        deadline = 60,
-        services = approval_services,
-        shared = True,
-        size = "small",
-        timeout = "short",
-        tools = approval_tools,
-    )
+    approval_parts = ["active_work", "verification", "merge", "disabled"]
+    for part in approval_parts[1:]:
+        go_test_part(
+            name = "approved_version_news_" + part + "_test",
+            of = "approved_version_news_active_work_test",
+            args = ["-test.run", approval_news + "^" + part + "$$", "-test.v"],
+            deadline = 60,
+            services = approval_services,
+            shared = True,
+            size = "small",
+            timeout = "short",
+            tools = approval_tools,
+        )
     native.test_suite(
         name = "approved_version_news_part_one_test",
-        tests = [
-            ":approved_version_news_active_work_test",
-            ":approved_version_news_merge_and_disabled_test",
-        ],
+        tests = [":approved_version_news_" + part + "_test" for part in approval_parts],
     )
 
     go_test_part(
