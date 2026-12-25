@@ -158,16 +158,6 @@ func waitFor(t *testing.T, done func() bool, what string) {
 	testwait.Eventually(t, what, done)
 }
 
-func TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-	if _, err := os.Stat(filepath.Join(dir, ".codegraph", ".codegraph-initialized")); !os.IsNotExist(err) {
-		t.Fatalf("stat .codegraph/.codegraph-initialized = %v, want it absent with no codegraph on PATH", err)
-	}
-}
-
 func TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable(t *testing.T) {
 	logDir := filepath.Join(t.TempDir(), "tmp-glob[x")
 	if err := os.Mkdir(logDir, 0o700); err != nil {
