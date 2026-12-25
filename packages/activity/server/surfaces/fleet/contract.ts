@@ -41,29 +41,34 @@ export const fleetRowSchema = z.strictObject({
   cpu: z.string().nullable(),
   memory: z.string().nullable(),
   issueKeys: z.array(issueKeySchema),
-  // unlinked: the store holds the session, in a copy that cannot be linked to this placement.
-  transcript: z.enum(["matched", "none", "unlinked"]),
-  // False when the read of the session's records or calls failed; the value is then unknown.
-  reads: z.strictObject({ records: z.boolean(), calls: z.boolean() }),
+  // partial: part of the matched transcript's records or calls could not be read or had no time, so
+  // a record or call missing from the row is unknown. unlinked: the store holds the session, in a copy
+  // that cannot be linked to this placement.
+  transcript: z.enum(["matched", "partial", "none", "unlinked"]),
   activity: activitySchema,
   call: callSchema,
+  // False until the session's first record is read; first event and starter are then unknown.
+  launchRead: z.boolean(),
   firstEvent: activitySchema,
   starter: starterSchema,
   parent: referenceSchema.nullable(),
   importHost: key.nullable(),
   tree: z.boolean(),
+  // Members of the session's launch tree that a later refresh reads (details, price or first event).
+  treeUnread: z.int().nonnegative(),
 });
 
 export const fleetSchema = z.strictObject({
   receipt: receiptSchema,
   observedAt: timestampSchema,
-  // unknown: no roster source could be read; partial: some could not.
-  rosterState: z.enum(["complete", "partial", "unknown"]),
+  // partial: a roster source other than the session registry could not be read.
+  rosterState: z.enum(["complete", "partial"]),
   order: z.enum(rosterOrders),
   counts: z.strictObject({
-    total: z.int().nonnegative(),
-    noTranscript: z.int().nonnegative(),
+    sessions: z.int().nonnegative(),
     noSession: z.int().nonnegative(),
+    noTranscript: z.int().nonnegative(),
+    unlinked: z.int().nonnegative(),
   }),
   repeatWindow: windowSchema,
   hosts: z.array(
@@ -83,6 +88,7 @@ export const treeRowSchema = z.strictObject({
   id: key,
   title: key,
   parent: referenceSchema.nullable(),
+  launchRead: z.boolean(),
   firstEvent: activitySchema,
   starter: starterSchema,
   hasChildren: z.boolean(),

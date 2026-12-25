@@ -28,8 +28,8 @@ export interface FleetRuntime {
   placements: FleetPlacement[];
   coverage: Coverage[];
   observedAt: number;
-  /** `unknown`: no roster source could be read; `partial`: some population was not read whole. */
-  state: "complete" | "partial" | "unknown";
+  /** `partial`: some population other than the session registry was not read whole. */
+  state: "complete" | "partial";
 }
 
 interface FleetRuntimeSettings {
@@ -196,27 +196,38 @@ export async function readFleetRuntimeFrom(
     ),
   ] as const);
   signal.throwIfAborted();
+  // Without the registry no session can be named and no pod can be said to hold none. The refresh
+  // fails, so the page keeps its last good roster.
+  if (registry.status === "rejected")
+    throw new Error(
+      registry.reason instanceof DOMException && registry.reason.name === "TimeoutError"
+        ? "reading the Envoy session registry timed out"
+        : "the Envoy session registry could not be read",
+      { cause: registry.reason }
+    );
 
   const registered = new Map<string, Map<string, { title: string | null; state: Registered }>>();
+  // Hosts with any live registration, subagent sessions included: such a pod is not empty.
+  const occupied = new Set<string>();
   const unreadableHosts = new Set<string | null>();
-  if (registry.status === "fulfilled") {
-    for (const row of registry.value.output) {
-      const host = nonblank.safeParse(row.host);
-      if (!host.success || !nonblank.safeParse(row.session_id).success) {
-        unreadableHosts.add(host.success ? host.data : null);
-        continue;
-      }
-      if (row.state === "gone" || subagentTitle.test(row.title.trimEnd())) continue;
-      let sessions = registered.get(host.data);
-      if (!sessions) {
-        sessions = new Map();
-        registered.set(host.data, sessions);
-      }
-      sessions.set(row.session_id, {
-        title: row.title.trim() ? row.title : null,
-        state: row.state,
-      });
+  for (const row of registry.value.output) {
+    const host = nonblank.safeParse(row.host);
+    if (!host.success || !nonblank.safeParse(row.session_id).success) {
+      unreadableHosts.add(host.success ? host.data : null);
+      continue;
     }
+    if (row.state === "gone") continue;
+    occupied.add(host.data);
+    if (subagentTitle.test(row.title.trimEnd())) continue;
+    let sessions = registered.get(host.data);
+    if (!sessions) {
+      sessions = new Map();
+      registered.set(host.data, sessions);
+    }
+    sessions.set(row.session_id, {
+      title: row.title.trim() ? row.title : null,
+      state: row.state,
+    });
   }
 
   const placements = new Map<string, FleetPlacement>();
@@ -237,28 +248,12 @@ export async function readFleetRuntimeFrom(
       });
     }
     const incomplete = unreadableHosts.has(null) || unreadableHosts.has(host);
-    const state =
-      registry.status === "rejected" || (incomplete && !sessions?.size)
-        ? "unknown"
-        : incomplete
-          ? "partial"
-          : "complete";
     coverage.push({
       source: "fleet-box-roster",
       host,
-      state,
-      through:
-        state !== "unknown" && registry.status === "fulfilled"
-          ? new Date(registry.value.at).toISOString()
-          : null,
-      detail:
-        registry.status === "rejected"
-          ? registry.reason instanceof DOMException && registry.reason.name === "TimeoutError"
-            ? "Reading the Envoy session registry timed out."
-            : "Could not read the Envoy session registry."
-          : incomplete
-            ? "The Envoy session registry returned unreadable records."
-            : null,
+      state: incomplete ? "partial" : "complete",
+      through: new Date(registry.value.at).toISOString(),
+      detail: incomplete ? "The Envoy session registry returned unreadable records." : null,
     });
   }
 
@@ -306,12 +301,8 @@ export async function readFleetRuntimeFrom(
         .running;
       if (!running) continue;
       const host = metadata.name;
-      // Without the registry no pod can be said to hold no session, so none is listed.
-      if (registry.status === "rejected") {
-        missing++;
-        continue;
-      }
-      if (unreadableHosts.has(null) || unreadableHosts.has(host)) missing++;
+      const unreadable = unreadableHosts.has(null) || unreadableHosts.has(host);
+      if (unreadable) missing++;
       listed++;
       const start = containerStart.safeParse(running.startedAt);
       const reservation = spec.containers.find(({ name }) => name === "session")?.resources
@@ -327,6 +318,8 @@ export async function readFleetRuntimeFrom(
       // The pod's session label names the launch slot, not the live conversation.
       const sessions = registered.get(host);
       if (!sessions?.size) {
+        // An unreadable record or a subagent session may be this pod's, so it is not called empty.
+        if (unreadable || occupied.has(host)) continue;
         placements.set(JSON.stringify([host, host]), {
           ...machine,
           id: host,
@@ -340,10 +333,7 @@ export async function readFleetRuntimeFrom(
       }
     }
     const state = missing ? (listed ? "partial" : "unknown") : "complete";
-    const through =
-      registry.status === "fulfilled"
-        ? Math.min(registry.value.at, cluster.value.at)
-        : cluster.value.at;
+    const through = Math.min(registry.value.at, cluster.value.at);
     coverage.push({
       source,
       host: null,
@@ -355,15 +345,10 @@ export async function readFleetRuntimeFrom(
     });
   }
 
-  const read = [registry, ...clusters].some(({ status }) => status === "fulfilled");
   return {
     placements: [...placements.values()],
     coverage,
     observedAt: Date.now(),
-    state: !read
-      ? "unknown"
-      : coverage.every(({ state }) => state === "complete")
-        ? "complete"
-        : "partial",
+    state: coverage.every(({ state }) => state === "complete") ? "complete" : "partial",
   };
 }

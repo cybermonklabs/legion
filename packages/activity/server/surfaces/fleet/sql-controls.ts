@@ -126,7 +126,7 @@ const tables: Record<string, string> = {
   "transcripts.resets": table(
     "host String, batch Int32, session_id String, raw_file String, scope Nullable(String)",
     // The grandchild's prices are imported again with no change to its session row.
-    [reset("session", 1, null), reset("grandchild", 1, "usage")]
+    [reset("session", 1, null), reset("grandchild", 1, "usage"), reset("old-child", 1, "usage")]
   ),
   "transcripts.messages": table(
     `host String, session_id String, raw_file String, ts ${stamp}, kind String, role String, raw_line Int64, seq Int64, batch Int32`,
@@ -140,6 +140,8 @@ const tables: Record<string, string> = {
       message("attributed", 2500, "user", "user:agent", 2),
       message("attributed", 2600, "assistant", "assistant", 3),
       message("child", 12500, "thinking", "assistant", 2),
+      // Older than the old child's price-only reset, which leaves records current.
+      message("old-child", 3000, "user", "user:agent", 2, 0),
     ]
   ),
   "transcripts.usage": table(
@@ -179,7 +181,7 @@ const tables: Record<string, string> = {
 const localFunctions = new Set(
   `and argMax argMin argMinIf argMaxIf arrayJoin arrayZip as assumeNotNull any cityHash64 coalesce count
    countIf empty from fromUnixTimestamp64Milli if ifNull in intDiv isFinite join JSONExtractKeys
-   greatest JSONType length max minIf multiIf notEmpty nullIf on or select sum toInt64 toString
+   greatest JSONType length max maxIf minIf multiIf notEmpty nullIf on or select sum toInt64 toString
    toUnixTimestamp64Milli trimBoth tuple where`
     .toLowerCase()
     .split(/\s+/)
@@ -316,23 +318,34 @@ const controls = {
     replace: "tuple(ts, cost) AS r FROM priced",
     assertion: "Full spend buckets",
   },
-  delta: {
-    find: "({since:Int64} = 0 OR (toString(l.host), l.session_id) IN (SELECT host, session_id FROM changed)) AS changed",
-    replace: "1 AS changed",
-    assertion: "Delta spend members",
+  "record-reset-scope": {
+    find: `AND ifNull(scope, '') != 'usage'
+  GROUP BY host, raw_file`,
+    replace: `
+  GROUP BY host, raw_file`,
+    assertion: "A price-only reset keeps records",
   },
-  "price-only-import": {
-    find: `UNION DISTINCT
-  SELECT toString(host) AS host, session_id FROM transcripts.resets
-  WHERE session_id IN (SELECT session_id FROM placed) AND (host, batch) IN (SELECT host, batch FROM fresh)`,
-    replace: "",
-    assertion: "Delta spend members",
+  "member-reset": {
+    find: "greatest(l.m.5, ifNull(x.reset_batch, 0)) AS batch",
+    replace: "l.m.5 AS batch",
+    assertion: "Member batch and record reset",
   },
   "ended-path": {
-    find: "WHERE notEmpty(ifNull(parent_session, '')) AND started_at <",
+    find: "WHERE parent_session IN {parents:Array(String)} AND started_at <",
     replace:
-      "WHERE notEmpty(ifNull(parent_session, '')) AND coalesce(ended_at, started_at) >= fromUnixTimestamp64Milli({from:Int64}) AND started_at <",
+      "WHERE parent_session IN {parents:Array(String)} AND coalesce(ended_at, started_at) >= fromUnixTimestamp64Milli({from:Int64}) AND started_at <",
     assertion: "Full pass sessions",
+  },
+  "price-reset-change": {
+    find: `  UNION ALL
+  SELECT host, session_id FROM transcripts.resets WHERE (host, batch) IN (SELECT host, batch FROM fresh)`,
+    replace: "",
+    assertion: "Later detail reads",
+  },
+  "changed-since": {
+    find: "WHERE (host, batch) IN (SELECT host, batch FROM fresh)",
+    replace: "WHERE (host, batch) IN (SELECT host, batch FROM fresh) AND 0",
+    assertion: "Later detail reads",
   },
   "newest-record": {
     fixture: true,
@@ -404,7 +417,7 @@ if (import.meta.main) {
     const { assertion } = await runControl(name, execute, baseline.read);
     console.log(`${name} control failed as expected: ${assertion}`);
   }
-  console.log(`Full and delta Fleet reads passed: ${rows.length} exact ClickHouse requests`);
+  console.log(`Full and later Fleet reads passed: ${rows.length} exact ClickHouse requests`);
   if (process.env.ACTIVITY_RECORD_FLEET_SQL === "1") {
     await Bun.write(recordingsFile, `${JSON.stringify(rows, null, 2)}\n`);
     console.log(`Wrote ${rows.length} requests to testdata/recorded-sql.json`);

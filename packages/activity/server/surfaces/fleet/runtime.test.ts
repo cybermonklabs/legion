@@ -300,58 +300,44 @@ test("gives each pod context its own coverage key", async () => {
   expect(new Set(keys).size).toBe(keys.length);
 });
 
-test("a failed registry read with no pod list read leaves the roster state unknown", async () => {
-  for (const [podContexts, pods] of [
-    [[], {}],
-    [[podContext], { [podContext]: new Error("forbidden") }],
-  ] as const) {
+test("a failed registry read fails the roster read, so the page keeps its last good roster", async () => {
+  for (const pods of [{}, { [podContext]: [sessionPod()] }]) {
     const { readers } = sources(new Error("registry unavailable"), pods);
-    const runtime = await readFleetRuntimeFrom(
-      { ...settings, podContexts: [...podContexts] },
-      readers,
-      runSignal
-    );
-    expect(runtime.placements).toEqual([]);
-    expect(runtime.state).toBe("unknown");
-    expect(runtime.coverage.every(({ state }) => state === "unknown")).toBe(true);
+    await expect(readFleetRuntimeFrom(settings, readers, runSignal)).rejects.toThrow();
   }
-});
-
-test("a failed registry read beside a read pod list is partial and claims no pod has no session", async () => {
-  const { readers } = sources(new Error("registry unavailable"), {
-    [podContext]: [sessionPod()],
-    empty: [],
-    invalid: "not JSON",
-  });
-  const runtime = await readFleetRuntimeFrom(
-    { ...settings, podContexts: [podContext, "empty", "invalid"] },
-    readers,
-    runSignal
-  );
-  expect(runtime.placements).toEqual([]);
-  expect(runtime.state).toBe("partial");
-  expect(runtime.coverage.map(({ state }) => state)).toEqual([
-    "unknown",
-    "unknown",
-    "complete",
-    "unknown",
-  ]);
-});
-
-test("reports a timed-out registry apart from a registry that could not be read", async () => {
-  const timedOut = await readFleetRuntimeFrom(
+  const timedOut = readFleetRuntimeFrom(
     settings,
     sources(new DOMException("Timed out", "TimeoutError"), { [podContext]: [] }).readers,
     runSignal
   );
-  const failed = await readFleetRuntimeFrom(
+  const refused = readFleetRuntimeFrom(
     settings,
     sources(new Error("refused"), { [podContext]: [] }).readers,
     runSignal
   );
-  expect(timedOut.coverage[0]?.state).toBe("unknown");
-  expect(failed.coverage[0]?.state).toBe("unknown");
-  expect(timedOut.coverage[0]?.detail).not.toBe(failed.coverage[0]?.detail);
+  const [late, failed] = await Promise.allSettled([timedOut, refused]);
+  expect(late.status === "rejected" && failed.status === "rejected").toBe(true);
+  expect(late.status === "rejected" && late.reason.message).not.toBe(
+    failed.status === "rejected" && failed.reason.message
+  );
+});
+
+test("does not call a pod empty when its registration may be unreadable or is a subagent's", async () => {
+  const unreadable = await readFleetRuntimeFrom(
+    settings,
+    sources([registryRow(podHost, " ")], { [podContext]: [sessionPod()] }).readers,
+    runSignal
+  );
+  expect(unreadable.placements).toEqual([]);
+  expect(unreadable.state).toBe("partial");
+  const subagent = await readFleetRuntimeFrom(
+    settings,
+    sources([registryRow(podHost, thirdId, "Check the build (@helper subagent)")], {
+      [podContext]: [sessionPod()],
+    }).readers,
+    runSignal
+  );
+  expect(subagent.placements).toEqual([]);
 });
 
 test("reports unconfigured pod contexts as an unread population without treating kubectl's current context as the fleet", async () => {

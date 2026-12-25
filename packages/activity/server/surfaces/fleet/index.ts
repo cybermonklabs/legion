@@ -2,8 +2,16 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { type Coverage, pageSize } from "../../../shared/contract";
 import { defineRoute, HttpError, type Route } from "../../http";
+import { surfacePreparation } from "../../model";
+import { belongingPeriods } from "../../model/session-spans";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
-import { type Bindings, iso, type SelectionRead, scopeFilter } from "../../selection";
+import {
+  type Bindings,
+  iso,
+  markSurfaceAge,
+  type SelectionRead,
+  scopeFilter,
+} from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import {
   type Fleet,
@@ -45,6 +53,7 @@ const treeParameters = [
 ];
 
 interface Snapshot {
+  generation: string;
   observedAt: number;
   rosterState: Fleet["rosterState"];
   coverage: Coverage[];
@@ -56,30 +65,52 @@ interface PlacementKey {
   host: string;
   id: string;
 }
-interface NodeRow extends PlacementKey {
+// The stored first event of a member, read at the record reset `firstReset`.
+interface StoredFirst {
+  recordReset: number;
+  firstReset: number | null;
+  firstAt: number | null;
+  firstKind: string | null;
+  starter: "agent" | "scheduled" | null;
+}
+interface NodeRow extends PlacementKey, StoredFirst {
   rootHost: string;
   rootId: string;
   display: string;
 }
-interface PreparedRow extends PlacementKey {
+interface PreparedRow extends PlacementKey, StoredFirst {
   rank: number;
+  transcript: FleetRow["transcript"];
+  treeUnread: number;
   display: string;
   issueKeys: string;
 }
-interface Counts {
-  total: number;
-  noTranscript: number;
-  noSession: number;
+type Counts = Fleet["counts"];
+
+const storedFirst = `f.record_reset AS firstReset, f.at AS firstAt,
+  f.kind AS firstKind, f.starter AS starter`;
+const firstJoin = (alias: string, host: string) =>
+  `LEFT JOIN fleet_member_first f ON (f.host, f.id) = (${host}, ${alias}.id)`;
+
+// A first event counts only when it was read for the member's current record reset.
+function launch({ recordReset, firstReset, firstAt, firstKind, starter }: StoredFirst) {
+  if (firstReset !== recordReset) return { launchRead: false, firstEvent: null, starter: null };
+  return {
+    launchRead: true,
+    firstEvent:
+      firstAt === null || firstKind === null ? null : { at: iso(firstAt), kind: firstKind },
+    starter: firstAt === null || starter === null ? null : { at: iso(firstAt), kind: starter },
+  };
 }
 
-function snapshotFor(db: Database, read: SelectionRead): Snapshot {
+function snapshotFor(db: Database): Snapshot {
   const snapshot = db
     .query<
       Omit<Snapshot, "coverage" | "imports"> & { coverage: string; imports: string },
-      [string]
-    >(`SELECT observed_at AS observedAt, roster_state AS rosterState, coverage, imports,
-    call_from AS callFrom, call_to AS callTo FROM fleet_snapshot WHERE generation = ?`)
-    .get(read.receipt.generation);
+      []
+    >(`SELECT generation, observed_at AS observedAt, roster_state AS rosterState, coverage, imports,
+    call_from AS callFrom, call_to AS callTo FROM fleet_snapshot`)
+    .get();
   if (!snapshot)
     throw new HttpError(503, "fleet_unavailable", "No live fleet refresh has finished.");
   return {
@@ -89,16 +120,22 @@ function snapshotFor(db: Database, read: SelectionRead): Snapshot {
   };
 }
 
-function scopedRoster(read: SelectionRead) {
+// Issue links come from the core's current memberships, placed in time by their belonging periods.
+function scopedRoster(read: SelectionRead): { sql: string; bindings: Bindings } {
   const filter =
     read.receipt.scope.kind === "all"
       ? ""
       : "WHERE EXISTS (SELECT 1 FROM scoped_members m WHERE (m.host, m.id) = (p.host, p.id))";
   const scope = scopeFilter(read.receipt.scope, { issue: "issue_key" });
-  return `WITH scoped_members AS (
-    SELECT host, id, issue_key FROM fleet_issue_links
-    WHERE ${scope.sql} AND started_at < $to AND (ended_at IS NULL OR ended_at >= $from)
-  ), roster AS (SELECT * FROM fleet_placements p ${filter})`;
+  const periods = belongingPeriods(`SELECT * FROM memberships WHERE ${scope.sql}`, "issue");
+  return {
+    sql: `WITH scoped_members AS (
+    SELECT DISTINCT p.host, p.id, m.issue_key FROM fleet_placements p
+    JOIN (SELECT issue_key, host, session_id FROM (${periods}) WHERE from_at < $to AND to_at > $from) m
+      ON (m.session_id, m.host) = (p.id, coalesce(p.source_host, p.host))
+  ), roster AS (SELECT * FROM fleet_placements p ${filter})`,
+    bindings: { ...read.bindings, ...scope.bindings },
+  };
 }
 
 // The page reads the read model's generation, and issue links only to scope the roster.
@@ -114,10 +151,7 @@ function receiptFor(read: SelectionRead, coverage: Coverage[], participating: Re
       ),
       ...coverage.filter(
         ({ host, source }) =>
-          host === null ||
-          source === "fleet-box-roster" ||
-          source === "fleet-pod-roster" ||
-          participating.has(host)
+          host === null || source === "fleet-box-roster" || participating.has(host)
       ),
     ],
   };
@@ -125,16 +159,15 @@ function receiptFor(read: SelectionRead, coverage: Coverage[], participating: Re
 
 function hostRows(
   db: Database,
-  roster: string,
-  read: SelectionRead,
+  roster: { sql: string; bindings: Bindings },
   snapshot: Snapshot
 ): Fleet["hosts"] {
   const imports = new Map(snapshot.imports.map((entry) => [entry.host, entry]));
   return db
-    .query<{ host: string; sessions: number }, Bindings>(`${roster}
+    .query<{ host: string; sessions: number }, Bindings>(`${roster.sql}
     SELECT source_host AS host, count(*) AS sessions FROM roster
     WHERE source_host IS NOT NULL GROUP BY source_host ORDER BY source_host`)
-    .all(read.bindings)
+    .all(roster.bindings)
     .map(({ host, sessions }) => {
       const importStarted = imports.get(host)?.importStarted ?? null;
       const newestRecord = imports.get(host)?.newestRecord ?? null;
@@ -155,11 +188,16 @@ function hostRows(
 function nodeFor(db: Database, host: string, id: string) {
   return db
     .query<NodeRow, [string, string]>(`
-    SELECT host, id, root_host AS rootHost, root_id AS rootId, display FROM fleet_nodes
-    WHERE (host, id) = (?, ?)
+    SELECT n.host, n.id, n.root_host AS rootHost, n.root_id AS rootId, n.display,
+      n.record_reset AS recordReset, ${storedFirst}
+    FROM fleet_nodes n ${firstJoin("n", "n.host")} WHERE (n.host, n.id) = (?, ?)
   `)
     .get(host, id);
 }
+const treeRow = (node: Pick<NodeRow, "display"> & StoredFirst): FleetTreeRow => ({
+  ...(JSON.parse(node.display) as Omit<FleetTreeRow, "launchRead" | "firstEvent" | "starter">),
+  ...launch(node),
+});
 
 export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
   const { db } = model;
@@ -179,35 +217,41 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
           order,
           [rosterOrder],
           ({ read, after, page }) => {
-            const snapshot = snapshotFor(db, read);
+            const snapshot = snapshotFor(db);
             const roster = scopedRoster(read);
             const counts = db
-              .query<Counts, Bindings>(`${roster} SELECT count(*) AS total,
-            count(*) FILTER (WHERE source_host IS NULL) AS noTranscript,
-            count(*) FILTER (WHERE json_extract(display, '$.registration') = 'none') AS noSession
-            FROM roster`)
-              .get(read.bindings)!;
-            const hosts = hostRows(db, roster, read, snapshot);
+              .query<Counts, Bindings>(`${roster.sql} SELECT
+            count(*) FILTER (WHERE registration != 'none') AS sessions,
+            count(*) FILTER (WHERE registration = 'none') AS noSession,
+            count(*) FILTER (WHERE registration != 'none' AND transcript = 'none') AS noTranscript,
+            count(*) FILTER (WHERE transcript = 'unlinked') AS unlinked FROM roster`)
+              .get(roster.bindings)!;
+            const hosts = hostRows(db, roster, snapshot);
             const participating = new Set(
               db
-                .query<{ host: string }, Bindings>(`${roster}
+                .query<{ host: string }, Bindings>(`${roster.sql}
             SELECT DISTINCT host FROM roster UNION SELECT DISTINCT source_host FROM roster WHERE source_host IS NOT NULL`)
-                .all(read.bindings)
+                .all(roster.bindings)
                 .map(({ host }) => host)
             );
             const bind = after
-              ? { ...read.bindings, rank: after[0], afterHost: after[1], afterId: after[2] }
-              : read.bindings;
+              ? { ...roster.bindings, rank: after[0], afterHost: after[1], afterId: after[2] }
+              : roster.bindings;
             const rows = db
-              .query<PreparedRow, Bindings>(`${roster}
-            SELECT p.${rank} AS rank, p.host, p.id, p.display,
+              .query<PreparedRow, Bindings>(`${roster.sql}
+            SELECT p.${rank} AS rank, p.host, p.id, p.transcript, p.tree_unread AS treeUnread, p.display,
+              json_extract(p.display, '$.recordReset') AS recordReset, ${storedFirst},
               (SELECT json_group_array(issue_key ORDER BY issue_key) FROM scoped_members m
                 WHERE (m.host, m.id) = (p.host, p.id)) AS issueKeys
-            FROM roster p ${after ? `WHERE (p.${rank}, p.host, p.id) > ($rank, $afterHost, $afterId)` : ""}
+            FROM roster p ${firstJoin("p", "p.source_host")}
+            ${after ? `WHERE (p.${rank}, p.host, p.id) > ($rank, $afterHost, $afterId)` : ""}
             ORDER BY p.${rank}, p.host, p.id LIMIT ${pageSize + 1}`)
               .all(bind);
             return {
-              receipt: receiptFor(read, snapshot.coverage, participating),
+              receipt: markSurfaceAge(
+                receiptFor(read, snapshot.coverage, participating),
+                surfacePreparation(db, "fleet")
+              ),
               observedAt: iso(snapshot.observedAt),
               rosterState: snapshot.rosterState,
               order: rosterOrder,
@@ -217,10 +261,21 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
               sessions: page(
                 rows,
                 ({ rank, host, id }) => [rank, host, id],
-                ({ display, issueKeys }) => ({
-                  ...(JSON.parse(display) as Omit<FleetRow, "issueKeys">),
-                  issueKeys: JSON.parse(issueKeys),
-                })
+                ({ display, issueKeys, ...row }) => {
+                  const { recordReset: _reset, ...fields } = JSON.parse(display) as Omit<
+                    FleetRow,
+                    "issueKeys" | "launchRead" | "firstEvent" | "starter" | "treeUnread"
+                  > & { recordReset: number };
+                  return {
+                    ...fields,
+                    treeUnread: row.treeUnread,
+                    // A placement with no matched transcript has no first record to read.
+                    ...(row.transcript === "matched" || row.transcript === "partial"
+                      ? launch(row)
+                      : { launchRead: true, firstEvent: null, starter: null }),
+                    issueKeys: JSON.parse(issueKeys),
+                  };
+                }
               ),
             };
           },
@@ -252,11 +307,12 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
           childOrder,
           [host, session, branchHost ?? "", branchSession ?? ""],
           ({ read, after, page }) => {
-            const snapshot = snapshotFor(db, read);
+            const snapshot = snapshotFor(db);
+            const scoped = scopedRoster(read);
             const placement = db
-              .query<{ sourceHost: string | null }, Bindings>(`${scopedRoster(read)}
+              .query<{ sourceHost: string | null }, Bindings>(`${scoped.sql}
             SELECT source_host AS sourceHost FROM roster WHERE (host, id) = ($host, $id)`)
-              .get({ ...read.bindings, host, id: session });
+              .get({ ...scoped.bindings, host, id: session });
             const node = placement?.sourceHost ? nodeFor(db, placement.sourceHost, session) : null;
             const root = node && nodeFor(db, node.rootHost, node.rootId);
             if (!root)
@@ -279,9 +335,11 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
               ? { host: branch.host, id: branch.id, afterHost: after[0], afterId: after[1] }
               : { host: branch.host, id: branch.id };
             const children = db
-              .query<Pick<NodeRow, "host" | "id" | "display">, Bindings>(`
-            SELECT host, id, display FROM fleet_nodes WHERE (parent_host, parent_id) = ($host, $id)
-            ${after ? "AND (host, id) > ($afterHost, $afterId)" : ""} ORDER BY host, id LIMIT ${pageSize + 1}`)
+              .query<Pick<NodeRow, "host" | "id" | "display"> & StoredFirst, Bindings>(`
+            SELECT n.host, n.id, n.display, n.record_reset AS recordReset, ${storedFirst}
+            FROM fleet_nodes n ${firstJoin("n", "n.host")}
+            WHERE (n.parent_host, n.parent_id) = ($host, $id)
+            ${after ? "AND (n.host, n.id) > ($afterHost, $afterId)" : ""} ORDER BY n.host, n.id LIMIT ${pageSize + 1}`)
               .all(bind);
             const participating = new Set(
               db
@@ -293,8 +351,11 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
             );
             participating.add(host);
             return {
-              receipt: receiptFor(read, snapshot.coverage, participating),
-              root: JSON.parse(root.display) as FleetTreeRow,
+              receipt: markSurfaceAge(
+                receiptFor(read, snapshot.coverage, participating),
+                surfacePreparation(db, "fleet")
+              ),
+              root: treeRow(root),
               spend: readTreeSpend(db, root, read.from, read.to, {
                 from: snapshot.callFrom,
                 to: snapshot.callTo,
@@ -302,7 +363,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
               children: page(
                 children,
                 ({ host, id }) => [host, id],
-                ({ display }) => JSON.parse(display) as FleetTreeRow
+                (child) => treeRow(child)
               ),
             };
           },
