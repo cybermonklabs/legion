@@ -205,6 +205,76 @@ func TestFlowTargetRemovedReturnsADeferredMemberDirectly(t *testing.T) {
 	}
 }
 
+func TestFlowTargetRemovedStartsADeferredMemberWhoseRootAwaitsAPersonAtAClosedGate(t *testing.T) {
+	t.Parallel()
+	db, a, _, _ := flowReadmittedTree(t, rmImplementing, true)
+	registerApprovedSpec(t, db, a, "root-gate")
+	if !outstandingFlowMember(t, db, rmImplementing) || len(memberStarts(t, db, rmImplementing)) != 0 {
+		t.Fatalf("before the root awaits a person: got obligation %t and starts %v, want a deferred member",
+			outstandingFlowMember(t, db, rmImplementing), memberStarts(t, db, rmImplementing))
+	}
+	seedGate(t, db, record.DesignGate{Issue: rmRoot, ArtifactID: "artifact-300", LatestVersion: 4, ApprovedVersion: new(3), EverOpened: true})
+	root := issue(t, db, rmRoot)
+	root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{GateVersion: 4, Artifact: "artifact-300", Since: record.EventMark{Seq: 5}}
+	putIssue(t, db, root)
+	if got := issue(t, db, rmRoot); !got.AwaitingPerson() {
+		t.Fatalf("the root %s = %#v, want it awaiting a person", rmRoot, got)
+	}
+	rebootWithoutTarget(t, db)
+	if got, run := memberStarts(t, db, rmImplementing), openMemberFlowRun(t, db, rmImplementing); outstandingFlowMember(t, db, rmImplementing) || len(got) == 0 || run == 0 {
+		t.Fatalf("deferred member after its target is removed while its root awaits a person at a closed gate: got obligation %t, starts %+v and run %d, want no obligation, a start and a run\nline=%v",
+			outstandingFlowMember(t, db, rmImplementing), got, run, waitingLine(t, db, testProject, nil))
+	}
+	if got := issue(t, db, rmRoot); !got.AwaitingPerson() {
+		t.Fatalf("the root %s after the restart = %#v, want it still awaiting a person", rmRoot, got)
+	}
+}
+
+func TestFlowTargetRemovedClearsTheObligationOfALingeringTreeWithoutAStart(t *testing.T) {
+	t.Parallel()
+	db, a, _, _ := flowReadmittedTree(t, rmImplementing, true)
+	registerApprovedSpec(t, db, a, "root-gate")
+	apply(t, db, a, "root-done", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: flowRepoA, Seq: 4, Type: "issue.updated",
+		Status: "done", Title: "root", Rank: "B", HandedOver: handed}, a.engine)
+	if got := issue(t, db, rmRoot); !got.Lingers() || !outstandingFlowMember(t, db, rmImplementing) || len(memberStarts(t, db, rmImplementing)) != 0 {
+		t.Fatalf("after the root's done: got root lingering %t, obligation %t and starts %v, want a lingering root and a deferred member",
+			got.Lingers(), outstandingFlowMember(t, db, rmImplementing), memberStarts(t, db, rmImplementing))
+	}
+	rebootWithoutTarget(t, db)
+	if got, run := memberStarts(t, db, rmImplementing), openMemberFlowRun(t, db, rmImplementing); outstandingFlowMember(t, db, rmImplementing) || len(got) != 0 || run != 0 {
+		t.Fatalf("deferred member of a lingering tree after its target is removed: got obligation %t, starts %+v and run %d, want no obligation, no start and no run",
+			outstandingFlowMember(t, db, rmImplementing), got, run)
+	}
+}
+
+func TestFlowTargetRemovedClearsTheObligationOfATreeTheOperatorHoldsWithoutAStart(t *testing.T) {
+	t.Parallel()
+	db, a, _, _ := flowReadmittedTree(t, rmImplementing, true)
+	registerApprovedSpec(t, db, a, "root-gate")
+	tag, err := db.Exec(t.Context(), `update tree_lifecycles set authority = 'operator' where project = 'legion' and tree = $1`, rmRoot)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hand the tree of %s to the operator: got %d rows (%v), want one", rmRoot, tag.RowsAffected(), err)
+	}
+	if !outstandingFlowMember(t, db, rmImplementing) || len(memberStarts(t, db, rmImplementing)) != 0 {
+		t.Fatalf("before the target is removed: got obligation %t and starts %v, want a deferred member",
+			outstandingFlowMember(t, db, rmImplementing), memberStarts(t, db, rmImplementing))
+	}
+	rebootWithoutTarget(t, db)
+	if got, run := memberStarts(t, db, rmImplementing), openMemberFlowRun(t, db, rmImplementing); outstandingFlowMember(t, db, rmImplementing) || len(got) != 0 || run != 0 {
+		t.Fatalf("deferred member of a tree the operator holds after its target is removed: got obligation %t, starts %+v and run %d, want no obligation and no start",
+			outstandingFlowMember(t, db, rmImplementing), got, run)
+	}
+}
+
+func rebootWithoutTarget(t *testing.T, db *pgxpool.Pool) {
+	t.Helper()
+	rebooted, _ := readmittedAdmission(t, len(slots(t, db)))
+	rebooted.HoldForCatchUp(rmRoot)
+	applyFact(t, db, rebooted, "reboot-without-target", intake.ProjectResumed{})
+	rebooted.ReleaseCatchUp(rmRoot)
+	applyFact(t, db, rebooted, "root-caught-up", intake.ProjectResumed{})
+}
+
 func TestFlowMemberRestartWaitsWhileItsRootIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
