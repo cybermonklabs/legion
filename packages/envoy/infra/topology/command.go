@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/infra/topologyrecord"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -128,12 +129,12 @@ const admissionInterval = 10 * time.Second
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap, families: releasedFamilies()})
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: topologyrecord.InCluster, families: releasedFamilies()})
 }
 
 type surroundings struct {
 	clock     waitClock
-	configMap func(configMapName) configMaps
+	configMap func(topologyrecord.Name) topologyrecord.ConfigMap
 	families  familyTable
 }
 
@@ -475,13 +476,9 @@ func requestError(ctx context.Context, err error) error {
 }
 
 func printErrors(w io.Writer, program string, err error) {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, child := range joined.Unwrap() {
-			printErrors(w, program, child)
-		}
-		return
+	for _, each := range reconcile.Errors(err) {
+		stderrf(w, "%s: %v\n", program, each)
 	}
-	stderrf(w, "%s: %v\n", program, err)
 }
 
 func printOutputError(stderr io.Writer, program, what string, err error) {

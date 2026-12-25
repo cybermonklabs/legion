@@ -1,6 +1,8 @@
 package topology
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -68,6 +70,17 @@ func list(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// ListingDigest is the digest a run's record states: the lowercase hex SHA-256 of the bytes
+// `envoy-infra topology list --json` prints.
+func ListingDigest() (string, error) {
+	listed, err := listingJSON(topology.Declared())
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(listed)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func listingJSON(rows []topology.Store) ([]byte, error) {
