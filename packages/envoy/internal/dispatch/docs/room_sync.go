@@ -66,9 +66,10 @@ func roomSyncMemberIDs(names []string) []string {
 type roomSyncHandler struct {
 	channels  []roomSyncChannel
 	connected func(ctx context.Context)
-	nextWake  func() time.Duration
-	woke      func(ctx context.Context)
-	attach    func(lane *roomSyncLane)
+	// nextWake returns zero with no pending wake and a negative duration once it is due.
+	nextWake func() time.Duration
+	woke     func(ctx context.Context)
+	attach   func(lane *roomSyncLane)
 }
 
 type roomSyncChannel struct {
@@ -118,6 +119,7 @@ func (r *roomSync) handlers() []roomSyncHandler {
 			connected: removals.recheck,
 			nextWake:  removals.wakeIn,
 			woke:      removals.woke,
+			attach:    func(lane *roomSyncLane) { removals.lane = lane },
 		},
 		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},
 		{channels: []roomSyncChannel{{name: documentAnswerChannel, notified: r.service.roomQueries.answer}}},
@@ -133,12 +135,25 @@ type removedRoomRetry struct {
 }
 
 type removedRoomCloser struct {
-	service *Service
-	pending map[string]removedRoomRetry
+	service      *Service
+	lane         *roomSyncLane
+	pending      map[string]removedRoomRetry
+	recheckDue   time.Time
+	recheckDelay time.Duration
 }
 
 func (r *removedRoomCloser) recheck(ctx context.Context) {
-	r.service.recheckRemovedRooms(ctx, r.notified)
+	rooms, err := r.service.residentRemovedRooms(ctx)
+	r.recheckDue = time.Time{}
+	if ctx.Err() == nil && roomRemovalTimedOut(err) {
+		r.recheckDelay = removedRoomBackoff.Next(r.recheckDelay)
+		r.recheckDue = time.Now().Add(r.recheckDelay)
+		return
+	}
+	r.recheckDelay = 0
+	if len(rooms) != 0 {
+		r.lane.push(r.lane.roomTurns(rooms, r.notified, nil))
+	}
 }
 
 func (r *removedRoomCloser) notified(ctx context.Context, room string) {
@@ -159,7 +174,7 @@ func (r *removedRoomCloser) close(ctx context.Context, room string, doc *crdt.Do
 	if doc == nil || r.service.srv.GetDoc(room) != doc {
 		return
 	}
-	if !errors.Is(err, context.DeadlineExceeded) && !store.ReadSQLState(err).Is("55P03", "57014", "25P04") {
+	if !roomRemovalTimedOut(err) {
 		return
 	}
 	delay := removedRoomBackoff.Next(previous)
@@ -169,34 +184,40 @@ func (r *removedRoomCloser) close(ctx context.Context, room string, doc *crdt.Do
 	r.pending[room] = removedRoomRetry{doc: weak.Make(doc), delay: delay, due: time.Now().Add(delay)}
 }
 
-func (r *removedRoomCloser) wakeIn() time.Duration {
-	var earliest time.Time
-	for _, pending := range r.pending {
-		if earliest.IsZero() || pending.due.Before(earliest) {
-			earliest = pending.due
+func roomRemovalTimedOut(err error) bool {
+	return err != nil && (errors.Is(err, context.DeadlineExceeded) || store.ReadSQLState(err).Is("55P03", "57014", "25P04"))
+}
+
+func (r *removedRoomCloser) earliestRetry() (string, removedRoomRetry) {
+	var room string
+	earliest := removedRoomRetry{due: r.recheckDue}
+	for id, pending := range r.pending {
+		if earliest.due.IsZero() || pending.due.Before(earliest.due) {
+			room, earliest = id, pending
 		}
 	}
-	if earliest.IsZero() {
-		return 0
-	}
-	return max(time.Until(earliest), time.Nanosecond)
+	return room, earliest
+}
+
+func (r *removedRoomCloser) wakeIn() time.Duration {
+	_, pending := r.earliestRetry()
+	return roomSyncDelay(time.Now(), pending.due)
 }
 
 func (r *removedRoomCloser) woke(ctx context.Context) {
-	now := time.Now()
-	for room, pending := range r.pending {
-		if !pending.due.After(now) {
-			r.close(ctx, room, pending.doc.Value(), pending.delay)
-			return
-		}
+	room, pending := r.earliestRetry()
+	if pending.due.IsZero() || pending.due.After(time.Now()) {
+		return
 	}
+	if room == "" {
+		r.recheck(ctx)
+		return
+	}
+	r.close(ctx, room, pending.doc.Value(), pending.delay)
 }
 
 func (r *roomSync) connected(ctx context.Context) {
-	r.service.catchUps.sweep(ctx)
-	if r.listening != nil {
-		r.listening()
-	}
+	r.service.catchUps.sweep(ctx, r.listening)
 }
 
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
@@ -261,29 +282,71 @@ func (l *roomSyncLane) pop() func(context.Context) {
 	}
 	work := l.queue[0]
 	l.queue[0] = nil
-	l.queue = l.queue[1:]
+	if len(l.queue) == 1 {
+		l.queue = l.queue[:0]
+	} else {
+		l.queue = l.queue[1:]
+	}
 	return work
+}
+
+// roomTurns keeps just one continuation queued, so notices and due retries can run between rooms.
+func (l *roomSyncLane) roomTurns(rooms []string, visit func(context.Context, string), done func()) func(context.Context) {
+	var turn func(context.Context)
+	turn = func(ctx context.Context) {
+		visit(ctx, rooms[0])
+		rooms = rooms[1:]
+		if ctx.Err() != nil {
+			return
+		}
+		if len(rooms) != 0 {
+			l.push(turn)
+		} else if done != nil {
+			done()
+		}
+	}
+	return turn
+}
+
+func roomSyncDelay(now, deadline time.Time) time.Duration {
+	if deadline.IsZero() {
+		return 0
+	}
+	if wait := deadline.Sub(now); wait > 0 {
+		return wait
+	}
+	return -time.Nanosecond
 }
 
 func (l *roomSyncLane) run(ctx context.Context) {
 	for ctx.Err() == nil {
+		var wait time.Duration
+		if l.handler.nextWake != nil && l.handler.woke != nil {
+			wait = l.handler.nextWake()
+			if wait < 0 {
+				l.handler.woke(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+			}
+		}
 		if work := l.pop(); work != nil {
 			work(ctx)
 			continue
 		}
+		if wait < 0 {
+			continue
+		}
 		var timer *time.Timer
 		var wake <-chan time.Time
-		if l.handler.nextWake != nil && l.handler.woke != nil {
-			if wait := l.handler.nextWake(); wait > 0 {
-				timer = time.NewTimer(wait)
-				wake = timer.C
-			}
+		if wait > 0 {
+			timer = time.NewTimer(wait)
+			wake = timer.C
 		}
 		select {
 		case <-ctx.Done():
 		case <-l.ready:
 		case <-wake:
-			l.handler.woke(ctx)
 		}
 		if timer != nil {
 			timer.Stop()
