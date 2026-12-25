@@ -783,7 +783,7 @@ func TestTheBudgetsFaultsBF14StoreUnansweredAtTheStop(t *testing.T) {
 func TestTheBudgetsFaultsBF14RetryOnASecondReplica(t *testing.T) {
 	f := newBudgetFaultRig(t)
 	b := f.r.start("b", 1, replicaConfig{hooks: catchup.Hooks{BudgetClock: f.clock.now}})
-	catchup.StopContextEndpointsForTest(b.service)
+	f.r.standDown(b)
 	body, text, charge := f.textPart()
 	before := budgetValue(t, f.r, f.c)
 	held := f.holdText(text, true)
@@ -800,7 +800,7 @@ func TestTheBudgetsFaultsBF14RetryOnASecondReplica(t *testing.T) {
 	if err := catchup.ServeContextEndpointsForTest(testnats.Context(t), b.service); err != nil {
 		t.Fatal(err)
 	}
-	catchup.StopContextEndpointsForTest(f.a.service)
+	f.r.standDown(f.a)
 	retryAt := got.at.Add(time.Duration(refusal.RetryAfterMs) * time.Millisecond)
 	testwait.Span(t, max(0, time.Until(retryAt)), "a client retries once the retry interval of its answer has passed, which only real time measures")
 	retried := time.Now()

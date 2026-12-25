@@ -84,7 +84,7 @@ func TestRequestsDuringAHoldAnswerContextHeldAndWriteNothing(t *testing.T) {
 	}}})
 	r.cover(a)
 	b := r.start("b", 2, replicaConfig{now: clock.now})
-	catchup.StopContextEndpointsForTest(b.service)
+	r.standDown(b)
 	c = r.contextOf(1, rigSession, 0)
 	c.registered()
 	c.followed(alphaTopic)
