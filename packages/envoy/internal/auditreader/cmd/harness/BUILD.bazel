@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "harness_lib",
+    srcs = [
+        "main.go",
+        "run.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/auditreader/cmd/harness",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/auditreader",
+        "//packages/envoy/internal/auditreader/audithub",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+go_binary(
+    name = "harness",
+    embed = [":harness_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "harness_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":harness_lib"],
+    deps = [
+        "//packages/envoy/internal/auditreader",
+        "//packages/envoy/internal/auditreader/audithub",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
+    ],
+)
