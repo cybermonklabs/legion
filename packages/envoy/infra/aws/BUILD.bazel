@@ -143,7 +143,6 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_docker_docker//api/types/container",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
-        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ec2",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
