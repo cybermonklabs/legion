@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -225,7 +226,13 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	mark("background-write-drain")
 	safeHorizon(t, w.served)
 	mark("safe-horizon")
-	fillTextVersionsPast(t, w.database, cut)
+	unpaced := os.Getenv("LEGION_PHRASE_PROFILE_UNPACED") == "1"
+	t.Logf("PHRASE_FILL_MODE unpaced=%t", unpaced)
+	if unpaced {
+		fillOfflineTextVersionsPast(t, w.database, cut)
+	} else {
+		fillTextVersionsPast(t, w.database, cut)
+	}
 	mark("historical-keyword-fill")
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
