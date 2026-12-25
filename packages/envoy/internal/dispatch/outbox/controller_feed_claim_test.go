@@ -1,8 +1,10 @@
 package outbox
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,6 +108,25 @@ func TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder(t *t
 	testControllerClaimWakesPendingFeed(t, true)
 }
 
+type replacementControllerClaims struct {
+	*roles.Buckets
+	initialConsumed chan struct{}
+}
+
+func (claims *replacementControllerClaims) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
+	return claims.Buckets.WatchControllerClaims(ctx, func(project string) {
+		if project == "TT" {
+			select {
+			case <-claims.initialConsumed:
+			default:
+				close(claims.initialConsumed)
+				return
+			}
+		}
+		wake(project)
+	})
+}
+
 func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	t.Helper()
 	const holder, previous = "ses_claim_wakes_feed", "ses_claim_wakes_previous"
@@ -143,7 +164,35 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 		})
 	}
 	event, other := addFeed("TT"), addFeed("OTHER")
-	rig.runOutboxOn(t, rig.deps())
+	var releaseScan func()
+	if replacing {
+		deps := rig.deps()
+		claims := &replacementControllerClaims{
+			Buckets:         deps.RoleClaims.(*roles.Buckets),
+			initialConsumed: make(chan struct{}),
+		}
+		deps.RoleClaims = claims
+		deps.Listen = rig.database.Pool.Listener
+		outbox := New(deps)
+		scanDone, release := make(chan struct{}), make(chan struct{})
+		releaseScan = sync.OnceFunc(func() { close(release) })
+		var firstScan sync.Once
+		outbox.afterRetryArmed = func(time.Duration) {
+			firstScan.Do(func() {
+				close(scanDone)
+				<-release
+			})
+		}
+		stop := runOn(t, outbox)
+		t.Cleanup(func() {
+			releaseScan()
+			stop()
+		})
+		testwait.Receive(t, "the first completed scan to schedule the pending feeds' retries", scanDone)
+		testwait.Receive(t, "the previous controller claim's initial replay to be consumed", claims.initialConsumed)
+	} else {
+		rig.runOutboxOn(t, rig.deps())
+	}
 	testwait.Eventually(t, "both feeds to wait for their project's controller", func() bool {
 		var pending int
 		if err := rig.database.Pool.QueryRow(t.Context(), `
@@ -173,6 +222,9 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	}
 
 	registerThenClaim(t, rig, holder)
+	if replacing {
+		releaseScan()
+	}
 	testwait.Eventually(t, "the real role claim to deliver its feed without waiting for the retry", func() bool {
 		return publishedAt(t, rig.database, event.ID) != nil
 	})
