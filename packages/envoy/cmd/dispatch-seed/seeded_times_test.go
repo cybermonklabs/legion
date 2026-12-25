@@ -128,25 +128,6 @@ func timeColumnsOf(ctx context.Context, database *store.Store) ([]timeColumn, er
 	return columns, nil
 }
 
-// assertNoSeededTimeAfterTheRead holds every time the seed wrote to be before the moment the test
-// reads them, read off the database's clock first: the newest value of each timestamp or date
-// column, the newest timestamp held at any depth of each JSON column's values, and the newest
-// timestamp of each text column, read from a value that is wholly a timestamp (a value tuple's
-// to_id among them) or held at any depth of a value that is a JSON document (graph_tuples.to_id
-// of a value tuple that holds an ask's resolution), of every column of the public schema's
-// tables except those checksums leaves out (sampledColumns). A row dated after its run is a row
-// from the future, and a Dispatch server that reads its clock over a seeded time must find it in
-// its past, as it finds every row of production: an age read off a time in its future is
-// negative. It fails naming each
-// column whose newest time is after the read. Of the tables checksums samples, whose times are
-// each the seed's choice, since checksums leaves out every column the clock fills, it refuses a
-// read that found no time at the span's end (the seed dates rows there at every scale, so such a
-// read read none of the seed's rows) or none in a timestamp or date column, a JSON value or a
-// text value (so each of the three readers is shown to read the seed's).
-//
-// Negative control: with baseTime at 2026-01-01T00:00:00Z the seed dates rows at the span's end,
-// 2027-01-01, and past it, up to 2027-02-06, and this assertion fails naming each such column
-// (issues.created_at and issues.closed_at among them) until those dates have passed.
 func assertNoSeededTimeAfterTheRead(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

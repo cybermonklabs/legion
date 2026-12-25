@@ -18,23 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// INFRA's issue history. Each issue is a life from its opening to its close (or to the history's
-// end for an open one), split into the six Legion roles' stretches in their order: architect,
-// planner, implementer, tester, reviewer, merger. An open issue's status says how many of them it
-// reached. Every event of the issue is by the session of the role whose stretch holds it, titled
-// `Legion <role> · <KEY>`, which is what makes it that role's phase work
-// (legion.RoleSessionWorks), or now and then by a helper session whose title Legion does not
-// read; a child's first event is its filing by its root's architect. Each worked issue carries the
-// handoffs of the stretches it finished, and an issue of the last observedDays the newest phase,
-// slot and claim values Dispatch recorded of its daemon's state (legion_current).
-
-// roles are the Legion roles in the order an issue's life passes through them.
 var roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 const roleCount = 6
 
-// rolePhases is the phase the daemon reports, and legion_current records, as each role's
-// stretch begins, and handoffPhases the handoff each role writes as its stretch ends ("" for none).
 var (
 	rolePhases    = []string{legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting, legion.PhaseReviewing, legion.PhaseMerging}
 	handoffPhases = []string{"", "plan", "implement", "test", "review", ""}

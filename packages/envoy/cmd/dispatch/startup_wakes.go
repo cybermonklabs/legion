@@ -41,8 +41,6 @@ func (state *startupState) configureWakes() {
 	}
 	eventsWake := listenerHub.Wake(api.EventsChannel)
 	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
-	// The block schema's own wake. It is a Wake and not a Handle because the reinstall reads
-	// the store, which a handler on Run's goroutine must not do (schemanodes.Installer).
 	schemaWake := schemanodes.RegisterWake(listenerHub)
 	if natsClient != nil && appCtx.GitHub() != nil {
 		settingsWake = listenerHub.Wake(delivery.SettingsChannel)

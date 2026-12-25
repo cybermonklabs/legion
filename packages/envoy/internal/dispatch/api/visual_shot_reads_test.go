@@ -372,11 +372,6 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	return corpus
 }
 
-// shotLiveViews is the view this test subscribes for each live view kind the list names, over
-// its pipeline fixture, in the shape the shot pages send it: the Delivery page's timeline over the
-// custom window its URL names and no facet, the event feed every page of the shell subscribes,
-// from its start, and the Legion state of issue, which an issue's Dashboard tab subscribes
-// (packages/dispatch/web/src/api/legion-issue.ts).
 func shotLiveViews(issue string) map[string]LiveView {
 	from, to := pipelineFixtureTime(26, 0, 0), pipelineFixtureTime(33, 0, 0)
 	return map[string]LiveView{

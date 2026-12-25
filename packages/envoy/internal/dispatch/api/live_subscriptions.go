@@ -18,19 +18,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A live socket's subscriptions. Each subscribe frame names its subscription by a sub id of the
-// page's own and dispatches on its view's kind: a delivery view (timeline, legion, legion_issue)
-// goes to the delivery hub, which holds the subscription and sends its frames through the socket's
-// queue; any other kind the server serves (liveKinds: the events view, an agent view) starts a
-// liveSubscription, which runs on a goroutine of its own and waits for room in the socket's stream
-// queue. The read loop never waits on a subscription: it starts one and returns, and stops one
-// beside itself.
-//
-// The socket holds at most contracts.LiveSocketMaxSubscriptions, of every kind; one more is
-// refused TOO_MANY_SUBSCRIPTIONS and starts nothing. A subscribe for a sub the socket holds
-// replaces it, whatever its kind. Every subscription ends when the socket does.
-
-// errLiveSocketClosed is what SendWait answers once the socket has ended.
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
 
 type liveSubscription interface{ stop() }

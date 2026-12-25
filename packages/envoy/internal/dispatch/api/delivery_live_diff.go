@@ -193,9 +193,6 @@ func deliveryLiveCountRevision(count int) string {
 	return deliveryLiveRevision(strconv.AppendInt(nil, int64(count), 10))
 }
 
-// deliveryLiveRevisionWithout is a whole field's revision, over its encoding without the
-// subfields excluded leaves out (deliveryLiveClasses.whole), so a field whose excluded subfields
-// move on every compute is sent only when something else in it moved.
 func deliveryLiveRevisionWithout(value json.RawMessage, excluded []string) (string, error) {
 	if len(excluded) == 0 {
 		return deliveryLiveRevision(value), nil

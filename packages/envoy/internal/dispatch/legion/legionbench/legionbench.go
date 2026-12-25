@@ -1,35 +1,3 @@
-// Package legionbench loads INFRA's history at root R14's size (dispatch://INFRA-979/spec#b-r14)
-// into a database a Dispatch server has migrated, and stands in for INFRA's Legion daemon, for the
-// Job of dispatch://INFRA-5577 that measures on the build farm: R8's (k14), the recompute time of
-// an open `legion` view at ten times the stated run rate against `main`'s tip (r8.sh says what the
-// Job runs).
-//
-// Load writes, into a database the server has migrated and nothing has written, from one seed:
-//
-//   - INFRA, a project of INFRA's size: 13,103 issues over 365 days (35.9 a day), 67.4 percent
-//     of them closed and 5 percent P0; 812,386 events, 62 an issue on average, each by a session
-//     actor that carries its title, the Legion worker sessions titled `Legion <role> · <KEY>`; the
-//     handoffs of each worked issue; and the daemon's phase, slot and claim observations of the
-//     issues of the last 120 days (infra.go);
-//   - INFRA's legion_settings row, naming Spec.StateURL, the daemon the server's Legion state
-//     intake reads whole (StandIn serves it);
-//   - INFRA's delivery history: 5,402 pull requests over three repositories, a fifth of them
-//     rework, and over the last 200 days 20 deploy runs a day of 8 jobs and 60 pull-request runs
-//     a day of 40 jobs, ten times as many runs under TenTimes (delivery.go).
-//
-// It writes no other project, and of the tables it counts it reads only those the database holds
-// (existingTables).
-//
-// Scale multiplies every count (issues, events, pull requests, runs a day) and keeps every span
-// of days and the shape of each row, so a small load in a pod exercises every table and every
-// read the full one does.
-//
-// A file of this package that is not a test imports no seeder of the test rigs, so the loader
-// writes the history with code of its own (internal/textcheck's
-// TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram), all but the attribution of its
-// delivery history's pull requests to their deploys, which linearhistory.ShipLinearly writes: the
-// one writer of a linear history's attribution, which the test rigs' seeders call too, in a
-// package that is no test support.
 package legionbench
 
 import (
@@ -71,18 +39,10 @@ var actor = model.Actor{Kind: "system", ID: "legionbench"}
 // Spec is one load: the moment the history ends, the seed of every draw, the scale, the run rate
 // and the daemon INFRA's setting names.
 type Spec struct {
-	// Now is the moment every history ends at. Every time is relative to it, so two loads with
-	// one Now and one Seed hold the same history at the same times.
-	Now  time.Time
-	Seed uint64
-	// Scale multiplies every count; 1 is INFRA's stated rate. It is above 0 and at most 1.
-	Scale float64
-	// TenTimes writes ten times the stated run rate: 200 deploy runs and 600 pull-request runs a
-	// day (R8's load).
+	Now      time.Time
+	Seed     uint64
+	Scale    float64
 	TenTimes bool
-	// StateURL is the daemon address INFRA's legion_settings row names: the stand-in's
-	// (StandIn), which the server's Legion state intake reads whole as it starts, where the
-	// server has NATS. Required.
 	StateURL string
 }
 
@@ -97,11 +57,6 @@ var countedTables = []string{
 	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "session_titles", "issue_sessions",
 }
 
-// Load writes the history spec names into the database, which the server must have migrated and
-// nothing else written, and answers the counts it then holds. logf reports each step as it ends.
-//
-// Load then writes the keyword fill's cursor as caught up with the loaded log
-// (keywordFillCaughtUp), on a database that has the fill.
 func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, error) {
 	switch {
 	case spec.Scale <= 0 || spec.Scale > 1:
@@ -177,16 +132,6 @@ func checkEmpty(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-// keywordFillCaughtUp writes the keyword fill's one cursor row as production's stands once its one
-// backfill, at the deploy, is done: at the newest event of the loaded log, with that event's
-// created_at, which the fill checks the log against, and no reach, which the fill computes on its
-// next read. The row names no holder, as a fill with no hold writes it, so the first batch of a
-// serving fill takes it over. A row the migrating server's fill wrote keeps the rules version it
-// wrote, the running build's; where it wrote none, the row takes this build's
-// (textversions.RulesVersion). The keyword rows themselves are not written, since no read the
-// measurements make reads them: a backfill of the loaded log by the server would take hours at
-// the stated rate, beside every recompute and every hold the Jobs measure. A database without the
-// fill is left alone.
 func keywordFillCaughtUp(ctx context.Context, pool *store.Pool) error {
 	held, err := existingTables(ctx, pool, []string{"search_text_versions_fill"})
 	if err != nil || len(held) == 0 {

@@ -149,9 +149,6 @@ func legionColumnKeys(t *testing.T, board legionBoardResponse, id string) []stri
 	return nil
 }
 
-// legionCard is the card for key, wherever it is, and a failure where the board draws it none.
-// A caller that means to state that the board draws no card for an issue reads legionCardHeld,
-// which this is the asserting form of.
 func legionCard(t *testing.T, board legionBoardResponse, key string) legionBoardCard {
 	t.Helper()
 	card, held := legionCardHeld(board, key)

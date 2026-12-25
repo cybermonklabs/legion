@@ -1,9 +1,3 @@
-// legion_observations.go serves GET /api/v1/projects/{key}/legion/observations and GET
-// /api/v2/projects/{key}/legion/observations, one both-version Legion row (OfINFRA979):
-// the recorded changes of one project's Legion fields within one or two time
-// windows, paged by SQL. The common /api/v2 decoder reads neither mount, so the handler validates
-// its own query. The Legion state intake appends each change it writes to legion_current here, so
-// the route answers every change Dispatch recorded.
 package api
 
 import (

@@ -81,8 +81,6 @@ func TestTheBoardPutsADeepIssueInItsTree(t *testing.T) {
 	}
 }
 
-// seedLegionHandoff records one handoff of the issue, the other kind of Legion phase work
-// (legion.PhaseWorkOf).
 func seedLegionHandoff(t *testing.T, database *store.Store, issue, phase string, at time.Time) {
 	t.Helper()
 	legionExec(t, database, `insert into handoffs (issue_key, phase, version, body, author, created_at)

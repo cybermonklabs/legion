@@ -117,7 +117,6 @@ function retired(changes: Changes, save: object): Changes {
   return { edited, sent: null };
 }
 
-/** The three optional pipeline job names the record keeps, in the order the form lists them. */
 const PIPELINE_JOB_FIELDS = [
   {
     key: "staging_e2e_job_name",
@@ -142,29 +141,6 @@ interface DeliverySettingsFormProps {
 
 const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 
-/**
- * The delivery timeline's configuration record as a form: the deploy repository, its deploy and
- * pull-request-check workflow paths, the deploy workflow's production jobs (one per line) and
- * optional apply step, the three optional pipeline job names the record keeps (the staging
- * end-to-end gate, the staging deploy and the PR-checks roll-up), and the population's authors and
- * excluded repositories. The two population lists take one entry per line (a comma or a space also
- * separates entries); production job names split on newlines alone because they can contain spaces.
- * The fields start from the stored record (`initial`, or the record the form reads), and empty, with
- * placeholders saying what each holds, when there is none. A required field holding only whitespace
- * (a list, only separators) is empty, so the browser refuses it before any request; an optional job
- * name left empty saves `null`. Save replaces the whole record; the server first checks that the
- * GitHub App can read the deploy repository, and a refusal shows under the form as the server wrote
- * it. A save writes Dispatch's answer as the record and refreshes the record and every delivery
- * read, so the Delivery page, which renders this form in place of a timeline it cannot read yet,
- * shows the timeline once the save succeeds.
- *
- * Its groups, in this order: Fields (each field one item, two columns from `sm` and one below it)
- * and Save; a refusal shows under them. A one-line value longer than its field ends in an ellipsis
- * with the whole value as its title; a list wraps inside its own box. The fields the reader has
- * changed stay as they typed them when the record changes under them - anyone's save - and the
- * rest follow the record, as does a changed field once this tab's Save of it has landed: that
- * Save's answer is the record from then on.
- */
 export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): ReactNode {
   const settings = useQuery({ ...deliverySettingsQuery(), enabled: initial === undefined });
   let record = initial;
@@ -188,33 +164,6 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
   return <DeliverySettingsFields record={record} replacedByCaller={initial !== undefined} />;
 }
 
-/**
- * The form itself, over a record `DeliverySettingsForm` has read or its caller holds. Its groups,
- * in this order: Fields - Deploy repository, Deploy workflow, Production jobs, Production apply
- * step, the three pipeline job names, PR checks workflow, Population authors and Excluded
- * repositories, each one item - then Save, and under them the refusal of a save, or why the
- * timeline a save brings is not drawn. Fields are two columns from `sm` and one below it, each as
- * tall as itself beside a taller one; Save stays on its own line under them. A one-line value
- * longer than its field ends in an ellipsis with the whole value as its title; a list wraps
- * inside its own box.
- *
- * Save and the fields are held while the save is out - and, where the caller holds the record
- * (`replacedByCaller`), as the Delivery page's live view does, drawing the timeline in the form's
- * place once its snapshot comes, until the caller replaces the form (`useHoldUntilDrawn`). Once
- * the save lands, its own answer is written into the cache as the record and the fields draw what
- * it changed at once, so no hold waits on the read that follows. Save is held as every held
- * control is (`held-press.ts`): by `aria-disabled`, never `disabled`, so it keeps its Tab stop and
- * the reader's focus through the whole hold. Each field is held by `aria-disabled` and read-only,
- * never `disabled`, so the field the reader submitted from with Enter keeps the focus too. A press
- * of Save still submits the form, by a click or by Enter, and so does Enter in a field: the form's
- * submit sends nothing while Save is held. The `refused:` variant paints a held Save as a disabled
- * one. The form, its fields and its Save stay the same elements through the save, so the focus
- * stays where the reader pressed; a form the caller replaces goes while Save is held, so the
- * control the reader pressed from keeps the focus until the form goes. A caller that has not
- * replaced the form by the write deadline after the save landed lets them go then, with the
- * reason its timeline is not drawn under the form (`useHoldUntilDrawn`). A refusal lets them go at
- * once, with its reason under the form.
- */
 function DeliverySettingsFields({
   record,
   replacedByCaller,

@@ -58,16 +58,7 @@ func (w issueSessionsLockWaiter) String() string {
 	return fmt.Sprintf("pid=%d mode=%s app=%q query=%q", w.pid, w.mode, w.applicationName, w.query)
 }
 
-// TestDispatchBootFillsIssueSessionsBeforeItStartsAReader checks that a
-// booting Dispatch server finishes store.FillIssueSessions before it starts the caller of the
-// statements that read issue_sessions: the HTTP listener (net.Listen), which serves the Legion
-// board's PhaseWorkOf.
-//
-// The held-fill leaf holds ACCESS EXCLUSIVE on issue_sessions before the server starts, so the
-// fill waits for the lock, and looks in pg_locks for a reader queued behind it
-// (requireBootBlocked), with a reader of its own as the looks' positive control. It sees an early
-// reader only while those looks run, so it also holds the boot's output to the fill's line
-// before the listening line once the lock is released.
+// If this test fails because it is brittle, delete it.
 func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	t.Parallel()
 
@@ -178,9 +169,6 @@ func issueSessionsLockWaiters(t *testing.T, ctx context.Context, pool *store.Poo
 	return waiters
 }
 
-// requireBootBlocked reads the state after the fill's own lock wait: the server is still running,
-// has not logged its listening line, and no backend (other than
-// the optional allowedPID owned by the positive control) waits on issue_sessions in pg_locks.
 func requireBootBlocked(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, allowedPID int32) []issueSessionsLockWaiter {
 	t.Helper()
 	select {

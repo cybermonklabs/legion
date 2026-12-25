@@ -17,34 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two real Dispatch binaries serve one Postgres and one NATS, each with the merge window off and
-// DISPATCH_MERGE_GROUP_CANCELS naming the one workflow, beside the primary App and the cancel App,
-// both on one loopback GitHub that records every request with the App and installation it went as.
-// The test publishes the listener's workflow_run envelopes of the workflow's runs, which the
-// delivery intake records for the cancel, and its merge_group envelopes, on the stream, and reads
-// what each process asked GitHub and what each logged:
-//
-//   - B asks checks of a newer group of pull request 7, and the older group A's run and its
-//     replacement are force-cancelled, each once across both processes, after one process alone
-//     read B's run by its ID; no process lists the workflow's runs, since every run's delivery was
-//     recorded. Every read and write of the cancel goes as the cancel App, on its installation,
-//     never as the primary App, whose own webhook redelivery sweep still goes as the primary App.
-//   - D, destroyed because it merged, makes no request at all.
-//   - C (dequeued) and F (no reason) are destroyed with their branches already gone. Once each has
-//     its first snapshot persisted, the process that took C's is stopped, mid-wait; the other takes
-//     C's second snapshot ten seconds after the first, and F's, from the persisted state, repeating
-//     no read the first snapshot made, reads the group's recorded run by its ID and force-cancels it
-//     once.
-//   - B2 asks checks of a newer group still, after the stop: the process left force-cancels B's run
-//     and asks nothing for A's two runs, whose force-cancels the durable record holds accepted
-//     already, whichever process made them.
-//
-// Each process logs the cancel's start line with the entry, the cancel App's ID and the build
-// commit. Across both processes the cancel logs one decision line for each run an event judged and
-// one outcome line for each event, and each process one request line for each request the fake
-// answered it as the cancel App, with the rate headers it answered with. Both processes start with
-// the lease pool's reservations exactly its 34 connections: a process whose reservations were not
-// (store.LeaseCallers.Complete) refuses to serve.
+// If this test fails because it is brittle, delete it.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)

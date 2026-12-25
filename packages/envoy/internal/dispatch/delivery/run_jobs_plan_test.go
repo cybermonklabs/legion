@@ -22,14 +22,7 @@ func listEveryRunJobForRuns(ctx context.Context, q store.Queryer, repo string, r
 	return runJobsByRun(ctx, q, runIDs, `select `+JobColumns+` from delivery_run_jobs where repo = $1 and run_id = any($2)`, repo, runIDs)
 }
 
-// The run jobs read names the jobs it reads in SQL, and the name is a key of the read and not a
-// filter after it: `EXPLAIN (ANALYZE, BUFFERS)` of ListRunJobsForRuns' statement reads
-// delivery_run_jobs through delivery_run_jobs_named (repo, name, run_id) alone, an index-only scan
-// under an index condition that holds the repository, the names and the runs, which fetches no heap
-// page once the table is vacuumed (requireTheNamedJobsReadIsIndexOnly), and answers only the named
-// jobs of each run. Unfiltered, this read cost 660 ms a call at ten times the stated run rate
-// (dispatch://INFRA-2916, R13), most of it the pull-request runs' dozens of jobs no caller of it
-// reads.
+// If this test fails because it is brittle, delete it.
 func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

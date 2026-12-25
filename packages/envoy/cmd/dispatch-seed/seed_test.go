@@ -1164,9 +1164,6 @@ var checksums = []struct {
 	{"search_term_totals", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
 		md5(text), md5(search::text)`},
-	// The Legion history (write_legion.go), and the two tables the events' triggers fill from
-	// the sessions it gives the log. A tuple's seq is in its samples for the reason the priority
-	// tuples' seq is.
 	{"legion_settings", `project, state_url, created_by::text, updated_at`},
 	{"legion_current", `project, issue_key, field, value::text, observed_at, changed_at`},
 	{"workflow_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},

@@ -11,15 +11,8 @@ import (
 // MergedRows is the timeline's rows of one window.
 type MergedRows struct {
 	PullRequests []DeliveryPullRequest
-	// ApplyRuns is the deploy runs on main of the deploy repository that GitHub created at or
-	// after from, oldest creation first, not cut at to: every one created up to the first
-	// completion of a successful production job among the runs created at or after to, with no
-	// bound for a window ending at the present (windowApplyRunsCreated). ApplyJobs is their jobs:
-	// the jobs a deploy is judged by (Production.JudgedJobNames), which judge each run as its
-	// every job would, and with them, for the timeline, each of the run's jobs that failed. No
-	// pull request's deploy is read from them: it is the stored attribution.
-	ApplyRuns []DeliveryRun
-	ApplyJobs map[int64][]DeliveryRunJob
+	ApplyRuns    []DeliveryRun
+	ApplyJobs    map[int64][]DeliveryRunJob
 }
 
 // ApplyRows is the apply runs and their jobs read once from a moment on (ReadApplyRows).
@@ -31,8 +24,6 @@ type ApplyRows struct {
 
 func (r ApplyRows) ReachedBound() bool { return len(r.Runs) >= maxRunsPerWindow }
 
-// ReadApplyRows reads the apply runs and their production jobs (the jobs a deploy is judged by)
-// that GitHub created at or after from.
 func ReadApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettings, from time.Time) (ApplyRows, error) {
 	runs, err := listRuns(ctx, q, settings.DeployRepo, DeliveryRunKindDeploy, "main", from)
 	if err != nil {
@@ -49,9 +40,6 @@ func ReadApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettin
 	return ApplyRows{from: from, Runs: runs, Jobs: jobs}, nil
 }
 
-// ReadWindowRows is the timeline's read of [from, to): MergedRows, with failedJobs each apply
-// run's failed jobs beside its production jobs, which the timeline lists each deploy run with (its
-// failed jobs and the job that failed first, FailedJobs and RootFailingJob, can be any job, and
 // keep the failed ones alone). The apply runs stop at windowApplyRunsCreated's bound, and no pull
 // request's deploy is read from them (DeliveryPullRequest.Deploy is the stored attribution). The
 // pull requests are read side by side with the runs and their jobs.

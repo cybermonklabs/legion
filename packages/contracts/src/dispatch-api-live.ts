@@ -82,8 +82,6 @@ export interface LiveUnsubscribe {
 }
 export type LiveClientFrame = LiveSubscribe | LiveUnsubscribe;
 
-/** The body a delivery-hub snapshot or delta carries, by the view's kind: the matching GET
- *  route's body, byte for byte. */
 export type DeliveryLiveBody = DeliveryTimelineResponse | LegionBoardResponse | LegionIssueResponse;
 
 export interface DeliveryLiveSnapshot {
@@ -120,7 +118,6 @@ export interface DeliveryLiveDelta {
 export interface DeliveryLiveFreshness {
   readonly type: "freshness";
   readonly freshness: DeliveryTimelineResponse["freshness"];
-  /** The sources past their threshold: "prs", "runs", "ci", "events". */
   readonly stale: readonly string[];
 }
 export interface LiveEventsStart {

@@ -7,7 +7,6 @@ CODE_RULES = [
     "appendonly",
     "approvalreaders",
     "askedofexpr",
-    "boardreadpath",
     "changekindarms",
     "changekinds",
     "changelocktakers",

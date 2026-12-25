@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Warm observes the completion of every background fill that the seed leaves owed.
-// Health alone is not this barrier; its decisions counter must also be present, non-null and zero.
 func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 	ticks := time.NewTicker(time.Second)
 	defer ticks.Stop()

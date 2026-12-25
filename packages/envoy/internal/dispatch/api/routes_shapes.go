@@ -97,7 +97,6 @@ type issueResultsQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-// issueListQuery is GET /api/v1/issues's query: the filters and the offset page.
 type issueListQuery struct {
 	Order        string   `query:"order" enum:"status,rank"`
 	Pinned       bool     `query:"pinned"`

@@ -29,31 +29,6 @@ func gitHubName(name string) bool {
 
 var ErrNotGitHubRepo = errors.New("not an owner/name GitHub allows")
 
-// SplitGitHubRepo splits full, an `owner/name` as a GitHub path is built from it, into the two
-// halves that path takes, each held to the names GitHub allows: the owner to gitHubOwner, and the
-// name to gitHubName twice, as it is and once one trailing `.git` is trimmed. The bound is the
-// name's as it goes into the path, so `acme/<96 characters>.git` is taken and
-// `acme/<100 characters>.git`, whose name would reach GitHub as 104 characters, is refused. The
-// trimmed name is held to the rule as well because GitHub strips a trailing `.git` from a name at
-// creation, and a name Dispatch stores can end in one (ExternalRepo trims one `.git` and no
-// more): `acme/.git.git` and `acme/...git.git` written are `acme/.git` and `acme/...git` stored,
-// which are empty and `..` once that `.git` is trimmed, so no repository GitHub holds is called
-// by them, and this refuses them. A route that takes a name from a person canonicalises it first
-// and puts the form it stores to this (ParseGitHubRepo), so a name written with the suffix is
-// bounded as it is stored: `acme/<100 characters>.git` written is the 100 characters. The halves
-// come back as full spells them, so a caller keeps its own case and its own suffix; the refusal
-// is ErrNotGitHubRepo, naming full.
-//
-// It is the rule the routes and these readers read. The API routes that take a repository from a
-// person put the canonical form they store to it and refuse a name it refuses, each through
-// ParseGitHubRepo (api's parseSourceRepo, and parseIssueRepo, which an issue's own repository
-// and a project's default repository are read by). Delivery, wherever it turns a stored name into a
-// GitHub path, cireconcile's splitRepo, the architecture importer's resolve and api's readCIRuns
-// each refuse one there, so a name stored before the routes held it to the rule, or by direct
-// SQL, reaches GitHub through none of them. Delivery's linked pull requests
-// (linkedPullRequestTerms) read a link's owner and name in SQL by the same patterns
-// (GitHubOwnerPattern, GitHubNamePattern), and refuse a name of `.` or `..` there; a read that
-// puts such a repository into a GitHub path splits it here.
 func SplitGitHubRepo(full string) (owner, name string, err error) {
 	owner, name, found := strings.Cut(full, "/")
 	if !found || !gitHubOwner(owner) || !gitHubName(name) || !gitHubName(strings.TrimSuffix(strings.ToLower(name), ".git")) {

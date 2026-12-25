@@ -596,8 +596,6 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
   }
 });
 
-// @firefox: the engine makes a box that scrolls a Tab stop of its own,
-// holding controls or not.
 // SLOW(>=2s): loading the Delivery page at 1280 px and walking every Tab stop on it.
 test("the Delivery page at 1280 px makes no unnamed Tab stop @firefox", async ({ browser }) => {
   await seedSessionGroupsFixture();

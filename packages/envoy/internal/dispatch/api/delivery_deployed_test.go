@@ -149,10 +149,6 @@ func TestTheDeliveryViewMarksAPullRequestOfEitherRepositoryDeployed(t *testing.T
 	}
 }
 
-// TestEachReaderOfADeployReadsTheStoredAttribution: each reader of a pull request's deploy reads
-// the stored attribution, where a time rule would answer run 501 for acme/widgets#1 and nothing
-// for acme/legion#2: the deploy runs' shipped pull requests and the waiting line at a moment
-// between the two deploys of acme/widgets.
 func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

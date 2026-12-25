@@ -1,14 +1,5 @@
 package legion
 
-// phase_work.go holds the one read of the phase-work half of tree.go's rule: which issues carry
-// Legion phase work. Its readers ask it two ways: over the whole log (PhaseWorkKeys), and for some
-// issues alone. The Legion board reads it only for the issues its tree walk can climb onto that
-// the daemon reports nothing of, and only on a board read that meets one (PhaseWorkOf,
-// api/legion_board.go's readPhaseWork). Both come through one read (readPhaseWork), under one
-// title rule, and a read of named issues is that read over the issues it names rather than a
-// second rule, so an issue carries the same phase work whichever asks, and every reader places it
-// in the same tree.
-
 import (
 	"context"
 	"fmt"
@@ -19,17 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// PhaseWorkKeys is every issue that carries Legion phase work, over the whole log of every
-// project: the issues a handoff was recorded for, and the issues an event of a session titled
-// `Legion <role> · <that issue's key>` was written on. It takes no project, so it answers every
-// project's issues; and it takes no window, since an issue's tree is a fact of its project
-// (tree.go). It reads the session half of the whole log, so a reader that asks about some issues
-// alone asks PhaseWorkOf.
-//
-// The title rule is this package's own (WorkerTitle and RoleSessionWorks, session_title.go), and
-// the titles are resolved the one way Dispatch resolves them, each session's newest
-// (delivery.ResolveSessionTitles), so a session renamed after it wrote, or an event that carried
-// no title of its own, counts under the title the session has now.
 func PhaseWorkKeys(ctx context.Context, pool *store.Pool) (map[string]struct{}, error) {
 	return readPhaseWork(ctx, pool, nil)
 }

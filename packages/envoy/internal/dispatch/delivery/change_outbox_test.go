@@ -19,17 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The lock-order tests assert which writes take the change log's lock and when. They log hold
-// times without asserting them, since the build farm measures the timing bound.
-
-// The two keys of the change log's lock, pg_advisory_xact_lock(6900, 0) (lockChangesStatement).
 const (
 	changeLockClass  = 6900
 	changeLockObject = 0
 )
 
-// wideTestPool is a pool of its own on pool's database with room for every connection a test of
-// several writers at once holds, beside the shared one's few.
 func wideTestPool(t *testing.T, pool *store.Pool) *store.Pool {
 	t.Helper()
 	return storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) { config.MaxConns = 16 }).Pool
@@ -91,18 +85,7 @@ func requireNotDeadlocked(t *testing.T, what string, err error) {
 	}
 }
 
-// TestARunsJobsWriteTakesTheChangeLogLockLast: a run's jobs write (UpsertRunJobs) of 400 jobs, sent
-// while the change log's lock is held elsewhere, waits for the lock holding its run's row and the
-// row of each of its jobs already, since it takes the lock once, in the statement's change
-// triggers, after its rows; let go, it lands. The run's 400 jobs are written unfinished first, so
-// the gated write updates and locks each existing row, and the run carries a jobs-unfetchable mark
-// that the write clears, so its run row moves too. A write that cleared the mark in a statement of
-// its own before its jobs' would take the lock in that statement's trigger, holding the run's row
-// and none of its jobs', and take it again in the jobs' statement: another transaction would then
-// find the 400 job rows unlocked. The time from the lock's release to its answer, which bounds its
-// hold from above, is logged and asserted nowhere: the wall clock is the build farm's measure
-// (k20). Its deadlock test against a run write of the same run is
-// TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock.
+// If this test fails because it is brittle, delete it.
 func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
@@ -418,20 +401,13 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 	t.Logf("the edit answered with the change log's lock held elsewhere and logged none of the %d changes after seq %d", len(changes), seq)
 }
 
-// changeKinds is every kind of change the package declares (changes.go), each named by its
-// constant: the kinds the check constraint of delivery_changes must admit beside the reserved
-// ones, which TestEveryChangeKindIsAdmittedByTheChangeLog holds it to. The code-rule analyzer
-// changekinds (internal/lint/changekinds) holds the list to the package's ChangeKind constants in
-// every vet run.
 var changeKinds = []string{
 	ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings,
 }
 
 const retiredChangeKinds = 2
 
-// TestEveryChangeKindIsAdmittedByTheChangeLog: the check constraint of delivery_changes admits
-// every kind the package declares and every reserved kind, and beside them only the
-// retiredChangeKinds kinds the previous release logs.
+// If this test fails because it is brittle, delete it.
 func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

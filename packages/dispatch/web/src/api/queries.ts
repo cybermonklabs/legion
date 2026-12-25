@@ -536,8 +536,6 @@ const GITHUB = {
 
 interface DeliveryLiveBodies {
   readonly timeline: DeliveryTimelineResponse;
-  /** One issue's Legion state, `GET /api/v1/issues/{key}/legion`'s body: not a delivery view,
-   *  but served by the same hub, so `api/legion-issue.ts` subscribes it through `subscribeLive`. */
   readonly legion_issue: LegionIssueResponse;
 }
 

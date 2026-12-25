@@ -176,11 +176,6 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 		}
 	}
 
-	// The fixture moves what the test claims it does: just after from, #2 and #3 still wait and
-	// ship an hour in; by from+1d they have shipped, and #4, #5 and #6 have left the pull requests
-	// without joining the waiting line (#4 and #5 shipped three hours in by run 302, whose head
-	// follows their merges; #6 is another repository's); by from+3d only #7 remains, and #6's issue
-	// and session titles have gone.
 	timeline, err := s.readDeliveryPopulation(ctx, settings, from, to, url.Values{})
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -215,6 +210,8 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	}
 }
 
+// A pull request row keeps GitHub's spelling of its repository, and the settings hold the deploy
+// repository in lower case, so one that leaves the window still joins the waiting line.
 func TestANarrowedWaitingLineKeepsADeployPullRequestSpelledInCapitals(t *testing.T) {
 	t.Parallel()
 	merged := narrowFrom.Add(10 * time.Minute)
@@ -242,8 +239,6 @@ func TestNextExpiryIsTheOldestMergeLeaving(t *testing.T) {
 	}
 }
 
-// TestNextExpiryIsMidnightWhenNothingLeavesSooner: with every row well inside the window, the next
-// expiry is the next UTC midnight.
 func TestNextExpiryIsMidnightWhenNothingLeavesSooner(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)

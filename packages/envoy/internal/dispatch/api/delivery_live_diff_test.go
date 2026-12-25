@@ -67,9 +67,6 @@ func liveRun(id int64, n int, prs ...delivery.DeliveryPRView) delivery.DeliveryR
 	}
 }
 
-// liveTimelineOf is the timeline body for [liveFrom, to) holding prs, waiting and runs, its maps and
-// counts computed as the GET route computes them (deliveryFacetCounts and deliveryColorCounts over
-// the rows, no selection).
 func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []delivery.DeliveryWaitingPRView, runs []delivery.DeliveryRunView) delivery.DeliveryTimelineResponse {
 	rows := make([]deliveryRow, len(prs))
 	issueTitles := map[string]string{}
@@ -659,7 +656,6 @@ func TestAWindowThatMovedAloneSendsNothing(t *testing.T) {
 	if delta, ok := diffDeliveryBody(moved, held.revs); ok {
 		t.Fatalf("a window that moved alone sent %+v", delta)
 	}
-	// With a change beside it, the window is included.
 	retitled := slices.Clone(prs)
 	retitled[1].Title = "feat: renamed"
 	next := mustEncodeLive(t, deliveryLiveTimeline, liveTimelineOf(nextTo, retitled, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))

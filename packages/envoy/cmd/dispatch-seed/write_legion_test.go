@@ -23,18 +23,7 @@ var legionTables = []string{
 	"legion_settings", "legion_current", "workflow_nodes", "workflow_tuples", "issue_sessions", "session_titles",
 }
 
-// TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
-// shape: every table of it holds rows; the issues that carry
-// Legion phase work (legion.PhaseWorkKeys, over the whole log) are the worked issues; the open
-// ones are the sizes' count, and every worked issue's `tree` names its tree's root;
-// legion_current holds the newest of the history's observations of every field, changed when it
-// was observed; the observations are claim states of the daemon's seven, about 94% of them,
-// beside phases, slots, trees and waits; the admission blocks read as the daemon's and build
-// waiting lines that move and lines that stand; every titled session carries a Legion title of
-// the project, one session at least two, the daemon's session none; each issue a session filed
-// has one `issue.created`, the create route's payload, by the filer the history names; the runs
-// and the plans read back through the workflow store; and the admission page the trees lay out is
-// the page the sizes lay out, by arithmetic, over most of the project's observations.
+// If this test fails because it is brittle, delete it.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

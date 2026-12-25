@@ -455,13 +455,6 @@ func (p *legionBoardPopulation) issueKeys() map[string]struct{} {
 	return keys
 }
 
-// treeRoot is the issue's tree root, by the one walk that places an issue in a tree
-// (legion.TreeRoot). Where that walk stops, and why, is stated once in legion.TreeChain's doc.
-//
-// The walk knows every issue of the project (parents) and every issue the daemon reports
-// (reported), each Legion's or not by legion.TreeNode's rule (treeNode), so a chain climbs
-// through an issue that left the daemon's state, which carries no card. An issue of another
-// project, which only a daemon that reports one brings here, is a root of its own.
 func (p *legionBoardPopulation) treeRoot(key string) string {
 	return legion.TreeRoot(key, p.treeNode)
 }
@@ -483,32 +476,6 @@ func (p *legionBoardPopulation) lineIssue(key string) (legion.LineIssue, bool) {
 	return legion.LineIssue{Phase: issue.state.Phase, Slot: issue.state.Slot}, true
 }
 
-// placeCards places every issue the daemon reports on the board, by column id: the cards the
-// answer draws (legionBoardCompute), whose issues are the ones whose numbers it carries
-// (cardsByProject). It reads nothing and no clock, so the read places the cards once, before it
-// reads those numbers.
-//
-// A card's column is the first of these that holds: the daemon's waiting line, in its own order,
-// which the view does not re-sort (the spec's "Rule details": that order puts answered roots
-// first, then follows Dispatch's rank); the issues a blocker link holds, after them in the Queue
-// column — of both lists only the issues that have not started work, since an issue that has
-// started keeps the column of its phase and carries its place in the line on its card, and no
-// parent in `awaiting_children`; and otherwise the column its phase falls in. The daemon lists
-// such a parent as blocked on its open children while one is open (dispatch://INFRA-3320, R11),
-// but it waits on them and not on a slot: its card is in Waiting on children for the whole wait,
-// naming its open children while the daemon lists them, and stays there after its last child
-// closes until the pass that returns it (legion.ColumnOf). An issue the daemon reports in
-// `admitted` that holds no slot and that neither list names is a child its tree has not started:
-// it is on no card, and the nearest card above it in its tree counts it. Where no issue above it
-// carries a card — its tree climbs through issues the daemon reports nothing of, or through
-// issues whose phase is on no column — it is a card of its own, since a count on an issue the
-// board shows nothing of is a count no reader can see. Where no read has recorded an admission
-// block the waiting line is the same rule read for a reader that knows no line
-// (legion.QueuedUnread), over Dispatch's rank order, which is the order the daemon's own line
-// follows once a root's wait is answered.
-//
-// Every one of those answers is the waiting line's (legion.WaitingLine): the card and an issue's
-// own Legion read cannot disagree about the column it stands in or about why it waits.
 func (p *legionBoardPopulation) placeCards() map[string][]legionBoardCard {
 	cards := map[string][]legionBoardCard{}
 	placed := map[string]bool{}
@@ -619,10 +586,6 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 		Slot: issue.state.Slot, Roles: issue.state.Working(), BlockedBy: blockedBy,
 		Tree: p.treeRoot(issue.key), Children: children,
 	}
-	// The wait the Legion intake recorded is the daemon's object as the issue's state holds it. The
-	// card decodes it with legion.ParseWait into the rule's own shape, and nil where it names no
-	// kind or is not the shape it is read as; the body carries it as the view reads it, the same
-	// three fields, and the waiting rule reads it back from there (cardWaiting).
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = (*legionBoardWait)(wait)
 	}
@@ -634,9 +597,6 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	return card
 }
 
-// cardWaiting is why one card's issue waits, in the shape the body carries. The rule is the
-// legion package's, which reads plain values (legion.CardWaiting); this is its one wire mapping.
-// The wait it reads is the one the card was made from, never a second read of the issue.
 func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
 	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,

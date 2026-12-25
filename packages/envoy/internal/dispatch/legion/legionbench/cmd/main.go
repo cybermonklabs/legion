@@ -1,24 +1,3 @@
-// Command legionbench is the loader, the daemon stand-in and the drive of the Job of
-// dispatch://INFRA-5577 that measures on the build farm: R8's (k14, r8.sh).
-//
-//	legionbench load    -database <url> -state-url <stand-in> [-seed 5577] [-scale 1] [-ten-times] [-now <RFC 3339>]
-//	legionbench standin -database <url> -listen 127.0.0.1:13370 [-cards 1000]
-//	legionbench drive   -arm main|head -url <server> -token-file <file> -database <url> -probe-dir <packages/dispatch> \
-//	                    -server-log <file> -out <dir> [-rate 0.26] [-duration 10m] [-wait-timeout 20m]
-//	legionbench compare -main <main's summary> -head <head's summary>
-//
-// load writes INFRA's history (package legionbench) into a database the server has migrated and
-// nothing has written, and prints the rows it then holds, one table a line. Every time is relative
-// to -now, the current UTC midnight by default, so two loads with one -now and one -seed hold the
-// same history at the same times. -scale multiplies every count (0.05 loads in a pod in a few
-// minutes); -ten-times writes ten times the stated run rate (R8's load).
-//
-// standin serves INFRA's Legion daemon to the server's Legion state intake, which reads it whole as
-// it starts (legionbench.StandIn), with -cards cards of the loaded issues, until it is stopped. It
-// prints one STANDIN line once it serves.
-//
-// drive is one arm of R8 against a running server (drive.go); compare judges the two arms' median
-// recompute times against R8's bound (compare.go).
 package main
 
 import (

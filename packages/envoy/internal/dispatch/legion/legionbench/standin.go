@@ -16,8 +16,6 @@ import (
 
 const DefaultCards = 1000
 
-// standInSlots is the admission cap the stand-in reports: the slot indexes the loaded
-// observations give (copyCurrent's number mod standInSlots).
 const standInSlots = 8
 
 const (

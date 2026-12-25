@@ -42,9 +42,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployIsNotLeadTimed(t *test
 		number int
 		merged time.Time
 		deploy int64
-		// timed is whether its lead time to production is known: its merge is at or after the
-		// repository's first deploy.
-		timed bool
+		timed  bool
 	}
 	prs := []shipped{
 		{number: 1, merged: first.Add(-time.Hour), deploy: firstDeploy},

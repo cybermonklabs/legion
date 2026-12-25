@@ -1,56 +1,3 @@
-/** `bun e2e/delivery-live-probe.ts`: an agent's client for `GET /ws/live`, the websocket the
- * Delivery page keeps itself current over. It subscribes one view under a bearer token and writes
- * one JSON line per frame Dispatch sends, applying each to the body it holds with the page's own
- * `applyDelta` and `applyRevs`. It reconnects as the page does, and each new
- * connection resumes from the last change it applied. What bounds each wait of the probe:
- *
- *  - Before the first open, `--open-within` seconds from the first dial; without that flag, the
- *    page's silence rule, `LIVE_SOCKET_SILENT_MS` (45 s, three heartbeats). A first dial that
- *    has not opened by then fails the watch, and a first connection that is refused or closed
- *    fails it at once. A later connection that is refused or never opens is dialled again.
- *  - After the first open, `--minutes` counted from that open, which ends the watch cleanly and
- *    writes an `end` line. The first `open` line and the `end` line read one clock, so the `end`
- *    line's `at` less the first `open` line's `at` is the watch's length and never less than
- *    `--minutes`. A reconnect's open does not count it again.
- *  - Between reconnects, the wait `reconnectWaitMs` computes: none after Dispatch's rotation
- *    (4001), which the probe answers at once. Any other close waits on the page's backoff, which
- *    Dispatch's restart close (1012) and every frame received start over: the first attempt
- *    draws from its spread, up to `RECONNECT_SPREAD_MS` (2 s) or what `--reconnect-spread-ms`
- *    sets, and each later attempt backs off, up to 30 s. `--minutes` ends the watch during that
- *    wait as well. Each close line carries that wait as `wait_ms`, and null on a close the probe
- *    answers with no timer: the rotation, a silent socket's replacement, and a refused first
- *    connection, which ends the watch.
- *  - A silent socket, after the first open: one that has carried no frame for more than
- *    `LIVE_SOCKET_SILENT_MS`, a reconnect's dial that never opens included, is replaced by a new
- *    dial at the next check, which runs each second, and `--minutes` still ends the watch.
- *  - Each `--compare` read, while Dispatch sends nothing: `--read-within` seconds; without that
- *    flag, the page's own deadline on a GET's silence, `REQUEST_DEADLINE_MS` (30 s). The time
- *    starts at the request and starts over as the headers arrive and as each piece of the body
- *    does, so a read that keeps sending goes on however slowly, and one that sends nothing for
- *    that long fails the probe. Each view takes one read.
- *
- *  No flag takes a time longer than the longest delay a timer keeps, 2^31-1 ms (about 24.9 days).
- *  Reading `--token-file` and writing `--body-file` wait as long as the named file makes them, as
- *  a FIFO with no writer or no reader does; whoever named the file ends that wait. The probe takes
- *  such a file, since `--token-file <(...)` and `/dev/stdin` are uses it serves.
- *
- *  Ctrl-C or SIGTERM ends the watch at any time. Then `--body-file` writes the body it holds, and
- *  `--compare` reads the matching GET routes for the last window it applied and writes, for each,
- *  whether the pull request ids and run ids are equal (for a legion view, whether the board's
- *  every field but `computed_at` and `telemetry.window`, which move with each read, is). Dispatch
- *  refusing the view ends the watch at once and the probe exits 1 with neither: no body is written
- *  and no route is read.
- *
- *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
- *      --view '{"kind":"timeline","window":{"preset":28},"query":""}' --minutes 10 --compare
- *
- *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
- *      --view '{"kind":"legion","project":"INFRA"}' --minutes 10 --compare
- *
- *  It exits 0 when every comparison is equal or none was asked for; 1 when one is not, a read
- *  fails or receives nothing for `--read-within`, `--compare` was asked for and no snapshot
- *  arrived to compare, the first connection is refused or does not open within `--open-within`,
- *  Dispatch refuses the view, or a frame breaks the contract; 2 on a usage error. */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { type LegionBoardResponse, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
@@ -130,10 +77,6 @@ export interface ProbeIdsComparison {
   readonly extra: readonly string[];
 }
 
-/** One GET route read for the last window the probe applied, against the body it holds. `prs`
- *  and `runs` are null for a route that answers neither; `fields` lists the JSON path of every
- *  field whose value differs for a route whose whole body is compared (a legion view's board),
- *  and is null for the timeline's. A refused read carries its error. */
 export interface ProbeCompareLine {
   readonly at: string;
   readonly type: "compare";
@@ -283,9 +226,6 @@ function duration(flag: string, raw: string, unit: "minutes" | "seconds"): numbe
   return ms;
 }
 
-/** The view `--view` names. The probe checks what it reads itself (the kind, a timeline view's
- *  window and query, a legion view's project); Dispatch judges the rest and answers a view it
- *  refuses with an error frame. */
 function parseView(text: string): DeliveryLiveView {
   let value: unknown;
   try {
@@ -626,7 +566,6 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   return held;
 }
 
-/** The comparison of one route's answer with the body the probe holds. */
 type Checked = Pick<ProbeCompareLine, "prs" | "runs" | "fields">;
 
 interface Read {
@@ -649,9 +588,6 @@ function compareIds(
   return { equal: missing.length === 0 && extra.length === 0, extra, missing };
 }
 
-/** The JSON paths at or below `path` where `a` and `b` differ; an array whose length differs is
- *  one difference, at its own path. Two numbers are the same only where they are `===`, so NaN
- *  differs from NaN, 0 and -0 are the same, and an infinity is the same as itself alone. */
 function differences(a: unknown, b: unknown, path: string): string[] {
   if (a === b) return [];
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -674,10 +610,6 @@ function differences(a: unknown, b: unknown, path: string): string[] {
   return [path];
 }
 
-/** A Legion board held from the live view against the board the GET answers: every field but
- *  `computed_at`, which moves on every compute, and `telemetry.window`, the seven days up to each
- *  read. The telemetry store's numbers are compared as they stand: an open segment's minutes run to
- *  the moment of each read, so a push and a read made minutes apart can differ there. */
 export function compareLegionBoards(
   held: LegionBoardResponse,
   answer: LegionBoardResponse
@@ -728,8 +660,6 @@ function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
       ];
     }
     default:
-      // The probe drives the timeline and legion views; the `/ws/live` `legion_issue` view is
-      // read by no probe row.
       throw new Error(`the delivery-live probe drives no ${view.kind} view`);
   }
 }

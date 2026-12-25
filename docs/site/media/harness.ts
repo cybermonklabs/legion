@@ -154,9 +154,6 @@ Each run starts from an empty database, so no run reads what the run before it l
 :::
 `;
 
-/** The e2e suite's realistic workspace (`seedWorkspace`), plus what the docs show that it leaves
- *  out: the requirements its spec marks, a comment thread anchored on that spec, and the Delivery
- *  page's window fixture (`e2e/delivery-seed.ts`). Call `reset()` first. */
 export async function seedDispatchWorkspace(): Promise<DispatchWorkspace> {
   const { seedWorkspace } = await import("@legion/dispatch-e2e/workspace");
   const { seedWindowFixture } = await import("@legion/dispatch-e2e/delivery-seed");
@@ -164,8 +161,6 @@ export async function seedDispatchWorkspace(): Promise<DispatchWorkspace> {
   const seedBoundMs = 15_000;
   const seeded = await seedWorkspace({ boundMs: seedBoundMs });
   await seedWindowFixture();
-  // The requirements go between the summary and the open question, where a spec states them,
-  // and alice writes them: the workflow issue is hers, and she filed it.
   const spec = (await getIssue(seeded.issues.workflow)).primary_artifact_id;
   await editArtifact(spec, {
     ops: [

@@ -110,15 +110,6 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	// The repositories the merge window runs for: DISPATCH_MERGE_WINDOW_REPOS, and none where the
-	// App's key is missing, since the window then does not run (githubapp.New answers no client, and
-	// the same list starts the window in startGitHubLoops). Both Attributors take this one list,
-	// this process's and the API's (built.MergeWindowRepos), so every writer that marks a link owes
-	// the window the same reads, and a window that does not run is owed none. The delivery
-	// reconcile, the intakes and the merge window share the one Attributor built here
-	// (delivery.NewAttributor), and the API builds its own (api.NewDeps). This process's also
-	// takes the window's approval check, none where the window does not run: its evaluator's
-	// snapshots read approval by it, and its intake asks the reconcile for reads of it.
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}

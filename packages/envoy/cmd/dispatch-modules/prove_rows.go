@@ -79,8 +79,6 @@ func (pl *proofPlanner) namedRows() []namedRow {
 	libPkg, apiPkg, modelPkg := pl.moduleTarget("lib", dispatch("retry")), pl.moduleTarget("api", dispatch("api")), pl.moduleTarget("model", dispatch("model"))
 	idInner, idOuter := pl.nestTargets(dispatch("api/apicode"), dispatch("api"), "platform", "api")
 	pfInner, pfOuter := pl.nestTargets(dispatch("pmdoc/schemanodes"), dispatch("pmdoc"), "graph", "lib")
-	// graph imports a package below a directory claim of legion, and issues one below a directory
-	// claim of lib.
 	graphBelow := pl.belowTarget(dispatch("legion/statetoken"), "legion", "graph")
 	issuesBelow := pl.belowTarget(dispatch("pmdoc/heavybodies"), "lib", "issues")
 	pfShort, pfLong := pl.prefixTargets(dispatch("access"), dispatch("accesslog"), "projects", "platform")

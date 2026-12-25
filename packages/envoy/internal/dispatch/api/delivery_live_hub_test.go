@@ -395,7 +395,6 @@ func (r *hubRig) waitForEventCursor(t *testing.T, want int64, what string) {
 	})
 }
 
-// mark is how many notes the hub has made, for counting the ones after it.
 func (r *hubRig) mark() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -645,10 +644,6 @@ func getBody(t *testing.T, handler http.Handler, target string) json.RawMessage 
 	return json.RawMessage(response.Body.Bytes())
 }
 
-// windowTarget is the GET route of kind for what a body answered, built of what that route reads.
-// A timeline body names its window, and query is the rest of what its route reads; a legion body
-// names its project and a legion_issue body its issue, and each of their routes reads its path
-// alone, so neither takes a query.
 func windowTarget(t *testing.T, kind string, body json.RawMessage, query string) string {
 	t.Helper()
 	switch kind {
@@ -824,9 +819,6 @@ func TestASessionGroupEditReachesEveryView(t *testing.T) {
 	elsewhere := timelineRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")
 	rig.hub.Subscribe(conn, subscribeFrame("r", elsewhere))
 	conn.firstSnapshots(t, "t", "r")
-	// The relay's feed marks every view dirty as the generation takes it (applyFeed), and on this
-	// clock that recompute waits for a move: run out first, it is no recompute the edit is credited
-	// with below.
 	rig.settlePastQuiet(t)
 
 	start := rig.mark()
@@ -861,8 +853,6 @@ func TestAResetChangeLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	elsewhere := timelineRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")
 	rig.hub.Subscribe(conn, subscribeFrame("m", elsewhere))
 	timeline := conn.firstSnapshots(t, "t", "m")["t"].Body
-	// The feed's recompute of every view (applyFeed) runs out first, so the range view's
-	// recompute below is the reset's.
 	rig.settlePastQuiet(t)
 
 	truncateChanges(t, rig.database)
@@ -1258,7 +1248,6 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 		hub.observe = func(note deliveryHubNote) {
 			observe(note)
 			if note.what == "recompute read" && note.view == weekKey && held.CompareAndSwap(false, true) {
-				// Hold the timeline view's first recompute between its read and its answer.
 				close(reading)
 				<-release
 			}
@@ -1298,8 +1287,6 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	if got := read.IssueTitles[key]; got != "Ship widgets" {
 		t.Fatalf("the snapshot, read before the retitle, titles %s %q, want %q", key, got, "Ship widgets")
 	}
-	// The hub tells a sub the verdict it knows right after its first answer (Subscribe), which
-	// the 28-day view's read set before this view subscribed.
 	conn.freshness(t, "the verdict after the timeline's first snapshot")
 	rig.passQuiet(t)
 	delta := conn.delta(t, "t")
@@ -1333,10 +1320,6 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	seedHubSettings(t, rig.database)
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
-	// A 28-day timeline view starts the generation and holds it open while the 7-day view, the
-	// one measured here, subscribes after it: the relay's feed, taken on a goroutine of the
-	// generation's own, marks every view it finds dirty when it arrives (applyFeed), and that
-	// recompute belongs to none of what this measures, so it runs out past the quiet first.
 	warm := newFakeLiveConn()
 	rig.hub.Subscribe(warm, subscribeFrame("m", presetView(deliveryLiveTimeline, 28, "")))
 	warm.snapshot(t, "m")
@@ -1364,8 +1347,6 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	if _, shown := read.SessionTitles["session-not-shown"]; shown {
 		t.Fatalf("the snapshot's session_titles = %v, want the writing session not shown", read.SessionTitles)
 	}
-	// The hub tells a sub the verdict it knows right after its first answer (Subscribe), which
-	// the 28-day view's read set before this view subscribed.
 	conn.freshness(t, "the verdict after the timeline's first snapshot")
 	rig.requireNothingSentPastQuiet(t, conn, "a session write the view's answer does not show")
 	if n := rig.count(start, recomputeBegin("")); n != 0 {
@@ -1373,6 +1354,7 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -1383,8 +1365,6 @@ func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 	elsewhere := timelineRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")
 	rig.hub.Subscribe(conn, subscribeFrame("m", elsewhere))
 	conn.firstSnapshots(t, "t", "m")
-	// The relay's feed marks every view as the generation takes it (applyFeed): that recompute runs
-	// out first, so the recomputes counted below are the sync's.
 	rig.settlePastQuiet(t)
 	start := rig.mark()
 	appendHubEvent(t, rig, projectOwner("HUB").event("architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, map[string]any{"commit": "c2"}))
@@ -1950,10 +1930,6 @@ func subscribeOnItsOwn(t *testing.T, hub *deliveryHub, conn deliveryLiveConn, fr
 	return id, testwait.Receive(t, "the subscribe's answer", subscribed)
 }
 
-// A hub whose wait has begun answers a subscribe that would start a generation with nothing, though
-// the server's lifetime has not ended, and starts no goroutine for it: shutdown waits for the hub's
-// goroutines before the pool closes (server.waitBackground), and a generation started once that
-// wait has returned would read the database while the pool closes.
 // If this test fails because it is brittle, delete it.
 func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	t.Parallel()
@@ -1979,12 +1955,6 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The hub's wait holds for a seed worker the hub admitted, after every other goroutine of its
-// generation has returned: the worker is counted from before its goroutine starts (seedEvents). The
-// test holds the relay's lock, so the generation's first seed worker stands in the relay's
-// subscribe whatever its context does. The generation's last view then closes and its context
-// ends, so its listener, intake and work loop return; the hub's wait stays parked while the held
-// worker runs, and returns once the relay lets it go.
 // If this test fails because it is brittle, delete it.
 func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	t.Parallel()
@@ -2005,13 +1975,6 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	testwait.Receive(t, "the hub's wait to return once the relay let its seed worker go", waited)
 }
 
-// Once the hub's wait has begun, a reseed of a generation's feed starts no seed worker: the count
-// refuses it (seedEvents), so no subscribe reaches the relay, and the wait returns once the
-// generation's own goroutines have. The wait begins while the generation is live, so it stops
-// admission and then waits on the listener, the intake and the work loop. The test then ends the
-// relay's generation, which closes the hub's feed, so the intake asks for a reseed; it holds the
-// relay's lock from that end until it has looked, so a seed worker the reseed started would still
-// stand among the goroutines the intake started, at the relay's subscribe or before it.
 // If this test fails because it is brittle, delete it.
 func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 	t.Parallel()
@@ -2189,8 +2152,6 @@ func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testi
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "p").Body
-	// settle waits for the feed, which stands behind the server's event horizon; past the quiet,
-	// the recompute it asked for has run.
 	rig.settlePastQuiet(t)
 	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 	var expiry time.Time
@@ -2238,7 +2199,6 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 	rig := newClockedHubRig(t, clock)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	// A custom range has no expiry, so the clock's move sends nothing but freshness.
 	rig.hub.Subscribe(conn, subscribeFrame("m", timelineRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
 	conn.snapshot(t, "m")
 	rig.waitConnected(t)
@@ -2472,8 +2432,6 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	rig.requireNothingSentPastQuiet(t, conn, "a reconcile pass that found nothing new")
 }
 
-// freshnessRange is a custom timeline range, which has no expiry, so nothing but its answers and
-// the verdict reaches a conn that follows it.
 func freshnessRange() DeliveryLiveView {
 	return timelineRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")
 }

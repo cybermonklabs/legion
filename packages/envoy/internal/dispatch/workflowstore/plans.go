@@ -41,19 +41,11 @@ var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 // document, its version and its tasks.
 var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}
 
-// PutPlan writes the plan of one run of an issue inside the caller's transaction and answers its
-// node as it stands after the write. The Legion daemon writes it under one id for the run, when
-// the run's work starts and again at each later version of the owner's plan that Legion takes.
-// The plan's source, its document, its version and its tasks are one fact (planFact): a write of
-// a version above the one the node holds replaces all four in one write, and a write at or below
-// it leaves all four, so a write that arrives late, twice or out of order changes nothing. One
-// write at the version the node holds replaces the fact too: one whose tasks carry their
-// attesters where no task the node holds carries any (carriesAttesters), so a daemon that records
-// the attesters of a plan it took before, or that a Dispatch of the release before took without
-// them, fills them in without a new version; once filled, a write at that version changes nothing
-// again. A plan of the source default has no version and counts as version 0, so an owner's
-// version 1 replaces it and it replaces nothing. The issue, the project and the generation are
-// each set once, by the first write that states them, and the node's first writer stays its maker.
+// PutPlan records one generation's plan inside the caller's transaction and returns it as stored.
+// The Legion daemon writes it under one ID for the run, at the start and at each later version
+// of the owner's plan it takes. The first write links the node to the issue and fixes its maker.
+// The issue, project and generation are set by the first write that names them. An ID already
+// tied to another issue is refused ErrPlanOtherIssue.
 //
 // A higher document version replaces the source, document, version and tasks together (planFact).
 // A default plan has no document and counts as version zero, so an owner's plan replaces it
@@ -61,6 +53,10 @@ var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, 
 // A write of the same version, source and document can fill a recorded task's missing block ID
 // or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
 // record missing metadata without taking a new plan version.
+//
+// Every write names the generation, source and tasks, and an owner's plan also names its
+// document and version. A task's needs and its attesters each name tasks of the plan, and an
+// attester's place counts from 1. Invalid input is refused ErrPlanInput before writing.
 //
 // It answers the fields it set beside the plan, as PutStep answers a run's, so its caller can
 // append its event for them; a write that set none answers none.

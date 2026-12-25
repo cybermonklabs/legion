@@ -64,11 +64,6 @@ const tables = [
   "events",
   "session_titles",
   "issue_sessions",
-  // The Legion facts tables (migrations 20261117100000 and 20261117100003) and the Legion filings
-  // (20261117100007), which this build no longer writes or reads and a later release drops. A
-  // previous build still writes them during a rolling release, and no foreign key reaches them,
-  // so the closure below does not find them: they are named here so a scenario leaves none of
-  // their rows to the next.
   "issue_facts",
   "issue_facts_cursor",
   "issue_facts_computed",

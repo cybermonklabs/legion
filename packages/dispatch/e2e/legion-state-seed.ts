@@ -20,26 +20,6 @@ export interface LegionStateSeed {
   readonly read?: { readonly ok: true } | { readonly ok: false; readonly error: string };
 }
 
-/**
- * Writes `key`'s Legion state as one read of its project's daemon that the intake's `recordRead`
- * records (`packages/envoy/internal/dispatch/legion/store.go`):
- *
- * - the project's daemon setting in `legion_settings`, named with an address nothing answers,
- *   where `configured` is not false and the project names none yet;
- * - the newest value of each field that moved, written into `legion_current` as
- *   `recordObservations` writes it: the issue's `phase`, `slot`, `waiting_on` and `claim.<role>`,
- *   each the JSON the intake stores (`legion.State.Observations`), and the project's `admission`
- *   under the empty issue key; `null` for each field whose row holds a value and that this state
- *   does not carry, a claim gone among them. A field's first row leaves `changed_at` null, since
- *   Dispatch found the value there rather than saw it taken, and a write that moves a row's value
- *   sets `changed_at` to its moment (`upsertCurrent`). So a phase stored over another is one
- *   Dispatch saw start, and a row seeds the phase before first where its block reads "since"
- *   rather than "since before";
- * - a `legion_reads` row that says how the read went, in the same statement, so the two commit
- *   together as `recordRead`'s transaction makes them, dated `READ_AHEAD` on;
- * - and `select pg_notify('dispatch_legion_state', '<PROJECT>')` (`legion.NotifyRead`), which
- *   wakes every open live view of the project's issues.
- */
 export async function seedLegionState(key: string, legion: LegionStateSeed): Promise<void> {
   const project = key.slice(0, key.indexOf("-"));
   if (legion.configured !== false) {

@@ -11,20 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// parseDeliveryLiveView resolves a subscribed view as the matching GET route reads its query, or
-// answers the error frame refusing it: INVALID_FRAME for a view of no known shape, and for one the
-// route would refuse, the code that route answers. What each kind reads of a view is its own
-// entry's `parse` (live_frames.go), so the only things decided here are what every kind shares:
-// that the kind is one of the three, and that only a kind that reads a project's daemon
-// (viewReadsLegion) is given a project; a legion_issue view, the one such kind that names no
-// project, refuses one itself (parseLegionIssueLiveView).
-//
-// An issue is refused by nothing here. The socket's decode (decodeSocketClientFrame, a plain
-// json.Unmarshal, which type-checks every member its struct declares) accepts an `issue` member
-// of any JSON type, since DeliveryLiveView holds it raw, and only legion_issue's parse reads it
-// (parseLegionIssueLiveView). The timeline and legion kinds ignore it whatever
-// its type, as they did before any kind read one, so a frame a deployed page sends with one is
-// answered exactly as it was and never becomes INVALID_FRAME.
 func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError) {
 	classes, known := deliveryLiveKinds[view.Kind]
 	if !known {
@@ -67,9 +53,6 @@ func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *Liv
 	return nil
 }
 
-// parseLegionLiveView reads a legion view: it names the project whose board it shows and nothing
-// else, since the board has no window and the project is all GET
-// /api/v1/projects/{key}/legion/board and GET /api/v2/projects/{key}/legion/board read.
 func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	if view.Window != nil || view.Query != nil {
 		return invalidLiveView("INVALID_FRAME", "a legion view names a project, not a window or a query")

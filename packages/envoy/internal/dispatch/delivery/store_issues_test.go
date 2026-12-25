@@ -52,8 +52,6 @@ func setParent(t *testing.T, ctx context.Context, pool *store.Pool, key, parent 
 
 func keysOf(set map[string]struct{}) []string { return slices.Sorted(maps.Keys(set)) }
 
-// IssueAncestors walks every key's parent chain to its root: a three-deep chain returns each
-// ancestor, keys that share a chain return it once, and a root or an unknown key adds nothing.
 func TestIssueAncestorsReturnsEveryAncestor(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

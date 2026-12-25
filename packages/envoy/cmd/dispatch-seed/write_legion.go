@@ -16,22 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// write_legion.go writes the Legion history of the big project, at the shape production INFRA
-// held per issue Legion worked on (sizes, "The Legion history"). It writes the project's daemon
-// setting (legion_settings); the newest value of each field the daemon observed of each worked
-// issue and of the project's admission block, as the Legion state intake keeps it
-// (legion_current); and each worked issue's runs and plan as the daemon's step and plan writes
-// leave them (workflow_nodes, workflow_tuples). The events are the filler log's own
-// (writeEvents): on a worked issue a session's turn is the session of the role whose stretch
-// holds it (legionPlan.actor), titled `Legion <role> · <KEY>` as legion.ParseSessionTitle reads
-// a title, or the daemon's own session, and the first event of each filed issue is its
-// `issue.created` by the session that filed it.
-
-// legionProject is the index of the project Legion works: the big project, the first the plan lays
-// out (planProjects), whose issues are the plan's first BigProjectIssues (planIssues).
 const legionProject = 0
 
-// legionDaemonSessionPrefix starts the seed's daemon-session IDs, which legion.DaemonSession recognizes.
 const legionDaemonSessionPrefix = "legion-daemon:"
 
 const legionStateURL = "https://legion.seed.invalid"
@@ -62,17 +48,6 @@ var legionPhaseCycle = []string{
 	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseMerging,
 }
 
-// legionPlan is the Legion history of the big project, settled before anything is written: which
-// issues Legion worked, the tree each stands in, which of them are open and which issues a Legion
-// session filed. It reads nothing of the seed's plan but its sizes: the big project is the plan's
-// first, and the worked issues are the last LegionIssues of its issues. Since planIssues writes
-// each issue after its parent, no issue Legion did not work has a parent among them, and every
-// worked issue names its tree's root as its `tree`.
-//
-// The trees: the first worked issues, all closed, stand in trees of legionClosedTreeIssues; the
-// rest, LegionPageIssues of them, are the page, the large tree of LegionLargeTree and then trees
-// of legionPageTreeIssues. Each page tree's root is open, and the rest of LegionOpenRows are
-// spread over the page's other issues, so the trees that hold an open issue are the page trees.
 type legionPlan struct {
 	first   int
 	issues  []legionIssue
@@ -81,9 +56,6 @@ type legionPlan struct {
 	filings map[int]legionFiling
 }
 
-// legionIssue is one worked issue: its tree, whether that tree is one of the page's, whether the
-// issue is open, and its place among the issues of its part, the page or the rest, which
-// picks the issues that carry a plan node (planned).
 type legionIssue struct {
 	tree  int
 	page  bool
@@ -96,8 +68,6 @@ type legionTree struct {
 	page       bool
 }
 
-// legionFiling is the `issue.created` a Legion session wrote of an issue: the worked issue whose
-// session filed it, by worked index, and the role of that session.
 type legionFiling struct {
 	filer int
 	role  string
@@ -242,12 +212,6 @@ func legionTitle(role, issue string) string {
 	return "Legion " + role + " · " + issue
 }
 
-// issueCreatedPayload is the payload of the `issue.created` of an issue a Legion session filed,
-// event in the plan, as the create route builds one (api's createIssue, over
-// model.NewIssueEventPayload): the issue as its row holds it (payload, issuePayloads), in
-// triage and open as every issue is created, written at the event's moment, `changed` naming
-// each field the new issue holds a value in, and the event's seq as the issue's last_seq. Its
-// key, title and primary document are what the keyword fill reads of it.
 func issueCreatedPayload(payload model.IssueEventPayload, event eventRow) (string, error) {
 	payload.Status = model.IssueStatusTriage
 	payload.ClosedAt = nil
@@ -353,11 +317,6 @@ func (r *seedRun) legionLife(w int) (time.Time, time.Time) {
 	return start, start.Add(seedSpan / 10)
 }
 
-// legionObservationRows is every observation of worked issue w, each a value the daemon's state
-// moved to, at moments spread evenly over its life, to the second. legionClaimShare of them are
-// its roles' claim states, each role's claims in turn (claimState); the rest, spread evenly among
-// them, are its tree first, naming its tree's root, and then its phase, its slot, its phase again
-// and its wait in turn.
 func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	l := r.legion
 	key := r.plan.issues[l.first+w].Key
@@ -470,8 +429,6 @@ func (r *seedRun) legionProjectObservationRows(project string) ([][]any, error) 
 	return rows, nil
 }
 
-// legionRun is one run of a step of a worked issue: its kind, its place in the plan's steps (0
-// for a merge), its role, and whether it failed and returned its task to the implementer's step.
 type legionRun struct {
 	kind   string
 	place  int
@@ -481,9 +438,6 @@ type legionRun struct {
 
 const legionReturnPlace = 2
 
-// legionRuns are the runs of every worked issue, in the order they ran: the plan's steps
-// (legionPlanSteps' last version), a check that fails once and a review that sends the work back
-// once, and the merge. The checker's is a role the deployment defines, outside Legion's own.
 var legionRuns = [runsPerLegionIssue]legionRun{
 	{workflowstore.StepKindStep, 1, "planner", false},
 	{workflowstore.StepKindStep, 2, roleImplementer, false},
@@ -571,9 +525,6 @@ type workflowWrite struct {
 	relations  [][3]string
 }
 
-// writeLegionWorkflow writes every worked issue's plan node, where it has one (legionPlan.planned),
-// and its runs. The writer of every node and tuple is the project's daemon, as the steps route
-// writes it.
 func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) error {
 	writer, err := json.Marshal(model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project})
 	if err != nil {

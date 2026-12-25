@@ -58,8 +58,6 @@ func (startup *startupState) reserveLeases() {
 	leases.textTreeFill = reserve("text tree fill")
 	leases.checkStates = reserve("check states")
 	leases.bootRepairs = reserve("boot repairs")
-	// The delivery intakes' six callers - a consumer lease, a hold and the hold's renewal per
-	// durable - whether or not this configuration starts them (delivery.ReserveIntakeLeases).
 	var err error
 	if leases.intake, err = delivery.ReserveIntakeLeases(leaseCallers); err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)

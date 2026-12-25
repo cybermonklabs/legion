@@ -12,21 +12,6 @@ import (
 
 const randomSeed = 20260325
 
-// baseTime is the instant the seeded history starts at. It is a whole second in UTC, so a
-// timestamp survives a dump and a restore unchanged. Every time the seed writes is timeAt's, a
-// fixed offset from one, or a moment between two such times (inside an issue's Legion life,
-// legionLife, or inside a delivery span, each of which ends by the span's end, planDeliveries): a
-// done issue closes a tenth of seedSpan after its creation (writeIssues, and its Legion life,
-// legionLife), a document's versions are versionStep apart (writeDocument: the documents of 28
-// versions are the first ones, dated in the span's first tenth, and no other document's last
-// version is more than nine days past the span's end at any scale), an edited comment is indexed
-// again an hour after it (writeComments); and each time held inside a value (a workflow
-// attribute, a value tuple's to_id, a waiting observation's since, an ask's answer and
-// resolution, an event's payload) is a copy of one of those. So the newest time the seed writes
-// is at most seedSpan and a tenth of it after baseTime, 2026-02-06T12:00:00Z: before every run of
-// the command, so no row is dated after its run, and a server that reads its clock over the
-// seeded rows finds each in its past. TestSeedAtASmallScale's "no row the seed wrote holds a
-// time after its run" holds it (assertNoSeededTimeAfterTheRead).
 var baseTime = time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 const serverURL = "https://dispatch.seed.invalid"

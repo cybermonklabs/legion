@@ -115,8 +115,6 @@ func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 	return next, !next.IsZero()
 }
 
-// deliveryViewRead is one recompute's read and compute, how long each of its stages took, and
-// the marks it took over from the view (deliveryView.marks), by what made them.
 type deliveryViewRead struct {
 	seq               int64
 	changedAt         *time.Time
@@ -133,14 +131,6 @@ type deliveryViewRead struct {
 	marks             map[string]int
 }
 
-// recompute answers one dirty view from a fresh read: the newest change position first, which
-// takes over every mark made until then (read), so a change committed during the read lands past
-// it and marks the view again; then the GET route's population read, the ancestors of the issues
-// it names, and the pure compute. A legion view then reads again, after its board, the projects
-// each sub's caller sees (recheckLegionSubs), and holds each sub to them before it answers any
-// (holdLegionSubsLocked), so a sub whose caller lost the board's project before that read is sent
-// no frame of what the read found. It sends each sub the delta against what it holds (a snapshot
-// to a sub with none), or the refusal its read answered (viewReads.refusal) to a sub not yet told.
 func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
 	started := time.Now()
 	h.mu.Lock()
@@ -225,14 +215,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.finishRecompute(spec, cause, started, read.prs, read.runs, subscribers, sent, read.times, read.marks)
 }
 
-// read is recompute's read and compute, outside the hub's lock, on g's context. Once it holds the
-// newest change position it takes over the view's marks, under the lock: every change, event and
-// subscribe that marked the view until then was committed before the reads that follow, which
-// answer it, so it clears dirty, and from there a change at or before the position marks nothing
-// (readingSeq) while what the intake hears about the view is kept for recompute to judge the
-// read's answer by (reading, recheckHeardLocked). A reset of the change log since the recompute
-// began leaves dirty set: the position may name the old log, so the marks are taken over only
-// while the generation stands at the epoch the recompute read.
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()
@@ -386,27 +368,6 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	h.finishRecompute(spec, deliveryCauseExpiry, started, prs, runs, subscribers, sent, times, map[string]int{deliveryCauseExpiry: 1})
 }
 
-// deliveryRecomputeTimes is how long each stage of one recompute took, which its log line
-// carries (finishRecompute), so a run whose recomputes slowed says which stage the time went to:
-//
-//   - read, the database reads: the change position and the kind's own reads, with what the kind
-//     does between them (the board's placing of its cards, and its reads of the event store's
-//     numbers);
-//   - compute, the body built from what was read, and what the hub keeps of it beside the body
-//     (the issues an event marks the view by, the next expiry);
-//   - encode, the body's JSON encoding and its reading back into the list items, map entries,
-//     counts and fields a delta sends (encodeDeliveryBody), but for their revisions;
-//   - revision, the revisions of those (deliveryLiveRevision, deliveryLiveRevisionWithout), the
-//     timeline's maps and lists among them;
-//   - diff, the send to every subscriber of its snapshot or of its delta against the revisions
-//     it holds (sendLocked), each built and queued on its connection.
-//
-// board is the parts of a Legion board's read, inside the read stage (legionBoardReadTimes),
-// and 0 for every other kind.
-//
-// A stage the recompute did not run is 0: an expiry reads nothing, a failed read encodes nothing,
-// and a refused or failed read sends no subscriber a body. The hub's lock and its test notes are
-// in no stage, so the stages sum to a little less than the recompute's elapsed time.
 type deliveryRecomputeTimes struct {
 	read, compute, encode, revision, diff time.Duration
 	board                                 legionBoardReadTimes
@@ -439,7 +400,6 @@ func recomputeMarks(marks map[string]int) string {
 	return string(field)
 }
 
-// sendLocked answers every sub of view from its body, and counts the frames it sent.
 func (h *deliveryHub) sendLocked(g *hubGeneration, view *deliveryView) int {
 	sent := 0
 	for sub := range view.subs {

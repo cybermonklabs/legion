@@ -202,7 +202,6 @@ function serve(socket: FakeLiveSocket, frame: LiveServerFrame): void {
   act(() => socket.receive(frame));
 }
 
-/** The page subscribed its timeline, and Dispatch answered with `body`. */
 async function answered(body: DeliveryTimelineResponse): Promise<FakeLiveSocket> {
   const socket = await openSocket();
   const { sub } = await subscription(socket, "timeline");
@@ -1144,7 +1143,6 @@ const NINE_FACETS = [
   "Deployed",
 ];
 
-/** A window whose answer counts a value of every facet, so the panel draws each of them. */
 const everyFacet: DeliveryTimelineResponse = {
   ...emptyTimeline,
   components: { "ACME/api": { parent: null, title: "Public API" } },
@@ -1546,8 +1544,6 @@ function ownColourNames(user: UserEvent): Promise<string[]> {
   );
 }
 
-/** A window's answer coloured by Parent agent, whose Own colour list offers Release crew with 3
- *  pull requests and Reviewer with 2. */
 const colouredByAgent: DeliveryTimelineResponse = {
   ...everyFacet,
   color_counts: { ...emptyTimeline.color_counts, parent_agent: { "group:g1": 3, Reviewer: 2 } },

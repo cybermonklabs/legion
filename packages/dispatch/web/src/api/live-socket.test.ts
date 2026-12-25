@@ -411,7 +411,6 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
     });
     expect(socket.closedWith).toBe(4000);
     expect(live.state().state).toBe("reconnecting");
-    // The page keeps the data it holds while it reconnects.
     expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)).toEqual(body);
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(1_249);
@@ -460,7 +459,6 @@ test("the last observer leaving unsubscribes", async () => {
   expect(socket.sent.at(-1)).toEqual({ type: "unsubscribe", sub });
   socket.receive(merged(sub));
   expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)?.prs).toEqual([]);
-  // With nothing subscribed the socket closes, once nothing subscribes again within the task.
   await settle();
   expect(socket.closedWith).toBe(1000);
 });
@@ -508,7 +506,6 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
     document.dispatchEvent(new Event("visibilitychange"));
     expect(socket.closedWith).toBeUndefined();
     expect(sockets.sockets).toHaveLength(1);
-    // A heartbeat writes nothing to the cache and moves no change time.
     expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)).toEqual(body);
     expect(live.state().changedAt).toBe("2026-10-01T00:00:00Z");
 

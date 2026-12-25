@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// packages/contracts/src/dispatch-api-live.ts defines the Live* and DeliveryLive* frame types
-// that an open page and Dispatch send over GET /ws/live, the page's live socket. A page
-// subscribes to views by kind. A delivery view is answered a snapshot (the matching
-// GET route's body and a revision per key), then only deltas: list items by id, map entries by
-// key, counts two levels deep, and the other fields whole. The events view is the event feed,
-// event by event, and the agent view one session's live conversation.
-
-// The three delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
-// answers the Delivery page's body; the second is the Legion board of one project
-// (legion_board.go), and the third one issue's Legion state (legion_issue.go). Neither Legion view
-// has a window: each shows what the daemon's state says now.
 const (
 	deliveryLiveTimeline = "timeline"
 	legionBoardView      = "legion"
@@ -166,14 +155,6 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 	return "", "", false
 }
 
-// deliveryLiveClasses is everything the hub knows of one view kind: how a delta sends its body's
-// fields, and what the hub does differently for it — what it reads, and the two functions that
-// read a subscription and an answer. A kind's behaviour is declared here and nowhere else, so the
-// hub's shared code branches on no kind's name and a new kind is one entry rather than a line in
-// each of its files. What a view names beside its kind is its parse's to read and refuse, but for
-// a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no
-// project's daemon (the timeline) before that kind's parse runs. An existing kind's parse ignores
-// an `issue` member of any type, as it always did, and only legion_issue's reads one.
 type deliveryLiveClasses struct {
 	body        reflect.Type
 	lists       []string
@@ -181,24 +162,13 @@ type deliveryLiveClasses struct {
 	counts      []string
 	whole       map[string][]string
 	withChanges []string
-	// out are never in a delta: computed_at moves on every compute, and freshness goes out as
-	// its own frame.
-	out []string
+	out         []string
 
-	// reads is what the view's answer is read from (viewReads).
 	reads viewReads
-	// parse reads a subscribed view's own fields into its spec, or refuses it: what the matching
-	// GET route reads of a query, including the key one view of this kind is held under.
 	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
-	// read is the kind's own read and compute, outside the hub's lock: it fills the parts of the
-	// read its kind holds and answers the body, which the caller encodes by these classes. It
-	// records its compute, from its last database read to its answer, in into.times.compute, and
-	// the caller times the rest of the call as the recompute's read (deliveryRecomputeTimes).
-	read func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
+	read  func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 
-// deliveryLiveKinds is each view kind's classes. The timeline's waiting entries have no id, and
-// are few, so they are sent whole.
 var deliveryLiveKinds = map[string]deliveryLiveClasses{
 	deliveryLiveTimeline: {
 		body:        reflect.TypeFor[delivery.DeliveryTimelineResponse](),
@@ -212,17 +182,6 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		parse:       parseDeliveryWindowView,
 		read:        (*deliveryHub).readDeliveryView,
 	},
-	// The Legion board is one project's small, whole picture, so every field of it but its
-	// computed_at is sent whole: its fourteen columns are a fixed order rather than a list a page
-	// merges by id (the page's applyDelta sorts each list it knows, which a column order would
-	// have to be taught), and the header, the settings the daemon reports and the event store's
-	// numbers each move as a block.
-	//
-	// The telemetry's revision leaves out its window, as the body's computed_at is left out of
-	// every delta: the window is the seven days up to the read, so it moves with the clock on
-	// every recompute, and a revision that kept it would send the numbers on each of them though
-	// none of them moved. A telemetry block that is sent for anything else carries the window of
-	// the recompute that sent it.
 	legionBoardView: {
 		body: reflect.TypeFor[legionBoardResponse](),
 		whole: map[string][]string{

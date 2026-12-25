@@ -78,24 +78,6 @@ func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key str
 	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
 }
 
-// IssueInheritingDescent is the recursive term, named term, of the descent from seeds to every
-// issue under them that takes its priority from them, at any status and in any project: the
-// children whose own priority is null, their children whose own priority is null, and so on. It
-// stops below an issue that has a priority of its own and leaves that issue out, since it resolves
-// to its own (J1 of dispatch://INFRA-5793), and it goes at most IssueDepthCap links down, the
-// farthest IssuePriorityTerms' climb takes a priority, which bounds the walk whatever the rows hold.
-// Each of seeds is a condition on the issue c, and the term holds each issue that meets one at
-// depth 0, and each issue under one at its depth below it, with c.key, then extraColumns, more
-// columns of c where it names any, then its depth. c.key is always the term's first column: the
-// recursive arm joins each issue to its parent by it (c.parent_key = d.key), so the builder writes
-// it itself and no caller can leave it out. Each seed is a select of its own, so a seed that
-// repeats a partial index's predicate lets the planner read that index whole for it, and the
-// issues under the seeds are read through issues_parent_key. It is a `union all`: an issue is
-// reached only through its one parent, one link deeper than that parent, so the term holds no row
-// twice unless two seeds hold one issue.
-//
-// It is the one descent by the priority-resolution rule: IssueInheritingDescendantRows descends
-// through it from one issue, so the stop and the cap of a write's events are this text.
 func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
 	columns := `c.key`
 	if extraColumns != "" {
@@ -272,46 +254,6 @@ func errIssueRepoTooDeep(key string) error {
 	return fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
 }
 
-// IssuePriorityTerms resolve the priority of every issue of `subjects`, the one-column term of
-// issue keys each statement that splices these defines before them, as IssueRepoTerms do: the
-// issue's own priority where it has one, else that of the nearest issue above it on its parent
-// chain that has one, in any project, else none (J1 of dispatch://INFRA-5793). The walk climbs
-// every subject's chain together, itself first and then parent_key, as IssueRepoTerms' does, so
-// a read of many issues pays one walk rather than one per row; but it climbs into a parent of any
-// project, as api's issueAdvancesTerms does, since work under an issue of another project is that
-// issue's work too. A chain stops climbing at the first issue whose own priority is set, or at
-// IssueDepthCap links up, which writes never let a chain pass (api's refuseParentTooDeep): at most
-// IssueDepthCap+1 rows per subject, at most one of them with a priority. A chain that reaches the
-// cap with no priority found, a loop or one a direct database write made, resolves none: unlike
-// the repository walk it marks nothing too deep and refuses nothing, since none is what an issue
-// with no priority above it reads anyway, and a refusal would fail the whole read of every page
-// that holds such an issue for want of a value that may be none.
-//
-// `priority_resolved` answers, for each subject that resolves a priority, that priority and
-// `source`, the key of the issue it comes from where that is not the subject itself; a subject
-// that resolves none has no row, which IssuePriorityJoin's left join reads as null in both
-// (IssuePriorityColumns). This is the server's one priority-resolution rule, which a read takes
-// one of two ways. The reads that climb, from an issue up to the priority it takes, splice these
-// terms: the issue read resolves one issue through them (api's issueRowStatement), the listing
-// its page through IssuePriorityTermsOn, the same answer read from the one walk its other values
-// share, whose priority_open flag takes this walk's step (issueRowNoPriority; api's
-// issueSummaryQuery), the p0 checks of a write one issue (api's issuePriorityStandingQuery), and
-// every other read of issue rows the rows it reads (IssuePriorityJoin, IssuePriorityJoinOn); and
-// the listing's priority filter climbs from its own candidates through the same walk
-// (IssuePriorityTermsOver), so the rows a filter keeps and what they read can never disagree. The
-// reads that descend, from the issues a priority comes from down to the issues that take it, go
-// through IssueInheritingDescent, whose stop is this walk's, an own priority, and whose bound is
-// this walk's cap: IssueInheritingDescendantRows, the issues whose resolved priority a write
-// moves. No read writes the rule a second way.
-//
-// It binds no visibility predicate, as IssueRepoTerms binds none. No issue read of this release
-// holds its reader to the projects it may see, so the priority of an issue above another is
-// nothing the reads that splice these terms do not already answer of that issue: J1's rule that
-// a reader who cannot see the project of the issue a priority comes from gets none is the read
-// rule of dispatch://INFRA-3862, which no issue read binds yet, and whichever of the two merges
-// second carries it. A rule of a write that reads these terms reads the chain whole, as J2 of
-// dispatch://INFRA-5793 says the walks that decide whether a write makes work P0 do: a writer who
-// cannot see a P0 issue's project still needs p0 to move or file work under it.
 var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 
 func IssuePriorityTermsOver(subjects, resolved string) string {

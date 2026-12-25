@@ -1,7 +1,3 @@
-// The Delivery page's e2e fixtures, written directly in Postgres: the timeline reads only stored
-// facts, so these are the rows intake and reconcile would have written, without a live GitHub App.
-// One module so the e2e rows and the docs screenshots read the same data. acme/widgets-shaped
-// placeholders throughout (AGENTS.md: "This repository is public").
 import { sql } from "./psql";
 
 const SEED_ACTOR = `'{"kind":"system","id":"e2e-seed"}'`;
@@ -14,8 +10,6 @@ const SETTINGS = `INSERT INTO delivery_settings (
      '.github/workflows/pr-checks.yml', ARRAY['octocat'], ARRAY[]::text[], ${SEED_ACTOR}
    )`;
 
-/** The hex digit of each fixture that seeds delivery runs, so that one run id in two fixtures
- *  (run 501 of the timeline and of the window fixture) gives two shas. */
 const RUN_SHA_PREFIX = { live: "d", timeline: "a", window: "b" } as const;
 
 export function seededRunSha(fixture: keyof typeof RUN_SHA_PREFIX, runId: number): string {
@@ -128,13 +122,6 @@ export async function seedSessionGroupsFixture(): Promise<void> {
   );
 }
 
-/** The window fixture: the prototype's own web/fixtures/dataset.json, its names replaced, with
- *  its 14 population pull requests and 8 deploy runs, each run's production job
- *  (`widgets-release / widgets-release`) and failed jobs, and project ACME's four issues, ACME-103
- *  the one open P0 with neither a claim nor a route. Every run is a push on main. A deploy from the
- *  route the day before #101's merge, the fixture's first (routeDeployADayBefore), gives #101 a
- *  deploy to ship in. The docs screenshots draw the Delivery page over its window,
- *  2026-08-30T00:00:00Z to 2026-09-27T20:00:00Z, from these rows. */
 export async function seedWindowFixture(): Promise<void> {
   await sql(
     SETTINGS,

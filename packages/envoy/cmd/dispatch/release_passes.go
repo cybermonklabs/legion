@@ -83,12 +83,6 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
 		},
 	},
-	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
-	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
-	// the deploy on, and this fills it for the events stored before that, in committed batches
-	// (20261204124952's comment). Its one reader is the Legion board's PhaseWorkOf, so it must
-	// finish before the HTTP listener starts. A step-off boot runs this pass before it listens.
-	// The release before reads events and never issue_sessions, so it serves while this runs.
 	issueSessionsReleasePass: {
 		Name: readiness.PassIssueSessionsFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {

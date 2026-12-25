@@ -208,8 +208,6 @@ func TestTheTwoINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	const readsApart = time.Second
 	fake := clocktest.New(fakeClockEpoch)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
-	// Without the delivery settings row the delivery reads answer 404 DELIVERY_NOT_CONFIGURED, and
-	// without a daemon the board answers 404 LEGION_NOT_CONFIGURED.
 	seedHubSettings(t, database)
 	seedLegionProjects(t, handler, "NOETAG")
 	nameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.internal:13370")

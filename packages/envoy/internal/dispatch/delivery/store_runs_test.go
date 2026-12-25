@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// TestListRunsNarrowsContainmentToOneBranch: the creation-time listing containment reads passes
-// "main", so a successful deploy on another branch never ships a pull request.
 func TestListRunsNarrowsContainmentToOneBranch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -1,9 +1,3 @@
-// packages/envoy/internal/buildversion/buildversion.go
-
-// Package buildversion names the build a binary was made from: the release a host binary
-// (agent-secrets, agent-secrets-helper) was built as, for `--version` and the helper's startup
-// line, and the commit every program that connects to NATS names in its connection name
-// (ConnectionBuild), which legacy-subjects-gate.sh reads from the hub's census of connections.
 package buildversion
 
 import (

@@ -371,10 +371,6 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 }
 
-// getWriteDrives is the drive of every GET row of the table that writes (readWritesState), keyed
-// as readRowDrives is: the request that makes the write the row's WriteNote names, on the seeded
-// store. The delivery read is sent at a window holding a deploy run with no production job of its
-// own, and firstToWarn writes once per process for each run (delivery.go).
 var getWriteDrives = map[string]rowDrive{
 	"GET /api/v1/agents/pods": {
 		target:    "/api/v1/agents/pods?id=" + driveSession,

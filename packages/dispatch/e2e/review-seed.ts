@@ -1,16 +1,3 @@
-/** The one corpus both review layers open `e2e/review-routes.ts`'s pages against: the accessibility
- *  pass and the containerised visual review read the same rows, so a finding of one is a finding
- *  about the page the other shot.
- *
- *  It builds on the fixtures that already exist rather than writing a second corpus:
- *  `seedWorkspace` fills the Inbox, the Agents page, a broadcast, the answers, the projects and
- *  the issue tree, and the delivery fixture fills `/delivery`. What it adds is
- *  the four documents the issue tabs need, the priorities the two priority pages are read
- *  against - `seedWorkspace` writes none, and both of those pages draw a sentence instead of a
- *  row for a deployment that has written no priority - the work under them and beside them,
- *  shaped as production's (`WORK`), two sessions that hold some of it, named as production's
- *  claim holders often are (`claimHolderSessions`), and the issue header of a working issue: its
- *  whose-turn chip, two labels and a message route someone receives. */
 import type { IssueStatus } from "@legion/contracts/dispatch-tools";
 import { setLiveSessions } from "./agents";
 import {
@@ -615,17 +602,6 @@ export async function seedReviewRoutes({
 
   await seedDeliveryFixture();
 
-  // The Delivery page's freshness row, pinned to the verdict a reconcile pass reaches here.
-  // Nothing seeds a GitHub App for `acme/widgets`, so every pass this server runs against the
-  // corpus fails with exactly the error written below, and a failed pass leaves
-  // `last_reconcile_at` null and overwrites `last_error` with it (`delivery/reconcile.go`,
-  // `store.go`'s `RecordReconcileError`). What is not fixed is WHETHER a pass has run: the first
-  // tick is jittered across the five-minute interval (`delivery.ReconcileInterval`), so one run of
-  // the page read "PRs never checked" and the next, ninety seconds later, read "PRs never checked:
-  // the GitHub App is not installed on acme/widgets" - lines of difference, and labels of
-  // different widths, which no mask can cover and no wait can settle inside a row. Writing the
-  // verdict here makes both reads the same whether a pass has run or not, as
-  // `e2e/delivery.e2e.ts` writes it for the same reason.
   await sql(
     `UPDATE delivery_settings
        SET last_error = 'the GitHub App is not installed on acme/widgets'

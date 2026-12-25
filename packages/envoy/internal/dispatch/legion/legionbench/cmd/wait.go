@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The wait before the drive appends (R8's "Before step 4"): the server's Legion state intake has
-// read the stand-in whole once and recorded the read (legion_reads).
-
-// pollEvery is how often the wait reads the server's state.
 const pollEvery = 5 * time.Second
 
 type readState struct {
@@ -60,7 +56,6 @@ func readDaemonRead(ctx context.Context, pool *store.Pool, project string) (read
 	return state, nil
 }
 
-// summary is one line of the state.
 func (s readState) summary() string {
 	if s.at == nil {
 		return "daemon_read=none"

@@ -788,21 +788,6 @@ func jobConclusionLiterals(class cievidence.ConclusionClass) string {
 
 var runJobsFailedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion in (` + failingJobConclusionsSQL + `) and name <> all($3)`
 
-// ListRunJobsForRuns lists the jobs named names of every run in runIDs on repo in one query (not
-// one query per run): a window's apply runs can number hundreds, and this package's other many-id
-// reads pass their whole list as one array parameter for the same reason, as IssueAncestors
-// (below) seeds its walk with `key = any($1)`. A caller that judges a
-// run by some of its jobs reads those alone: the production jobs containment and the measures
-// judge a deploy by (Production.JudgedJobNames) and the Pipeline's deploy cards' jobs. A run of
-// the deploy workflow holds a handful of jobs and a pull-request run dozens, and the read with no
-// name in it cost 660 ms a call at ten times the stated run rate (dispatch://INFRA-2916, R13),
-// where `name = any($3)` keys each run's read to the jobs asked for (runJobsNamedForRunsQuery).
-// No name is no read. listRunJobsFailedForRuns is the read for a caller that needs a run's failed
-// jobs beside the named ones (namedAndFailedJobs), and listEveryRunJobForRuns for one that needs
-// every job a run ran.
-//
-// Returns a map keyed by run id for a caller to index directly, each run's jobs in ListRunJobs'
-// order; a run holding none of the names has no entry.
 func ListRunJobsForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
 	if len(names) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
@@ -835,12 +820,6 @@ func namedAndFailedJobs(runs []DeliveryRun, named, failed map[int64][]DeliveryRu
 	return jobs
 }
 
-// runJobsByRun runs query, a read of delivery_run_jobs over the runs runIDs, and answers its jobs
-// keyed by run id, each run's in ListRunJobs' order (collectJobsByRun); no run is no read. Each
-// run's jobs are sorted in Go rather than by an order by: Postgres cannot read delivery_run_jobs'
-// primary key in (run_id, ...) order for `run_id = any($2)`, so an order by sorts the whole 28-day
-// read (about 50,000 rows), on disk past work_mem, where sorting each run's few jobs costs a few
-// milliseconds.
 func runJobsByRun(ctx context.Context, q store.Queryer, runIDs []int64, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
 	if len(runIDs) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
@@ -887,12 +866,6 @@ func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRu
 	return collectRuns(rows)
 }
 
-// windowApplyRunsCreated is the creation of a window's apply runs (listWindowRuns) over the alias
-// r: at $2, the window's start, or later, and no later than firstShipCompletion's bound of the
-// deploy runs created at or after $3, the window's end. The timeline lists the runs started in the
-// window, and a run created after the window's end started after it too, so a run past the bound
-// shows on no route. A window ending at the present holds no run created after it, so nothing
-// bounds it. $4 and $5 are Production.JobNames and Production.ApplyStep.
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
 func applyRunsCreated(start, end string) string {
@@ -910,10 +883,6 @@ var windowApplyRunsQuery = `
 		order by ` + runCreatedAt + `, r.run_id
 		limit $6`
 
-// listWindowRuns lists the apply runs of [from, to) of the deploy repository repo, oldest creation
-// first (windowApplyRunsCreated): the runs listRuns lists from from, but for those created after
-// the bound. production is the rule the bound judges a deploy by. Bounded by maxRunsPerWindow, as
-// listRuns is.
 func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, production Production, from, to time.Time) ([]DeliveryRun, error) {
 	rows, err := pool.Query(ctx, windowApplyRunsQuery, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow)
 	if err != nil {
@@ -922,7 +891,6 @@ func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, producti
 	return collectRuns(rows)
 }
 
-// collectRuns reads rows of RunColumns, in their order, and closes them.
 func collectRuns(rows pgx.Rows) ([]DeliveryRun, error) {
 	defer rows.Close()
 	runs := []DeliveryRun{}
@@ -949,11 +917,6 @@ type RunsWithJobs struct {
 	Jobs map[int64][]DeliveryRunJob
 }
 
-// maxPullRequestsPerWindow bounds ListPullRequestsInWindow: a window a caller (the API, a future
-// script) opens too wide should fail loudly against this limit rather than return an unbounded
-// result set that could exhaust memory -- 28 days of this population is on the order of a few
-// thousand rows (CONTRACT.md: "28 days is roughly 3,500 PRs"), so this is generous headroom, not
-// a tight production ceiling.
 const maxPullRequestsPerWindow = 50_000
 
 func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
@@ -987,13 +950,6 @@ func collectPullRequests(rows pgx.Rows) ([]DeliveryPullRequest, error) {
 	return prs, rows.Err()
 }
 
-// IssueAncestors is every ancestor of keys up their parent_key chains, at most maxDepth links up:
-// the issues whose component choice a key can inherit. A key inherits only from ancestors of its
-// own project, so each walk carries its key's project and climbs only to a parent of that
-// project, ending at the first ancestor of another project as at a root. The walk is a `union`
-// recursion bounded by maxDepth, so it terminates even if a raced reparent ever commits a cycle;
-// the caller passes the cap the API's other parent walks use (api.parentDepthCap), since this
-// package cannot import api.
 func IssueAncestors(ctx context.Context, q store.Queryer, keys []string, maxDepth int) (map[string]struct{}, error) {
 	ancestors := map[string]struct{}{}
 	if len(keys) == 0 {

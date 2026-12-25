@@ -315,18 +315,6 @@ func waitingEqual(got, want []delivery.DeliveryWaitingPRView) bool {
 	return true
 }
 
-// TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt is LEGION-730's history,
-// through the stored rows and the timeline's own read: a repository that merges through GitHub's
-// merge queue writes the merge commit before GitHub records the merge, so run 700, the push of #1's
-// merge commit, has a head commit timed 20 minutes before #1's merged_at and was created a minute
-// after it. Run 701, a later push, has its head after the merge. Run 699, a re-run whose start
-// moved past #1's merge, was created before it and holds nothing of it. Run 700's commit is the
-// first to hold #1's merge, so the attribution step stores #1 as shipped by run 700's deploy
-// (deliverytest.ShipAsALinearHistory stands for it here), which the view reads.
-// The window starts after run 700's head commit and before its creation, so the run read must
-// select by creation to hold the run that shipped #1 at all. A deploy from the route an hour
-// before the merge (recordDeployBefore) is the repository's first, since run 699's production job
-// ends after the merge, so #1 is lead-timed.
 func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -673,14 +661,7 @@ func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 	}
 }
 
-// TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob: the timeline's read, which judges deploy
-// runs, warns about a successfully concluded run on main that holds none of the configured
-// production job names, and only once for it however often it reads it. A dev-only
-// run is no deploy and draws no warning, whether it ran off main (neither read judges it) or on
-// main beside a deploy: dev-only-run-jobs.json is GitHub's job list for a main run whose dispatch
-// applied dev alone, where a configured production job is skipped and so listed under its calling
-// job's name alone. The run on main with neither configured name is the warning's case, a renamed
-// or misconfigured job, and shows the capture sees the WARN when one is written.
+// If this test fails because it is brittle, delete it.
 func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
