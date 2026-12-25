@@ -122,13 +122,17 @@ export const refreshOperations: readonly string[] = [
   "reading experiment memberships",
   "reading classifier revisions",
   "reading session changes",
+  // A refresh that reads recovery proofs reads coverage first; one that does not reads it after
+  // the stage marks, so its step number then goes back once.
+  "reading coverage",
+  "reading recoverable classifier proofs",
   "reading markers",
   "reading stage marks",
-  "reading coverage",
   "reading activity",
   "reading transcript spans",
   "reading classifier intervals",
   "certifying measured sessions",
+  "recovering classifier intervals",
   "preparing surface data",
   "publishing the generation",
 ];
@@ -370,7 +374,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     transcriptThrough: number | null;
   };
   const pendingWork = db.query<WorkCandidate, []>(
-    workCandidates("r.certified IS NOT 1 AND (r.revision IS NOT NULL OR w.complete_through IS NOT NULL)")
+    workCandidates(
+      "r.certified IS NOT 1 AND (r.revision IS NOT NULL OR w.complete_through IS NOT NULL)"
+    )
   );
   const freshWork = db.query<WorkCandidate, [number, number, number]>(
     workCandidates(`r.certified = 1 AND c.through IS NOT NULL AND (
@@ -389,7 +395,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     WHERE (host, session_id) IN (
       SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
     )`);
-  const savedWorkProof = db.query<{ savedRevision: string; savedThrough: number }, [string, string]>(`
+  const savedWorkProof = db.query<
+    { savedRevision: string; savedThrough: number },
+    [string, string]
+  >(`
     SELECT r.revision AS savedRevision, w.complete_through AS savedThrough
     FROM session_work_coverage w JOIN interval_revisions r USING (host, session_id)
     WHERE w.host = ? AND w.session_id = ?`);
@@ -448,7 +457,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const stagedWorkCoverage = db.query(
     "SELECT 1 FROM stage_session_work_coverage WHERE host = ? AND session_id = ?"
   );
-  const clearStagedWork = db.query("DELETE FROM stage_work_hours WHERE host = ? AND session_id = ?");
+  const clearStagedWork = db.query(
+    "DELETE FROM stage_work_hours WHERE host = ? AND session_id = ?"
+  );
   const countedSessions = db.query<{ host: string; sessionId: string }, []>(
     "SELECT host, session_id AS sessionId FROM stage_session_work_coverage"
   );
@@ -697,15 +708,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             changed.run(row.host, row.sessionId);
           }
         }
-        const readProofs = sources.recoverableWork && sources.recoverableWorkProofs
-          ? sources.recoverableWorkProofs.bind(sources)
-          : undefined;
+        const readProofs =
+          sources.recoverableWork && sources.recoverableWorkProofs
+            ? sources.recoverableWorkProofs.bind(sources)
+            : undefined;
         const freshKeys: (SessionKey & { revision: string })[] = [];
         const recoveryKeys: RecoverableWorkCut["sessions"][number][] = [];
         const readRecoveryCatalog = async (sessions: RecoverableWorkCut["sessions"]) => {
           const proofs = new Map<string, RecoverableWorkProof>();
           if (readProofs && sessions.length > 0) {
-            const wanted = new Set(sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`));
+            const wanted = new Set(
+              sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`)
+            );
             operation = stage("reading recoverable classifier proofs");
             for await (const proof of readProofs({ ...cut, sessions }, signal)) {
               signal.throwIfAborted();
@@ -722,7 +736,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
           return proofs;
         };
-        const keep = ({ host, sessionId }: SessionKey, revisionId: string, through: number, certified: number) => {
+        const keep = (
+          { host, sessionId }: SessionKey,
+          revisionId: string,
+          through: number,
+          certified: number
+        ) => {
           recoveredCoverage.run(host, sessionId, through);
           revision.run(certified, 0, host, sessionId, revisionId);
           retainedWork.run(host, sessionId);
@@ -800,9 +819,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           }
           for (const row of freshWork.all(delta === null ? 0 : 1, to, previousTo)) {
-            const { host, sessionId, revision, savedRevision, savedThrough, transcriptThrough } = row;
+            const { host, sessionId, revision, savedRevision, savedThrough, transcriptThrough } =
+              row;
             if (revision === null || transcriptThrough === null)
-              throw new Error("A certified session is missing its revision or transcript coverage.");
+              throw new Error(
+                "A certified session is missing its revision or transcript coverage."
+              );
             if (
               delta &&
               savedRevision === revision &&
@@ -980,14 +1002,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           operation = stage("recovering classifier intervals");
           const sessions = readProofs
             ? recoveryKeys
-            : recoverableSessions.all(delta === null ? 0 : 1).map(({ host, sessionId, revision }) => ({
-                host,
-                sessionId,
-                ...(revision === null ? {} : { revision }),
-              }));
-          const wanted = new Set(sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`));
+            : recoverableSessions
+                .all(delta === null ? 0 : 1)
+                .map(({ host, sessionId, revision }) => ({
+                  host,
+                  sessionId,
+                  ...(revision === null ? {} : { revision }),
+                }));
+          const wanted = new Set(
+            sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`)
+          );
           const recoveryRevisions = new Map(
-            recoveryKeys.map(({ host, sessionId, revision }) => [`${host}\u0000${sessionId}`, revision])
+            recoveryKeys.map(({ host, sessionId, revision }) => [
+              `${host}\u0000${sessionId}`,
+              revision,
+            ])
           );
           if (sessions.length > 0)
             for await (const group of sources.recoverableWork({ ...cut, sessions }, signal)) {
@@ -1014,7 +1043,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 throw new Error("A recovered interval group must have one classifier revision.");
               if (readProofs) {
                 const limit = recoveryRevisions.get(key);
-                if (!limit || !/^\d+$/.test(effectiveRevision) || BigInt(effectiveRevision) > BigInt(limit))
+                if (
+                  !limit ||
+                  !/^\d+$/.test(effectiveRevision) ||
+                  BigInt(effectiveRevision) > BigInt(limit)
+                )
                   throw new Error("A recovered interval group exceeded its revision limit.");
                 if (effectiveRevision !== limit && delta) {
                   const saved = savedWorkProof.get(host, sessionId);

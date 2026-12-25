@@ -44,10 +44,11 @@ export function firstGenerationWatch(now: () => number = Date.now): FirstGenerat
   let failure: { reason: string; nextAt: number } | null = null;
   // Set by the first stage after a failure: the next try is running.
   let retrying = false;
+  // The furthest stage of the running try. A refresh can read coverage early or late and read
+  // recovery proofs twice, so the step a reader sees never goes back within one try.
+  let furthest = -1;
   const step = () =>
-    operation === null
-      ? null
-      : `${refreshOperations.indexOf(operation) + 1} of ${refreshOperations.length}: ${operation}`;
+    operation === null ? null : `${furthest + 1} of ${refreshOperations.length}: ${operation}`;
   return {
     /** Takes the writer's messages; anything else, and a stage it does not know, is ignored. */
     observe(message: unknown) {
@@ -58,6 +59,8 @@ export function firstGenerationWatch(now: () => number = Date.now): FirstGenerat
         refreshOperations.includes(value.operation)
       ) {
         startedAt ??= now();
+        const index = refreshOperations.indexOf(value.operation);
+        furthest = index === 0 ? 0 : Math.max(furthest, index);
         operation = value.operation;
         if (failure) retrying = true;
       } else if (
@@ -75,10 +78,7 @@ export function firstGenerationWatch(now: () => number = Date.now): FirstGenerat
       if (known === null || startedAt === null) return { progress: 0, detail: firstDataSetWords };
       const minutes = Math.floor((now() - startedAt) / 60_000);
       return {
-        progress:
-          Math.floor(
-            (refreshOperations.indexOf(operation ?? "") / refreshOperations.length) * 100
-          ) / 100,
+        progress: Math.floor((Math.max(0, furthest) / refreshOperations.length) * 100) / 100,
         detail: `Activity is preparing its first data set. Step ${known}. It started ${minutes} ${minutes === 1 ? "minute" : "minutes"} ago. This page loads when the data set is ready.`,
       };
     },

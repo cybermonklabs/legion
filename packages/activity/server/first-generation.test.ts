@@ -53,14 +53,23 @@ test("a refresh names each stage it starts, in the order of the published list",
     model.close();
   }
   // This source has no experiments, classifier revisions, session changes or transcript spans,
-  // so the refresh skips those stages and names every other one.
+  // and no session waits for a certificate, so the refresh skips those stages and the recovery
+  // ones. Without recovery proofs it reads coverage after the stage marks, so that one stage sits
+  // later than in the published list, which follows a refresh with recovery proofs.
   const skipped = [
     "reading experiment memberships",
     "reading classifier revisions",
     "reading session changes",
+    "reading recoverable classifier proofs",
     "reading transcript spans",
+    "recovering classifier intervals",
   ];
-  expect(seen).toEqual(refreshOperations.filter((operation) => !skipped.includes(operation)));
+  const expected = refreshOperations.filter(
+    (operation) => !skipped.includes(operation) && operation !== "reading coverage"
+  );
+  expected.splice(expected.indexOf("reading stage marks") + 1, 0, "reading coverage");
+  expect(seen).toEqual(expected);
+  expect(seen.every((operation) => refreshOperations.includes(operation))).toBe(true);
   expect(seen).toContain("reading stage marks");
 });
 
@@ -90,6 +99,41 @@ test("a refresh that a stop interrupts records no failure, so the receipt shows 
   } finally {
     model.close();
   }
+});
+
+// Fails if the step a reader sees goes back within one try, or if a recovery stage is not named:
+// a refresh with recovery proofs reads coverage early and reads proofs again after certifying.
+test("the warming step never goes back within one try and names the recovery stages", () => {
+  const watch = firstGenerationWatch(() => 0);
+  const order = [
+    "validating the refresh cut",
+    "reading issues",
+    "reading coverage",
+    "reading recoverable classifier proofs",
+    "reading markers",
+    "reading stage marks",
+    "reading classifier intervals",
+    "certifying measured sessions",
+    "reading recoverable classifier proofs",
+    "recovering classifier intervals",
+    "preparing surface data",
+  ];
+  const steps: number[] = [];
+  for (const operation of order) {
+    watch.observe({ kind: "refresh-operation", operation });
+    const detail = watch.building().detail;
+    expect(detail).toContain(`: ${operation}.`);
+    steps.push(Number(/Step (\d+) of/.exec(detail)?.[1]));
+  }
+  expect(steps).toEqual([...steps].sort((a, b) => a - b));
+  // A late coverage read in a refresh without proofs keeps the step it reached.
+  watch.observe({ kind: "refresh-operation", operation: "validating the refresh cut" });
+  watch.observe({ kind: "refresh-operation", operation: "reading stage marks" });
+  const atMarks = watch.building().detail;
+  watch.observe({ kind: "refresh-operation", operation: "reading coverage" });
+  expect(/Step (\d+) of/.exec(watch.building().detail)?.[1]).toBe(
+    /Step (\d+) of/.exec(atMarks)?.[1]
+  );
 });
 
 test("a progress callback that throws neither stops the refresh nor holds the model", async () => {
