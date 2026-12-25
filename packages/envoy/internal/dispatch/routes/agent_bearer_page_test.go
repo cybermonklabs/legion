@@ -468,7 +468,9 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		for _, socket := range sockets {
 			select {
 			case <-socket.peer.Ended:
-				requireBearerDocumentSocketClosed(t, socket.name, socket.peer)
+				if dropped, _ := socket.peer.DroppedWithoutCloseFrame(); !dropped {
+					t.Errorf("%s: project denial did not drop the transport without a close frame: %s", socket.name, socket.peer.Ending())
+				}
 			case <-deadline.Done():
 				t.Errorf("%s stayed open after its first project read was due", socket.name)
 			}
