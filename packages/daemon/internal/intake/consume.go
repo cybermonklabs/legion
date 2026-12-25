@@ -102,6 +102,8 @@ type ConsumerSpec struct {
 
 	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
 
+	WakeApplies func(ctx context.Context, wake ListenerWake) (bool, error)
+
 	KeptSweepTicks <-chan time.Time
 
 	Names consumernames.Mode
@@ -904,6 +906,12 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
 	log := func(level slog.Level, line string, attributes ...any) {
 		logMessage(spec.Logger, level, line, message, attributes...)
+	}
+	if wake, ok := decoded.Fact.(ListenerWake); ok && spec.WakeApplies != nil {
+		if applies, err := spec.WakeApplies(work, wake); err == nil && !applies {
+			stop()
+			return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
+		}
 	}
 	position := run.position(metadata, mayHaveFailed)
 

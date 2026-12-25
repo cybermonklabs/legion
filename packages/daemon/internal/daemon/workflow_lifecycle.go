@@ -56,7 +56,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 			})
 		},
 		RankWatch: w.admission.RankWatch,
-		Names:     cfg.ConsumerNames,
+		WakeApplies: func(ctx context.Context, wake intake.ListenerWake) (bool, error) {
+			return w.engine.WakeApplies(ctx, w.pool, wake)
+		},
+		Names: cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
 
 			generation, err := w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))

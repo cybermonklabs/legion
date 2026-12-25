@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  The daemon no longer takes its project's fact gate for a listener wake report that no claim of
+  its own holds. Every daemon reads every project's wake reports on `notifications.legion.wake`,
+  and most of them are agent and followed-topic wakes of sessions no Legion claim holds. Before
+  the gate, the wake consumer reads the same claim tables the wake's fact reads (the claim in
+  release and the claim of the wake's session, or of its role for a role wake), and acknowledges
+  a wake whose session or role no claim holds without applying it. A kept role wake and the
+  listener's ready report still apply as before, and so does a wake whose read fails. Each other
+  wake costs one read outside the gate, so the wake consumer keeps up with the shared subject
+  and no longer holds the Dispatch, GitHub and API facts behind wakes of other projects.
+time: 2026-12-24T13:42:32Z
+custom:
+    Issue: INFRA-3570

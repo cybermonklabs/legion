@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"strconv"
@@ -187,4 +188,47 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAWakeNoClaimHoldsIsAcknowledgedWithoutItsHandlers(t *testing.T) {
+	t.Parallel()
+	payload := `{"kind":"agent_message","session":"session-1","at":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
+	for _, c := range []struct {
+		name    string
+		applies bool
+		err     error
+		applied int
+	}{
+		{name: "no claim holds the session", applies: false, applied: 0},
+		{name: "a claim holds the session", applies: true, applied: 1},
+		{name: "the read of the claims failed", err: errors.New("the read failed"), applied: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			called := 0
+			handler := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+				called++
+				return Result{}, nil
+			})
+			var asked []ListenerWake
+			spec := wakeSpec(&lockedBuffer{})
+			spec.WakeApplies = func(_ context.Context, wake ListenerWake) (bool, error) {
+				asked = append(asked, wake)
+				return c.applies, c.err
+			}
+			delivery := &wakeDelivery{data: envelopeJSON(t, "wake-agent", "envoy", payload)}
+			if !consumeWake(t, delivery, spec, migratedPool(t), handler) {
+				t.Fatal("consumeMessage = false, want the report handled")
+			}
+			if acks, delays, others := delivery.answers(); acks != 1 || len(delays) != 0 || len(others) != 0 {
+				t.Fatalf("answers = %d acknowledgements, naks after %v, others %v; want one acknowledgement and nothing else", acks, delays, others)
+			}
+			if len(asked) != 1 || asked[0].Kind != ListenerWakeAgent || asked[0].Session != "session-1" {
+				t.Fatalf("the daemon was asked about %+v, want the agent wake of session-1 once", asked)
+			}
+			if called != c.applied {
+				t.Fatalf("the handler ran %d times, want %d", called, c.applied)
+			}
+		})
+	}
 }

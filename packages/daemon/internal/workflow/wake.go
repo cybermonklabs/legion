@@ -168,6 +168,32 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 	return WakeTask(kind, detail, to) + rest, true
 }
 
+func (e *Engine) WakeApplies(ctx context.Context, pool store.TxPool, fact intake.ListenerWake) (bool, error) {
+	switch {
+	case e.cfg.Pods == nil:
+		return false, nil
+	case fact.Kind == intake.ListenerWakeReady, fact.Kind == intake.ListenerWakeRole && fact.Kept:
+		return true, nil
+	}
+	name, readInRelease, readNamed := e.wakeClaimReads(fact)
+	return store.ReadOnly(ctx, pool, "read the claim a listener wake names", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		if _, _, found, err := readInRelease(ctx, tx, name); err != nil || found {
+			return found, err
+		}
+		_, found, err := readNamed(ctx, tx, name)
+		return found, err
+	})
+}
+
+func (e *Engine) wakeClaimReads(fact intake.ListenerWake) (string,
+	func(context.Context, pgx.Tx, string) (supervise.Claim, time.Time, bool, error),
+	func(context.Context, pgx.Tx, string) (supervise.Claim, bool, error)) {
+	if fact.Kind == intake.ListenerWakeAgent || fact.Kind == intake.ListenerWakeFollowed {
+		return fact.Session, e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
+	}
+	return fact.Role, e.cfg.Pods.ClaimInReleaseByToken, e.cfg.Pods.ClaimByToken
+}
+
 func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.ListenerWake) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
@@ -175,19 +201,17 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if fact.Kind == intake.ListenerWakeReady {
 		return intake.Result{}, e.cfg.Pods.RecordListenerReady(ctx, tx, fact.At)
 	}
-	kind, name, detail := pods.WakeRoleMessage, fact.Role, fact.Role
-	readInRelease, readNamed := e.cfg.Pods.ClaimInReleaseByToken, e.cfg.Pods.ClaimByToken
+	kind, detail := pods.WakeRoleMessage, fact.Role
 	switch fact.Kind {
 	case intake.ListenerWakeAgent:
-		kind, name, detail = pods.WakeAgentMessage, fact.Session, fact.Session
-		readInRelease, readNamed = e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
+		kind, detail = pods.WakeAgentMessage, fact.Session
 	case intake.ListenerWakeFollowed:
-		kind, name, detail = pods.WakeFollowedTopic, fact.Session, fact.Topic
-		readInRelease, readNamed = e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
+		kind, detail = pods.WakeFollowedTopic, fact.Topic
 		if detail == "" {
 			detail = fact.Session
 		}
 	}
+	name, readInRelease, readNamed := e.wakeClaimReads(fact)
 	held, marked, found, err := readInRelease(ctx, tx, name)
 	if err != nil {
 		return intake.Result{}, err

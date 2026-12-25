@@ -765,7 +765,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	held func() bool,
 ) (legionruntime.Runtime, error) {
 	r.built.mu.Lock()
-	r.built.address = address
+	r.built.address, r.built.store = address, st
 	r.built.mu.Unlock()
 	k := *r.cfg.Runtime.Kubernetes
 	opts, err := rigSandboxOptions(r.cfg, k, r.project, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
