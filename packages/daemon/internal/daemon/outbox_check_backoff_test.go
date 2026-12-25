@@ -1,12 +1,18 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,13 +21,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -547,6 +558,286 @@ func TestTaskMergeCheckStartsReachSeparateClaims(t *testing.T) {
 			t.Fatalf("claim %s serves look %+v, want one of %v", held.Token, look, want)
 		}
 		delete(want, look)
+	}
+}
+
+type checkPodSpecs struct {
+	prompt string
+}
+
+func (s checkPodSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{Repository: ghrepo.MustParse("legion/legion"), DefaultBranch: "main",
+		Prompt: runtime.PromptParts{RolePromptPaths: []string{s.prompt}}, PhaseCommits: runtime.PhaseCommits{Known: true}}, nil
+}
+
+func serveCheckPodLauncher(ctx context.Context, rt *sandbox.Runtime, hello shimwire.LauncherHello,
+	workspace shimwire.WorkspaceWorkResult, reads chan<- string, started chan<- shimwire.LauncherHello, ready chan<- struct{},
+) error {
+	until := time.NewTicker(10 * time.Millisecond)
+	defer until.Stop()
+	resolve := rt.LauncherResolver()
+	for {
+		handler, _, reason := resolve(hello)
+		if handler == nil {
+			select {
+			case <-ctx.Done():
+				return errors.New(reason)
+			case <-until.C:
+				continue
+			}
+		}
+		server, client := net.Pipe()
+		stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+		defer stop()
+		defer client.Close()
+		go handler.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+		writer := shimwire.NewWriter(client)
+		for range 2 {
+			if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
+				return err
+			}
+		}
+		close(ready)
+		reader := shimwire.NewReader(bufio.NewReader(client))
+		for {
+			line, err := reader.ReadLine()
+			if err != nil {
+				return err
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				return err
+			}
+			switch command := frame.(type) {
+			case shimwire.WorkspaceWork:
+				reads <- hello.PodUID
+				workspace.ID, workspace.AllHeads = command.ID, command.AllHeads
+				err = writer.WriteFrame(workspace)
+			case shimwire.LauncherStart:
+				err = writer.WriteFrame(shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation})
+				if err == nil {
+					started <- hello
+				}
+			case shimwire.LauncherStop:
+				err = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true})
+			default:
+				return errors.New("unexpected frame for the check launcher: " + frame.FrameType())
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func TestATaskMergeCheckStartsBesideAKeptPodWithOnlyTheOrdinaryTesterSlot(t *testing.T) {
+	t.Parallel()
+	checkPodReplacement(t, "", false)
+}
+
+func TestATaskMergeCheckKeepsAnUnownedPodWhoseWorkspaceCannotBeReleased(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{pods.DeclineUnpushedWork, pods.DeclineWorkspaceUnread} {
+		t.Run(reason, func(t *testing.T) {
+			checkPodReplacement(t, reason, false)
+		})
+	}
+}
+
+func TestATaskMergeCheckCancelsPodReplacementWhenItsLookChanges(t *testing.T) {
+	t.Parallel()
+	checkPodReplacement(t, "", true)
+}
+
+func checkPodReplacement(t *testing.T, decline string, stale bool) {
+	t.Helper()
+	r := newBuilderRig(t)
+	issue := checkRoot()
+	issue.Repo, issue.GitHubRepo = "legion/legion", "legion/legion"
+	r.put(issue)
+	r.openTree(issue.Key)
+	r.sup.store = r.st
+	ordinary := mustClaimToken(t, issue.Key, claim.RoleTester)
+	name := sandbox.SandboxName(ordinary)
+	object := keptIssueSandbox(name, "sandbox-uid", issue.Tree, issue.Key, "Running")
+	template := object["spec"].(map[string]any)["podTemplate"].(map[string]any)
+	template["metadata"] = map[string]any{"labels": object["metadata"].(map[string]any)["labels"]}
+	podSpec := template["spec"].(map[string]any)
+	podSpec["containers"] = []any{map[string]any{
+		"name": runtime.IssuePodContainer, "image": "ghcr.io/example/worker",
+		"command":      []any{"/opt/legion/bin/legion", "launcher", "--role", string(claim.RoleTester)},
+		"volumeMounts": []any{map[string]any{"name": "tester-boot", "mountPath": "/var/run/legion/tester", "readOnly": true}},
+	}}
+	podSpec["volumes"] = append(podSpec["volumes"].([]any), map[string]any{
+		"name": "tester-boot", "secret": map[string]any{"secretName": name + "-tester-boot"},
+	})
+	api := newIssueSandboxAPI(object)
+	api.reconcile()
+	old, present := api.controllerSandboxPodOf(name)
+	if !present {
+		t.Fatal("the Kubernetes fixture did not create the original pod")
+	}
+	const testerLauncherToken = "fixture-tester-launcher"
+	boot := ownedSecret(name+"-tester-boot", name, "sandbox-uid")
+	boot["metadata"].(map[string]any)["annotations"] = map[string]any{launcherPodUID: old.uid, "legion.dev/issue": issue.Key}
+	boot["data"] = map[string]any{sandbox.LauncherTokenFile: base64.StdEncoding.EncodeToString([]byte(testerLauncherToken))}
+	api.objects["secrets"][name+"-tester-boot"] = boot
+	url := api.serve(t)
+	ctx, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	opts := issueSandboxOptions(t, sandboxAgentStore{r.st}, quietLogger())
+	opts.BootTimeout = 5 * time.Second
+	opts.Sandbox = sandbox.SandboxConfig{Type: sandbox.SandboxMicroVM, MicroVM: &sandbox.MicroVM{
+		ComputeClass: "example-microvm", StorageClass: "example-microvm-rwo", RuntimeClass: "microvm", DefaultMemory: 256, KeepVolume: true,
+	}}
+	rt, err := sandbox.New(ctx, sandboxRESTConfig(url), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sup.deps.Runtime = rt
+	prompt := filepath.Join(t.TempDir(), "tester.md")
+	if err := os.WriteFile(prompt, []byte("Check the merge."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.sup.deps.Specs = checkPodSpecs{prompt: prompt}
+	r.runner.idleReleases = false
+
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the existing pod with the ordinary tester slot and without an extra slot", func() bool {
+		pod, lack := rt.PodLacks(issue.Key, "unmounted-test-slot", claim.RoleTester)
+		return pod != "" && lack.Slot && !lack.Role
+	})
+	if claims, err := r.st.IssueClaims(r.ctx, "legion", issue.Key); err != nil || len(claims) != 0 {
+		t.Fatalf("before the check opens the issue has %d claims, %v, want no owner of the pod", len(claims), err)
+	}
+
+	reads, started := make(chan string, 4), make(chan shimwire.LauncherHello, 2)
+	ready := make(chan struct{})
+	workspace := shimwire.WorkspaceWorkResult{OK: true, Head: "0000000000000000000000000000000000000000", SideHeads: true}
+	switch decline {
+	case pods.DeclineUnpushedWork:
+		workspace.Changed = true
+	case pods.DeclineWorkspaceUnread:
+		workspace.OK, workspace.Error, workspace.Head = false, "could not read the working copy", ""
+	}
+	serve := func(hello shimwire.LauncherHello, result shimwire.WorkspaceWorkResult, ready chan<- struct{}) {
+		go func() {
+			if err := serveCheckPodLauncher(ctx, rt, hello, result, reads, started, ready); err != nil && ctx.Err() == nil &&
+				!errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("launcher %s of pod %s: %v", hello.Role, hello.PodUID, err)
+			}
+		}()
+	}
+	serve(shimwire.LauncherHello{Token: testerLauncherToken, Sandbox: name, Role: string(claim.RoleTester),
+		PodUID: old.uid, LauncherID: "old-tester", ReadsWorkspace: true}, workspace, ready)
+	testwait.Receive(t, "the original pod's launcher to be ready to read its workspace", ready)
+
+	check := openCheck(issue, "a1b2c3d4")
+	check.OpenedAt = time.Now().UTC().Truncate(time.Microsecond)
+	check.BoundAt, check.LookIDOpenedAt = check.OpenedAt.Add(6*time.Hour), check.OpenedAt
+	check.LookWakeAt, check.LastWakeAt = &check.OpenedAt, &check.OpenedAt
+	check.Task, check.Role = "deliver", claim.RoleTester
+	check.Generation, check.OpenedGeneration = issue.Generation, issue.Generation
+	putProductionCheck(t, r.pool, r.records, check)
+	slot := string(check.FreshWorkerSlot())
+	api.onPodReady = func(name, uid string, roles map[string]string) {
+		if token := roles[slot]; token != "" {
+			serve(shimwire.LauncherHello{Token: token, Sandbox: name, Role: slot, PodUID: uid, LauncherID: "check-tester"},
+				workspace, make(chan struct{}))
+		}
+	}
+	api.run(t)
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+		LookID: check.CurrentLookID(), Task: "Production check at " + check.MergeSHA}, check.OpenedAt)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("queue the first look: %v", err)
+	}
+	now := time.Now().UTC()
+	r.runner.now = func() time.Time { return now }
+	run := func(kind record.OutboxKind) {
+		t.Helper()
+		rows, err := r.runner.listDue(r.ctx, issue.Key, []record.OutboxKind{kind}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			next, found, err := r.runner.nextDue(r.ctx, issue.Key, []record.OutboxKind{kind}, now)
+			if err != nil || !found || !next.Before(check.BoundAt) {
+				t.Fatalf("next %s row before the check bound = %s, found=%t, %v", kind, next, found, err)
+			}
+			now = next
+			rows, err = r.runner.listDue(r.ctx, issue.Key, []record.OutboxKind{kind}, now)
+		}
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("due %s rows = %d, %v, want one", kind, len(rows), err)
+		}
+		if err := r.runner.runRow(r.ctx, rows[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(record.OutboxKindSupervise)
+	run(record.OutboxKindSupervise)
+	run(record.OutboxKindIssueBundle)
+	if pod := testwait.Receive(t, "the workspace read of the old pod", reads); pod != old.uid {
+		t.Fatalf("the workspace was read in pod %s, want %s", pod, old.uid)
+	}
+	if stale {
+		changed := readCheckOpenedAt(t, r.pool, r.records, check)
+		changed.LookID = "replacement-look"
+		putProductionCheck(t, r.pool, r.records, changed)
+	}
+	if decline != "" {
+		var marked bool
+		if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from issue_releases where project = 'legion' and issue = $1)`,
+			issue.Key).Scan(&marked); err != nil || marked {
+			t.Fatalf("release mark after the workspace declined = %t, %v, want it cleared before teardown", marked, err)
+		}
+	}
+	run(record.OutboxKindIssueRelease)
+	if decline != "" {
+		run(record.OutboxKindSupervise)
+		got := readCheckOpenedAt(t, r.pool, r.records, check)
+		if !got.Open() || !got.LookOpen || got.CurrentLookID() != check.CurrentLookID() {
+			t.Fatalf("after retrying the start on the declined pod the check = %+v, want its original open look", got)
+		}
+	}
+	if decline != "" || stale {
+		if pod, present := api.controllerSandboxPodOf(name); !present || pod.uid != old.uid {
+			t.Fatalf("the pod after refusing release = %q, present=%t, want the original pod %s", pod.uid, present, old.uid)
+		}
+		if held, err := r.st.IdleDeclineOf(r.ctx, "legion", issue.Key); err != nil || held.Reason != decline {
+			t.Fatalf("the workspace decline = %+v, %v, want reason %q", held, err, decline)
+		}
+		var releasePending bool
+		if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from issue_releases where project = 'legion' and issue = $1)
+			or exists (select 1 from outbox where issue = $1 and kind = 'issue_release')`, issue.Key).Scan(&releasePending); err != nil || releasePending {
+			t.Fatalf("release still pending after the pod stayed = %t, %v, want the release cancelled", releasePending, err)
+		}
+		if claims, err := r.st.IssueClaims(r.ctx, "legion", issue.Key); err != nil || len(claims) != 0 {
+			t.Fatalf("claims of the issue whose pod stayed = %d, %v, want none", len(claims), err)
+		}
+		return
+	}
+	if api.pod(name) {
+		t.Fatal("the original pod is still present after the release finished")
+	}
+	run(record.OutboxKindSupervise)
+	r.settle()
+	launch := testwait.Receive(t, "the fresh tester's launcher to receive its start", started)
+	if launch.PodUID == old.uid || launch.Role != slot {
+		t.Fatalf("the launcher starts as %s on pod %s, want slot %s on a replacement for %s", launch.Role, launch.PodUID, slot, old.uid)
+	}
+	claims, err := r.st.IssueClaims(r.ctx, "legion", issue.Key)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("the replacement pod's tester claims = %d, %v, want one", len(claims), err)
+	}
+	held := claims[0]
+	got := readCheckOpenedAt(t, r.pool, r.records, check)
+	if held.Token == ordinary || held.Role != claim.RoleTester || held.Pending == nil || held.Pending.CheckLook.Look != check.Looks ||
+		!held.Pending.CheckLook.OpenedAt.Equal(check.OpenedAt) || !got.Open() || !got.LookOpen {
+		t.Fatalf("the new tester %s holds %+v, want the original open look of the production check", held.Token, held.Pending)
 	}
 }
 

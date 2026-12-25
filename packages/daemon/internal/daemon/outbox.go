@@ -4731,6 +4731,13 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if made == "" {
 		return false, nil
 	}
+	if replacing, err := r.replacePodForCheck(ctx, row, issue, check, slot, pod); err != nil || replacing {
+		if err != nil {
+			return false, err
+		}
+		return false, wait.Errorf("%s%s of %s needs its launcher slot in a new pod: %w",
+			pods.StartWaitsForPodPrefix, role, issue.Key, runtime.ErrAwaitsPodUpdate)
+	}
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
 	mayHoldCheck := check != nil && !record.InWorkflow(issue)
 	if !told || mayHoldCheck {

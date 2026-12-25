@@ -77,6 +77,7 @@ type IdleReleaseMark struct {
 	Role           claim.Role
 	SuspendsNoRole bool
 	Close          bool
+	CheckStartRow  int64
 	Rows           []IdleReleaseRow
 }
 
@@ -279,6 +280,15 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 	if err != nil || !writes {
 		return false, err
 	}
+	if mark.CheckStartRow != 0 {
+		if !mark.SuspendsNoRole || mark.Close {
+			return false, fmt.Errorf("the production check's release of %s must suspend no role", issue)
+		}
+		stands, err := checkStartNeedsRelease(ctx, tx, project, issue, mark.CheckStartRow)
+		if err != nil || !stands {
+			return false, err
+		}
+	}
 	if mark.Close {
 		for _, row := range mark.Rows {
 			if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
@@ -322,10 +332,10 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 		kind, role = releaseKindUnowned, ""
 	}
 	if _, err := tx.Exec(ctx, `insert into issue_releases
-			(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, marked_at, turn_start, teardown)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, $12)`,
+			(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, marked_at, turn_start, teardown, check_start_row)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, $12, nullif($13::bigint, 0))`,
 		project, issue, int64(mark.Generation), first, boundary, last, started, wake, role, kind, turned,
-		string(TeardownNotReached)); err != nil {
+		string(TeardownNotReached), mark.CheckStartRow); err != nil {
 		return false, fmt.Errorf("mark the release of %s: %w", issue, err)
 	}
 	if !mark.SuspendsNoRole {
