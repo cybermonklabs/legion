@@ -276,7 +276,7 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 func (r *Reconciler) queueRequests(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) answerQueue {
 	queue := answerQueue{waiting: make([]waitingRequest, 0, len(requests)+len(reads))}
 	if len(requests) > 0 {
-		places, err := writer.VerifyPlaces(ctx, requests, verifyRetry)
+		places, err := writer.VerifyPlaces(ctx, requests)
 		if err != nil {
 			r.Logger.Warn("ci verify did not read where each of its requests stands; it places those it did not read by what it knew of them",
 				"requests", len(requests), "error", err)

@@ -34,7 +34,7 @@ type Writer interface {
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	VerifyRequest(contracts.CIHead) (contracts.CIVerifyRequest, time.Time, bool, error)
-	VerifyPlaces(context.Context, []contracts.CIVerifyRequest, time.Duration) ([]cistore.VerifyPlace, error)
+	VerifyPlaces(context.Context, []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIVerifyRequest) error

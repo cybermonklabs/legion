@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -220,5 +222,146 @@ func TestDoneVerifyingKeepsAReplacementCopiedBeforeItsDeleteReturns(t *testing.T
 	}
 	if requests, err := writer.VerifyRequests(testwait.Context(t)); err != nil || len(requests) != 1 || requests[0] != fresh {
 		t.Fatalf("the replacement request is not queued for its own read: %+v (%v)", requests, err)
+	}
+}
+
+type pausedVerifyRefill struct {
+	verifyCache
+	key        string
+	applied    chan kvwatch.Read
+	completing chan kvwatch.Read
+	release    <-chan struct{}
+}
+
+func (c pausedVerifyRefill) Apply(entry kvwatch.Entry, read kvwatch.Read) {
+	c.verifyCache.Apply(entry, read)
+	if read.Recreated && entry.Key == c.key && entry.Op == kvwatch.OpPut {
+		c.applied <- read
+	}
+}
+
+func (c pausedVerifyRefill) CompleteRead(read kvwatch.Read) {
+	if read.Recreated {
+		c.completing <- read
+		<-c.release
+	}
+	c.verifyCache.CompleteRead(read)
+}
+
+func TestDoneVerifyingKeepsTheSameClaimRestoredBeforeRefillCompletes(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	store := openVerifyingStore(t, conn, verifyFake())
+	revision, err := store.requestVerify(t.Context(), verifyHead, 1, "surviving-claim")
+	if err != nil {
+		t.Fatalf("write the surviving claim's request: %v", err)
+	}
+	writer := dispatchWriter(t, conn)
+	base := writer.store.kv()
+	key := verifyKey(verifyHead.Owner, verifyHead.Repo, verifyHead.Number, verifyHead.SHA)
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(resume)
+	paused := pausedVerifyRefill{
+		verifyCache: verifyCache{writer.requests}, key: key,
+		applied: make(chan kvwatch.Read, 1), completing: make(chan kvwatch.Read, 1), release: release,
+	}
+	waits := &fakeWaits{}
+	options := append([]kvwatch.Option{
+		kvwatch.WithKeys(verifyRequestKeys),
+		kvwatch.WithRereadBackoff(verifyRereads),
+		kvwatch.WithStaleBound(verifyStaleBound),
+		kvwatch.WithLogger(writer.requests.logger.Slog()),
+		kvwatch.WithStreamProbeInterval(0),
+	}, waits.options()...)
+	writer.requests.watcher = kvwatch.New("ci verify requests", base, paused, options...)
+	writer.requests.watcher.Start()
+	old := listedRequest(t, writer, revision)
+	asked, err := base.Get(key)
+	if err != nil {
+		t.Fatalf("read the surviving claim's stored request: %v", err)
+	}
+	fresh := old
+	wrapped := afterVerifyDelete{KeyValue: base.WatchHandle(), after: func() {
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("bind JetStream: %v", err)
+		}
+		if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+			t.Fatalf("delete stream A after its request deletion committed: %v", err)
+		}
+		testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
+			Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour,
+		})
+		kv, err := js.KeyValue(bus.CIStateBucket)
+		if err != nil {
+			t.Fatalf("bind stream B: %v", err)
+		}
+		for next := uint64(1); next < old.Revision; next++ {
+			if _, err := kv.Put(fmt.Sprintf("pad.%d", next), []byte("{}")); err != nil {
+				t.Fatalf("pad stream B before revision %d: %v", old.Revision, err)
+			}
+		}
+		repeated, err := kv.Put(key, asked.Value())
+		if err != nil || repeated != old.Revision {
+			t.Fatalf("restore the same claim at revision %d: got %d (%v)", old.Revision, repeated, err)
+		}
+		if err := writer.requests.watcher.Rewatch(testwait.Context(t), conn); err != nil {
+			t.Fatalf("start stream B's refill before stream A's delete returns: %v", err)
+		}
+		applied := testwait.Receive(t, "stream B's restored request to reach the production copy", paused.applied)
+		completing := testwait.Receive(t, "stream B's refill to pause before CompleteRead", paused.completing)
+		if applied != completing || !applied.Recreated || applied.Stream.UnixNano() == old.Stream {
+			t.Fatalf("the paused refill did not apply the replacement stream: applied %+v, completing %+v, stream A %d", applied, completing, old.Stream)
+		}
+		fresh.Stream = applied.Stream.UnixNano()
+		if writer.requests.watcher.Following() {
+			t.Fatal("stream B's paused refill already follows its bucket")
+		}
+		writer.requests.mu.Lock()
+		copied, kept := writer.requests.requests.Get(key)
+		writer.requests.mu.Unlock()
+		if !kept || copied.request.Head != old.Head || copied.request.Revision != old.Revision ||
+			copied.request.Episode != old.Episode || copied.request.ClaimID != old.ClaimID {
+			t.Fatalf("the refill did not copy the surviving request before stream A's delete returned: %+v, kept %v", copied, kept)
+		}
+	}}
+	writer.store.kv = func() bus.KeyValue {
+		return bus.NewKeyValue(base.Legacy(), wrapped, base.Streams())
+	}
+
+	if err := writer.DoneVerifying(t.Context(), old); err != nil {
+		t.Fatalf("finish stream A's successful delete while stream B's refill is paused: %v", err)
+	}
+	resume()
+	if err := writer.requests.watcher.WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("finish stream B's refill after stream A's local drop: %v", err)
+	}
+
+	held, written, queued, err := writer.VerifyRequest(fresh.Head)
+	if err != nil || !queued || held != fresh || written.IsZero() {
+		t.Errorf("stream A's completed delete evicted stream B's restored request: %+v written %v, queued %v (%v), want %+v", held, written, queued, err, fresh)
+	}
+	entry, err := base.Get(key)
+	if err != nil || entry.Revision() != fresh.Revision || string(entry.Value()) != string(asked.Value()) {
+		t.Fatalf("stream B no longer stores the surviving request: %v (%v), want revision %d and the original value", entry, err, fresh.Revision)
+	}
+	if requests, err := writer.VerifyRequests(testwait.Context(t)); err != nil || len(requests) != 1 || requests[0] != fresh {
+		t.Fatalf("the completed watch lost stream B's restored request: %+v (%v), want %+v", requests, err, fresh)
+	}
+
+	writer.store.kv = func() bus.KeyValue { return base }
+	if err := writer.DoneVerifying(t.Context(), fresh); err != nil {
+		t.Fatalf("delete stream B's matching request after its refill completed: %v", err)
+	}
+	if held, _, queued, err := writer.VerifyRequest(fresh.Head); err != nil || queued {
+		t.Fatalf("matching cleanup kept stream B's completed request locally: %+v, queued %v (%v)", held, queued, err)
+	}
+	if requests, err := writer.VerifyRequests(testwait.Context(t)); err != nil || len(requests) != 0 {
+		t.Fatalf("matching cleanup left a completed request listed: %+v (%v)", requests, err)
+	}
+	if _, err := base.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("matching cleanup left stream B's request in storage: %v", err)
 	}
 }

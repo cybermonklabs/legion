@@ -263,11 +263,11 @@ type writtenAgain struct {
 	rewrite func()
 }
 
-func (w writtenAgain) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest, fresh time.Duration) ([]cistore.VerifyPlace, error) {
+func (w writtenAgain) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
 	if w.before {
 		w.once.Do(w.rewrite)
 	}
-	places, err := w.Writer.VerifyPlaces(ctx, requests, fresh)
+	places, err := w.Writer.VerifyPlaces(ctx, requests)
 	w.once.Do(w.rewrite)
 	return places, err
 }
@@ -337,6 +337,160 @@ func TestARequestWrittenAgainAfterTheListingIsAnsweredAtItsOwnWrite(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+type afterReadListing struct {
+	Writer
+	after func()
+}
+
+func (w afterReadListing) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
+	reads, err := w.Writer.ReadRequests(ctx)
+	if err == nil {
+		w.after()
+	}
+	return reads, err
+}
+
+func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	paced := &simClock{Fake: clocktest.New(time.Now()), running: map[*simBudget]bool{}, waiting: -1}
+	h.reconciler.Open = h.openWriter(paced.Now)
+	other := h.replica()
+	other.Open = h.openWriter(paced.Now)
+	leases, err := h.pool.Leases()
+	if err != nil {
+		t.Fatalf("the lease pool: %v", err)
+	}
+	calls := &fakeGitHubLatency{
+		base: inProcess{handler: http.HandlerFunc(h.github.serve)}, clock: paced.Fake,
+		paths: map[string]bool{}, latency: 20 * time.Second,
+	}
+	for i, r := range []*Reconciler{h.reconciler, other} {
+		lease, err := leases.For("CI verify placement process " + strconv.Itoa(i))
+		if err != nil {
+			t.Fatalf("reserve process %d's lease caller: %v", i, err)
+		}
+		r.VerifyLeases = lease
+		r.passClock, r.now, r.VerifyPace = paced, paced.Now, VerifyRequestPace
+		r.GitHub = h.github.clientAt("https://github.test", r.Limits, githubapp.WithHTTPClient(&http.Client{Transport: calls}))
+		r.hooks = &passHooks{answersWait: paced.answersWait, takenUp: paced.takenUp}
+	}
+	older := make([]fakePull, verifyAnswerConcurrency)
+	for i := range older {
+		older[i] = head(int64(2001 + i))
+		h.seedHead(gitHubRepository, older[i].number, older[i].sha, "open", longAgo)
+		calls.time(runsOf(older[i]))
+	}
+	h.askVerify(h.ciBucket(), older...)
+	held := head(2101)
+	h.seedHead(gitHubRepository, held.number, held.sha, "open", longAgo)
+	revision := h.askVerify(h.ciBucket(), held)[0]
+	request := h.waitListed(ciHeadOf(held), revision)
+	h.putRecordAt(gitHubOwner, gitHubName, held, cistore.State{})
+	suite := atHead(gitHubRepository, held.sha, checkSuite(2101, "in_progress", "", otherApp, "2026-12-01T00:05:01Z"))
+	suite["latest_check_runs_count"] = 1
+	h.github.setCheckSuites(gitHubRepository, held.sha, suite)
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("open process A's writer: %v", err)
+	}
+	places, err := writer.VerifyPlaces(h.ctx, []contracts.CIVerifyRequest{request})
+	if err != nil || len(places) != 1 || !places[0].Held.IsZero() {
+		t.Fatalf("process A's first placement = %+v, %v; want the request with no held answer", places, err)
+	}
+	cachedAt := paced.Now()
+	var admit sync.Once
+	h.reconciler.hooks.takenUp = func(head contracts.CIHead, read bool) {
+		admit.Do(func() { paced.Advance(12 * time.Second) })
+		paced.takenUp(head, read)
+	}
+
+	paced.run(t, func() { h.reconciler.Verify(h.ctx) }, nil)
+
+	if got := h.github.countPath(runsOf(held)); got != 0 {
+		t.Fatalf("process A started H %d times before its first admission window ended; want none", got)
+	}
+	for _, pull := range older {
+		if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev == 0 {
+			t.Fatalf("the older work did not finish after consuming A's admission window: #%d has %+v", pull.number, state)
+		}
+	}
+	if _, local := h.reconciler.heldVerifyFailure(request); local {
+		t.Fatal("process A remembers a retry delay for H, which it never started")
+	}
+	reads := []fakePull{head(2201), head(2202), head(2203), head(2204), head(2205), head(2206), head(2207), head(2208)}
+	var readWrites []time.Time
+	var listed sync.Once
+	opened := other.Open
+	other.Open = func() (Writer, error) {
+		writer, err := opened()
+		if err != nil {
+			return nil, err
+		}
+		return afterReadListing{Writer: writer, after: func() {
+			listed.Do(func() {
+				if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
+					t.Fatalf("process B's read listing holds the lease = %v, %v; want true", held, err)
+				}
+				h.askRead(reads...)
+				for _, pull := range reads {
+					entry, err := h.ci.Get(readRequestKey(ciHeadOf(pull)))
+					if err != nil {
+						t.Fatalf("read the competing request of #%d: %v", pull.number, err)
+					}
+					readWrites = append(readWrites, entry.Created())
+				}
+			})
+		}}, nil
+	}
+
+	paced.run(t, func() { other.Verify(h.ctx) }, nil)
+
+	state := h.stateAt(gitHubRepository, held.number, held.sha)
+	if state == nil || state.VerifyHeldRev != request.Revision || state.VerifyHeldStream != request.Stream || state.VerifyHeldAt == 0 || state.VerifiedRev != 0 {
+		t.Fatalf("process B left H's record %+v; want its actual held stamp for request %+v, and no answer", state, request)
+	}
+	if len(readWrites) != len(reads) {
+		t.Fatalf("process B's listing wrote %d competing reads, want %d", len(readWrites), len(reads))
+	}
+	lastHeld := time.UnixMilli(state.VerifyHeldAt)
+	for i, written := range readWrites {
+		if !places[0].Written.Before(written) || !written.Before(lastHeld) {
+			t.Fatalf("H write %s, read #%d write %s, B hold %s; want Hwrite < readswrite < Bheld", places[0].Written, reads[i].number, written, lastHeld)
+		}
+		if got := h.github.countPath(runsOf(reads[i])); got != 0 {
+			t.Fatalf("process B read competing head #%d %d times, though its request was written after B's listing", reads[i].number, got)
+		}
+	}
+	if age := paced.Now().Sub(cachedAt); age >= time.Minute {
+		t.Fatalf("process A's cached absence is already %s old; want its return inside one minute", age)
+	}
+	if _, local := h.reconciler.heldVerifyFailure(request); local {
+		t.Fatal("process B's held answer changed process A's local retry eligibility")
+	}
+	if failed, local := other.heldVerifyFailure(request); !local || !paced.Now().Before(failed.retryAt) {
+		t.Fatalf("process B's local retry = %+v, remembered %v; want a held-answer delay that process A does not share", failed, local)
+	}
+	var started []string
+	h.reconciler.hooks.takenUp = func(head contracts.CIHead, read bool) {
+		started = append(started, head.Number)
+		if read != (head != ciHeadOf(held)) {
+			t.Errorf("head %+v starts as read=%v, want only H to start as a verify request", head, read)
+		}
+		paced.takenUp(head, read)
+	}
+
+	paced.run(t, func() { h.reconciler.Verify(h.ctx) }, nil)
+
+	want := []string{"2201", "2202", "2203", "2204", "2205", "2206", "2207", "2208", "2101"}
+	if !slices.Equal(started, want) {
+		t.Fatalf("process A reacquired the lease and started %v, want %v: the reads precede B's last held answer, not H's original write", started, want)
+	}
+	if left := h.readRequests(); len(left) != 0 {
+		t.Fatalf("process A left competing reads unanswered: %+v", left)
 	}
 }
 

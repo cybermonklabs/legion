@@ -425,10 +425,13 @@ func crKVFed(t *testing.T, target uint64, out, rows *crJSONL, kv []crKVEntry) *c
 	if err != nil {
 		t.Fatalf("stream: %v", err)
 	}
-	if last := crPublish(t, ctx, js, "kv.target"); last != target {
-		t.Fatalf("the stream's last sequence is %d, want %d", last, target)
+	if target != 0 {
+		if last := crPublish(t, ctx, js, "kv.target"); last != target {
+			t.Fatalf("the stream's last sequence is %d, want %d", last, target)
+		}
 	}
 	o := newCrStreamObserver(crKVStream, stream, true, out, rows, nil)
+	o.conn = js.Conn()
 	o.filter = crKVSubjectPrefix + ">"
 	t.Cleanup(func() {
 		o.closeChannel()

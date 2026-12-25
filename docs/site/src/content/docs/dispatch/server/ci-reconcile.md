@@ -326,8 +326,12 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A request written while a pass runs waits for the next pass's listing, which places it by its write.
   So a request waits past the listener's ten minutes only where more than ten minutes of older work stands ahead of it: about 830 heads at three requests a head, at one request each 200 milliseconds (below) with the pauses between passes, and fewer where reads that hang hold places; past that, requests are still answered in the same order.
 
-- To learn the holds, the pass reads the record of each verify request, one read of the bucket each and at most `cistore.RecordWait` for all of them however many requests it holds, and keeps what each read found, a hold or none, while the watch holds the request: a request this process held, or whose record it read, less than a minute before is placed with no read, so the next pass reads on from the records the last one did not reach.
-  A read that fails, or that the wait ends, stops the reads, and a record that does not decode is passed over; a request not read is placed by what the process knew of it, and by its write where it knew nothing, so a hold the other process wrote is found by the next read of that record, a minute or more after the read that last found none, and later where the reads of a pass stop before that record.
+- To learn the holds, the pass refreshes each current verify request's record under its exclusive lease, with one `cistore.RecordWait` for the entire batch before the admission timer starts.
+  It reads unknown placement first, then the least recently refreshed placement, using a process-local successful-refresh ordinal rather than elapsed time.
+  Successful reads and this process's held answers advance that ordinal, including when clock values tie; failed, timed-out, malformed and unvisited reads do not.
+  Refresh order does not change service order: the queue still sorts by the request's write or last held answer.
+  A read that fails, or that the wait ends, stops the reads, and a record that does not decode is passed over.
+  A request not read uses the process's remembered placement, or its write where none is known; that fallback is not permission to skip a healthy read on a later pass.
   A request the watch has replaced since the listing is placed as the replacement, with its own episode, stream, revision and write time, with no read of its record.
   A pass starts no further answer once its context has ended, a limit on the App's budget is in force, or an answer has met one; the answers already started finish.
 

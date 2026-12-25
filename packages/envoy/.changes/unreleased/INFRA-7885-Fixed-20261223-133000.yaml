@@ -5,8 +5,11 @@ body: |-
   opening and walking a new watch for each listing. A listing waits for acknowledged writes and
   deletes in the same storage incarnation with two remote reads; shared bounded repair survives
   a listing's deadline. Cleanup preserves each request's identity when storage repeats revisions,
-  including the verify watch's local copy. Recreated requests inherit no earlier claim's backoff
-  or limit, while rewrites of a surviving verify claim keep their failure state. A timed-out
+  including the verify watch's local copy while a replacement refill is incomplete. Each leased
+  pass refreshes held-answer placement within one shared bound, progressing through unread records
+  even when clock values tie; another holder's answer cannot remain hidden by a freshness timer.
+  Recreated requests inherit no earlier claim's backoff or limit, while rewrites of a surviving
+  verify claim keep their failure state. A timed-out
   pass releases its lease and is due again without another cooldown; starts remain at least
   five seconds apart. Older read requests no longer wait behind a backlog.
 time: 2026-12-23T13:30:00Z

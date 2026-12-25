@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -33,7 +34,7 @@ func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision u
 	}
 	if err == nil && marked {
 		held := time.UnixMilli(at)
-		w.requests.learnHold(verifyKey(head.Owner, head.Repo, head.Number, head.SHA), verifyHold{revision: revision, stream: stream, at: held, read: held})
+		w.requests.learnHold(verifyKey(head.Owner, head.Repo, head.Number, head.SHA), verifyHold{revision: revision, stream: stream, at: held})
 	}
 	return marked, err
 }
@@ -65,45 +66,51 @@ func (p VerifyPlace) At() time.Time {
 }
 
 // VerifyPlaces answers, for each of requests, its place in the verify loop's queue (VerifyPlace).
-// The process keeps what each read of a record found of a request's hold, its absence included,
-// and what it held itself, for as long as the watch holds the request; a request known at most
-// fresh ago is answered with no read, so a later pass reads only the records of the requests that
-// are new or whose knowledge is older. A request the watch holds at another revision or stream is
-// placed as that request, by its write, with no read. The other records are read in the order of
-// requests, at most RecordWait for all of them, however many requests there are. A read that
-// fails, or that the wait ends, ends the reads, and a record that does not decode is passed over;
-// each request not read is answered what the process knew of it, held or not however old, and not
-// held where it knew nothing. The error is the first read's that failed. A hold another process
-// writes after a read that found none is found by the first read of its record once that read is
-// fresh old.
-func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest, fresh time.Duration) ([]VerifyPlace, error) {
+// The process keeps each request's last known hold, its absence included, while the watch holds
+// that request. A request the watch holds at another revision or stream is placed as that request,
+// by its write, with no read. Current requests' records are refreshed, unknown first and then least
+// recently refreshed first, in request order for ties, within one shared RecordWait. Successful
+// refreshes advance a process-local ordinal, so later batches reach the unread tail even when
+// clock values tie. A read failure ends the reads; a record that does not decode is passed over.
+// Each request not refreshed keeps its last known place, or its write where nothing is known.
+// The result retains input order, and the error is the first read or decoding failure.
+func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]VerifyPlace, error) {
 	places := make([]VerifyPlace, len(requests))
-	now := w.store.clock.Now()
-	since := now.Add(-fresh)
+	type refresh struct {
+		index int
+		read  uint64
+		key   string
+	}
+	pending := make([]refresh, 0, len(requests))
 	kv := w.store.kv()
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	var failed error
-	stopped := false
 	for i, request := range requests {
 		head := request.Head
-		record := Key(head.Owner, head.Repo, head.Number, head.SHA)
-		key := verifyKeyPrefix + "." + record
+		key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 		placed, written, current, hold, known := w.requests.place(key, request)
 		places[i].Request, places[i].Written = placed, written
+		var order uint64
 		if known {
 			places[i].Held = hold.at
+			order = hold.read
 		}
-		if !current || stopped || known && !hold.read.Before(since) {
-			continue
+		if current {
+			pending = append(pending, refresh{index: i, read: order, key: key})
 		}
-		learned := verifyHold{revision: request.Revision, stream: request.Stream, read: now}
+	}
+	slices.SortStableFunc(pending, func(a, b refresh) int { return cmp.Compare(a.read, b.read) })
+	var failed error
+	for _, next := range pending {
+		request := requests[next.index]
+		record := next.key[len(verifyKeyPrefix)+1:]
+		learned := verifyHold{revision: request.Revision, stream: request.Stream}
 		entry, err := kv.GetWithin(read, record)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
 		case err != nil:
-			failed, stopped = cmp.Or(failed, err), true
-			continue
+			failed = cmp.Or(failed, err)
+			return places, failed
 		default:
 			var held struct {
 				Rev    uint64 `json:"verify_held_rev"`
@@ -118,9 +125,9 @@ func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerify
 				learned.at = time.UnixMilli(held.At)
 			}
 		}
-		w.requests.learnHold(key, learned)
-		_, _, _, hold, _ = w.requests.place(key, request)
-		places[i].Held = hold.at
+		w.requests.learnHold(next.key, learned)
+		_, _, _, hold, _ := w.requests.place(next.key, request)
+		places[next.index].Held = hold.at
 	}
 	return places, failed
 }

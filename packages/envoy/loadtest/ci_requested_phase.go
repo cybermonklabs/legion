@@ -1245,12 +1245,22 @@ type crSealReader struct {
 	dir     string
 	seals   []crSeal
 	read    map[crSealKey]*crEvidenceSet
+	end     time.Time
 	warmEnd time.Time
 	coldK   time.Time
 }
 
 func newCrSealReader(dir string, seals []crSeal) *crSealReader {
 	return &crSealReader{dir: dir, seals: seals, read: map[crSealKey]*crEvidenceSet{}}
+}
+
+func (r *crSealReader) phase(end time.Time) *crSealReader {
+	if end.IsZero() || r.end.Equal(end) {
+		return r
+	}
+	phase := newCrSealReader(r.dir, crSealsAt(r.seals, end))
+	phase.end, phase.warmEnd, phase.coldK = end, r.warmEnd, r.coldK
+	return phase
 }
 
 func crKeyOf(s *crSeal) crSealKey { return crSealKey{number: s.Number, at: s.At.UnixNano()} }
@@ -1265,12 +1275,16 @@ func (r *crSealReader) evidence(s *crSeal) *crEvidenceSet {
 }
 
 func (r *crSealReader) at(s *crSeal, end time.Time) *crEvidenceSet {
-	if end.IsZero() || !s.At.After(end) {
-		return r.evidence(s)
-	}
+	phase := r.phase(end)
 	cut := *s
-	cut.At, cut.cutFrom = end, s.At
-	return r.evidence(&cut)
+	cut.phase = end
+	if !cut.cutFrom.IsZero() {
+		cut.At, cut.cutFrom = cut.cutFrom, time.Time{}
+	}
+	if !end.IsZero() && cut.At.After(end) {
+		cut.At, cut.cutFrom = end, cut.At
+	}
+	return phase.evidence(&cut)
 }
 
 func crWitnessRows[T any](r *crSealReader, s *crSeal, end time.Time, file string, keep func(crCut, T) bool) ([]T, bool) {
@@ -1356,21 +1370,17 @@ func (r *crSealReader) run(seals []crSeal) (crRunRecord, bool) {
 }
 
 func crJudgePhase(r *crSealReader, seals []crSeal, end time.Time, sealed *crSeal, judge func(*crEvidenceSet) (*crJudgment, []string)) (*crJudgment, []string, []crSeal) {
-	bound := sealed
-	if bound == nil && len(seals) > 0 {
-		newest := seals[len(seals)-1]
-		if !end.IsZero() && newest.At.After(end) {
-			newest.At, newest.cutFrom = end, newest.At
+	if len(seals) == 0 {
+		return nil, nil, nil
+	}
+	if end.IsZero() {
+		end = seals[len(seals)-1].At
+		if sealed != nil {
+			end = sealed.At
 		}
-		bound = &newest
 	}
-	if bound == nil {
-		return nil, nil, nil
-	}
-	held := crSealsUpTo(seals, bound)
-	if len(held) == 0 {
-		return nil, nil, nil
-	}
+	r = r.phase(end)
+	held := r.seals
 	last := &held[len(held)-1]
 	ev := r.evidence(last)
 	judgeAt := func(ev *crEvidenceSet) (*crJudgment, []string) {
@@ -1479,7 +1489,7 @@ func (r *crSealReader) exclusions(later []crSeal, end, k time.Time) []crPhaseFau
 	var out []crPhaseFaults
 	latest := func(of func(crSourceFault) bool) *crEvidenceSet {
 		for i := len(later) - 1; i >= 0; i-- {
-			if ev := r.at(&later[i], end); ev.holds(of) {
+			if ev := r.evidence(&later[i]); ev.holds(of) {
 				view := *ev
 				view.coldK, view.resolvedK = k, true
 				return &view
@@ -1498,6 +1508,21 @@ func (r *crSealReader) exclusions(later []crSeal, end, k time.Time) []crPhaseFau
 		out = append(out, crFaults(nil, nil, time.Time{}, nil, ev.calls, end, nil))
 	}
 	return out
+}
+
+func crSealsAt(seals []crSeal, end time.Time) []crSeal {
+	held := slices.Clone(seals)
+	for i := range held {
+		s := &held[i]
+		s.phase = end
+		if !s.cutFrom.IsZero() {
+			s.At, s.cutFrom = s.cutFrom, time.Time{}
+		}
+		if !end.IsZero() && s.At.After(end) {
+			s.At, s.cutFrom = end, s.At
+		}
+	}
+	return held
 }
 
 func crSealsUpTo(seals []crSeal, bound *crSeal) []crSeal {

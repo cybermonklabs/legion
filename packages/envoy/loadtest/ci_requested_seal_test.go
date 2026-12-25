@@ -2530,18 +2530,20 @@ func crActualKExitControl(t *testing.T, second, catchup bool) {
 	}
 }
 
-func crFailedAtomicWarmTick(t *testing.T, head, afterW int, margin time.Duration) (string, time.Time, crSeal) {
+func crFailedAtomicWarmTick(t *testing.T, head, afterW int, margin, lastStored time.Duration) (string, time.Time, crSeal) {
 	t.Helper()
 	e := crSmallEvidence("fixed")
 	implied := e.run.WarmEnd
 	w := implied.Add(time.Millisecond)
 	e.run.WarmEnd = w
-	e.request(head, implied.Add(-crAnswerBound-margin))
-	e.rewrite(afterW, 1, w.Add(time.Millisecond))
-	e.record(head+2, implied.Add(29*time.Second))
+	e.request(head, w.Add(-crAnswerBound-margin))
+	if afterW != 0 {
+		e.rewrite(afterW, 1, w.Add(time.Millisecond))
+	}
+	e.record(head+2, w.Add(lastStored))
 	dir := e.write(t)
 	crAppendRows(t, filepath.Join(dir, crFileRecord), e.recordRows())
-	previous := implied.Add(-time.Minute)
+	previous := w.Add(-time.Minute)
 	snapshot := crRunAt(e.run, previous)
 	crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{{T: previous, Record: &snapshot}})
 	sealer, err := newCrSealer(dir, nil)
@@ -2623,7 +2625,7 @@ func crFailedAtomicWarmTick(t *testing.T, head, afterW int, margin time.Duration
 func TestCIRequestedAFailedAtomicWarmSealCannotGiveALaterTickItsFinalityMargin(t *testing.T) {
 	t.Parallel()
 	const head, afterW = 1_000_096, 1_000_097
-	dir, w, tick := crFailedAtomicWarmTick(t, head, afterW, 20*time.Second)
+	dir, w, tick := crFailedAtomicWarmTick(t, head, afterW, 20*time.Second, 29*time.Second)
 	final, err := crSealFinal(dir, tick.At.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -2646,7 +2648,7 @@ func TestCIRequestedAFailedAtomicWarmSealCannotGiveALaterTickItsFinalityMargin(t
 		t.Errorf("warm end %s, want actual W %s rather than the post-W tick", j.Warm.End, w)
 	}
 	if entry := crEntryOf(t, j.Warm, crKeyVerify, head); entry.Stands || entry.Final {
-		t.Errorf("warm entry %+v; its deadline is only 20.001s before actual W, short of the unsealed phase's 30s finality margin", entry)
+		t.Errorf("warm entry %+v; its deadline is only 20s before actual W, short of the unsealed phase's 30s finality margin", entry)
 	}
 	if slices.ContainsFunc(j.Warm.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(afterW) }) {
 		t.Error("the warm census includes a request written after actual W")
@@ -2656,7 +2658,7 @@ func TestCIRequestedAFailedAtomicWarmSealCannotGiveALaterTickItsFinalityMargin(t
 func TestCIRequestedAQueuedPostWTickKeepsItsStandingFailureWhenTheFinalSuffixIsDamaged(t *testing.T) {
 	t.Parallel()
 	const head, afterW = 1_000_102, 1_000_103
-	dir, w, tick := crFailedAtomicWarmTick(t, head, afterW, 40*time.Second)
+	dir, w, tick := crFailedAtomicWarmTick(t, head, afterW, 40*time.Second, 29*time.Second)
 	tickOnly := crJudged(t, dir)
 	crRequireVerdict(t, tickOnly, "FIXED_FAIL", "no W seal")
 	want := crEntryOf(t, tickOnly.Warm, crKeyVerify, head)
@@ -2685,6 +2687,71 @@ func TestCIRequestedAQueuedPostWTickKeepsItsStandingFailureWhenTheFinalSuffixIsD
 		if slices.ContainsFunc(phase.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(afterW) }) {
 			t.Error("the warm census includes a request written after actual W")
 		}
+	}
+}
+
+func TestCIRequestedAQueuedPostWTickKeepsItsCoverageWhenTheFinalHasNoTarget(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		damaged bool
+	}{
+		{name: "intact final suffix"},
+		{name: "damaged final suffix", damaged: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const head = 1_000_104
+			dir, w, tick := crFailedAtomicWarmTick(t, head, 0, 40*time.Second, -65*time.Second)
+			seals, problems := crReadSeals(dir)
+			if len(problems) != 0 || len(seals) != 2 {
+				t.Fatalf("seals %+v, problems %q; want the prior tick and the queued tick after the failed W write", seals, problems)
+			}
+			if !seals[0].At.Equal(w.Add(-60*time.Second)) || !tick.At.After(w) {
+				t.Fatalf("prior tick at %s and queued tick at %s; want W-60s and a stamp after W %s", seals[0].At, tick.At, w)
+			}
+			ev := crReadSealed(dir, &tick, seals, nil)
+			kv, ok := crKVAt(ev.observers)
+			if !ok || kv.TargetSeq == 0 || kv.TargetSeq != kv.WrittenSeq || kv.position().written != kv.TargetSeq ||
+				!kv.position().wholeThrough.Equal(w.Add(-65*time.Second)) {
+				t.Fatalf("queued tick KV %+v, position %+v; want target == written == R, with R stored at W-65s", kv, kv.position())
+			}
+			tickOnly := crJudged(t, dir)
+			crRequireVerdict(t, tickOnly, "FIXED_FAIL", "no W seal")
+			want := crEntryOf(t, tickOnly.Warm, crKeyVerify, head)
+			if !want.Written.Add(crAnswerBound).Equal(w.Add(-40*time.Second)) || !want.Stands || !want.Final ||
+				len(want.Excluded) != 0 || !tickOnly.Warm.End.Equal(w) {
+				t.Fatalf("tick-only warm entry %+v at %s; want deadline W-40s and a standing final failure at actual W %s", want, tickOnly.Warm.End, w)
+			}
+			listener := filepath.Join(dir, crLogFile("listener"))
+			crAppendLine(t, listener, "time="+tick.At.Add(time.Millisecond).Format(time.RFC3339Nano)+" level=INFO msg=after-queued-tick")
+			final, err := crSealFinal(dir, tick.At.Add(time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a, b := final.source(crFileKV), tick.source(crFileKV); a.Bytes != b.Bytes || a.Lines != b.Lines || a.SHA256 != b.SHA256 || a.Error != "" {
+				t.Fatalf("final KV prefix %+v differs from the queued tick's %+v", a, b)
+			}
+			finalKV, ok := crKVAt(final.Observers)
+			if !ok || finalKV.TargetSeq != 0 || finalKV.Error != crNoTarget || finalKV.WrittenSeq != kv.WrittenSeq {
+				t.Fatalf("final KV %+v; want the same written R with no live target", finalKV)
+			}
+			if row.damaged {
+				crFlipAt(t, listener, tick.source(crLogFile("listener")).Bytes+2)
+			}
+			if !crReadSealed(dir, &tick, nil, nil).holds(crOfKind(crKeyVerify)) ||
+				crReadSealed(dir, &final, nil, nil).holds(crOfKind(crKeyVerify)) == row.damaged {
+				t.Fatalf("verify-source integrity does not match damaged final suffix %t", row.damaged)
+			}
+			j := crJudged(t, dir)
+			crRequireVerdict(t, j, "FIXED_FAIL", "no W seal")
+			if got := crEntryOf(t, j.Warm, crKeyVerify, head); !reflect.DeepEqual(got, want) {
+				t.Errorf("warm entry after the final seal %+v; want the identical queued-tick failure %+v", got, want)
+			}
+			if !j.Warm.End.Equal(w) {
+				t.Errorf("warm end %s, want actual W %s", j.Warm.End, w)
+			}
+		})
 	}
 }
 
@@ -3242,6 +3309,11 @@ func TestCIRequestedAFrozenLegacyOpenAtEndFailureSurvivesALostLiveWMarker(t *tes
 	if got := crEntryOf(t, intact.Warm, crKeyVerify, head); !reflect.DeepEqual(got, want) {
 		t.Fatalf("intact legacy warm entry %+v, want frozen entry %+v", got, want)
 	}
+	if out := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); out != "" {
+		if err := os.CopyFS(filepath.Join(out, "legacy-warm", "intact"), os.DirFS(dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	crFlipAt(t, filepath.Join(dir, crFileRecord), earlier.source(crFileRecord).Bytes+2)
 	r := newCrSealReader(dir, seals)
 	if !r.evidence(&earlier).holds(crOfFiles(crFileRecord)) || r.evidence(&warm).holds(crOfFiles(crFileRecord)) {
@@ -3257,5 +3329,10 @@ func TestCIRequestedAFrozenLegacyOpenAtEndFailureSurvivesALostLiveWMarker(t *tes
 	}
 	if !j.Warm.End.Equal(w) || j.OK {
 		t.Errorf("warm end %s and arm OK %t; want frozen W %s and no pass despite the preserved failure", j.Warm.End, j.OK, w)
+	}
+	if out := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); out != "" {
+		if err := os.CopyFS(filepath.Join(out, "legacy-warm", "damaged-live"), os.DirFS(dir)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

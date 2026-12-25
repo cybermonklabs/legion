@@ -760,21 +760,22 @@ func (o *crStreamObserver) catchUp(ctx context.Context, wait time.Duration) (uin
 }
 
 type crBoundaryObserver struct {
-	Stream        string          `json:"stream"`
-	Filter        string          `json:"filter"`
-	TargetSeq     uint64          `json:"target_seq"`
-	WrittenSeq    uint64          `json:"written_seq"`
-	WrittenStored time.Time       `json:"written_stored"`
-	CaughtUp      bool            `json:"caught_up"`
-	Missed        bool            `json:"missed"`
-	HeldSeq       uint64          `json:"held_seq"`
-	HeldStored    time.Time       `json:"held_stored"`
-	Error         string          `json:"error,omitempty"`
-	Gaps          []crGap         `json:"gaps,omitempty"`
-	Errors        []crFaultRecord `json:"-"`
-	prefix        *crKVPrefix
-	proven        time.Time
-	writer        *crJSONL
+	Stream              string          `json:"stream"`
+	Filter              string          `json:"filter"`
+	TargetSeq           uint64          `json:"target_seq"`
+	TargetStreamCreated int64           `json:"target_stream_created,omitempty"`
+	WrittenSeq          uint64          `json:"written_seq"`
+	WrittenStored       time.Time       `json:"written_stored"`
+	CaughtUp            bool            `json:"caught_up"`
+	Missed              bool            `json:"missed"`
+	HeldSeq             uint64          `json:"held_seq"`
+	HeldStored          time.Time       `json:"held_stored"`
+	Error               string          `json:"error,omitempty"`
+	Gaps                []crGap         `json:"gaps,omitempty"`
+	Errors              []crFaultRecord `json:"-"`
+	prefix              *crKVPrefix
+	proven              time.Time
+	writer              *crJSONL
 }
 
 func (o *crBoundaryObserver) take(s crWriterState, at time.Time) {
@@ -866,21 +867,25 @@ func crKVAt(observers []crBoundaryObserver) (crBoundaryObserver, bool) {
 
 const crNoMessageFound = 10037
 
-func (o *crStreamObserver) lastSelected(ctx context.Context) (uint64, error) {
+func (o *crStreamObserver) lastSelected(ctx context.Context) (uint64, int64, error) {
 	if o.contiguous {
 		info, err := o.stream.Info(ctx)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		return info.State.LastSeq, nil
+		var created int64
+		if o.name == crKVStream && info.Created.UnixNano() > 0 {
+			created = info.Created.UnixNano()
+		}
+		return info.State.LastSeq, created, nil
 	}
 	request, err := json.Marshal(map[string]string{"last_by_subj": o.filter})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	msg, err := o.conn.RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET."+o.stream.CachedInfo().Config.Name, request)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var answer struct {
 		Message *struct {
@@ -892,26 +897,28 @@ func (o *crStreamObserver) lastSelected(ctx context.Context) (uint64, error) {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(msg.Data, &answer); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	switch {
 	case answer.Error != nil && answer.Error.ErrCode == crNoMessageFound:
-		return 0, nil
+		return 0, 0, nil
 	case answer.Error != nil:
-		return 0, fmt.Errorf("last message of %s: %s (%d)", o.filter, answer.Error.Description, answer.Error.ErrCode)
+		return 0, 0, fmt.Errorf("last message of %s: %s (%d)", o.filter, answer.Error.Description, answer.Error.ErrCode)
 	case answer.Message == nil:
-		return 0, fmt.Errorf("last message of %s: an answer with no message", o.filter)
+		return 0, 0, fmt.Errorf("last message of %s: an answer with no message", o.filter)
 	}
-	return answer.Message.Seq, nil
+	return answer.Message.Seq, 0, nil
 }
 
 func (o *crStreamObserver) snapshot(at, deadline time.Time, catchUp bool) crBoundaryObserver {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	s := crBoundaryObserver{Stream: o.name, Filter: o.filter, writer: o.out}
-	target, err := o.lastSelected(ctx)
+	target, created, err := o.lastSelected(ctx)
 	if err != nil {
 		s.Error = "read the target: " + err.Error()
+	} else {
+		s.TargetStreamCreated = created
 	}
 	s.TargetSeq = target
 	s.take(o.out.reached(deadline), at)

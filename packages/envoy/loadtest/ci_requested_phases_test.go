@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (e *crEvidence) giveUp(n int, request uint64, at time.Time) {
@@ -715,6 +717,55 @@ func TestCIRequestedTheWarmVerdictIsReadFromTheRetainedArchive(t *testing.T) {
 		digest, err := os.ReadFile(filepath.Join(dir, crWarmDigest))
 		if err != nil || sha256Hex(archive) != retain.Archive || string(digest) != retain.Archive+"  "+crWarmArchive+"\n" || retain.Number != w.Number+1 {
 			t.Errorf("archive sha256 %s, seal %d before the copy records %s, digest file %q (%v); want that seal right after the W seal %d", sha256Hex(archive), retain.Number, retain.Archive, digest, err, w.Number)
+		}
+	})
+	t.Run("a later tick cannot add evidence outside the copied W prefixes", func(t *testing.T) {
+		t.Parallel()
+		const copied, delayed = 1_000_107, 1_000_108
+		e := crSmallEvidence("fixed")
+		w := e.run.WarmEnd
+		e.request(copied, w.Add(-12*time.Minute))
+		e.duringCut = func(t *testing.T, dir string) {
+			e.rewrite(delayed, 1, w.Add(-12*time.Minute))
+			crAppendLine(t, filepath.Join(dir, crFileKV), string(crMarshal(t, e.kv[len(e.kv)-1])))
+			sealer, err := newCrSealer(dir, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := w.Add(time.Second)
+			if _, err := crSealAt(sealer, crSealKindTick, at, e.tick(dir, at), ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dir := e.sealed(t)
+		view, err := crJudgeRun(filepath.Join(dir, crWarmDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry := crEntryOf(t, view.Warm, crKeyVerify, copied); !entry.Stands || !entry.Final || !entry.AnsweredAt.IsZero() {
+			t.Errorf("the copied unanswered request lost its frozen failure: %+v", entry)
+		}
+		if slices.ContainsFunc(view.Warm.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(delayed) }) {
+			t.Error("the archived census includes a request written only in the later tick's prefix")
+		}
+		var manifest []crManifestFile
+		if err := readJSONFile(filepath.Join(dir, crWarmDir, "manifest.json"), &manifest); err != nil {
+			t.Fatal(err)
+		}
+		warm, _ := crSealOf(t, dir, crSealKindWarm)
+		for _, entry := range manifest {
+			if entry.File != crFileKV {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, crWarmDir, crFileKV))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entry.Sealed == nil || *entry.Sealed != warm.source(crFileKV) ||
+				int64(len(raw)) != entry.Size || sha256Hex(raw) != entry.SHA256 ||
+				bytes.Contains(raw, []byte(crFixtureKey(delayed))) {
+				t.Error("the archive's KV manifest or bytes do not match the passed W prefix")
+			}
 		}
 	})
 	t.Run("an archive cut from other bytes than the W seal holds makes the warm phase INVALID", func(t *testing.T) {
@@ -2279,6 +2330,163 @@ func TestCIRequestedTheListenerAndEachDispatchShowTheirRealCILoops(t *testing.T)
 				if want := slices.Contains(row.want, reason); got != want {
 					t.Errorf("reason %q held %t, want %t; reasons: %q", reason, got, want, j.Reasons)
 				}
+			}
+		})
+	}
+}
+
+func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []struct {
+		name string
+		kind string
+		cold bool
+	}{
+		{name: "W", kind: crSealKindWarm},
+		{name: "O", kind: crSealKindCold, cold: true},
+	} {
+		t.Run(phase.name, func(t *testing.T) {
+			t.Parallel()
+			for _, suffix := range []struct {
+				name    string
+				damaged bool
+			}{
+				{name: "intact later suffix"},
+				{name: "damaged later suffix", damaged: true},
+			} {
+				t.Run(suffix.name, func(t *testing.T) {
+					t.Parallel()
+					head := 1_000_106
+					e := crSmallEvidence("fixed")
+					h := e.run.WarmEnd
+					if phase.cold {
+						head, h = crColdArrivalBase+106, e.run.ObservationEnd
+					}
+					const stalledOffset, coveredOffset, shortOffset, afterOffset = 1, 2, 3, 4
+					e.kv = slices.DeleteFunc(e.kv, func(row crKVEntry) bool { return row.T.After(h.Add(-70 * time.Second)) })
+					e.rev = 0
+					for _, row := range e.kv {
+						e.rev = max(e.rev, row.Rev)
+					}
+					request := e.request(head, h.Add(-crAnswerBound-40*time.Second))
+					e.request(head+shortOffset, h.Add(-crAnswerBound-20*time.Second))
+					e.record(head+stalledOffset, h.Add(-70*time.Second))
+					e.record(head+coveredOffset, h.Add(-time.Second))
+					e.rewrite(head+afterOffset, 1, h.Add(time.Second))
+					e.answer(head, request, h.Add(2*time.Second))
+					e.calls = append(e.calls, crGitHubRequest{
+						T: h.Add(2 * time.Second), Done: h.Add(3 * time.Second), Method: "GET", Route: crRouteCheckRuns,
+						Status: 500, SHA: crHeadSHA(head), Number: head, Page: 1, PerPage: 100,
+					})
+					dir := e.write(t)
+					if phase.cold {
+						e.until = e.run.WarmCensus.Retain.Started
+						e.seal(t, dir)
+					}
+					e.appendRecord(func(row crRecordRow) {
+						crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{row})
+					}, e.recordRows(), h.Add(-2*time.Second), h.Add(-2*time.Second))
+					rows, releaseRecord := crStallRecordSave(t, dir, h.Add(-time.Second))
+					kv, entered, releaseKV := crStalledWriter(t, filepath.Join(dir, crFileKV), crFixtureKey(head+stalledOffset))
+					clock := &crTestClock{at: h.Add(-70 * time.Second)}
+					kv.now = clock.now
+					t.Cleanup(func() { _ = kv.close() })
+					fed, _ := e.sorted()
+					observer := crKVFed(t, e.rev, kv, nil, fed)
+					t.Cleanup(releaseKV)
+					testwait.Receive(t, "the pre-boundary KV write to stall", entered)
+					sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows, crFileKV: kv})
+					if err != nil {
+						t.Fatal(err)
+					}
+					calls := 0
+					sealer.now = func() time.Time {
+						calls++
+						if calls == 1 {
+							return h
+						}
+						return h.Add(crCatchUpBound + time.Millisecond)
+					}
+					marked, markDone := make(chan time.Time, 1), make(chan struct{})
+					t.Cleanup(func() {
+						releaseKV()
+						releaseRecord()
+						testwait.Receive(t, "the delayed boundary marker to finish", markDone)
+					})
+					boundary, err := sealer.boundary(phase.kind, []*crStreamObserver{observer}, func(at time.Time) {
+						defer close(markDone)
+						marked <- at
+						record := crRunAt(e.run, at)
+						rows.writeAt(at, func(time.Time) any { return crRecordRow{T: at, Record: &record} })
+					}, "")
+					if err == nil || boundary.Kind != phase.kind || !boundary.At.Equal(h) {
+						t.Fatalf("boundary %+v, error %v; want a present %s seal and a delayed-marker error at %s", boundary, err, phase.name, h)
+					}
+					if at := testwait.Receive(t, "the boundary marker to receive its stamp", marked); !at.Equal(h) {
+						t.Fatalf("marker at %s, want %s", at, h)
+					}
+					for file, at := range map[string]time.Time{crFileKV: h.Add(-70 * time.Second), crFileRecord: h.Add(-time.Second)} {
+						if src := boundary.source(file); !src.Stalled || !src.Failed.Equal(at) {
+							t.Fatalf("boundary source %+v; want a real stalled write at %s", src, at)
+						}
+					}
+					atBoundary := crJudged(t, dir)
+					selected := atBoundary.Warm
+					if phase.cold {
+						selected = atBoundary.Cold
+					}
+					if entry := crEntryOf(t, selected, crKeyVerify, head); entry.Stands || entry.Final || len(entry.Excluded) == 0 {
+						t.Fatalf("boundary-only entry %+v; its window reaches the KV writer's source-local stall", entry)
+					}
+					rows.now = func() time.Time { return h.Add(31 * time.Second) }
+					clock.set(h.Add(31 * time.Second))
+					releaseKV()
+					crWritten(t, observer, e.rev)
+					releaseRecord()
+					testwait.Receive(t, "the recovered boundary marker to flush", markDone)
+					recovery, err := crSealFinal(dir, h.Add(40*time.Second))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if recovery.Number <= boundary.Number || recovery.source(crFileKV).Stalled || recovery.source(crFileRecord).Stalled {
+						t.Fatalf("recovery %+v; want a later capture after both source-local stalls cleared", recovery)
+					}
+					listener := filepath.Join(dir, crLogFile("listener"))
+					crAppendLine(t, listener, "time="+h.Add(41*time.Second).Format(time.RFC3339Nano)+" level=INFO msg=after-recovery")
+					final, err := crSealFinal(dir, h.Add(42*time.Second))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if suffix.damaged {
+						crFlipAt(t, listener, recovery.source(crLogFile("listener")).Bytes+2)
+					}
+					if !crReadSealed(dir, &recovery, nil, nil).holds(crOfKind(crKeyVerify)) ||
+						crReadSealed(dir, &final, nil, nil).holds(crOfKind(crKeyVerify)) == suffix.damaged {
+						t.Fatalf("source integrity does not match damaged later suffix %t", suffix.damaged)
+					}
+					j := crJudged(t, dir)
+					crRequireVerdict(t, j, "FIXED_FAIL")
+					selected = j.Warm
+					if phase.cold {
+						selected = j.Cold
+						if !bytes.Equal(crMarshal(t, j.Warm), crMarshal(t, atBoundary.Warm)) {
+							t.Error("later cold captures changed the independently frozen warm judgment")
+						}
+					}
+					if !selected.End.Equal(h) {
+						t.Errorf("phase end %s, want actual %s at %s", selected.End, phase.name, h)
+					}
+					if entry := crEntryOf(t, selected, crKeyVerify, head); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 ||
+						!entry.AnsweredAt.IsZero() || entry.Outcome != "unanswered" {
+						t.Errorf("recovered entry %+v; the verified prefix before %s proves its W/O-40s deadline was missed, without the later answer or GitHub error", entry, phase.name)
+					}
+					if entry := crEntryOf(t, selected, crKeyVerify, head+shortOffset); entry.Stands || entry.Final {
+						t.Errorf("short-margin entry %+v; its deadline is only 20s before %s, not the required 30s", entry, phase.name)
+					}
+					if slices.ContainsFunc(selected.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(head+afterOffset) }) {
+						t.Error("the phase census admitted a request written after its boundary")
+					}
+				})
 			}
 		})
 	}

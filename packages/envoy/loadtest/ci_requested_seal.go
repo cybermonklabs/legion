@@ -127,6 +127,7 @@ type crSeal struct {
 	Archive    string               `json:"archive_sha256,omitempty"`
 	Boundaries *crBoundaries        `json:"boundaries,omitempty"`
 	cutFrom    time.Time
+	phase      time.Time
 }
 
 func (s *crSeal) source(file string) crSealedSource {
@@ -549,18 +550,97 @@ func (p *crKVPrefix) add(e crKVEntry) bool {
 	return true
 }
 
-func crProvenKV(s *crSeal, earlier []crSeal, rows *[]crKVEntry) (func(line []byte), func() time.Time) {
+type crKVProof struct {
+	through time.Time
+	targets []*crSeal
+}
+
+func crKVTarget(s *crSeal, phase time.Time) (uint64, int64, bool) {
+	captured := s.At
+	if !s.cutFrom.IsZero() {
+		captured = s.cutFrom
+	}
+	if phase.IsZero() || captured.Before(phase) || s.Kind == crSealKindFinal || s.source(crFileKV).Error != "" {
+		return 0, 0, false
+	}
+	var target crBoundaryObserver
+	found := false
+	for _, o := range s.Observers {
+		if o.Stream != crKVStream {
+			continue
+		}
+		if found {
+			return 0, 0, false
+		}
+		target, found = o, true
+	}
+	return target.TargetSeq, target.TargetStreamCreated, found && target.Error == "" && target.TargetStreamCreated > 0 && target.Filter == crKVSubjectPrefix+">"
+}
+
+func crKVRecordIdentity(dir string, s *crSeal) int64 {
+	src := s.source(crFileRecord)
+	if src.Error != "" {
+		return 0
+	}
+	var identity int64
+	conflict := false
+	problem := crReadSealedSource(filepath.Join(dir, crFileRecord), src, func(line []byte) (bool, error) {
+		var row crRecordRow
+		if err := json.Unmarshal(line, &row); err != nil {
+			return false, err
+		}
+		if row.Record != nil {
+			next := row.Record.KVIdentity
+			if next < 0 || identity > 0 && next != identity {
+				conflict = true
+			}
+			identity = next
+		}
+		return false, nil
+	}, nil)
+	if problem != "" || conflict {
+		return 0
+	}
+	return identity
+}
+
+func (p *crKVProof) gapCap(dir string, s *crSeal, identity int64) (uint64, bool) {
+	if s.phase.IsZero() || identity <= 0 || len(p.targets) == 0 || crKVRecordIdentity(dir, s) != identity {
+		return 0, false
+	}
+	var limit uint64
+	found := false
+	for _, target := range p.targets {
+		seq, created, ok := crKVTarget(target, s.phase)
+		if !ok || created != identity || found && seq >= limit {
+			continue
+		}
+		if target.Number != s.Number && crKVRecordIdentity(dir, target) != identity {
+			continue
+		}
+		limit, found = seq, true
+	}
+	return limit, found
+}
+
+func crProvenKV(s *crSeal, earlier []crSeal, rows *[]crKVEntry) (func(line []byte), *crKVProof) {
 	held := s.source(crFileKV)
 	var pending []*crSeal
 	for i := range earlier {
-		if e := &earlier[i]; e.Number < s.Number && !e.At.After(s.At) && e.source(crFileKV).Bytes <= held.Bytes {
+		e := &earlier[i]
+		coverage := e.Number < s.Number && !e.At.After(s.At)
+		_, _, target := crKVTarget(e, s.phase)
+		if e.Number != s.Number && e.source(crFileKV).Bytes <= held.Bytes && (coverage || target) {
 			pending = append(pending, e)
 		}
+	}
+	if _, _, ok := crKVTarget(s, s.phase); ok {
+		pending = append(pending, s)
 	}
 	slices.SortStableFunc(pending, func(a, b *crSeal) int { return cmp.Compare(a.source(crFileKV).Bytes, b.source(crFileKV).Bytes) })
 	sha := sha256.New()
 	var size, lines int64
-	var tail time.Time
+	proof := &crKVProof{}
 	prove := func() {
 		for len(pending) > 0 && pending[0].source(crFileKV).Bytes <= size {
 			e := pending[0]
@@ -568,6 +648,12 @@ func crProvenKV(s *crSeal, earlier []crSeal, rows *[]crKVEntry) (func(line []byt
 			src := e.source(crFileKV)
 			o, ok := crKVAt(e.Observers)
 			if !ok || src.Bytes != size || src.Lines != lines || int64(len(*rows)) != lines || src.SHA256 != hex.EncodeToString(sha.Sum(nil)) {
+				continue
+			}
+			if _, _, ok := crKVTarget(e, s.phase); ok {
+				proof.targets = append(proof.targets, e)
+			}
+			if e.Number >= s.Number || e.At.After(s.At) {
 				continue
 			}
 			o.prefix = &crKVPrefix{written: o.WrittenSeq}
@@ -580,8 +666,8 @@ func crProvenKV(s *crSeal, earlier []crSeal, rows *[]crKVEntry) (func(line []byt
 			if n := len(*rows); n > 0 {
 				o.prefix.last, o.prefix.stored = (*rows)[n-1].Rev, (*rows)[n-1].T
 			}
-			if t := o.tailFrom(e.At); t.After(tail) {
-				tail = t
+			if t := o.tailFrom(e.At); t.After(proof.through) {
+				proof.through = t
 			}
 		}
 	}
@@ -591,13 +677,14 @@ func crProvenKV(s *crSeal, earlier []crSeal, rows *[]crKVEntry) (func(line []byt
 		size += int64(len(line))
 		lines++
 		prove()
-	}, func() time.Time { return tail }
+	}, proof
 }
 
 func crReadSealed(dir string, s *crSeal, earlier []crSeal, tee func(src crSource) func(line []byte)) *crEvidenceSet {
 	ev := &crEvidenceSet{at: s.At, caughtUp: s.caughtUp()}
 	observers := slices.Clone(s.Observers)
 	c := crCutOf(s.At, observers)
+	var kvProof *crKVProof
 	for _, src := range crSources {
 		var each func(line []byte)
 		if tee != nil {
@@ -605,7 +692,7 @@ func crReadSealed(dir string, s *crSeal, earlier []crSeal, tee func(src crSource
 		}
 		sealed := s.source(src.file)
 		var prefix *crKVPrefix
-		var proven func() time.Time
+		var proven *crKVProof
 		var keep crKeepLine
 		if src.file == crFileKV {
 			kv, _ := crKVAt(observers)
@@ -639,7 +726,8 @@ func crReadSealed(dir string, s *crSeal, earlier []crSeal, tee func(src crSource
 			if o := &observers[i]; o.Stream == crKVStream {
 				o.prefix, o.Gaps, o.WrittenStored = nil, nil, time.Time{}
 				if problem == "" {
-					o.prefix, o.Gaps, o.proven = prefix, prefix.holes, proven()
+					o.prefix, o.Gaps, o.proven = prefix, prefix.holes, proven.through
+					kvProof = proven
 				}
 			}
 		}
@@ -657,6 +745,16 @@ func crReadSealed(dir string, s *crSeal, earlier []crSeal, tee func(src crSource
 		observers[i].Gaps = nil
 	}
 	ev.run, ev.observers = crFoldRecord(append(gaps, ev.records...), observers)
+	if kvProof != nil {
+		if limit, ok := kvProof.gapCap(dir, s, ev.run.KVIdentity); ok {
+			for i := range ev.observers {
+				o := &ev.observers[i]
+				if o.Stream == crKVStream {
+					o.Gaps = slices.DeleteFunc(o.Gaps, func(g crGap) bool { return g.From > limit })
+				}
+			}
+		}
+	}
 	return ev
 }
 

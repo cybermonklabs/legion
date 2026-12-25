@@ -323,8 +323,8 @@ func (w simWriter) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest,
 	return reads, err
 }
 
-func (w simWriter) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest, fresh time.Duration) ([]cistore.VerifyPlace, error) {
-	places, err := w.Writer.VerifyPlaces(ctx, requests, fresh)
+func (w simWriter) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+	places, err := w.Writer.VerifyPlaces(ctx, requests)
 	w.answers.mu.Lock()
 	defer w.answers.mu.Unlock()
 	for i, request := range requests {
@@ -1385,8 +1385,8 @@ type slowPlaces struct {
 	once  *sync.Once
 }
 
-func (w slowPlaces) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest, fresh time.Duration) ([]cistore.VerifyPlace, error) {
-	places, err := w.Writer.VerifyPlaces(ctx, requests, fresh)
+func (w slowPlaces) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+	places, err := w.Writer.VerifyPlaces(ctx, requests)
 	w.once.Do(func() { w.clock.Advance(verifyPassTimeout) })
 	return places, err
 }

@@ -20,17 +20,18 @@ type VerifyWatch struct {
 	logger *logging.Logger
 	reads  *ReadWatch
 
-	mu       sync.Mutex
-	watcher  *kvwatch.Watcher
-	ended    bool
-	requests kvwatch.Copy[verifyEntry]
-	stream   time.Time
-	maxAge   time.Duration
-	repairs  int
-	repairAt time.Time
-	now      func() time.Time
-	options  []kvwatch.Option
-	holds    map[string]verifyHold
+	mu        sync.Mutex
+	watcher   *kvwatch.Watcher
+	ended     bool
+	requests  kvwatch.Copy[verifyEntry]
+	stream    time.Time
+	maxAge    time.Duration
+	repairs   int
+	repairAt  time.Time
+	now       func() time.Time
+	options   []kvwatch.Option
+	holds     map[string]verifyHold
+	holdReads uint64
 }
 
 type verifyEntry struct {
@@ -42,7 +43,7 @@ type verifyHold struct {
 	revision uint64
 	stream   int64
 	at       time.Time
-	read     time.Time
+	read     uint64
 }
 
 var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute}
@@ -158,12 +159,10 @@ func (v *VerifyWatch) place(key string, request contracts.CIVerifyRequest) (plac
 func (v *VerifyWatch) learnHold(key string, hold verifyHold) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.holdReads++
+	hold.read = v.holdReads
 	if known, ok := v.holds[key]; ok && known.revision == hold.revision && known.stream == hold.stream && known.at.After(hold.at) {
-		if hold.read.After(known.read) {
-			known.read = hold.read
-			v.holds[key] = known
-		}
-		return
+		hold.at = known.at
 	}
 	v.holds[key] = hold
 }
@@ -214,6 +213,9 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 func (v *VerifyWatch) drop(request contracts.CIVerifyRequest) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.watcher == nil || !v.watcher.Following() {
+		return
+	}
 	head := request.Head
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	if entry, ok := v.requests.Get(key); ok {

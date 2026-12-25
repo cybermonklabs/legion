@@ -225,10 +225,8 @@ func crSealWarm(out string, s crSeal) (crWarmCensus, error) {
 		copies[src.file] = &crCutCopy{f: f, w: bufio.NewWriterSize(f, 64<<10), sha: sha256.New()}
 	}
 	seals, _ := crReadSeals(out)
-	if !slices.ContainsFunc(seals, func(x crSeal) bool { return x.Number == s.Number }) {
-		seals = append(seals, s)
-	}
-	ev := crReadSealed(out, &s, seals, func(src crSource) func(line []byte) {
+	seals = crSealsAt(append(slices.DeleteFunc(seals, func(x crSeal) bool { return x.Number >= s.Number }), s), s.At)
+	ev := crReadSealed(out, &seals[len(seals)-1], seals, func(src crSource) func(line []byte) {
 		if c := copies[src.file]; c != nil {
 			return c.add
 		}
@@ -254,14 +252,13 @@ func crSealWarm(out string, s crSeal) (crWarmCensus, error) {
 		}
 		manifest = append(manifest, m)
 	}
-	ev.run = crWarmView(ev.run, s.At)
-	r := newCrSealReader(out, seals)
-	r.read[crKeyOf(&s)] = ev
-	j, invalid, held := crJudgePhase(r, seals, s.At, &s, crJudgeWarmSeal)
+	r := newCrSealReader(dir, seals).phase(s.At)
+	r.read[crKeyOf(&r.seals[len(r.seals)-1])] = ev
+	j, invalid, held := crJudgePhase(r, r.seals, s.At, &s, crJudgeWarmSeal)
 	selected, _ := r.run(held)
 	j.Invalid = crSettle(j, invalid)
 	crDecide(j, selected.Mode, len(j.Invalid) == 0)
-	run, err := crWriteManifested(dir, "run.json", s.At, ev.run, true)
+	run, err := crWriteManifested(dir, "run.json", s.At, crWarmView(ev.run, s.At), true)
 	if err != nil {
 		return census, err
 	}
