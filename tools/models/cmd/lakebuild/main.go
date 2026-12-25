@@ -381,6 +381,23 @@ func module(proofs string) string {
 	return strings.ReplaceAll(strings.TrimSuffix(filepath.ToSlash(proofs), ".lean"), "/", ".")
 }
 
+// onlyLeanSources refuses a src inside the Lake package's directory that is no source of the
+// model, by the same rule a run reads the model's sources with (manifest.LeanSourceFile). A run
+// holds the build's verdict to the sources it reads itself, so a file more here makes every test
+// of the model refuse the verdict after the whole build has run. A src outside that directory is
+// the manifest's business: it must be a declared lean-source input, which this command cannot see.
+func onlyLeanSources(pkg string, srcs []string) error {
+	for _, src := range srcs {
+		rel, err := filepath.Rel(pkg, src)
+		if err != nil || !filepath.IsLocal(rel) || manifest.LeanSourceFile(filepath.Base(src)) {
+			continue
+		}
+		return usageError(fmt.Sprintf("%s lies in the model's package directory %s and is no source of the model, so a run would refuse this build: stage the package's .lean files, its lakefile and its lean-toolchain, and take %s out of the lake_library's srcs",
+			filepath.ToSlash(src), filepath.ToSlash(pkg), filepath.Base(src)))
+	}
+	return nil
+}
+
 func build(ctx context.Context, args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet("build", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -404,6 +421,9 @@ func build(ctx context.Context, args []string, stderr io.Writer) error {
 		return usageError("--model, --proofs and --verdict are required")
 	}
 	srcs := flags.Args()
+	if err := onlyLeanSources(*pkg, srcs); err != nil {
+		return err
+	}
 	if *axiomsScript != "" {
 		srcs = append(srcs, *axiomsScript)
 	}

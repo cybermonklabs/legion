@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -104,6 +105,14 @@ func (m Model) linkTargets(p string) []string {
 
 func SkippedInCopy(name string) bool {
 	return name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake"
+}
+
+// LeanSourceFile says whether a file of a Lean model's package directory is one of the model's
+// sources: the files a run reads as the model's sources, and so the only files of that directory a
+// build of it may stage. A file the build stages that this refuses makes the run refuse the
+// build's verdict, since the two sets would differ.
+func LeanSourceFile(name string) bool {
+	return strings.HasSuffix(name, ".lean") || strings.HasPrefix(name, "lakefile.") || name == "lean-toolchain" || name == "lake-manifest.json"
 }
 
 type Quint struct {

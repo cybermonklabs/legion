@@ -390,6 +390,23 @@ func TestBuildRefusesASourceOutsideTheExecutionRoot(t *testing.T) {
 	}
 }
 
+func TestBuildRefusesAStagedFileOfThePackageThatIsNoLeanSource(t *testing.T) {
+	srcs := executionRoot(t, nil)
+	lake := fakeLake(t, "Build completed successfully.\n", 0)
+	stray := filepath.Join(fixturePackage, ".gitignore")
+	write(t, stray, "/.lake/\n", 0o644)
+	var stderr bytes.Buffer
+	if code := run(t.Context(), buildArgs(t, lake, filepath.Join(t.TempDir(), "v.json"), append(srcs, stray)), &stderr); code != 2 ||
+		!strings.Contains(stderr.String(), ".gitignore lies in the model's package directory") ||
+		!strings.Contains(stderr.String(), "take .gitignore out of the lake_library's srcs") {
+		t.Fatalf("a stray .gitignore in srcs exited %d, want a refusal:\n%s", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := run(t.Context(), buildArgs(t, lake, filepath.Join(t.TempDir(), "v.json"), srcs), &stderr); code != 0 {
+		t.Fatalf("the same build without the stray file exited %d, want 0:\n%s", code, stderr.String())
+	}
+}
+
 func TestRetypeCopiesARuntimeArchiveWhoseLibrariesTheLinkNames(t *testing.T) {
 	dir := t.TempDir()
 	original := deplibstest.Archive(t, deplibstest.Member{Name: "rt.o", Symbol: "rt", Object: deplibstest.DataObject(t, "rt", 1, "rt\x00pthread")})

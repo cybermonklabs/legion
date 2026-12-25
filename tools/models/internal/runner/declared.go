@@ -239,8 +239,7 @@ func (s *session) leanSources(m manifest.Model) ([]verdict.LakeInput, error) {
 			}
 			return nil
 		}
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".lean") && !strings.HasPrefix(name, "lakefile.") && name != "lean-toolchain" && name != "lake-manifest.json" {
+		if !manifest.LeanSourceFile(entry.Name()) {
 			return nil
 		}
 		rel, err := filepath.Rel(s.Root, path)
