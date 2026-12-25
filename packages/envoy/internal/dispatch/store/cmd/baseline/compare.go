@@ -1108,7 +1108,7 @@ func normalizeUpgradeSupersedes(ctx context.Context, databaseURL string, entries
 	if err := dbcompare.CheckSupersededSequences(ctx, conn, entries); err != nil {
 		return err
 	}
-	return dbcompare.NormalizeSuperseded(ctx, conn, entries)
+	return nil
 }
 
 func upgradeSequenceMasks(ctx context.Context, databaseURL string, entries []supersedecases.Entry) (map[column]bool, map[string]bool, error) {
