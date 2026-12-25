@@ -2,20 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId } from "react";
 
 import { myRepliesKey } from "../../../api/queries";
-import type { HeldSend } from "../../conversation/held-sends";
 import { MentionComposer } from "../../conversation/MentionComposer";
 import { THREADS_WORDS } from "../page-words";
 
 export type RootPostKind = "comment" | "ask";
-
-export function rootPostKey(issueKey: string): readonly string[] {
-  return ["threads-root-post", issueKey];
-}
-
-export function heldRootKind(held: readonly HeldSend[]): RootPostKind | undefined {
-  const kind = held[0]?.mutationKey[2];
-  return kind === "ask" || kind === "comment" ? kind : undefined;
-}
 
 export function RootPostBox({
   closed,
@@ -41,7 +31,7 @@ export function RootPostBox({
         box="threads-root-post"
         closed={closed}
         kind={actualKind}
-        mutationKey={[...rootPostKey(issueKey), actualKind]}
+        mutationKey={["threads-root-post", issueKey, actualKind]}
         onClose={onClose}
         onSent={() => {
           void client.invalidateQueries({
