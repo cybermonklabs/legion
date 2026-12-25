@@ -166,7 +166,8 @@ It then finds the child's real socket to another peer instead of an empty readin
 
 The package tests cover concurrent first-key publication, exact-child socket ownership, observed nonzero/forced exits, retained restart identities, a first start's and a restarted generation's exit before it listens, and pinned directory replacement.
 They are not the external writer-exclusion proof.
-The full writerhold/buckets race runs remain CI-only.
+CI runs the writerhold and buckets race tests, on 2.15.4.
+Their 2.15.3 runs, and this driver's, are `manual` targets that a run names, since no hub runs that release.
 `TestRuntimeExclusion` runs thirteen cases on each of upstream nats-server 2.15.4 (the clustered hub's release, whose digest-pinned image `testnats.HubImage` names) and 2.15.3 (the hub's earlier release, which no deployment pin names now), one case and release per target of `//packages/envoy/infra/writerhold/holdnative/holddriver` (`holddriver_<release>_<case>_test`, `runtime_parts.bzl`), and one form and release per target for `server-originated-write` and `unsupported-topology`, whose forms each start a stack of their own (`holddriver_<release>_<case>_<form>_test`), each in its own port window (`HOLDDRIVER_PORTS`); each target's required-cases check (`holddriver_parts_check`) fails it when its case or form did not run and pass, and `holddriver_census_test` fails when a case or a form has no part.
 `holddriver_test` runs the rest, `TestTheBinaryPinMatchesOnlyItsOwnBytes` among them, which holds the pin comparison to a binary's own bytes.
 Bazel downloads and extracts the SHA-256-pinned release tarballs at dependency resolution: 2.15.4 as `//bazel/tools:nats_server_2_15_4`, 2.15.3 as `@nats_server_2_15_3` (`bazel/nats/repositories.bzl`).

@@ -571,7 +571,7 @@ func startCreate(t *testing.T, ctx context.Context, clk clock.Clock, stdout, std
 	})
 	go func() {
 		defer close(exited)
-		done <- command(ctx, clk, args, stdout, stderr, deps)
+		done <- command(ctx, productionWaits(clk), args, stdout, stderr, deps)
 	}()
 	return done
 }
@@ -714,7 +714,16 @@ func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 		t.Fatalf("jetstream as the user of %s.>: %v", ownInbox, err)
 	}
 	stream := "KV_" + bus.RoleClaimBucket
-	code, stdout, stderr = runCreate(t, "create", "--bucket", bus.RoleClaimBucket, "--nats", ownURI)
+	// The read's bound, 10 s, is on the run's clock: the answer has 2 s of real time to come, and the
+	// clock then moves to the bound.
+	fake := clocktest.New(time.Time{})
+	ownOut, ownErr := &syncBuffer{}, &syncBuffer{}
+	done := startCreate(t, t.Context(), fake, ownOut, ownErr, "create", "--bucket", bus.RoleClaimBucket, "--nats", ownURI)
+	fake.AwaitArmedAt(t, "the bound of the bucket read", fake.Now().Add(10*time.Second))
+	testwait.Quiet(t, "the run whose user has no answer on nats.go's own inbox", done, 2*time.Second,
+		"the hub drops an answer to an inbox its user does not subscribe and says so to no one, so no state shows that none will come")
+	fake.Advance(10 * time.Second)
+	code, stdout, stderr = testwait.Receive(t, "the run once its read's bound has passed", done), ownOut.String(), ownErr.String()
 	if code != 1 || !strings.Contains(stderr, "read "+bus.RoleClaimBucket+": ") || stdout != "" {
 		t.Fatalf("control: create as the user of %s.> with no --inbox-prefix = %d, want 1 failing its read\nstdout: %s\nstderr: %s", ownInbox, code, stdout, stderr)
 	}

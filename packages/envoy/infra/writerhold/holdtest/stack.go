@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -215,7 +216,7 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 
 	keys := testnats.NewCalloutKeys(t)
 	// SeedProtectedStreams makes the topology table's streams, whose byte limits each member reserves.
-	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys)
+	cluster := StartCluster(t, keys)
 	s := &Stack[B, I]{Cluster: cluster, Keys: keys, Broker: deps.Broker, ProbeIssuer: deps.ProbeIssuer, t: t, tokens: tokens,
 		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
 		services: services, schema: schema}
@@ -237,6 +238,28 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	s.Kube = NewKube(t, cluster)
 	s.Kube.InstallRender(t, keys)
 	return s
+}
+
+// StartCluster starts a hub of three members under the auth callout's keys and static's users, their
+// stores in memory where the platform has a memory filesystem to give: a hold restarts each member,
+// and each start waits for its store's writes.
+func StartCluster(t testing.TB, keys testnats.CalloutKeys, static ...testnats.StaticUser) *testnats.Cluster {
+	t.Helper()
+	start := testnats.LargeFileStoreLimit.StartClusterWithCallout
+	if runtime.GOOS == "linux" {
+		start = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
+	}
+	return start(t, 3, keys, static...)
+}
+
+// StartClusterConfig starts a hub of n members under config, their stores as StartCluster's.
+func StartClusterConfig(t testing.TB, n int, config string) *testnats.Cluster {
+	t.Helper()
+	start := testnats.LargeFileStoreLimit.StartClusterConfig
+	if runtime.GOOS == "linux" {
+		start = testnats.LargeFileStoreLimit.StartClusterConfigOnMemoryFilesystem
+	}
+	return start(t, n, config)
 }
 
 // startAuth starts an auth service on the stack's hub with deps: the stack's keys as seed files and

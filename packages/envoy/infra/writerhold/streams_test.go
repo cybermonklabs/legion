@@ -1,6 +1,7 @@
 package writerhold
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -278,9 +279,15 @@ func TestHoldPreflightAnAbsentBucket(t *testing.T) {
 	plain, err := testnats.ConnectSeed(t, plainURL, "", nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 	require.NoError(t, err)
 	t.Cleanup(plain.Close)
-	_, err = ReadProtectedStreams(ctx, plain, nil)
+	// StreamInfo asks again every restartPoll while no server answers, so the read's window ends
+	// between two of its requests: the error is the last one's, no responders, never the window's
+	// own deadline.
+	brief, cancel := context.WithTimeout(ctx, 3*restartPoll+restartPoll/2)
+	defer cancel()
+	_, err = ReadProtectedStreams(brief, plain, nil)
 	unknown := requireUnknown(t, err, StepPreflight, bus.Stream)
 	require.ErrorIs(t, unknown, nats.ErrNoResponders)
+	require.NotErrorIs(t, unknown, context.DeadlineExceeded)
 	t.Logf("a hub with no JetStream: %v", unknown)
 
 	// And a hub that answers one stream's info with an error other than 10059, or with a body

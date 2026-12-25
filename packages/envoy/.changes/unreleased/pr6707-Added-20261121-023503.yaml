@@ -12,7 +12,8 @@ body: |-
   age as it is. A missing stream is named, with `envoy-infra streams update`: a listener's start
   stops there; Dispatch's bounded start check refuses a confirmed missing `ENVOY_NOTIFICATIONS`
   before Dispatch binds a port; each webhook sweep fails its open when the redelivery bucket is
-  missing, and the next sweep tries again. `0` or unset keeps today's
+  missing, and the next sweep tries again. The CI backfill's Job (`ci-backfill-job.jq`) takes the
+  variable from the app's Deployment. `0` or unset keeps today's
   behaviour, and any other value refuses startup. The new `envoy-infra streams check` reads every
   declared stream and writes nothing. Its package also holds `Update`, which makes each missing
   protected stream but a copied bucket, and a missing `ENVOY_MEASURE`, and raises each one there by

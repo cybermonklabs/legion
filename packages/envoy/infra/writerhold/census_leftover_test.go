@@ -94,7 +94,7 @@ func TestTheCensusAcceptsADeclaredAbsentStreamThatStreamListAnswersMissing(t *te
 	}
 
 	lists.set(missingOf(leftover))
-	listing, err := TakeCensus(ctx, census, []string{sessions}, declared)
+	listing, err := takeCensus(ctx, census, StepCensus, repliesWindow, []string{sessions}, declared)
 	require.NoError(t, err, "the census with the leftover declared absent and answered absent")
 	var listed []string
 	for _, info := range listing.Streams {
@@ -106,7 +106,7 @@ func TestTheCensusAcceptsADeclaredAbsentStreamThatStreamListAnswersMissing(t *te
 	requireUnknown(t, err, StepCensus, natsserver.JSApiStreamList, "missing ["+leftover+"]")
 
 	present = true
-	_, err = TakeCensus(ctx, census, []string{sessions}, declared)
+	_, err = takeCensus(ctx, census, StepCensus, repliesWindow, []string{sessions}, declared)
 	requireUnknown(t, err, StepCensus, leftover, "present")
 	present = false
 

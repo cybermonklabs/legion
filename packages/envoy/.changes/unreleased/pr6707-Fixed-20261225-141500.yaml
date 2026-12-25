@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The NATS auth service refuses the operator `hold_unknown` when its read of the writer hold's row
+  fails, as it refuses every other client. It used to admit the operator on the grant it has outside
+  a hold, for up to ten minutes, so one slow read of the broker's database while `envoy-infra hold`
+  restarted a server left the hold waiting for streams it could not read until the pod's limit. The
+  operator's client connects again until the read answers. A row below one the replica has already
+  read is read once more in the same decision. No row, a row no listed key signed and a phase the
+  service does not know still admit the operator on that grant, so that it can restore the row, and
+  the broker now logs why.
+
+  After each server it restarts, the hold asks JetStream for its state again after 2 s with no
+  answer, where it waited 10 s: the hub drops a request that comes while its servers elect a leader.
+time: 2026-12-25T14:15:00Z
+custom:
+    Issue: pr6707

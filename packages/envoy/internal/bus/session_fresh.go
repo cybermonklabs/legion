@@ -64,8 +64,11 @@ func (r ConnRequester) CreateIfAbsent(ctx context.Context, stream, subject, writ
 
 func createSelection(ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
 	revision, err := CreateIfAbsent(ctx, api, stream, subject, writer, write)
-	if errors.Is(err, ErrSubjectExists) {
+	switch {
+	case errors.Is(err, ErrSubjectExists):
 		return 0, fmt.Errorf("%w: %w", consumernames.ErrConflict, err)
+	case errors.Is(err, ErrWriteUnknown):
+		return 0, fmt.Errorf("%w: %w", consumernames.ErrWriteUnknown, err)
 	}
 	return revision, err
 }

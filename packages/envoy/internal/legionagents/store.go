@@ -323,11 +323,11 @@ func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
 			}
 			return next.entry, nil
 		}
-		if !bus.IsCASConflict(err) {
+		if !bus.IsCASConflict(err) && !errors.Is(err, bus.ErrWriteUnknown) {
 			return Entry{}, err
 		}
 		if attempt == claimAttempts {
-			return Entry{}, fmt.Errorf("claim legion agent %s: its key moved under %d claims in a row: %w", next.entry.SessionID, claimAttempts, err)
+			return Entry{}, fmt.Errorf("claim legion agent %s: no claim landed in %d attempts: %w", next.entry.SessionID, claimAttempts, err)
 		}
 		if next, err = s.prepare(ctx, next.entry, nil); err != nil {
 			return Entry{}, err

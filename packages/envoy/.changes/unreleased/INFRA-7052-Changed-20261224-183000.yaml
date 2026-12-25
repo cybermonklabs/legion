@@ -6,9 +6,13 @@ body: |-
   subject every declared store holds at ten times, its count from the new
   `topology.Store.SubjectCount` by R2's rule. A row whose byte limit is a placeholder below what
   its stated terms hold counts at those terms, in the subject index and in the file store's sum,
-  as a lower bound named owed. At today's table and INFRA-546's `streamMaxBytes` the floor is
-  69.00 GiB, above the 32 GiB servers, so `natsMemory` 5Gi is refused; the store need is
-  2,291.59 GiB.
+  as a lower bound named owed. With `streamMaxBytes`, nats-server now runs with `GOMEMLIMIT` at 70%
+  of `natsMemory` less 2,271 MiB, the most memory measured outside its heap, in place of 80%, so
+  its resident memory stays at or under 70% of the container's limit, and the floor counts by the
+  same rule: its need plus 2,271 MiB, over 0.7. Without `streamMaxBytes` it stays at 80%. At
+  today's table and INFRA-546's `streamMaxBytes` the floor is 82.03 GiB, above the 32 GiB servers,
+  so `natsMemory` 5Gi is refused and the default is 83Gi, which Autopilot runs only with `natsCpu`
+  of at least `12699m`; the store need is 2,291.59 GiB.
 time: 2026-12-24T18:30:00Z
 custom:
   Issue: INFRA-7052

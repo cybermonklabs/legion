@@ -10,7 +10,10 @@ detector's cgo needs, as forced_order_binaries' (packages/envoy/scripts/forced-o
 race_2153_tests runs one package's binary in small targets (run.sh): one for each part of the
 package's own go_test, with that part's args, and one for the rest, which skips every test of the
 parts. A test moved between the package's parts moves between these targets too, and each target
-fails unless each top-level test it selects passes and no test skips."""
+fails unless each top-level test it selects passes and no test skips.
+
+Every target here is manual: the hub runs a later release, so CI builds and runs none of them, and a
+run names each one."""
 
 load("//bazel/go:defs.bzl", "anchored")
 load("//bazel/sh:defs.bzl", "deadline_test")
@@ -98,6 +101,7 @@ def race_2153_tests(binaries, module, package, runs, rest, skip):
             ],
             services = ["postgres"],
             tags = [
+                "manual",
                 "no-sandbox",
                 "requires-network",
             ],

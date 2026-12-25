@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -65,7 +67,11 @@ func startHub(t *testing.T, n int, grant natsgrant.Permissions) *hub {
 	var url string
 	var cluster *testnats.Cluster
 	if n > 1 {
-		cluster = testnats.LargeFileStoreLimit.StartClusterConfig(t, n, hubConfig(grant))
+		start := testnats.LargeFileStoreLimit.StartClusterConfig
+		if runtime.GOOS == "linux" {
+			start = testnats.LargeFileStoreLimit.StartClusterConfigOnMemoryFilesystem
+		}
+		cluster = start(t, n, hubConfig(grant))
 		url = cluster.URL()
 	} else {
 		_, url = testnats.LargeFileStoreLimit.StartConfig(t, hubConfig(grant), []string{"-js"}, true)
@@ -138,12 +144,7 @@ const leaderRead = 5 * time.Second
 // mean anything. It fails naming the stream and the last thing it read.
 func (h *hub) awaitLeader(t *testing.T, stream, not string) {
 	t.Helper()
-	deadline, ok := t.Deadline()
-	if !ok {
-		deadline = time.Now().Add(10 * time.Minute)
-	}
-	ctx, cancel := context.WithDeadline(t.Context(), deadline.Add(-time.Minute))
-	defer cancel()
+	ctx := testwait.Context(t)
 	last := "no info was read"
 	for {
 		read, cancelRead := context.WithTimeout(ctx, leaderRead)
@@ -180,10 +181,15 @@ func (h *hub) redialTo(t *testing.T, url string) {
 	h.writes = testnats.WatchStreamWrites(t, url)
 }
 
+// checkWait is how long TestStreamsCheckChangesNothing's check waits for each read's answer, in
+// place of streams.RequestWait.
+const checkWait = 3 * time.Second
+
 // electionHold is how long TestStreamsCheckChangesNothing holds the routes between the members it
 // keeps running after it stops the notification stream's leader, so that stream's election cannot
-// finish sooner: a slow election, as a loaded box makes one.
-const electionHold = 20 * time.Second
+// finish sooner: a slow election, as a loaded box makes one. It outlasts the wait check gives each
+// read, so a check sent inside the election loses one.
+const electionHold = checkWait + 2*time.Second
 
 // phase is a hold row that reads p.
 func phase(p natsgrant.OperatorPhase) streams.Phase {
@@ -247,7 +253,7 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 
 	errs := make(chan error, 64)
 	conn := h.connect(t, measureInbox, errs)
-	report := streams.Check(t.Context(), conn, settings)
+	report := streams.Check(t.Context(), briefly{conn, checkWait}, settings)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "missing")
@@ -258,7 +264,7 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 	require.NoError(t, err)
 	h.awaitReadable(t, settings, h.cluster.Name(stopped))
 	h.writes.Take(t)
-	report = streams.Check(t.Context(), conn, settings)
+	report = streams.Check(t.Context(), briefly{conn, checkWait}, settings)
 	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "num_replicas is 1, declared 3")
 	require.Empty(t, h.writes.Take(t), "check asked for a stream write")
 	info, err := h.js.StreamInfo("KV_" + bus.RoleClaimBucket)
@@ -496,11 +502,12 @@ func TestStreamsUpdateIsUnknownWhenAWriteDrawsNoAnswer(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			h := startHub(t, 1, without(row.refused))
 			h.makeDeclared(t, streamset.Settings{})
 			row.setUp(t, h)
 			// The deadline is how long the unanswered write waits; the reads before it are answered.
-			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
 
 			report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Declared(streamset.Settings{}), phase(natsgrant.OperatorPhaseHeld))

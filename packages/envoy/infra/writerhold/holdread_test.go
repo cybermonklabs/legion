@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -68,6 +71,22 @@ func connectOperator(s *testStack, opts ...nats.Option) (*holdClient, error) {
 func requireRefusedAt(t *testing.T, err error, what string) {
 	t.Helper()
 	require.ErrorIs(t, err, nats.ErrAuthorization, "%s was not refused", what)
+}
+
+// awaitDecisions waits until r has counted at least want refusals of a service for reason: the auth
+// service answers the hub before it counts, so the refused client can be first.
+func awaitDecisions(t *testing.T, r *holdtest.Replica, reason string, want int64) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the replica to count %d refusals for %s", want, reason), func() bool {
+		return r.Decisions("service", "refused", reason) >= want
+	})
+}
+
+// requireDecisions awaits want refusals of a service for reason on r, and fails on one more.
+func requireDecisions(t *testing.T, r *holdtest.Replica, reason string, want int64, what ...any) {
+	t.Helper()
+	awaitDecisions(t, r, reason, want)
+	require.Equal(t, want, r.Decisions("service", "refused", reason), what...)
 }
 
 // grantedOn reports whether c's grant lets it send a request to subject: the server answers it,
@@ -208,7 +227,10 @@ func redTeamSchedule(t *testing.T, s *testStack, holdID string, wrap func(holdte
 	var census *holdClient
 	testwait.Eventually(t, "an operator connection decided by B under held", func() bool {
 		op, err := connectOperator(s)
-		require.NoError(t, err, "the operator is never refused for the hold's sake")
+		if errors.Is(err, nats.ErrAuthorization) {
+			return false
+		}
+		require.NoError(t, err, "the operator's connect")
 		if operatorPhase(t, op) == natsgrant.OperatorPhaseHeld {
 			census = op
 			return true
@@ -250,7 +272,7 @@ func TestHoldReadTheRedTeamsSchedule(t *testing.T) {
 
 	admitted, a := redTeamSchedule(t, s, "h-red-team", nil)
 	require.False(t, admitted, "A admitted the writer after the census while its reads timed out")
-	require.GreaterOrEqual(t, a.Decisions("service", "refused", "hold_unknown"), int64(1), "A's refusal of the writer")
+	awaitDecisions(t, a, "hold_unknown", 1)
 	require.Error(t, lastReading(t, a).Err, "A's last reading, the writer's")
 	t.Logf("A refused the writer hold_unknown: %d hold_unknown refusals, its last reading's error: %v",
 		a.Decisions("service", "refused", "hold_unknown"), lastReading(t, a).Err)
@@ -258,8 +280,8 @@ func TestHoldReadTheRedTeamsSchedule(t *testing.T) {
 
 // TestHoldReadAFailureAfterHeldIsUnknown shows that the auth service caches nothing: a read
 // that fails right after a read of held answers unknown at once, which still refuses a listener,
-// sets broker_nats_callout_hold_unknown and gives the operator released's grant, never held's; the next
-// read that succeeds answers held again. Control, run first: a view that keeps its last reading
+// sets broker_nats_callout_hold_unknown and refuses the operator, which would otherwise keep
+// released's grant while the row holds held; the next read that succeeds answers held again. Control, run first: a view that keeps its last reading
 // answers held after the failed read, so the listener is refused held, the gauge stays 0 and the
 // operator is given held's grant from a reading Postgres never gave. The row fails if the view
 // answers a failed read with any earlier reading.
@@ -268,11 +290,11 @@ func TestHoldReadAFailureAfterHeldIsUnknown(t *testing.T) {
 	moveRow(t, s, natsgrant.OperatorPhasePrepare, "h-a21")
 	moveRow(t, s, natsgrant.OperatorPhaseHeld, "h-a21")
 
-	failAfterHeld := func(r *holdtest.Replica) (listenerReason string, operator natsgrant.OperatorPhase) {
+	failAfterHeld := func(r *holdtest.Replica) (listenerReason string, operator natsgrant.OperatorPhase, operatorErr error) {
 		t.Helper()
 		_, err := connectListener(s)
 		requireRefusedAt(t, err, "a listener under held")
-		require.Equal(t, int64(1), r.Decisions("service", "refused", "held"), "the replica's refusal under held")
+		requireDecisions(t, r, "held", int64(1), "the replica's refusal under held")
 		require.Equal(t, string(natsgrant.OperatorPhaseHeld), lastReading(t, r).Phase)
 		require.Equal(t, "0", r.HoldUnknown())
 		before := len(r.Readings())
@@ -287,44 +309,84 @@ func TestHoldReadAFailureAfterHeldIsUnknown(t *testing.T) {
 		case r.Decisions("service", "refused", "held") == 2:
 			listenerReason = "held"
 		}
-		op, err := connectOperator(s)
-		require.NoError(t, err, "the operator is never refused for the hold's sake")
-		operator = operatorPhase(t, op)
-		op.Close()
-		t.Logf("after a read of held, the read failed (%v): the listener was refused %s, broker_nats_callout_hold_unknown %s, the operator given %s's grant",
-			readings[0].Err, listenerReason, r.HoldUnknown(), operator)
+		op, operatorErr := connectOperator(s)
+		if operatorErr == nil {
+			operator = operatorPhase(t, op)
+			op.Close()
+		}
+		t.Logf("after a read of held, the read failed (%v): the listener was refused %s, broker_nats_callout_hold_unknown %s, the operator given %q's grant (error %v)",
+			readings[0].Err, listenerReason, r.HoldUnknown(), operator, operatorErr)
 		r.Postgres.Restore()
-		return listenerReason, operator
+		return listenerReason, operator, operatorErr
 	}
 
 	cached := s.StartReplica(t, holdtest.ReplicaConfig{Wrap: keepFor(60 * time.Second)})
-	reason, operator := failAfterHeld(cached)
+	reason, operator, err := failAfterHeld(cached)
+	require.NoError(t, err, "control: the cached view refused the operator")
 	require.Equal(t, "held", reason, "control: the cached view")
 	require.Equal(t, natsgrant.OperatorPhaseHeld, operator, "control: the cached view")
 	require.Equal(t, "0", cached.HoldUnknown(), "control: the cached view")
 	cached.Close()
 
 	r := s.StartReplica(t, holdtest.ReplicaConfig{})
-	reason, operator = failAfterHeld(r)
+	reason, _, err = failAfterHeld(r)
 	require.Equal(t, "hold_unknown", reason, "a failed read right after held")
-	require.Equal(t, natsgrant.OperatorPhaseReleased, operator, "the operator's grant while the row is unknown")
-	_, err := connectListener(s)
+	requireRefusedAt(t, err, "the operator after the failed read")
+	_, err = connectListener(s)
 	requireRefusedAt(t, err, "a listener once Postgres answers again")
 	require.Equal(t, string(natsgrant.OperatorPhaseHeld), lastReading(t, r).Phase, "the next read, once Postgres answers")
 	require.Equal(t, "0", r.HoldUnknown())
 }
 
+func operatorTokenFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "operator-token")
+	require.NoError(t, os.WriteFile(path, []byte(holdrecordtest.OperatorToken), 0o600))
+	return path
+}
+
+func TestHoldReadAFailureAtTheOperatorsReconnect(t *testing.T) {
+	s := holdStack(t)
+	moveRow(t, s, natsgrant.OperatorPhasePrepare, "h-reconnect")
+	moveRow(t, s, natsgrant.OperatorPhaseHeld, "h-reconnect")
+	r := s.StartReplica(t, holdtest.ReplicaConfig{})
+
+	nc, err := ConnectOperator(s.Cluster.URLs(), operatorTokenFile(t), "hold under test")
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	op := &holdClient{Conn: nc, errs: make(chan error, 64)}
+	nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		select {
+		case op.errs <- err:
+		default:
+		}
+	})
+	require.Equal(t, natsgrant.OperatorPhaseHeld, operatorPhase(t, op), "the operator's grant before the failed read")
+
+	reconnected := func() bool { return nc.Stats().Reconnects > 0 && nc.IsConnected() }
+	thriceByOneServer := int64(2*len(s.Cluster.URLs()) + 1)
+	r.Postgres.Cut()
+	require.NoError(t, nc.ForceReconnect())
+	testwait.Eventually(t, "the operator refused on failed reads, or admitted", func() bool {
+		return r.Decisions("service", "refused", "hold_unknown") >= thriceByOneServer || reconnected()
+	})
+	r.Postgres.Restore()
+	testwait.Eventually(t, "the operator to reconnect", reconnected)
+	require.Equal(t, natsgrant.OperatorPhaseHeld, operatorPhase(t, op), "the operator's grant after a failed read at its reconnect")
+}
+
 // TestHoldReadUnknownAdmitsOnlyTheOperator shows that every reading the auth service cannot trust
-// is unknown, and that unknown admits only the operator, with released's grant: while the row is
-// held, Postgres stopped (the replica's path to it cut), a read held past natshold.ReadDeadline
-// (the table locked by another transaction), the row deleted by the instance admin, a row with a
-// bad sig (a database writer's forged release) and a row below the replica's floor (the
-// bootstrap's own signed released replayed) each refuse a listener hold_unknown and admit the
-// operator. The operator's user expires within 10 minutes of the decision: a replica whose clock
-// runs 9 min 45 s behind gives the operator a user the hub closes, authentication expired, some
-// seconds after its connect, while a listener it admitted earlier stays. Control, run first: a
-// view that maps each of these readings to released admits a listener in every case. The row fails
-// if any of the five readings answers anything but unknown.
+// is unknown, and that unknown admits at most the operator. While the row is held, a read that
+// fails refuses the operator hold_unknown as it does a listener, and the operator is given held's
+// grant once the read answers: Postgres stopped (the replica's path to it cut), and a read held past
+// natshold.ReadDeadline (the table locked by another transaction). A row that only the operator can
+// restore admits it with released's grant and refuses a listener: the row deleted by the instance
+// admin, a row with a bad sig (a database writer's forged release) and a row below the replica's
+// floor (the bootstrap's own signed released replayed). The operator's user expires within 10
+// minutes of the decision: a replica whose clock runs 9 min 55 s behind gives the operator a user the
+// hub closes, authentication expired, some seconds after its connect, while a listener it admitted
+// earlier stays. Control, run first: a view that maps each of these readings to released admits a
+// listener in every case. The row fails if any of the five readings answers anything but unknown.
 func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 	ctx := t.Context()
 	s := holdStack(t)
@@ -360,25 +422,26 @@ func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 	var lock func()
 	cases := []struct {
 		name       string
+		readFails  bool
 		make, undo func()
 	}{
-		{"Postgres stopped", func() { replica.Postgres.Cut() }, func() { replica.Postgres.Restore() }},
-		{"a read held past 500 ms", func() {
+		{"Postgres stopped", true, func() { replica.Postgres.Cut() }, func() { replica.Postgres.Restore() }},
+		{"a read held past 500 ms", true, func() {
 			tx, err := pool.Begin(ctx)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `lock table nats_hold in access exclusive mode`)
 			require.NoError(t, err)
 			lock = func() { require.NoError(t, tx.Rollback(context.Background())) }
 		}, func() { lock() }},
-		{"the row deleted by the instance admin", func() {
+		{"the row deleted by the instance admin", false, func() {
 			_, err := pool.Exec(ctx, `delete from nats_hold`)
 			require.NoError(t, err)
 		}, func() { writeRow(held) }},
-		{"a row with a bad sig", func() {
+		{"a row with a bad sig", false, func() {
 			_, err := pool.Exec(ctx, `update nats_hold set phase = 'released'`)
 			require.NoError(t, err)
 		}, func() { writeRow(held) }},
-		{"a row below the floor", func() { writeRow(bootstrap) }, func() { writeRow(held) }},
+		{"a row below the floor", false, func() { writeRow(bootstrap) }, func() { writeRow(held) }},
 	}
 
 	// Control: a view that maps each unknown reading to released admits a listener in every case.
@@ -398,15 +461,38 @@ func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 	replica = s.StartReplica(t, holdtest.ReplicaConfig{})
 	_, err = connectListener(s)
 	requireRefusedAt(t, err, "a listener under held")
-	require.Equal(t, int64(1), replica.Decisions("service", "refused", "held"))
-	for index, c := range cases {
+	requireDecisions(t, replica, "held", int64(1))
+	refusals := int64(0)
+	for _, c := range cases {
 		c.make()
 		_, err := connectListener(s)
 		requireRefusedAt(t, err, "a listener with "+c.name)
-		require.Equal(t, int64(index+1), replica.Decisions("service", "refused", "hold_unknown"), "%s: the listener's refusal", c.name)
+		refusals++
+		requireDecisions(t, replica, "hold_unknown", refusals, "%s: the listener's refusal", c.name)
 		reading := lastReading(t, replica)
 		op, err := connectOperator(s)
-		require.NoError(t, err, "%s: the operator is never refused for the hold's sake", c.name)
+		if c.readFails {
+			requireRefusedAt(t, err, "the operator with "+c.name)
+			refusals++
+			requireDecisions(t, replica, "hold_unknown", refusals, "%s: the operator's refusal", c.name)
+			require.Equal(t, "1", replica.HoldUnknown(), "%s: broker_nats_callout_hold_unknown after the operator's refusal", c.name)
+			c.undo()
+			testwait.Eventually(t, "the operator admitted once the row is read again after "+c.name, func() bool {
+				op, err = connectOperator(s)
+				if errors.Is(err, nats.ErrAuthorization) {
+					refusals++
+					return false
+				}
+				require.NoError(t, err, "%s: the operator's connect", c.name)
+				return true
+			})
+			phase := operatorPhase(t, op)
+			op.Close()
+			require.Equal(t, natsgrant.OperatorPhaseHeld, phase, "%s: the operator's grant once the row is read again", c.name)
+			t.Logf("%s: the listener and the operator refused hold_unknown (read error %v), then the operator admitted with held's grant", c.name, reading.Err)
+			continue
+		}
+		require.NoError(t, err, "%s: the operator, who alone can restore the row", c.name)
 		phase := operatorPhase(t, op)
 		op.Close()
 		require.Equal(t, natsgrant.OperatorPhaseReleased, phase, "%s: the operator's grant while the row is unknown", c.name)
@@ -417,18 +503,19 @@ func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 	}
 	replica.Close()
 
-	// The operator's user expires within 10 minutes of its decision: a replica 9 min 45 s behind
-	// answers the operator with a user that expires about 15 s from now, and a listener with its
+	// The operator's user expires within 10 minutes of its decision: a replica 9 min 55 s behind
+	// answers the operator with a user that expires about 5 s from now, and a listener with its
 	// token's expiry, 50 minutes.
 	moveRow(t, s, natsgrant.OperatorPhaseReleased, "h-unknown")
-	behind := 10*time.Minute - 15*time.Second
+	behind := 10*time.Minute - 5*time.Second
 	replica = s.StartReplica(t, holdtest.ReplicaConfig{Now: func() time.Time { return time.Now().Add(-behind) }})
 	listener, err := connectListener(s)
 	require.NoError(t, err, "a listener under released")
-	replica.Postgres.Cut()
+	_, err = pool.Exec(ctx, `delete from nats_hold`)
+	require.NoError(t, err)
 	closed := make(chan struct{})
 	op, err := connectOperator(s, nats.ClosedHandler(func(*nats.Conn) { close(closed) }))
-	require.NoError(t, err, "the operator while Postgres is stopped")
+	require.NoError(t, err, "the operator while the row is missing")
 	connected := time.Now()
 	testwait.Eventually(t, "the hub to close the operator's connection at its user's expiry", func() bool {
 		select {
@@ -447,7 +534,7 @@ func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 		}
 	}
 	require.ErrorIs(t, expired, nats.ErrAuthExpired, "the operator's connection closed for another reason; its last error %v", op.LastError())
-	// The user lapses about 15 s after its connect; the bound is half a minute past that, under the
+	// The user lapses about 5 s after its connect; the bound is half a minute past that, under the
 	// wait's own minute, so a user that outlived its 10 minutes by more fails here.
 	lived := time.Since(connected)
 	require.Less(t, lived, 10*time.Minute-behind+30*time.Second, "the operator's user outlived 10 minutes from its decision")

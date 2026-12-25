@@ -76,7 +76,7 @@ func Name(i int) string { return "pvc-" + Pod(i) }
 // when the stack's test ends, so one a test leaves open stops reconnecting there.
 func (s *Stack[B, I]) ConnectOperator(context.Context) (*nats.Conn, error) {
 	nc, err := nats.Connect(s.Cluster.URL(), append(s.OperatorCredential(), nats.Name("envoy-infra hold"),
-		nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.Timeout(10*time.Second))...)
+		nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.Timeout(10*time.Second))...)
 	if err == nil {
 		s.t.Cleanup(nc.Close)
 	}

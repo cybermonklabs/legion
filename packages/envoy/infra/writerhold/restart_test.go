@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
+	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -145,4 +147,32 @@ func TestHoldARestartPastItsLimit(t *testing.T) {
 	for i := range after {
 		require.Equal(t, declared[i].Varz.ServerID, after[i].Varz.ServerID, "a server restarted past the budget")
 	}
+}
+
+type outageHost struct {
+	KubeHub
+	postgres *testnats.Proxy
+}
+
+func (h outageHost) Restart(ctx context.Context, pod string, limit time.Duration) (Exit, error) {
+	h.postgres.Cut()
+	defer h.postgres.Restore()
+	return h.KubeHub.Restart(ctx, pod, limit)
+}
+
+func TestHoldAFailedReadOfTheRowDuringTheRestart(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.s.Auth.Close()
+	replica := h.s.StartReplica(t, holdtest.ReplicaConfig{})
+	h.op.Hub.Host = outageHost{KubeHub: h.op.Hub.Host.(KubeHub), postgres: replica.Postgres}
+	tokenFile := operatorTokenFile(t)
+	h.op.Connect = func(context.Context) (*natsgo.Conn, error) {
+		return ConnectOperator(h.s.Cluster.URLs(), tokenFile, "hold under test")
+	}
+	h.op.RestartLimit = 20 * time.Second
+
+	code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a failed read at each restart")
+	require.Zero(t, code, stderr)
+	require.Positive(t, replica.Decisions("service", "refused", "hold_unknown"), "no connection met the failed read, so the restart shows nothing")
 }

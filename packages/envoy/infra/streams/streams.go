@@ -155,7 +155,7 @@ func missingFinding(stream streamset.Stream) Finding {
 // the info only of a stream it names: in a cluster only the meta leader answers an info of a stream
 // that does not exist, so during a meta election that ask draws no answer until its wait ends,
 // while a missing stream read from the names is a fast, named result.
-func presentStreams(ctx context.Context, conn *nats.Conn) (map[string]bool, string) {
+func presentStreams(ctx context.Context, conn Requester) (map[string]bool, string) {
 	names, err := ListStreamNames(ctx, conn)
 	if err != nil {
 		return nil, err.Error()
@@ -169,7 +169,7 @@ func presentStreams(ctx context.Context, conn *nats.Conn) (map[string]bool, stri
 
 // presentInfo is stream name's info (StreamInfo), which STREAM.NAMES listed, and a non-empty unknown
 // for a read that failed, or that answers the stream absent.
-func presentInfo(ctx context.Context, conn *nats.Conn, name string) (streamset.Info, string) {
+func presentInfo(ctx context.Context, conn Requester, name string) (streamset.Info, string) {
 	info, found, err := StreamInfo(ctx, conn, name)
 	switch {
 	case err != nil:
@@ -184,14 +184,14 @@ func presentInfo(ctx context.Context, conn *nats.Conn, name string) (streamset.I
 // is missing and every difference from the build's configuration: a row of the topology table's by
 // the topology service's own rules (internal/topology.Check), any other stream's by
 // streamset.Drift. What a row leaves owed (reconcile.Difference.Owed) is Report.Left's, and no
-// failure, but for a missing stream the writer hold protects (owedMissing). A missing stream is read from the account's stream names (presentStreams), not asked for
-// its info; a missing copied bucket's line names `envoy-infra buckets create`. The hold's barrier,
-// which the hold makes and removes, is not read, nor is a row's consumer, which `envoy-infra
-// topology check` reads. It sends no create and no update: it runs, unattended, as the measurement
-// job's user (natsgrant.Measure, answered through ForCallout), whose grant holds the stream names,
-// every stream's info and no write. A read that draws no answer, or that the grant refuses, is
-// UNKNOWN, never a pass.
-func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Report {
+// failure, but for a missing stream the writer hold protects (owedMissing). A missing stream is
+// read from the account's stream names (presentStreams), not asked for its info; a missing copied
+// bucket's line names `envoy-infra buckets create`. The hold's barrier, which the hold makes and
+// removes, is not read, nor is a row's consumer, which `envoy-infra topology check` reads. It sends
+// no create and no update: it runs, unattended, as the measurement job's user (natsgrant.Measure,
+// answered through ForCallout), whose grant holds the stream names, every stream's info and no
+// write. A read that draws no answer, or that the grant refuses, is UNKNOWN, never a pass.
+func Check(ctx context.Context, conn Requester, settings streamset.Settings) Report {
 	present, unknown := presentStreams(ctx, conn)
 	if unknown != "" {
 		return Report{Unknown: []string{unknown}}
@@ -234,7 +234,7 @@ func (r *Report) owedMissing(stream, what string) {
 	r.Left = append(r.Left, finding)
 }
 
-func checkRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *Report) {
+func checkRow(ctx context.Context, conn Requester, row topology.Store, report *Report) {
 	row.Consumers = nil
 	differences, err := reconcile.Check(ctx, conn, []topology.Store{row})
 	for _, difference := range differences {

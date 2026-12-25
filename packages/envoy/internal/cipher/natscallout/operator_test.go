@@ -198,9 +198,13 @@ func (r *operatorRig) setPhase(t *testing.T, phase natsgrant.OperatorPhase) {
 	r.hold.set(rowOf(r.signer.reading(t, r.gen, phase, "hold-1")))
 }
 
-func (r *operatorAdmission) listen() error {
+func (r *operatorAdmission) listen() error { return r.connectOnce(listenerAccount) }
+
+func (r *operatorAdmission) operate() error { return r.connectOnce(operatorAccount) }
+
+func (r *operatorAdmission) connectOnce(account string) error {
 	member := r.urls[int(r.listens.Add(1))%len(r.urls)]
-	nc, err := nats.Connect(member, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
+	nc, err := nats.Connect(member, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(account, time.Hour)),
 		nats.NoReconnect(), nats.Timeout(5*time.Second))
 	if err == nil {
 		nc.Close()

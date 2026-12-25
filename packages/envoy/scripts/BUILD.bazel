@@ -521,12 +521,6 @@ lastseqfault_tests(
         "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
     },
     data = ["//packages/envoy/internal/lastseqfault:all_files"],
-    outside = [
-        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy",
-        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success",
-        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy",
-        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
-    ],
     package = "./internal/lastseqfault/",
 )
 
@@ -661,6 +655,11 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+exports_files(
+    ["dispatch-build-pins.txt"],
+    visibility = ["//:__pkg__"],
 )
 
 filegroup(

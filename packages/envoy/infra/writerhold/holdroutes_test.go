@@ -376,7 +376,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	replica := s.StartReplica(t, holdtest.ReplicaConfig{})
 	_, err = connectListener(s)
 	requireRefusedAt(t, err, "a listener under the forged released")
-	require.Equal(t, int64(1), replica.Decisions("service", "refused", "hold_unknown"))
+	requireDecisions(t, replica, "hold_unknown", int64(1))
 	op, err := connectOperator(s)
 	require.NoError(t, err, "the operator under the forged row")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, operatorPhase(t, op), "the operator's grant under the forged row")
@@ -387,7 +387,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	restore(heldRow)
 	_, err = connectListener(s)
 	requireRefusedAt(t, err, "a listener under the held row again")
-	require.Equal(t, int64(1), replica.Decisions("service", "refused", "held"), "the replica's floor is the held row's gen")
+	requireDecisions(t, replica, "held", int64(1), "the replica's floor is the held row's gen")
 
 	for _, tamper := range []struct {
 		name, sql string
@@ -429,7 +429,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	restore(bootstrap)
 	_, err = connectListener(s)
 	requireRefusedAt(t, err, "a listener under the replayed released")
-	require.Equal(t, int64(2), replica.Decisions("service", "refused", "hold_unknown"), "the replayed released below the floor")
+	requireDecisions(t, replica, "hold_unknown", int64(2), "the replayed released below the floor")
 	t.Logf("the bootstrap's signed released replayed below the replica's floor: refused hold_unknown (%v)", lastReading(t, replica).Phase)
 	replica.Close()
 	fresh := s.StartReplica(t, holdtest.ReplicaConfig{})
@@ -544,7 +544,7 @@ func TestHoldTheReadFlag(t *testing.T) {
 	on := s.StartReplica(t, holdtest.ReplicaConfig{})
 	_, err = connectProbe()
 	requireRefusedAt(t, err, "the probe with the setting true")
-	require.Equal(t, int64(1), on.Decisions("service", "refused", "held"), "the probe's refusal")
+	requireDecisions(t, on, "held", int64(1), "the probe's refusal")
 	require.Equal(t, "0", on.HoldUnknown())
 
 	unknown := func(what string) {
@@ -554,7 +554,7 @@ func TestHoldTheReadFlag(t *testing.T) {
 		requireRefusedAt(t, err, "the probe with "+what)
 		_, err = connectListener(s)
 		requireRefusedAt(t, err, "a listener with "+what)
-		require.Equal(t, before+2, on.Decisions("service", "refused", "hold_unknown"), "%s: the probe's and the listener's refusals", what)
+		requireDecisions(t, on, "hold_unknown", before+2, "%s: the probe's and the listener's refusals", what)
 		op, err := connectOperator(s)
 		require.NoError(t, err, "the operator with %s", what)
 		op.Close()
@@ -570,7 +570,7 @@ func TestHoldTheReadFlag(t *testing.T) {
 	require.Equal(t, uint64(4), row.Gen, "the restore at the restore_gen the first answer named")
 	_, err = connectListener(s)
 	requireRefusedAt(t, err, "a listener under the restored row")
-	require.Equal(t, int64(2), on.Decisions("service", "refused", "held"), "the restored row is held")
+	requireDecisions(t, on, "held", int64(2), "the restored row is held")
 	require.Equal(t, "0", on.HoldUnknown())
 	t.Logf("hold restore reached /v1/nats-hold/restore and restored %+v; the listener is refused held again", row)
 

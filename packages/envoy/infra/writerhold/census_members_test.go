@@ -106,7 +106,7 @@ func TestTheCensusAcceptsAMissingNameOnlyWhenNoMemberFindsIt(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(census.Close)
 
-			listing, err := TakeCensus(ctx, census, []string{sessions}, MissingAccepted(holdrecord.WorkflowSelectionRecovery))
+			listing, err := takeCensus(ctx, census, StepCensus, repliesWindow, []string{sessions}, MissingAccepted(holdrecord.WorkflowSelectionRecovery))
 			if row.passes {
 				require.NoError(t, err, "the census with every member answering not found")
 				require.Len(t, listing.Streams, 1)

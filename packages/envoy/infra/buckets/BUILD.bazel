@@ -32,6 +32,7 @@ go_test(
         "delete_bound_test.go",
         "delete_readback_test.go",
         "hold_test.go",
+        "leftover_test.go",
         "manifest_read_test.go",
         "placement_test.go",
         "recreate_signed_test.go",
@@ -45,6 +46,7 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     embed = [":buckets"],
+    race = "on",  # keep
     shards = 3,  # keep
     visibility = ["//packages/envoy/infra/writerhold/race2153:__pkg__"],  # keep
     deps = [

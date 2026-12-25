@@ -23,12 +23,14 @@ const PodRestartLimit = 10 * time.Minute
 // pod Ready, the proof passed, $JS.API.INFO answered, a stream's group led.
 const restartPoll = 250 * time.Millisecond
 
-// streamRead is the limit of one read of a protected stream's info while the restart waits for its
-// group (awaitStreamLed). nats-server answers a clustered stream's info from the group's leader
-// alone, and a member whose JetStream started under 10 s ago answers nothing while its group has no
-// leader (isGroupLeaderless, jetstream_cluster.go), so a read during the group's election after a
-// restart draws no answer at all. A read with no answer within streamRead is sent again, rather
-// than waited on for streams.RequestWait's 10 s, which an election under load outlasts.
+// streamRead is the limit of one read the restart sends again until it is answered: $JS.API.INFO
+// (awaitJetStream), and a protected stream's info while the restart waits for its group
+// (awaitStreamLed). nats-server answers the first from the meta leader alone (jsAccountInfoRequest,
+// jetstream_api.go) and the second from the stream group's leader alone, and a member whose
+// JetStream started under 10 s ago answers neither while that group has no leader (isLeaderless and
+// isGroupLeaderless, jetstream_cluster.go), so a read during the group's election after a restart
+// draws no answer at all. A read with no answer within streamRead is sent again, rather than waited
+// on for streams.RequestWait's 10 s, which an election under load outlasts.
 const streamRead = 2 * time.Second
 
 // Restart is step 3, the restart of every declared server, one at a time, each proved by step 4
@@ -299,10 +301,11 @@ func (r Restart) proveOnce(ctx context.Context, server DeclaredServer, before ma
 	return now, nil
 }
 
-// awaitJetStream waits for $JS.API.INFO to answer on the operator's connection after pod's restart.
+// awaitJetStream waits for $JS.API.INFO to answer on the operator's connection after pod's restart,
+// each request of it given up on after streamRead and sent again.
 func awaitJetStream(ctx context.Context, js jetstream.JetStream, pod string, limit time.Duration) error {
 	for {
-		attempt, cancel := context.WithTimeout(ctx, streams.RequestWait)
+		attempt, cancel := context.WithTimeout(ctx, streamRead)
 		_, err := js.AccountInfo(attempt)
 		cancel()
 		if err == nil {

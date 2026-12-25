@@ -781,9 +781,10 @@ func TestConcurrentWritesOfOneSessionRecordItOnce(t *testing.T) {
 
 type claimFirst struct {
 	natsgo.KeyValue
-	key    string
-	before func()
-	once   sync.Once
+	key     string
+	before  func()
+	once    sync.Once
+	refused error
 }
 
 func (c *claimFirst) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
@@ -796,10 +797,42 @@ type claimFirstJS struct {
 }
 
 func (c claimFirstJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	if key == c.claim.key && revision == 0 {
-		c.claim.once.Do(c.claim.before)
+	if key != c.claim.key || revision != 0 {
+		return c.KeyValue.Update(ctx, key, value, revision)
 	}
-	return c.KeyValue.Update(ctx, key, value, revision)
+	c.claim.once.Do(c.claim.before)
+	written, err := c.KeyValue.Update(ctx, key, value, revision)
+	c.claim.refused = err
+	return written, err
+}
+
+func TestAFirstWriteRefusedOverAnotherWritersCreateAndDeleteIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	r := openRegistry(t)
+	const key = "session.ses-overtaken"
+	raced := &claimFirst{key: key, before: func() {
+		if _, err := r.raw.Put(key, []byte(`{"session_id":"ses-overtaken","issue":"INFRA-449"}`)); err != nil {
+			t.Errorf("another writer stores %s: %v", key, err)
+		}
+		if err := r.raw.Delete(key); err != nil {
+			t.Errorf("another writer deletes %s: %v", key, err)
+		}
+	}}
+	r.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue {
+		raced.KeyValue = kv
+		return raced
+	})
+	stored, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "tester", "ses-overtaken", "2026-10-26T03:15:00Z"))
+	if !errors.Is(raced.refused, jetstream.ErrKeyExists) {
+		t.Fatalf("the agent's first write answered %v, want the server's refusal over another writer's create and delete", raced.refused)
+	}
+	if err != nil {
+		t.Fatalf("put the agent after the refused write: %v", err)
+	}
+	if got, err := r.store.Get(ctx(t), "ses-overtaken"); err != nil || got.LegionAgentEntry != stored || stored.Issue != "INFRA-448" {
+		t.Fatalf("the registry holds %+v (%v), want the entry the write answered, %+v, for INFRA-448", got.LegionAgentEntry, err, stored)
+	}
+	r.listsUnder(t, "INFRA-448", "tester", []string{"ses-overtaken"})
 }
 
 func TestABatchLosingASessionMidWriteNamesWhatItWrote(t *testing.T) {

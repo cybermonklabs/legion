@@ -772,9 +772,11 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // its subject empty (bus.CreateIfAbsent, updateEntry), which every writer of an entry shares: a
 // value the guard finds is a write lost to another writer, and a subject the stream's leader lists
 // but cannot read stores nothing and is the error (bus.ErrUnreadableSubject, counted under the
-// writer session_registration, WithSessionUnreadableSubjects). The entry written carries the gap
-// mark of the registration it replaces (SessionEntry.RepositoryGap), whatever entry's own field
-// says (write), and its told resume point
+// writer session_registration, WithSessionUnreadableSubjects). A write the stream refused over a
+// subject that then holds no value (bus.ErrWriteUnknown) is made again from the leader's read, as a
+// lost one is, and is the error, never ErrWriteConflict, where it is the last attempt's answer. The
+// entry written carries the gap mark of the registration it replaces (SessionEntry.RepositoryGap),
+// whatever entry's own field says (write), and its told resume point
 // (SessionEntry.ToldResumeGap) where entry records none: only a registration whose answer told a
 // resume point's gap records one, so every other write, a heartbeat's among them, keeps the point
 // its session was told. It also carries the fields this build does not know of a registration
@@ -835,6 +837,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
+	var unknown error
 	for range entryWriteLosses {
 		if read {
 			var err error
@@ -852,15 +855,23 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 			entry.RepositoryGap = cur.RepositoryGap
 		}
 		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, cur.WrittenAt, revision, sent)
-		if err != nil {
+		if err != nil && !errors.Is(err, bus.ErrWriteUnknown) {
 			return 0, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
-		if !lost {
+		if err == nil && !lost {
 			return written, entry.UpdatedAt, nil
 		}
+		unknown = err
 		read, fromLeader = true, true
 	}
-	return 0, 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return 0, 0, lastWriteRefused(sessionID, unknown)
+}
+
+func lastWriteRefused(sessionID string, unknown error) error {
+	if unknown != nil {
+		return fmt.Errorf("write session %s to the bucket: %w", sessionID, unknown)
+	}
+	return fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
 
 func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEntry, uint64, bool) {
@@ -1167,8 +1178,10 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // (machineID, selfSubscribed, no port) and a registration time no earlier than this call's start on
 // this registry's clock: such a record was refreshed while the call ran, as a refresh that landed
 // would have left it. Any other record answers ErrWriteConflict, a record stamped before the call
-// among them, since nothing refreshed it. Writes that keep a record's time (SetRepositoryGap) can
-// make every write lose, and a claim stamped with that older time would land already lapsed. A
+// among them, since nothing refreshed it. A write whose answer is bus.ErrWriteUnknown counts as one
+// of those attempts, and is the error in place of ErrWriteConflict where it is the last one's
+// answer. Writes that keep a record's time (SetRepositoryGap) can make every write lose, and a
+// claim stamped with that older time would land already lapsed. A
 // record another listener refreshed carries that listener's clock. Where that clock runs behind
 // this one by more than the time between this call's start and that refresh, a record refreshed
 // during the call reads as stamped before it and the call answers ErrWriteConflict too, which the
@@ -1199,6 +1212,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 	}
 	kv, epoch := r.watcher.Handle()
 	started := r.now().UnixMilli()
+	var unknown error
 	for range entryWriteLosses {
 		stored, revision, found, err := r.readForClear(ctx, kv, sessionID)
 		if err != nil {
@@ -1231,10 +1245,11 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 			entry.CredentialAt = entry.UpdatedAt
 		}
 		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, nil)
-		if err != nil {
+		if err != nil && !errors.Is(err, bus.ErrWriteUnknown) {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
-		if !lost {
+		unknown = err
+		if err == nil && !lost {
 			if !own {
 				return SessionEntry{}, false, claimRegistrationOf(entry), nil
 			}
@@ -1245,7 +1260,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
 		return stored, true, claimRegistrationOf(stored), nil
 	}
-	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return SessionEntry{}, false, ClaimRegistration{}, lastWriteRefused(sessionID, unknown)
 }
 
 type ClaimRegistration struct {

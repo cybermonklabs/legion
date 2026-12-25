@@ -8,7 +8,7 @@ body: |-
   `envoy_known_sessions` 584 MiB, `envoy_roles` 118 MiB, `envoy_ci_state` 22,723 MiB,
   `envoy_webhook_redelivery` 115 MiB, `ENVOY_INTAKE_DELIVERIES` 38,570 MiB, `envoy_intake_bodies`
   4,453 MiB and `envoy_ci_evidence` 198,676 MiB. `gcp:ClusteredNatsHub`'s store need at today's
-  table is now 2,291.59 GiB and its memory floor at INFRA-546's `streamMaxBytes` 69.00 GiB.
+  table is now 2,291.59 GiB and its memory floor at INFRA-546's `streamMaxBytes` 82.03 GiB.
 time: 2026-12-24T22:06:10Z
 custom:
   Issue: INFRA-7052

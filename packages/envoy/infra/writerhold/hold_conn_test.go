@@ -83,11 +83,11 @@ func TestHoldAHeldConnectionExpires(t *testing.T) {
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) { disconnected <- err }))...)
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	names := func() error {
-		_, err := nc.Request("$JS.API.STREAM.NAMES", []byte(`{}`), 5*time.Second)
+	names := func(wait time.Duration) error {
+		_, err := nc.Request("$JS.API.STREAM.NAMES", []byte(`{}`), wait)
 		return err
 	}
-	require.NoError(t, names(), "the control: the held connection is answered on STREAM.NAMES, a held-only subject")
+	require.NoError(t, names(5*time.Second), "the control: the held connection is answered on STREAM.NAMES, a held-only subject")
 	// The held connection's user is decided; its reconnect is decided again with a token of the
 	// ordinary life.
 	h.s.SetTokenLife(50 * time.Minute)
@@ -101,7 +101,7 @@ func TestHoldAHeldConnectionExpires(t *testing.T) {
 		t.Fatal("the held connection was not closed within 60 s of its user's 5 s life")
 	}
 	testwait.Eventually(t, "the operator's reconnect after the release", nc.IsConnected)
-	require.Error(t, names(), "the reconnect after the release kept the held grant")
+	require.Error(t, names(2*time.Second), "the reconnect after the release kept the held grant")
 	_, err = nc.Request("$JS.API.STREAM.INFO."+bus.Stream, nil, 5*time.Second)
 	require.NoError(t, err, "the reconnect after the release lost released's own reads")
 }

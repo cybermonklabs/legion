@@ -107,20 +107,33 @@ type Options struct {
 
 func (o Options) makesReserved() bool { return o.Hold && o.BeforeCut || o.Provision }
 
-// RoomRefusal is a stream whose update the hub refused for want of file-store room
-// (nats-server's checkAllLimits: JetStream error code 10047, or 10005 naming insufficient storage),
-// with the changes that update carried. None of them applied.
+// RoomRefusal is a stream the hub refused to update, or with Create to make, for want of file-store
+// room (nats-server's checkAllLimits: JetStream error code 10047, or 10005 naming insufficient
+// storage). Changes are those the update carried, and none of them applied; a create has none.
 type RoomRefusal struct {
 	Stream  string
+	Create  bool
 	Changes []Change
 	Err     error
 }
 
 func (r *RoomRefusal) Error() string {
+	if r.Create {
+		return fmt.Sprintf("make %s: the hub has no file-store room for it, so neither it nor a consumer of it is made: %v", named(r.Stream, ""), r.Err)
+	}
 	return fmt.Sprintf("update %s: the hub has no file-store room for it, so none of it applied: %v", named(r.Stream, ""), r.Err)
 }
 
 func (r *RoomRefusal) Unwrap() error { return r.Err }
+
+func createRefusedForRoom(stream string, err error) *RoomRefusal {
+	if !isRoomRefusal(err) {
+		return nil
+	}
+	var answer *APIError
+	errors.As(err, &answer)
+	return &RoomRefusal{Stream: stream, Create: true, Err: answer}
+}
 
 func isRoomRefusal(err error) bool {
 	var answer *APIError
@@ -224,8 +237,9 @@ func unansweredWrite(err error, changes ...Change) error {
 // them joined in its error, beside the changes it made; the update it sends for the store's other
 // keys, its topology stamps among them, still applies.
 // It deletes nothing, and where nothing differs it sends no request but the reads. A stream update
-// the hub refuses for want of file-store room is a RoomRefusal: Apply goes on to the stream's
-// consumers, at the copies the hub holds, and to the next store. Any other error ends it at once,
+// or create the hub refuses for want of file-store room is a RoomRefusal: Apply goes on to an
+// updated stream's consumers, at the copies the hub holds, makes none of an unmade stream's, and
+// goes on to the next store. Any other error ends it at once,
 // with the changes it made so far. Each read is bounded by requestTimeout within ctx (readConfig),
 // and each create and update by bus.RequestTimeout within ctx (write). A write whose answer was
 // lost may have been applied. Under options.Hold it holds each reserved row (Options).
@@ -320,6 +334,9 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, optio
 			return unadmitted, nil, nil
 		}
 		if err := makeStream(ctx, conn, config); err != nil {
+			if refusal := createRefusedForRoom(name, err); refusal != nil {
+				return nil, []error{refusal}, nil
+			}
 			return nil, nil, unansweredWrite(err, Change{Stream: name})
 		}
 		changes := append([]Change{{Stream: name}}, owedChanges(createdOwed(store))...)
@@ -403,6 +420,9 @@ func firstCreation(ctx context.Context, conn Requester, store topology.Store, op
 		return unadmitted, []error{&Refusal{Difference: Difference{Stream: name}, Reason: reservedUnadmitted}}, nil
 	}
 	if err := makeStream(ctx, conn, config); err != nil {
+		if refusal := createRefusedForRoom(name, err); refusal != nil {
+			return nil, []error{refusal}, nil
+		}
 		if !isAPIError(err, errCodeStreamNameExists) {
 			return nil, nil, unansweredWrite(err, Change{Stream: name})
 		}

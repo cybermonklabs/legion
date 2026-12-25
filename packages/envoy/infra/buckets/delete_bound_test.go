@@ -221,7 +221,7 @@ func streamThere(t *testing.T, conn *natsgo.Conn, stream string) bool {
 // A restore's delete waits its own bound, the restore's request bound, for the hub's answer, not
 // nats.go's 5 s default. With the default, at a load where the hub answers late, the delete of a
 // cut run's leftover gets no answer within 5 s, and the restore stops instead of running again
-// (TestHoldTheRestoresOneRerun). Here the relay holds the hub's answer to the delete of the cut
+// (TestHoldARestoreCutOnceCompletesOnItsRerun). Here the relay holds the hub's answer to the delete of the cut
 // run's cleanup (deleteLeftover), and for 7 s from the moment it holds it, past the default and
 // inside the bound, the cleanup neither returns nor reads the stream back, which only a delete with
 // no answer within its bound does. The answer is then let through, and the cleanup completes with
@@ -229,9 +229,7 @@ func streamThere(t *testing.T, conn *natsgo.Conn, stream string) bool {
 // The control is the bound set on the JetStream context, which DeleteStream does not read (nats.go's
 // getJSContextOpts): the delete gave up at 5 s and the stream was read back.
 func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
-	saved := leftoverWait
-	leftoverWait = time.Second
-	t.Cleanup(func() { leftoverWait = saved })
+	t.Parallel()
 	stream := "KV_delete_bound"
 	hold := make(chan struct{})
 	var once sync.Once
@@ -242,7 +240,7 @@ func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 	readBack := "$JS.API.STREAM.INFO." + stream
 
 	cleaned := make(chan error, 1)
-	go func() { cleaned <- deleteLeftover(context.Background(), relayed, stream) }()
+	go func() { cleaned <- deleteLeftover(context.Background(), shortLeftover(), relayed, stream) }()
 	testwait.Receive(t, "the hub's answer to the cleanup's delete, held at the relay", relay.holding)
 	testwait.Span(t, 7*time.Second, "the bound under test is nats.go's own request timer, on the wall clock, over a "+
 		"real socket to a real nats-server: no state of the code names the bound it waits, synctest cannot hold "+

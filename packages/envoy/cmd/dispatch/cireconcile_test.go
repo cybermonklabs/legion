@@ -164,7 +164,7 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 	const windowApp = 4242
 	app := &auth.AppConfig{ID: windowApp, ClientID: "Iv1.cireconcile", PEM: pemText}
 	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp,
-		time.Minute, &registeredInstance{}, nil, newCIVerifyWatch())
+		time.Minute, &registeredInstance{}, nil, newCIVerifyWatch(), nil)
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
 	}

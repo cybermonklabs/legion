@@ -1,6 +1,7 @@
 package writerhold
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -77,7 +78,7 @@ func probeRecordInputs(credential ProbeCredential) map[string]string {
 // dial, and it drops the issuer's keys an earlier command kept, so each command reads them afresh.
 func (op *Operator) useProbeRecord(d holdrecord.Done) error {
 	op.probe = nil
-	op.probeKeys = probeKeys{}
+	op.probeKeys = probeKeys{discovery: op.probeKeys.discovery}
 	for _, o := range d.Ops {
 		if o.Command != holdrecord.CommandSet || o.State != holdrecord.StateIntent || o.Inputs[probeTokenInput] == "" {
 			continue
@@ -245,8 +246,11 @@ func ProbeCredentialOf(ctx context.Context, raw string) (ProbeCredential, error)
 // probeKeys verifies probe tokens over one issuer's published keys, read once and kept: the
 // Operator's, across a command's dials, and a fresh one for ProbeCredentialOf.
 type probeKeys struct {
-	issuer string
-	keys   *oidc.Keys
+	// discovery bounds the read of the issuer's discovery document, oidc.DiscoveryAttemptTimeout
+	// when zero.
+	discovery time.Duration
+	issuer    string
+	keys      *oidc.Keys
 }
 
 // credentialOf is ProbeCredentialOf over k's keys.
@@ -309,11 +313,12 @@ func (k *probeKeys) prove(ctx context.Context, p ProbeCredential, raw string) (P
 // the verified token names, sorted, and its expiry.
 func (k *probeKeys) verify(ctx context.Context, issuer, audience, raw string) (ProbeCredential, error) {
 	if k.keys == nil || k.issuer != issuer {
-		discover, cancel := context.WithTimeout(ctx, oidc.DiscoveryAttemptTimeout)
+		limit := cmp.Or(k.discovery, oidc.DiscoveryAttemptTimeout)
+		discover, cancel := context.WithTimeout(ctx, limit)
 		keys, err := oidc.NewKeys(discover, issuer)
 		cancel()
 		if err != nil {
-			return ProbeCredential{}, fmt.Errorf("read the published keys of the issuer %s within %s: %w", issuer, oidc.DiscoveryAttemptTimeout, err)
+			return ProbeCredential{}, fmt.Errorf("read the published keys of the issuer %s within %s: %w", issuer, limit, err)
 		}
 		k.issuer, k.keys = issuer, keys
 	}

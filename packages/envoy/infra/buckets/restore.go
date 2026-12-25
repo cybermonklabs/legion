@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/jsm.go/api"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
@@ -275,9 +276,28 @@ const (
 	errCreatingStore    = 10049
 )
 
-// restoreStart bounds how long a restore's start is retried through 10130, 10049 and "no
-// responders", which a cut restore's leftover answers for about 10 s on a clustered hub.
-var restoreStart = 60 * time.Second
+// waits are a run's waits: the clock they run on, and how long each of a restore's own lasts.
+type waits struct {
+	// clock is the clock of the watch for a leftover, of the retry of a start and of create's retry
+	// of a refused request. A request's own bound is nats.go's, on the wall clock.
+	clock clock.Clock
+	// start bounds how long a restore's start is retried through 10130, 10049 and "no responders",
+	// which a cut restore's leftover answers for about 10 s on a clustered hub.
+	start time.Duration
+	// request bounds each request a restore sends and waits on: each of jsm.go's (restoreRun) and
+	// each delete of the stream it replaces or of a cut run's leftover (deleteNow), in place of
+	// nats.go's 5 s default, which a loaded hub's answer to a delete can outlast.
+	request time.Duration
+	// leftover is how long deleteLeftover watches for a cut restore's stream to appear: on a
+	// clustered hub STREAM.INFO answers 10059 for about 10 s after the cut, then an empty stream
+	// appears and stays.
+	leftover time.Duration
+}
+
+// productionWaits are a real run's waits, on clk.
+func productionWaits(clk clock.Clock) waits {
+	return waits{clock: clk, start: 60 * time.Second, request: 30 * time.Second, leftover: 20 * time.Second}
+}
 
 // restoreRuns is how many times a restore of one bucket is run before it stops: 2, its one rerun.
 const restoreRuns = 2
@@ -288,12 +308,12 @@ const restoreRuns = 2
 // has already found equal to the archive. A restore that stops is a *writerhold.Left naming what
 // the command left: each bucket restored before it, and the stopped one's stream deleted, or
 // perhaps left when its delete did not complete (leftoverRemains).
-func restoreAll(ctx context.Context, nc *nats.Conn, stdout io.Writer, dir string, m *Manifest, buckets []string, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
+func restoreAll(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, dir string, m *Manifest, buckets []string, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
 	changes, outputs := map[string]writerhold.Change{}, map[string]string{}
 	var left []string
 	for _, bucket := range buckets {
 		archive := m.Buckets[bucket]
-		restored, err := restoreOne(ctx, nc, stdout, bucket, filepath.Join(dir, bucket), archive, bound)
+		restored, err := restoreOne(ctx, w, nc, stdout, bucket, filepath.Join(dir, bucket), archive, bound)
 		if err != nil {
 			var remains *leftoverRemains
 			if errors.As(err, &remains) {
@@ -318,16 +338,16 @@ func restoreAll(ctx context.Context, nc *nats.Conn, stdout io.Writer, dir string
 // (its connection closed, an answer that does not come) is run again from its first chunk,
 // restoreRuns times in all, each after the cut's leftover is gone; a cut on the last run stops the
 // command, naming the bucket and each run's error, with the leftover deleted, so no partial stream
-// stays. Each delete is deleteNow's, waited on for restoreRequest and never sent again: a delete
+// stays. Each delete is deleteNow's, waited on for w.request and never sent again: a delete
 // that ends UNKNOWN (leftoverRemains) stops the command at once, with no delete after it. A start
 // JetStream refuses to place (a peer still offline after the hold's restart) stores
 // nothing and is sent again (writerhold.RetryPlacementUntil), the runs sharing one placement limit
 // of bound; the limit passing is UNKNOWN naming the restore and the code, and no cut: no run
 // follows and no leftover is searched for, since the server stored nothing. A restored stream whose
 // state is not the archive's stops it too. It returns the restored stream's state it read.
-func restoreOne(ctx context.Context, nc *nats.Conn, stdout io.Writer, bucket, bucketDir string, archive Archive, bound time.Duration) (streamState, error) {
+func restoreOne(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, bucket, bucketDir string, archive Archive, bound time.Duration) (streamState, error) {
 	stream := "KV_" + bucket
-	if err := deleteNow(ctx, nc, stream, "delete "+stream+" before its restore"); err != nil {
+	if err := deleteNow(ctx, w, nc, stream, "delete "+stream+" before its restore"); err != nil {
 		return streamState{}, remainsAfter(err)
 	}
 	placement := time.Now().Add(writerhold.PlacementBound(bound))
@@ -340,7 +360,7 @@ func restoreOne(ctx context.Context, nc *nats.Conn, stdout io.Writer, bucket, bu
 		var state streamState
 		err := writerhold.RetryPlacementUntil(ctx, placement, "restore "+stream, stdout, func() error {
 			var err error
-			state, err = startRestore(ctx, nc, stdout, stream, bucketDir)
+			state, err = startRestore(ctx, w, nc, stdout, stream, bucketDir)
 			return err
 		})
 		if err == nil {
@@ -362,11 +382,11 @@ func restoreOne(ctx context.Context, nc *nats.Conn, stdout io.Writer, bucket, bu
 		if run == restoreRuns {
 			break
 		}
-		if err := deleteLeftover(ctx, nc, stream); err != nil {
+		if err := deleteLeftover(ctx, w, nc, stream); err != nil {
 			return stopped(err)
 		}
 	}
-	if err := deleteLeftover(ctx, nc, stream); err != nil {
+	if err := deleteLeftover(ctx, w, nc, stream); err != nil {
 		return stopped(err)
 	}
 	return streamState{}, fmt.Errorf("restore %s stopped, and %s is deleted: %w", bucket, stream, errors.Join(errs...))
@@ -374,15 +394,15 @@ func restoreOne(ctx context.Context, nc *nats.Conn, stdout io.Writer, bucket, bu
 
 // startRestore runs one restore of stream, retrying its start, before the server accepts it,
 // through a cut restore's leftover: 10130 (the leftover deleted first), 10049 and "no responders",
-// within restoreStart. Any other error, or any once the server accepted the restore, is the run's.
-func startRestore(ctx context.Context, nc *nats.Conn, stdout io.Writer, stream, bucketDir string) (streamState, error) {
-	deadline := time.Now().Add(restoreStart)
+// within w.start. Any other error, or any once the server accepted the restore, is the run's.
+func startRestore(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, stream, bucketDir string) (streamState, error) {
+	deadline := w.clock.Now().Add(w.start)
 	for {
-		started, state, err := restoreRun(ctx, nc, stream, bucketDir)
+		started, state, err := restoreRun(ctx, w.request, nc, stream, bucketDir)
 		if err == nil {
 			return streamState{Msgs: state.Msgs, LastSeq: state.LastSeq}, nil
 		}
-		if started || time.Now().After(deadline) {
+		if started || w.clock.Now().After(deadline) {
 			return streamState{}, err
 		}
 		retry, deleteFirst := startRefused(err)
@@ -390,15 +410,13 @@ func startRestore(ctx context.Context, nc *nats.Conn, stdout io.Writer, stream, 
 			return streamState{}, err
 		}
 		if deleteFirst {
-			if err := deleteNow(ctx, nc, stream, "delete the leftover of a cut restore of "+stream); err != nil {
+			if err := deleteNow(ctx, w, nc, stream, "delete the leftover of a cut restore of "+stream); err != nil {
 				return streamState{}, err
 			}
 		}
 		fmt.Fprintf(stdout, "restore of %s: its start was refused (%v); it starts again\n", stream, err)
-		select {
-		case <-ctx.Done():
-			return streamState{}, ctx.Err()
-		case <-time.After(time.Second):
+		if err := w.clock.Sleep(ctx, time.Second); err != nil {
+			return streamState{}, err
 		}
 	}
 }
@@ -424,7 +442,7 @@ func startRefused(err error) (retry, deleteFirst bool) {
 // says the server accepted the restore (jsm.go's first progress notice comes after its
 // STREAM.RESTORE is answered and before its first chunk), so an error after it is a cut restore,
 // whose leftover must go before a rerun, and never a start to retry.
-func restoreRun(ctx context.Context, nc *nats.Conn, stream, bucketDir string) (started bool, state *api.StreamState, err error) {
+func restoreRun(ctx context.Context, request time.Duration, nc *nats.Conn, stream, bucketDir string) (started bool, state *api.StreamState, err error) {
 	opts := nc.Opts
 	opts.AllowReconnect = false
 	opts.MaxReconnect = 0
@@ -435,7 +453,7 @@ func restoreRun(ctx context.Context, nc *nats.Conn, stream, bucketDir string) (s
 		return false, nil, fmt.Errorf("connect for the restore of %s: %w", stream, err)
 	}
 	defer conn.Close()
-	mgr, err := jsm.New(conn, jsm.WithTimeout(restoreRequest))
+	mgr, err := jsm.New(conn, jsm.WithTimeout(request))
 	if err != nil {
 		return false, nil, err
 	}
@@ -449,49 +467,37 @@ type streamState struct {
 	Msgs, LastSeq uint64
 }
 
-// restoreRequest bounds each request a restore sends and waits on: each of jsm.go's (restoreRun)
-// and each delete of the stream it replaces or of a cut run's leftover (deleteNow), in place of
-// nats.go's 5 s default, which a loaded hub's answer to a delete can outlast.
-var restoreRequest = 30 * time.Second
-
-// leftoverWait is how long deleteLeftover watches for a cut restore's stream to appear: on a
-// clustered hub STREAM.INFO answers 10059 for about 10 s after the cut, then an empty stream
-// appears and stays.
-var leftoverWait = 20 * time.Second
-
-// deleteLeftover deletes what a cut restore of stream left: it watches for leftoverWait, deleting
+// deleteLeftover deletes what a cut restore of stream left: it watches for w.leftover, deleting
 // the stream each time it is found, and returns once the stream has stayed absent to the end.
-func deleteLeftover(ctx context.Context, nc *nats.Conn, stream string) error {
+func deleteLeftover(ctx context.Context, w waits, nc *nats.Conn, stream string) error {
 	what := "delete the leftover of a cut restore of " + stream
-	end := time.Now().Add(leftoverWait)
-	for time.Now().Before(end) {
-		if err := deleteNow(ctx, nc, stream, what); err != nil {
+	end := w.clock.Now().Add(w.leftover)
+	for w.clock.Now().Before(end) {
+		if err := deleteNow(ctx, w, nc, stream, what); err != nil {
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
+		if err := w.clock.Sleep(ctx, time.Second); err != nil {
+			return err
 		}
 	}
-	return deleteNow(ctx, nc, stream, what)
+	return deleteNow(ctx, w, nc, stream, what)
 }
 
 // deleteNow deletes stream if it is there, what naming the delete in an error. The delete is sent
-// once, never again, and waited on for restoreRequest. When no answer comes within it, the stream
-// is read back, within restoreRequest too: absent means the delete landed, this one or another
+// once, never again, and waited on for w.request. When no answer comes within it, the stream
+// is read back, within w.request too: absent means the delete landed, this one or another
 // before it, and the restore goes on. A stream still there, or a read that does not answer either,
 // is UNKNOWN naming the stream (a leftoverRemains), since the command cannot say whether the delete
 // will still land.
-func deleteNow(ctx context.Context, nc *nats.Conn, stream, what string) error {
-	err := withRequestBound(ctx, nc, func(js nats.JetStreamContext, bound nats.ContextOpt) error { return js.DeleteStream(stream, bound) })
+func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string) error {
+	err := withRequestBound(ctx, w.request, nc, func(js nats.JetStreamContext, bound nats.ContextOpt) error { return js.DeleteStream(stream, bound) })
 	switch {
 	case err == nil, errors.Is(err, nats.ErrStreamNotFound):
 		return nil
 	case !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout):
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	readErr := withRequestBound(ctx, nc, func(js nats.JetStreamContext, bound nats.ContextOpt) error {
+	readErr := withRequestBound(ctx, w.request, nc, func(js nats.JetStreamContext, bound nats.ContextOpt) error {
 		_, err := js.StreamInfo(stream, bound)
 		return err
 	})
@@ -500,19 +506,19 @@ func deleteNow(ctx context.Context, nc *nats.Conn, stream, what string) error {
 		return nil
 	case readErr == nil:
 		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: err,
-			What: fmt.Sprintf("%s: the delete had no answer within %s, and %s is still there", what, restoreRequest, stream)})
+			What: fmt.Sprintf("%s: the delete had no answer within %s, and %s is still there", what, w.request, stream)})
 	default:
 		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: errors.Join(err, readErr),
-			What: fmt.Sprintf("%s: the delete had no answer within %s, and the read of %s after it had none either", what, restoreRequest, stream)})
+			What: fmt.Sprintf("%s: the delete had no answer within %s, and the read of %s after it had none either", what, w.request, stream)})
 	}
 }
 
 // withRequestBound runs request on a JetStream context of nc with bound, the option each of its
-// requests takes to wait restoreRequest at most, within ctx. The bound is passed on each call:
+// requests takes to end after wait at most, within ctx. The bound is passed on each call:
 // nats.go's DeleteStream and StreamInfo read their context from the call's options alone
 // (getJSContextOpts), never from the JetStream context's, and else wait its 5 s default.
-func withRequestBound(ctx context.Context, nc *nats.Conn, request func(js nats.JetStreamContext, bound nats.ContextOpt) error) error {
-	ctx, cancel := context.WithTimeout(ctx, restoreRequest)
+func withRequestBound(ctx context.Context, wait time.Duration, nc *nats.Conn, request func(js nats.JetStreamContext, bound nats.ContextOpt) error) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	js, err := nc.JetStream()
 	if err != nil {
