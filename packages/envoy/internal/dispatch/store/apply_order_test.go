@@ -788,6 +788,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source": "'define'"},
 		},
 	},
+	"workflow_nodes.kind": {meets: "the fixed plan kind of workflow_plan_cancellation_answers_plan_kind_plan_id_fkey", literal: "'plan'"},
 	"workflow_run_reports": {
 		meets: "workflow_run_reports_state_check and the return reason check",
 		rows:  []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
