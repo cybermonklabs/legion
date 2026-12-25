@@ -263,6 +263,11 @@ func TestLeanBuildCreditsNoTheoremForAnErrorAfterACommandAwayFromTheMargin(t *te
 		{"a #check on the theorem's own line", "theorem chosen : True := trivial #check unrelatedMissingName\n", 1, 39, "", fmt.Sprintf(ambiguous, 1, "#check")},
 		{"an indented set_option", "theorem chosen : True := by\n  set_option maxHeartbeats 1 in\n  exact bad\n", 3, 8, "", fmt.Sprintf(ambiguous, 3, "set_option")},
 		{"a command at the margin", "theorem chosen : True := trivial\n#check unrelatedMissingName\n", 2, 7, "", "build error in Proofs.lean:2, which lies in no theorem"},
+		{"an include after the theorem", "namespace A\ntheorem chosen : True := trivial\ninclude absent\nend A\n", 3, 0, "",
+			"build error in Proofs.lean:3, which lies after include at the margin, which this scan cannot tell apart from a command that ends the declaration above it, so it cannot say which declaration owns it"},
+		{"the theorem before the include", "namespace A\ntheorem chosen : True := trivial\ninclude absent\nend A\n", 2, 25, "A.chosen", ""},
+		{"an omit after the theorem", "theorem chosen : True := trivial\nomit [Inhabited α] in\ntheorem later : True := bad\n", 2, 0, "",
+			"build error in Proofs.lean:2, which lies after omit at the margin, which this scan cannot tell apart from a command that ends the declaration above it, so it cannot say which declaration owns it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

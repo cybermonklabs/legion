@@ -177,7 +177,7 @@
       ],
       "depths": {
         "ci": {
-          "limit": "1m",
+          "limit": "4m",
           "fuzz": "1s",
           "seeds": ["7", "11"],
           "legs": [
@@ -186,7 +186,7 @@
             { "name": "seeds", "stages": ["go-tests"], "go_tests": ["seeds"] }
           ]
         },
-        "deep": { "fuzz": "30s" }
+        "deep": { "fuzz": "30s", "seeds": ["7", "11", "1009", "4242"] }
       },
       "inputs": [
         {

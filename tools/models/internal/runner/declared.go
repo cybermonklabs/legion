@@ -36,10 +36,15 @@ type Declared struct {
 }
 
 // DeclaredBinary is a Go test binary of the model, and for a Go fault whose patch changes only
-// files the test reads, those files: each patched copy by the path of the file it replaces.
+// files the test reads, those files: each patched copy by the path of the file it replaces. A
+// fault's entry also names the manifest patch the build applied to make it and the Go test of the
+// manifest it was built from, so the runner can refuse an output built from another fault's patch
+// or for another test: the binary itself carries no record of either.
 type DeclaredBinary struct {
 	Binary     string            `json:"binary"`
 	ImportPath string            `json:"import_path,omitempty"`
+	Patch      string            `json:"patch,omitempty"`
+	Baseline   string            `json:"baseline,omitempty"`
 	Files      map[string]string `json:"files,omitempty"`
 }
 
@@ -153,11 +158,18 @@ func (s *session) bindLibrary(m manifest.Model, l verdict.LakeLibrary) error {
 		return errors.New("the Lean build verdict's inputs do not give its inputs sha256")
 	case !verdict.Known(l.Build.Status):
 		return fmt.Errorf("the Lean build verdict holds the build status %q, which is no verdict status", l.Build.Status)
+	case l.Build.Status != verdict.Pass:
+		return fmt.Errorf("the Lean build verdict's whole build is %s, so no theorem row of it decides anything: %s", l.Build.Status, manifest.OneLine(l.Build.Detail))
 	}
+	rows := map[string]bool{}
 	for _, t := range l.Theorems {
 		if !verdict.Known(t.Build.Status) || !verdict.Known(t.Axioms.Status) {
 			return fmt.Errorf("the Lean build verdict holds the statuses %q and %q of %s, which are no build and axioms verdict statuses", t.Build.Status, t.Axioms.Status, t.Theorem)
 		}
+		if rows[t.Theorem] {
+			return fmt.Errorf("the Lean build verdict holds more than one row of %s, so it does not say which result is that theorem's", t.Theorem)
+		}
+		rows[t.Theorem] = true
 	}
 	expected, err := s.leanSources(m)
 	if err != nil {
@@ -379,31 +391,43 @@ func (s *session) declaredBinary(m manifest.Model, test manifest.GoTest) (*decla
 		return nil, fmt.Errorf("%s must name the import path of Go test %s and test2json", DeclaredKey, test.Name)
 	}
 	declared := &declaredGoTest{Model: m.ID, Module: test.Module, Package: test.Package, ImportPath: b.ImportPath, Binary: b.Binary, Test2JSON: s.declared.Test2JSON}
-	if match := literalRun.FindStringSubmatch(test.Run); match != nil {
-		declared.expected = strings.Split(match[1]+match[2], "|")
+	selectors, ok := declaredSelectors(test.Run)
+	if !ok {
+		return nil, fmt.Errorf("%s runs Go test %s by the pattern %s, which names no list of literal tests; the declared route requires a completed result for each test its pattern selects, so it runs only an anchored name, an anchored group of names, and the subtests of either", DeclaredKey, test.Name, test.Run)
 	}
+	declared.expected = selectors
 	return declared, nil
 }
 
-func (s *session) declaredSelected(ctx context.Context, declared *declaredGoTest, dir string, env checker.Env, pattern string) ([]string, error) {
-	top, _, _ := strings.Cut(pattern, "/")
-	out := s.declaredCapture(ctx, []string{declared.Binary, "-test.list=" + top}, dir, maps.Clone(env), checker.Timeout)
-	if out.Problem == checker.Interrupted {
-		return nil, context.Canceled
+// declaredSelectors is the tests a declared run must complete for pattern: one for an anchored
+// name (`^TestA$`), one for each name of an anchored group (`^(TestA|TestB)$`), and the whole
+// path of a subtest of either (`^TestA/zero$`). A pattern of any other shape has no such list:
+// Go's own listing answers with the top-level tests that exist, so a selector that selects
+// nothing, a subtest the binary does not hold or a name that is not in it, leaves a run that
+// reports a pass for what it did run. The second result is false for such a pattern.
+func declaredSelectors(pattern string) ([]string, bool) {
+	body, ok := strings.CutPrefix(pattern, "^")
+	if !ok {
+		return nil, false
 	}
-	if out.Incomplete() || out.Code != 0 {
-		return nil, fmt.Errorf("the declared binary did not list the tests %s selects: %s", pattern, cmp.Or(out.Problem, manifest.OneLine(out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	if body, ok = strings.CutSuffix(body, "$"); !ok {
+		return nil, false
 	}
-	var names []string
-	for line := range manifest.Lines(out.Text) {
-		if manifest.IsIdent(line) {
-			names = append(names, line)
+	if inner, wrapped := strings.CutPrefix(body, "("); wrapped {
+		if body, ok = strings.CutSuffix(inner, ")"); !ok {
+			return nil, false
 		}
 	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("the declared binary lists no test that %s selects", pattern)
+	var names []string
+	for _, name := range strings.Split(body, "|") {
+		for _, part := range strings.Split(name, "/") {
+			if !manifest.IsIdent(part) {
+				return nil, false
+			}
+		}
+		names = append(names, name)
 	}
-	return names, nil
+	return names, true
 }
 
 func (s *session) declaredFuzz(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row) (report.Row, error) {
@@ -476,8 +500,13 @@ func (s *session) declaredGoFault(ctx context.Context, m manifest.Model, f manif
 		return faultError(row, unpatched)
 	}
 	b, ok := s.declared.GoFaults[f.Name]
-	if !ok {
+	switch {
+	case !ok:
 		return faultError(row, fmt.Sprintf("%s names no binary for Go fault %s", DeclaredKey, f.Name))
+	case filepath.Clean(b.Patch) != filepath.Clean(f.Patch):
+		return faultError(row, fmt.Sprintf("the declared output of Go fault %s was built from %s, not the manifest's %s", f.Name, cmp.Or(b.Patch, "no patch"), f.Patch))
+	case b.Baseline != test.Name:
+		return faultError(row, fmt.Sprintf("the declared output of Go fault %s was built from the Go test %s, not %s, which this check runs", f.Name, cmp.Or(b.Baseline, "no test"), test.Name))
 	}
 	declared, err := s.declaredBinary(m, test)
 	if err != nil {

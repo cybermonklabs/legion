@@ -795,7 +795,7 @@ def _patched_pick(name, fault, part, tree, originals):
 def _fault_target(name, fault, label):
     return ":%s_%s_%s" % (name, fault, native.package_relative_label(label).name)
 
-def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, visibility = None):
+def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, go_test = None, visibility = None):
     """The test binaries of the Go planted faults of the package of the test binary `baseline`.
 
     Each fault in faults gets `<name>_<fault>`: `baseline` rebuilt from its own attributes and
@@ -808,14 +808,18 @@ def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, visibili
     Args:
       name: the prefix of the targets.
       baseline: the go_test_binary of this package, such as a go_tagged_inner, that the faults patch.
+      go_test: the name, in the model manifest, of the Go test that binary runs; each entry carries
+        it, so the runner can refuse a fault output offered for another test. A caller that takes
+        the binaries alone, outside a model, leaves it unset; lean_model_tests refuses an entry
+        whose baseline it does not name.
       faults: {fault name: its patch}.
       runfile_faults: {fault name: [its patch, the one file it patches]}.
       visibility: the packages allowed to use the binaries.
 
     Returns:
-      {fault name: the binary's label} for faults, and {fault name: {"files": {path from the
-      repository root: the patched copy's label}}} for runfile_faults, the shape lean_model_tests'
-      go_faults takes once the caller adds the baseline's go_test name.
+      {fault name: its entry of lean_model_tests' go_faults}: for a fault of faults, the binary's
+      label, the patch it was built from and go_test; for one of runfile_faults, go_test as the
+      baseline, the patch and {path from the repository root: the patched copy's label}.
     """
     root = _local_rule(name, baseline)
     libraries = {}
@@ -854,11 +858,11 @@ def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, visibili
             visibility = visibility,
             **_copied(root, _FAULT_BINARY_ATTRS)
         )
-        binaries[fault] = ":%s_%s" % (name, fault)
+        binaries[fault] = {"binary": ":%s_%s" % (name, fault), "patch": patch, "baseline": go_test}
     for fault, (patch, path) in runfile_faults.items():
         patched_files(name = "%s_%s" % (name, fault), srcs = [path], patch = patch, fault = fault, testonly = True, visibility = visibility)
         label = native.package_relative_label(path)
-        binaries[fault] = {"files": {"/".join([part for part in [label.package, label.name] if part]): ":%s_%s" % (name, fault)}}
+        binaries[fault] = {"baseline": go_test, "patch": patch, "files": {"/".join([part for part in [label.package, label.name] if part]): ":%s_%s" % (name, fault)}}
     return binaries
 
 

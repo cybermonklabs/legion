@@ -52,6 +52,7 @@ _GO_FAULTS = go_fault_binaries(
     name = "leanfixture_fault",
     baseline = ":leanfixture_leanlink",
     faults = {"go-answer-off-by-one": "faults/go-answer-off-by-one.patch"},
+    go_test = "comparison",
 )
 
 lake_fault(

@@ -237,6 +237,15 @@ func scanLean(source string) leanScan {
 			if t.pos.column > 0 {
 				scan.spans[len(scan.spans)-1].why = "lies after the command " + t.text + " away from the margin, so this scan cannot say which declaration owns it"
 			}
+		case t.pos.column == 0 && leanIdent(t.text):
+			// Lean's commands are open: a package, and any macro of it, can add one, so no list of
+			// them is complete. A word at the margin is either such a command, which ends the
+			// declaration above it, or that declaration's own text carried to the margin. This scan
+			// cannot tell the two apart, so it ends the declaration and credits nothing from here
+			// to the next one it recognizes, rather than credit an error to a theorem the word may
+			// have closed.
+			open(t)
+			scan.spans[len(scan.spans)-1].why = "lies after " + t.text + " at the margin, which this scan cannot tell apart from a command that ends the declaration above it, so it cannot say which declaration owns it"
 		}
 	}
 	return scan

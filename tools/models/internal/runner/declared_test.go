@@ -227,6 +227,22 @@ func TestDeclaredLeanRefusesAVerdictHoldingNoStatus(t *testing.T) {
 				library.Theorems[0].Axioms = verdict.Verdict{Detail: "Airlock.T1 axioms: propext"}
 				return []any{library, f.caughtFault(t, "t1-broken")}
 			}},
+		{"a failing whole build with passing theorem rows", `the Lean build verdict's whole build is FAIL, so no theorem row of it decides anything: lake build failed`,
+			[][3]string{{"T1", "build", ""}, {"T1", "axioms", ""}},
+			func(f *declaredFixture, t *testing.T) []any {
+				library := f.library
+				library.Build = verdict.Verdict{Status: verdict.Fail, Detail: "lake build failed"}
+				return []any{library, f.caughtFault(t, "t1-broken")}
+			}},
+		{"two rows of one theorem, the passing one first", "holds more than one row of Airlock.T1, so it does not say which result is that theorem's",
+			[][3]string{{"T1", "build", ""}, {"T1", "axioms", ""}},
+			func(f *declaredFixture, t *testing.T) []any {
+				library := f.library
+				failing := library.Theorems[0]
+				failing.Build = verdict.Verdict{Status: verdict.Fail, Detail: "build error in Proofs.lean:1"}
+				library.Theorems = append(slices.Clone(library.Theorems), failing)
+				return []any{library, f.caughtFault(t, "t1-broken")}
+			}},
 		{"build", `holds the build status "DONE", which is no verdict status`, [][3]string{{"T1", "build", ""}, {"T1", "axioms", ""}},
 			func(f *declaredFixture, t *testing.T) []any {
 				library := f.library
@@ -402,8 +418,8 @@ func declaredGoFixture(t *testing.T) *declaredFixture {
 	file(t, f.srcdir, "_main/README.patched", "the patched README\n")
 	f.declared.GoTests = map[string]DeclaredBinary{"comparison": {Binary: "_main/comparison.test", ImportPath: goPackage}}
 	f.declared.GoFaults = map[string]DeclaredBinary{
-		"go-drops":   {Binary: "_main/go-drops.test"},
-		"readme-row": {Binary: "_main/comparison.test", Files: map[string]string{"lean/README.md": "_main/README.patched"}},
+		"go-drops":   {Binary: "_main/go-drops.test", Patch: "faults/go-drops.patch", Baseline: "comparison"},
+		"readme-row": {Binary: "_main/comparison.test", Patch: "faults/readme-row.patch", Baseline: "comparison", Files: map[string]string{"lean/README.md": "_main/README.patched"}},
 	}
 	return f
 }
@@ -497,30 +513,112 @@ func TestDeclaredGoFaultWaitsForItsBaselineAndNamesAMissingBinary(t *testing.T) 
 	}
 }
 
-func TestDeclaredGoTestListsASubtestPatternsTestsFromItsBinary(t *testing.T) {
-	f := declaredGoFixture(t)
-	f.m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "lean", Package: ".", Run: "^TestComparison/zero$", Tags: []string{"leanlink"}}}
-	f.m.Faults, f.declared.GoFaults = nil, nil
-	var listed, ran []string
-	f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		f.commands = append(f.commands, c)
-		if slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "-test.list=") }) {
-			listed = c.Args
-			return checker.Output{Text: "TestComparison\n"}
-		}
-		ran = c.Args
-		return checker.Output{Text: goEvents("TestComparison", "pass")}
+// TestDeclaredGoFaultIsBoundToItsPatchAndBaseline is the refusal of a fault output that another
+// fault's patch made, the shape that let two manifest faults of one property share one binary,
+// and of an output built from another Go test. The last case shows the bound output still
+// catching its fault.
+func TestDeclaredGoFaultIsBoundToItsPatchAndBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail string
+		declare      func(*declaredFixture)
+	}{
+		{"the patch of the other fault of this property", "was built from faults/readme-row.patch, not the manifest's faults/go-drops.patch",
+			func(f *declaredFixture) {
+				b := f.declared.GoFaults["go-drops"]
+				b.Patch = "faults/readme-row.patch"
+				f.declared.GoFaults["go-drops"] = b
+			}},
+		{"no patch at all", "was built from no patch, not the manifest's faults/go-drops.patch",
+			func(f *declaredFixture) {
+				b := f.declared.GoFaults["go-drops"]
+				b.Patch = ""
+				f.declared.GoFaults["go-drops"] = b
+			}},
+		{"the baseline of another Go test", "was built from the Go test other, not comparison",
+			func(f *declaredFixture) {
+				b := f.declared.GoFaults["go-drops"]
+				b.Baseline = "other"
+				f.declared.GoFaults["go-drops"] = b
+			}},
+		{"its own patch and baseline", "", func(*declaredFixture) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := declaredGoFixture(t)
+			tc.declare(f)
+			f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				f.commands = append(f.commands, c)
+				if strings.Contains(strings.Join(c.Args, " "), "go-drops.test") {
+					return checker.Output{Text: goPackageRun([2]string{"TestSeeds", "fail"}, [2]string{"FuzzCopy", "pass"})}
+				}
+				return checker.Output{Text: goPackageRun([2]string{"TestSeeds", "pass"}, [2]string{"FuzzCopy", "pass"})}
+			}
+			run, _ := f.run(t, "go-tests")
+			row, ok := rowOf(run.Rows, "agrees", "go-tests", "go-drops")
+			if !ok {
+				t.Fatalf("no fault row in %+v", run.Rows)
+			}
+			if tc.detail == "" {
+				if row.Verdict.Status != verdict.Pass {
+					t.Fatalf("fault row %+v, want the fault caught", row.Verdict)
+				}
+				return
+			}
+			if row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, tc.detail) {
+				t.Fatalf("fault row %+v, want NORESULT naming %q", row.Verdict, tc.detail)
+			}
+		})
 	}
-	run, status := f.run(t, "go-tests")
-	row, ok := rowOf(run.Rows, "agrees", "go-tests", "")
-	if status != 0 || !ok || row.Verdict.Status != verdict.Pass {
-		t.Fatalf("status %d, row %+v (found %v), want PASS of the listed tests; rows %+v", status, row.Verdict, ok, run.Rows)
-	}
-	if !slices.Equal(listed, []string{filepath.Join(f.srcdir, "_main/comparison.test"), "-test.list=^TestComparison"}) {
-		t.Errorf("listing command %v, want the declared binary listing ^TestComparison", listed)
-	}
-	if !slices.Contains(ran, "-test.run=^TestComparison/zero$") {
-		t.Errorf("run command %v, want it to run the subtest pattern", ran)
+}
+
+// TestDeclaredGoTestRequiresAResultForEachSelectedTest holds the declared route to a completed
+// result for every test a pattern selects. The first two cases are the refusals: a parent-only
+// event stream for a subtest pattern, and a group whose second name the binary does not hold.
+// The third shows a run of every selected test still passing.
+func TestDeclaredGoTestRequiresAResultForEachSelectedTest(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern, events, detail string
+		status                        int
+	}{
+		{"a subtest pattern the run answers with its parent alone", "^TestComparison/zero$", goEvents("TestComparison", "pass"),
+			"TestComparison/zero skipped, did not run or did not complete", 1},
+		{"a group whose second name no test carries", "^(TestComparison|TestAbsent)$", goEvents("TestComparison", "pass"),
+			"TestAbsent skipped, did not run or did not complete", 1},
+		{"an unsupported pattern", "^TestComparison$|^TestAbsent$", goEvents("TestComparison", "pass"),
+			"which names no list of literal tests", 1},
+		{"every selected test completes", "^TestComparison/zero$", goEvents("TestComparison", "pass") + goEvents("TestComparison/zero", "pass"),
+			"", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := declaredGoFixture(t)
+			f.m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "lean", Package: ".", Run: tc.pattern, Tags: []string{"leanlink"}}}
+			f.m.Faults, f.declared.GoFaults = nil, nil
+			var ran []string
+			f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				f.commands = append(f.commands, c)
+				ran = c.Args
+				return checker.Output{Text: tc.events}
+			}
+			run, status := f.run(t, "go-tests")
+			row, ok := rowOf(run.Rows, "agrees", "go-tests", "")
+			if !ok {
+				t.Fatalf("no go-tests row in %+v", run.Rows)
+			}
+			if status != tc.status {
+				t.Fatalf("status %d, want %d; row %+v", status, tc.status, row.Verdict)
+			}
+			if tc.detail == "" {
+				if row.Verdict.Status != verdict.Pass {
+					t.Fatalf("row %+v, want PASS", row.Verdict)
+				}
+				if !slices.Contains(ran, "-test.run="+tc.pattern) {
+					t.Errorf("run command %v, want it to run the pattern as the manifest gives it", ran)
+				}
+				return
+			}
+			if row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, tc.detail) {
+				t.Fatalf("row %+v, want NORESULT naming %q", row.Verdict, tc.detail)
+			}
+		})
 	}
 }
 
@@ -536,7 +634,7 @@ func TestDeclaredGoFileFaultRunsFromACheckoutOverlayItsInputsPointInto(t *testin
 			f.m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: tc.input}}
 			file(t, f.r.Root, tc.input, "baseline\n")
 			file(t, f.srcdir, "_main/data.patched", "patched\n")
-			f.declared.GoFaults = map[string]DeclaredBinary{"inputs-row": {Binary: "_main/comparison.test", Files: map[string]string{tc.input: "_main/data.patched"}}}
+			f.declared.GoFaults = map[string]DeclaredBinary{"inputs-row": {Binary: "_main/comparison.test", Patch: "faults/inputs-row.patch", Baseline: "comparison", Files: map[string]string{tc.input: "_main/data.patched"}}}
 			var seen []string
 			f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
 				f.commands = append(f.commands, c)

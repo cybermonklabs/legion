@@ -16,7 +16,7 @@ func leanLegged(t *testing.T) (*fixture, fields) {
 	f.write(fixtureDir+"/go.mod", "module example.com/fixture\ngo 1.23\n")
 	f.write(fixtureDir+"/answer_test.go", "package fixture\n")
 	depth(lean, "ci")["fuzz"], depth(lean, "ci")["seeds"] = "1s", []any{"7"}
-	depth(lean, "deep")["fuzz"] = "1s"
+	depth(lean, "deep")["fuzz"], depth(lean, "deep")["seeds"] = "1s", []any{"7", "11"}
 	depth(lean, "ci")["legs"] = []fields{
 		{"name": "proofs", "stages": []any{"build", "axioms"}},
 		{"name": "compare", "stages": []any{"go-tests", "fuzz"}, "go_tests": []any{"comparison"}},
@@ -59,6 +59,9 @@ func TestLeanLegRefusals(t *testing.T) {
 				legs := depth(lean, "ci")["legs"].([]fields)
 				depth(lean, "ci")["legs"] = legs[:2]
 			}},
+		{"a depth that runs a Go test without the seeds another depth gives", "depths.deep.seeds",
+			"another depth gives seeds, so a Go test here reads LEGION_MODEL_SEEDS and skips without them; give this depth seeds too",
+			func(lean fields) { delete(depth(lean, "deep"), "seeds") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, lean := leanLegged(t)
