@@ -52,7 +52,10 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 	}
 }
 
-func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot) error {
+// RestoreStream restores snap as stream. A transfer that fails after the server named its delivery
+// subject is aborted there, since the server otherwise keeps the attempt's workers until its
+// inactivity limit, past a deletion of the stream.
+func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot) (err error) {
 	request, err := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
 	if err != nil {
 		return fmt.Errorf("restore %s: %w", stream, err)
@@ -68,6 +71,11 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
 		return fmt.Errorf("restore %s: %v %s", stream, err, answer.Data)
 	}
+	defer func() {
+		if err != nil {
+			abortRestore(conn, started.DeliverSubject)
+		}
+	}()
 	for i, chunk := range snap.chunks {
 		if _, err := conn.RequestWithContext(ctx, started.DeliverSubject, chunk); err != nil {
 			return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
@@ -87,4 +95,14 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 		return fmt.Errorf("restore %s: the server did not restore the snapshot: %s", stream, end.Data)
 	}
 	return nil
+}
+
+func abortRestore(conn *natsgo.Conn, subject string) {
+	if subject == "" {
+		return
+	}
+	if err := conn.Publish(subject, nil); err != nil {
+		return
+	}
+	_ = conn.FlushTimeout(natsgo.DefaultTimeout)
 }
