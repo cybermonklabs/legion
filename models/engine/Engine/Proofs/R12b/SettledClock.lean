@@ -19,7 +19,7 @@ private theorem tickDoesNotCommit (f t : TimedFleet.State) (i : IssueId) (addres
   cases kind <;> rfl
 
 private theorem quietWorkerSpend (s : RuleRunner.State) (n : Nat)
-    (ended : ∀ id a, (world s).daemon.attempts id = some a → a.phase = .ended) :
+    (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
     NativeTiming.meters (atClock s n).fleet s.native.spent (n + 1) = s.native.spent := by
   funext id
   unfold NativeTiming.meters
@@ -30,17 +30,15 @@ private theorem quietWorkerSpend (s : RuleRunner.State) (n : Nat)
   | none => rfl
   | some a =>
     obtain ⟨key, role, phase⟩ := a
-    have finished := ended id _ present
-    change phase = .ended at finished
-    subst phase
-    cases role <;> rfl
+    cases role <;> cases phase <;> try rfl
+    exact (noWorker id key present).elim
 
 private theorem capturedClock (s : RuleRunner.State) (n : Nat)
     (noQueuedRelease : s.native.pendingRelease = none)
-    (ended : ∀ id a, (world s).daemon.attempts id = some a → a.phase = .ended) :
+    (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
     s.native.captureFleet (atClock s n).fleet .tick (atClock s (n + 1)).fleet = s.native := by
   have metering : NativeTiming.meters (atClock s n).fleet s.native.spent (atClock s (n + 1)).fleet.now =
-      s.native.spent := quietWorkerSpend s n ended
+    s.native.spent := quietWorkerSpend s n noWorker
   have drainFrame : s.native.drain.afterFleet (atClock s n).fleet .tick (atClock s (n + 1)).fleet = s.native.drain := by
     simp [NativeDrain.State.afterFleet, tickDoesNotQueue, tickDoesNotCommit]
   cases configured : s.native.limits.isSome <;>
@@ -56,11 +54,11 @@ private theorem capturedClock (s : RuleRunner.State) (n : Nat)
     cases noQueuedRelease
     rfl
 
-/-- A clock edge at a settled cut leaves the durable runtime state intact. -/
-theorem nextClock (s : RuleRunner.State) (rules : Rules) (n : Nat)
+/-- A native clock edge with no running worker does not change recorded worker use. -/
+theorem nextClockWithoutWorker (s : RuleRunner.State) (rules : Rules) (n : Nat)
     (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (noQueuedRelease : s.native.pendingRelease = none)
-    (ended : ∀ id a, (world s).daemon.attempts id = some a → a.phase = .ended) :
+    (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
     RuleRunner.Step rules (atClock s n) .daemon (.fleet .tick) (atClock s (n + 1)) := by
   let before := atClock s n
   let after := atClock s (n + 1)
@@ -85,9 +83,20 @@ theorem nextClock (s : RuleRunner.State) (rules : Rules) (n : Nat)
       (by intro _ attached; change s.modeIssue = _ at attached; rw [unattached] at attached; cases attached)
       ungapped trivial (Or.inr (by cases rules.parent <;> simp [ParentCapacityControls.removedRule])) timing drain
   have frame : s.native.captureFleet before.fleet .tick after.fleet = s.native :=
-    capturedClock s n noQueuedRelease ended
+    capturedClock s n noQueuedRelease noWorker
   have equal : next = atClock s (n + 1) := by unfold next; rw [frame] <;> rfl
   exact equal ▸ actual
+
+/-- A clock edge at a settled cut leaves the durable runtime state intact. -/
+theorem nextClock (s : RuleRunner.State) (rules : Rules) (n : Nat)
+    (unattached : s.modeIssue = none) (ungapped : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) (noQueuedRelease : s.native.pendingRelease = none)
+    (ended : ∀ id a, (world s).daemon.attempts id = some a → a.phase = .ended) :
+    RuleRunner.Step rules (atClock s n) .daemon (.fleet .tick) (atClock s (n + 1)) :=
+  nextClockWithoutWorker s rules n unattached ungapped unbuffered noQueuedRelease
+    (fun id key h => by cases ended id ⟨key, .worker, .running⟩ h)
+
+#print axioms nextClockWithoutWorker
 
 #print axioms nextClock
 
