@@ -1815,9 +1815,7 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	}
 }
 
-// clears it. A document that build restored keeps its room unless it is still retired. A room of a
-// document marked deleted has every socket closed first, each with its own code, before the room's
-// eviction ends them (closeDeletedRoomSockets). Every close
+// CloseDeletedRoom rechecks removal under the owner lock so a late notice leaves a restored room open.
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1825,23 +1823,30 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	if !s.roomHeld(artifactID) {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LimitTransactionToDeadline(ctx, tx); err != nil {
+		return fmt.Errorf("set the room close's transaction bound: %w", err)
+	}
 	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return err
+	case ctx.Err() != nil:
+		return ctx.Err()
 	case !owner.Removed && !owner.Retired:
 		return nil
 	case owner.Removed:
 		if !owner.Retired && s.keepOpenFlagSockets(s.liveInstance(artifactID)) {
 			return nil
 		}
-		s.closeDeletedRoomSockets(artifactID)
+		s.closeDeletedRoomSockets(ctx, artifactID)
 	}
 	return s.Evict(ctx, artifactID)
 }

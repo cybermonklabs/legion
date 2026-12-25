@@ -1,12 +1,14 @@
 package docs
 
-func (s *Service) closeDeletedRoomSockets(room string) {
+import "context"
+
+func (s *Service) closeDeletedRoomSockets(ctx context.Context, room string) {
 	instance := s.liveInstance(room)
 	if instance == nil {
 		return
 	}
 	instance.closeSocketsForDelete(s.safeDeleteHooks.EarlierPageClosedWith4410())
-	s.awaitClosedSockets(room, instance)
+	s.awaitClosedSockets(ctx, room, instance)
 }
 
 func (s *Service) keepOpenFlagSockets(instance *roomInstance) bool {
