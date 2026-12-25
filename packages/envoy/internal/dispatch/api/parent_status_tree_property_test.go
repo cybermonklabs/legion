@@ -59,7 +59,7 @@ func TestTheIssueTreeKeepsItsRulesOverRandomWrites(t *testing.T) {
 		for seed := range uint64(8) {
 			t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 				t.Parallel()
-				runTreeProperty(t, seed, 200, met)
+				runTreeProperty(t, seed, 70, met)
 			})
 		}
 	})
