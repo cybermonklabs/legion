@@ -188,8 +188,8 @@ bun_test(
     bun_args = ["e2e/acceptance/decode-updates.test.ts"],
     data = [
         "e2e/acceptance/decode-updates.ts",
-        "e2e/acceptance/production-read-evidence.ts",
         "e2e/acceptance/production-read.ts",
+        "e2e/acceptance/production-read-evidence.ts",
         "e2e/pg-url.ts",
         "//packages/proof-editor:srcs",
     ],
@@ -630,10 +630,13 @@ bun_script_test(
     name = "e2e_production_safe_delete",
     size = "small",
     before = _HOST_BROWSER_BEFORE,
-    command = _BUILT + ["bash", "e2e/acceptance/production-delete-test-stack.sh"],
-    data = [
-        ":e2e_harness_data",
+    command = _BUILT + [
+        "bash",
+        "e2e/acceptance/production-delete-test-stack.sh",
+    ],
+    data = _BUILT_DATA + [
         "e2e/acceptance/production-delete-check.spec.ts",
+        ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
     env = {
