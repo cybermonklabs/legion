@@ -67,7 +67,7 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM, virtual bool) string {
 			where.Metadata = &sandboxMetadataShape{
 				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
 				ServiceAccount: endpoint.ServiceAccount,
-				LauncherEnv: r.appendLauncherMetadataEnv(nil),
+				LauncherEnv:    r.appendLauncherMetadataEnv(nil),
 			}
 		}
 	}

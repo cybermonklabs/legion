@@ -45,8 +45,6 @@ func allowedBody(pass *analysis.Pass) (token.Pos, token.Pos) {
 	switch pass.Pkg.Path() {
 	case "github.com/sjawhar/envoy/testwait":
 		fileName, funcName = "run.go", "Run"
-	case "github.com/sjawhar/legion/tools/bazelci/cmd/ci-size":
-		fileName, funcName = "main_test.go", "TestMain"
 	default:
 		return token.NoPos, token.NoPos
 	}

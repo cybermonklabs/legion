@@ -58,6 +58,7 @@ go_test(
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
     data = [
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
@@ -85,7 +86,6 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
 )
 
 # keep
