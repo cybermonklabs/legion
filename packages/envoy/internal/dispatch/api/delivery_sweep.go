@@ -95,14 +95,12 @@ func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait
 		ready <- struct{}{}
 		sends.Go(func() {
 			for definitionID := range pending {
-				if !sweepStopped(ctx) {
-					worker, err := poolguard.ForConcurrentRead(sending)
-					if err == nil {
-						err = s.resumeSideQuestion(worker, definitionID)
-					}
-					if err != nil {
-						slog.Error("dispatch: resume an owed side question", "definition", definitionID, "error", err)
-					}
+				worker, err := poolguard.ForConcurrentRead(sending)
+				if err == nil {
+					err = s.resumeSideQuestion(worker, definitionID)
+				}
+				if err != nil {
+					slog.Error("dispatch: resume an owed side question", "definition", definitionID, "error", err)
 				}
 				ready <- struct{}{}
 			}
@@ -111,17 +109,7 @@ func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait
 	sends.Go(func() {
 		defer close(pending)
 		for _, definitionID := range owed {
-			if sweepStopped(ctx) {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ready:
-			}
-			if sweepStopped(ctx) {
-				return
-			}
+			<-ready
 			pending <- definitionID
 		}
 	})
