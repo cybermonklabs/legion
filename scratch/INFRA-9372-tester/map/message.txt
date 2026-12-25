@@ -1,0 +1,28 @@
+The c-senders-skip coverage map against pending-row audit v3 at c6fbda69, from the tester and the reviewer together: dispatch://INFRA-9372/artifact/senders-coverage-map-md (version 1). Pointers are at c6fbda69. The rows to add go with v37's publisher row. Probes were run at c6fbda69's tree on build Jobs. "Found by reading" means read in the code, not run.
+
+ROWS WITH A CONTROL (proposed for this push):
+1. The defect-1 family: an all-skipped comment.created on the old-build mention path. v37's new test covers the route variant at 10 minutes and at 73 hours. Still unseeded: suppress_route (P3), a role route's forward (P4), a session that left the thread (P5), the fallback pass (A2), and the batch route, where a laterRelease answer in the event's own batch backs it off and the next read turns hasIntents false (P8; the reviewer's G4). A fix that keeps the event classified with intents closes P1, P3, P4, P5, A1 and P8 at the root, but must take no target from a skipped intent, or decidePostIntentCopy waits (C11, OS:547). A fix that skips in mentionDeliveryQuery and settleAbandoned's re-read must be checked against P3, P4 and A2.
+2. The message relay's re-read after its lock (api/relay_message_intent.go:45-46). Probe p04 passes. Row: the message relay's twin of R31a.
+3. The sweep's superseded read (api/delivery_sweep.go:33-34). Probe p06 passes. Row: sweepBatch release-1 superseded attempts ahead of one of this build's.
+4. The undeliverable update (api/delivery_sweep.go:278). Probe p08 passes. Row: the undeliverable twin of TS/sup.
+5. Adoption's claim (outbox/intents_adoption.go:263). Probe p03b (the claim's test always false, the read keeping its skip) passes. Row: an intent comes to name the attempt between adoption's read and its claim.
+6. The lane after a laterRelease answer: no row shows the next pass sends the intent behind it.
+7. The due read's ordinary-arm batch fill (outbox/intents.go:574). Lower weight.
+8. The relay's settle fallback with no later-release read (api/relay_intent.go:249-262; the reviewer's G3): a row, or a reason that names the Retry race as INFRA-9881's.
+9. newerPendingIntentOf with a release-1 newer intent (outbox/intents.go:107, :215; publisher.go:1533). The copy waits on an attempt the base never sends. Found by reading.
+10. Release 1's mirror comment.created with mentions and no intent, whose attempt is a pair (outbox/lookups.go:590). Its fallback waits with no release-1 process. Comment in mentionDeliveryQuery and the re-read closes it; a classification-only fix leaves it where no intent names the event. Found by reading.
+
+SCOPE FOR THE ARCHITECT:
+- decidePostIntentCopy's wait on a pair at attempt 2 or later. The audit's Note 2 accepts it, but c-senders-skip's "holds no lane or copy" does not.
+- The reply and error callbacks settle release-1 rows (the reviewer's G1).
+- Two reply checks give a release-1 addressee a final 403 (the reviewer's G2).
+- keptMessageAttempts depends on how release 1 sends a pair: INFRA-187's.
+- A mixed event's intentTargets can deliver a post twice (no hold).
+
+RECORDED REASONS (no row):
+- laterReleaseThenDone's order. Probe p05 passes, and spec:133 says "No check row holds that order".
+- The delete's two-statement race refuses once and retries.
+
+CONTROLS TO NAME (each probe already fails an existing row): p01 settleAbandoned's update (R10a, OS:684); p02 the adoption timer's comment arm (R15, OS:234); p07 the superseded update (TS/sup, AS:65); p09 the delete's own predicate (R29/R30, AD:41/:73/:108).
+
+At the next head I run c-senders-skip in full by shard label, with v37's row and control and whichever rows this push adds.
