@@ -136,6 +136,12 @@
   padding: 0;
 }
 
+.fleet-detail-row > td {
+  padding: 12px 16px 16px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
 .fleet-row > td {
   border-bottom: 1px solid var(--color-border);
   vertical-align: top;
@@ -220,12 +226,6 @@
 
 .fleet-mobile-column {
   display: none;
-}
-
-.fleet-detail-row > td {
-  padding: 12px 16px 16px;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-bg);
 }
 
 .fleet-tree {
