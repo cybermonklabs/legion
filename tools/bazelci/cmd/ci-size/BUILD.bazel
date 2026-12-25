@@ -33,9 +33,9 @@ go_test(
         "jobs_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/ci-size/ci-size_test.tsv",
     data = glob(["testdata/**"]) + [":ci-size"],  # keep
     embed = [":ci-size_lib"],
     env = {"CI_SIZE_BINARY_RLOCATION": "$(rlocationpath :ci-size)"},  # keep
     deps = ["//tools/bazelci/ciruns"],
-    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/ci-size/ci-size_test.tsv",
 )

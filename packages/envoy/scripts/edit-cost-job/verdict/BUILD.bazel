@@ -24,6 +24,7 @@ go_test(
     name = "verdict_test",
     size = "small",
     srcs = [
+        "bench_test.go",
         "linear_test.go",
         "outcomes_test.go",
         "replay_test.go",

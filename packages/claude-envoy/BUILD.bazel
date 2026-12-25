@@ -229,6 +229,7 @@ bun_test(
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
     data = _TEST_DATA,
     script = "test:alone",
     services = ["nats"],
@@ -240,7 +241,6 @@ bun_test(
         "claude",
         "codex",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
 )
 
 bun_test(
@@ -251,6 +251,7 @@ bun_test(
         "--timeout=60000",
         _BUILD_INPUTS_TEST,
     ],
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
     data = _BUILD_DATA + _PACKS + [
         ":built",
         "//packages/test-fixtures:srcs",
@@ -258,7 +259,6 @@ bun_test(
     env = _BUILT_ENV,
     script = None,
     tmpdir_left_empty = True,
-    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
 )
 
 bun_script_test(

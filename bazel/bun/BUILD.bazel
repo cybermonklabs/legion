@@ -42,4 +42,5 @@ harness_test(
         "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
     },
 )
+
 all_files()

@@ -130,7 +130,12 @@ go_test(
         "work_test.go",
         "workspace_test.go",
     ],
-    case_caps = {"workspace_test": "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test.tsv", "workspace_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test_shard_2.tsv", "workspace_test_shard_3": "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test_shard_3.tsv", "workspace_test_shard_4": "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test_shard_4.tsv"},
+    case_caps = {
+        "workspace_test": "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test.tsv",
+        "workspace_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test_shard_2.tsv",
+        "workspace_test_shard_3": "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test_shard_3.tsv",
+        "workspace_test_shard_4": "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test_shard_4.tsv",
+    },
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
