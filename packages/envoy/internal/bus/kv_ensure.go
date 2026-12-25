@@ -24,7 +24,14 @@ func namedRequest(request string, err error) error {
 
 func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	owner := clientOwning(conn)
-	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), conn, js, config)
+	ctx = withWaitClock(ctx, owner.ownClock())
+	mode := openOnly
+	if _, fixture := fixtureConns.Load(weak.Make(conn)); fixture || !slices.Contains(CopiedBuckets(), config.Bucket) {
+		mode = openOrCreate
+	}
+	guarded, cancel := keyValueStartGuard(ctx, owner.ownStartGuard(), conn, js)
+	defer cancel()
+	return openGuardedKeyValue(guarded, owner.log(), conn, js, config, mode)
 }
 
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
@@ -46,6 +53,10 @@ const (
 func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
 	ctx, cancel := hangGuard(ctx, guard)
 	defer cancel()
+	return openGuardedKeyValue(ctx, logger, conn, js, config, mode)
+}
+
+func openGuardedKeyValue(ctx context.Context, logger *slog.Logger, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
 	ctx = withReadLimit(ctx)
 	stream := "KV_" + config.Bucket
 	lookup := stream + " STREAM.INFO"
@@ -216,7 +227,7 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 		return 0, nil
 	}
 	owner := clientOwning(conn)
-	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
+	ctx, cancel := keyValueStartGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard(), conn, js)
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	js = readsRefusals(conn, namedJetStream(conn, js))

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -261,7 +262,7 @@ func parityRowFailedRead(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, url, testnats.StreamInfo(bus.Stream))
 	quiet := []bus.ConnectOption{bus.WithStreamSubjectsRefresh(backgroundReadsHeld), bus.WithKeepInterval(backgroundReadsHeld)}
 	c := newCauseCaseOn(t, url, causeRigConfig{clientURL: relay.URL(), clientOptions: quiet})
-	failing := c.second(t, causeRigConfig{clientURL: relay.URL(), clientOptions: append(slices.Clone(quiet), bus.WithRequestWait(0))})
+	failing := c.second(t, causeRigConfig{clientURL: relay.URL(), clientOptions: append(slices.Clone(quiet), bus.WithRequestWait(0), bus.WithFallbackWaitUntil(clock.Deadline{}))})
 	s := newCauseSession(t, "parity_failed_read", rollTopic)
 	requireCauseUncapturedWarning(t, c.register(t, s, "the first registration", wantFullPath), s, rollTopic, true)
 	awaitPulled(t, c.a.consumers, []string{s.id})

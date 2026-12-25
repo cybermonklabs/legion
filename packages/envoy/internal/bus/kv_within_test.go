@@ -26,10 +26,7 @@ func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfi
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, client.Conn)
 	spec := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}
 	if cfg != nil {
 		cfg(spec)
@@ -327,7 +324,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	uri := testnats.URL(t)
 	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
 
-	watcher, err := Connect([]string{uri}, answered(t)...)
+	watcher, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect watcher: %v", err)
 	}
@@ -375,10 +372,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 		t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s", stream)
 	}
 
-	plainJS, err := watcher.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open the plain JetStream context: %v", err)
-	}
+	plainJS := jetStreamUntilTheGiveUp(t, watcher.Conn)
 	plain, err := OpenKeyValue(ctx, watcher.Conn, plainJS, bucket)
 	if err != nil {
 		t.Fatalf("open %s on the plain connection: %v", bucket, err)

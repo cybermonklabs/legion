@@ -7,6 +7,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -53,10 +54,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 
 		conn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(conn.Close)
-		js, err := conn.JetStream(testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("open JetStream: %v", err)
-		}
+		js := bustest.JetStream(t, conn)
 		run := id.New()
 		stream := "DOTTED_MACHINE_" + run
 		if _, err := js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{"dotted-machine." + run + ".>"}, Storage: natsgo.MemoryStorage}); err != nil {

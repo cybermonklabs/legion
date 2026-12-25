@@ -426,43 +426,86 @@ func (c *Client) subscriptionsHealthy() bool {
 }
 
 func (c *Client) restoreSubscriptions() (pending bool, err error) {
-	c.mu.Lock()
-	conn, js := c.Conn, c.js
-	c.mu.Unlock()
+	ctx := context.Background()
+	wait := c.effectiveRequestWait()
+	if !wait.end.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = wait.withContext(c.ownClock(), ctx, RequestTimeout)
+		defer cancel()
+	}
+	current, err := c.connectionForBind(ctx)
+	if err != nil {
+		return false, err
+	}
+	conn, js := current.conn, current.js
 	c.subscriptionsMu.Lock()
 	if c.stopped() {
 		c.subscriptionsMu.Unlock()
 		return false, errStopped
 	}
 	var errs []error
-	var restoring []*recoverableSubscription
+	var restoring [subscriptionCount]*recoverableSubscription
+	var registrations [subscriptionCount]recoverableSubscription
+	var restoreCount int
 	var pendingSubjects []string
 	for index := range c.subscriptions {
 		subscription := &c.subscriptions[index]
-		if subscription.handler == nil || subscription.active.IsValid() {
+		if subscription.handler == nil {
 			continue
 		}
 		if subscription.binding != nil {
 			pendingSubjects = append(pendingSubjects, subscription.subject)
 			continue
 		}
+		active := subscription.active
+		if active != nil && subscription.transport == jetStreamSubscription && !wait.end.IsZero() {
+			c.subscriptionsMu.Unlock()
+			valid, _, err := Bounded(ctx, nil, func() (bool, error) { return active.IsValid(), nil })
+			c.subscriptionsMu.Lock()
+			if c.stopped() {
+				errs = append(errs, errStopped)
+				break
+			}
+			if subscription.binding != nil {
+				pendingSubjects = append(pendingSubjects, subscription.subject)
+				continue
+			}
+			if subscription.active != active || subscription.handler == nil {
+				continue
+			}
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if valid {
+				continue
+			}
+		} else if active.IsValid() {
+			continue
+		}
 		subscription.binding = make(chan struct{})
 		subscription.refused = false
-		subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
-		restoring = append(restoring, subscription)
-	}
-	registrations := make([]recoverableSubscription, len(restoring))
-	for index, subscription := range restoring {
-		registrations[index] = *subscription
+		if subscription.transport != jetStreamSubscription || wait.end.IsZero() {
+			subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
+		}
+		restoring[restoreCount] = subscription
+		registrations[restoreCount] = *subscription
+		restoreCount++
 	}
 	c.subscriptionsMu.Unlock()
 	for _, subject := range pendingSubjects {
 		c.log().Info("envoy nats resubscribe left to the bind in flight", slog.String("name", c.name), slog.String("subject", subject))
 	}
-	for index, subscription := range restoring {
-		c.log().Info("envoy nats resubscribing", slog.String("name", c.name), slog.String("subject", registrations[index].subject))
-		sub, err := bind(registrations[index], conn, js)
-		if err := c.endBind(subscription, sub, err, false); err != nil {
+	for index, subscription := range restoring[:restoreCount] {
+		registration := registrations[index]
+		c.log().Info("envoy nats resubscribing", slog.String("name", c.name), slog.String("subject", registration.subject))
+		bindCtx := context.Background()
+		if registration.transport == jetStreamSubscription && !wait.end.IsZero() {
+			var cancel context.CancelFunc
+			bindCtx, cancel = wait.withContext(c.ownClock(), requestContext(registration.opts), RequestTimeout)
+			defer cancel()
+		}
+		if _, err := c.bindRegistered(bindCtx, subscription, registration, conn, js, nil, false); err != nil {
 			errs = append(errs, err)
 		}
 	}

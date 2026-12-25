@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -18,11 +19,8 @@ func deployStream(t *testing.T, uri string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	_, err = js.AddStream(&nats.StreamConfig{
+	js := bustest.JetStream(t, conn)
+	_, err := js.AddStream(&nats.StreamConfig{
 		Name:       bus.Stream,
 		Subjects:   slices.Clone(deployedSubjects),
 		Retention:  nats.LimitsPolicy,

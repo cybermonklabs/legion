@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -64,8 +65,7 @@ func newRig(t *testing.T) *rig {
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
+	js := bustest.JetStream(t, admin)
 	operator, err := testnats.ConnectSeed(t, url, operatorSeed, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 	require.NoError(t, err)
 	t.Cleanup(operator.Close)

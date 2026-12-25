@@ -10,6 +10,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -131,7 +132,7 @@ func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) 
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t, bus.WithRequestWait(0))...)
+	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t, bus.WithRequestWait(0), bus.WithFallbackWaitUntil(clock.Deadline{}))...)
 	onStillClock(rig.deps, clocktest.New(time.Now()))
 	addStreamSubject(t, js, rollNewerSubject)
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {

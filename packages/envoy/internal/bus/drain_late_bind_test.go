@@ -91,7 +91,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 			}
 			client.subscriptionsMu.Unlock()
 			client.stop()
-			_ = client.endBind(slot, sub, nil, true)
+			_ = client.endBind(slot, registration.binding, sub, nil, true)
 			drained := make(chan error, 1)
 			go func() { drained <- client.Drain(5 * time.Second) }()
 			time.Sleep(200 * time.Millisecond)
@@ -134,7 +134,7 @@ func TestCloseDoesNotInstallABindThatFinishesAfterStop(t *testing.T) {
 	}
 
 	client.Close()
-	if err := client.endBind(slot, sub, nil, true); !errors.Is(err, errStopped) {
+	if err := client.endBind(slot, registration.binding, sub, nil, true); !errors.Is(err, errStopped) {
 		t.Fatalf("end bind after Close: %v, want %v", err, errStopped)
 	}
 	client.subscriptionsMu.Lock()

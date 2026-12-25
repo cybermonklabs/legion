@@ -132,6 +132,7 @@ type window struct {
 	pinning               sync.Mutex
 	conn                  *nats.Conn
 	js                    nats.JetStreamContext
+	publisher             *asyncPublisher
 	life                  <-chan struct{}
 	afterConnected        atomic.Pointer[func()]
 	pinCountRead          atomic.Pointer[func()]
@@ -164,6 +165,15 @@ func outcomeOf(answer func() error, err error) <-chan error {
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
+	}
+	if end := w.client.effectivePublishAcknowledgementWait().end; !end.IsZero() {
+		if left, bounded := end.Within(clock.Real(), 0); bounded && left <= 0 {
+			reason := ErrNotAcknowledged
+			if !w.current() || w.client.ConnectedConn() == nil || w.client.stopped() {
+				reason = ErrUnavailable
+			}
+			return nil, fmt.Errorf("bus: %w: %w", reason, nats.ErrAsyncPublishTimeout)
+		}
 	}
 	if err := checkSubject(subject); err != nil {
 		return nil, err
@@ -203,10 +213,16 @@ func (w *window) pin(wait time.Duration) error {
 func (w *window) pinFirst(wait time.Duration) error {
 	ctx, cancel := w.client.windowTime().WithTimeout(context.Background(), wait)
 	defer cancel()
+	if end := w.client.effectivePublishAcknowledgementWait().end; !end.IsZero() {
+		bounded, release := end.WithWallDeadline(ctx, wait)
+		defer release()
+		ctx = bounded
+	}
 	type connection struct {
-		conn *nats.Conn
-		js   nats.JetStreamContext
-		life <-chan struct{}
+		conn      *nats.Conn
+		js        nats.JetStreamContext
+		publisher *asyncPublisher
+		life      <-chan struct{}
 	}
 	if entered := w.connectionWaitEntered.Load(); entered != nil {
 		(*entered)()
@@ -217,7 +233,7 @@ func (w *window) pinFirst(wait time.Duration) error {
 				return connection{}, err
 			}
 			w.client.mu.Lock()
-			pinned := connection{conn: w.client.Conn, js: w.client.js}
+			pinned := connection{conn: w.client.Conn, js: w.client.js, publisher: w.client.publisher}
 			w.client.mu.Unlock()
 			life := lifeOf(pinned.conn)
 			ch := life.current()
@@ -246,6 +262,7 @@ func (w *window) pinFirst(wait time.Duration) error {
 	defer w.pinning.Unlock()
 	if w.life == nil {
 		w.conn, w.js, w.life = got.conn, got.js, got.life
+		w.publisher = got.publisher
 	}
 	return nil
 }
@@ -309,6 +326,9 @@ func windowHeader(msgID string) nats.Header {
 }
 
 func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
+	if w.publisher != nil {
+		return w.sendUntil(msg)
+	}
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
 	future, err := w.js.PublishMsgAsync(msg)
@@ -612,26 +632,12 @@ var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
 	var expired <-chan struct{}
 	if w.client.customAcknowledgementClock() {
-		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
+		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), cmp.Or(w.client.publishAcknowledgementWait, publishAcknowledgementTimeout))
 		defer cancel()
 		expired = ctx.Done()
 	}
 	ok, failed := future.Ok(), future.Err()
-	failure := func(err error) error {
-		if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
-			return denied
-		}
-		if !w.current() || errors.Is(err, nats.ErrDisconnected) {
-			return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
-		}
-		if errors.Is(err, expectedStreamMismatch) {
-			return fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
-		}
-		if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
-			return fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
-		}
-		return streamFull(err)
-	}
+	failure := func(err error) error { return w.publishFailure(err, topic, sentAt) }
 	for {
 		select {
 		case <-ok:
@@ -654,6 +660,22 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 			}
 		}
 	}
+}
+
+func (w *window) publishFailure(err error, topic string, sentAt time.Time) error {
+	if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
+		return denied
+	}
+	if w.client.stopped() || !w.current() || errors.Is(err, nats.ErrDisconnected) {
+		return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
+	}
+	if errors.Is(err, expectedStreamMismatch) {
+		return fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
+	}
+	if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
+		return fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
+	}
+	return streamFull(err)
 }
 
 func (w *window) unsent(err error, msg *nats.Msg) error {

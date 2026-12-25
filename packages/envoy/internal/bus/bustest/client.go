@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -74,26 +75,30 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 	return client
 }
 
+func Bounded(t testing.TB) bus.ConnectOption {
+	return bus.WithFallbackWaitUntil(testnats.GiveUpDeadline(t))
+}
+
+func JetStream(t testing.TB, conn *nats.Conn, opts ...nats.JSOpt) nats.JetStreamContext {
+	t.Helper()
+	js, err := bus.JetStreamUntil(testwait.Context(t), conn, testnats.GiveUpDeadline(t), opts...)
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	return js
+}
+
 func Held(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
-	return Answered(t, append([]bus.ConnectOption{bus.WithClock(MovedAtTheGiveUp(t, clocktest.New(time.Now()))),
-		bus.WithJetStreamDefaultTimeout(AnsweredWait(t))}, options...)...)
+	return Answered(t, append([]bus.ConnectOption{bus.WithClock(MovedAtTheGiveUp(t, clocktest.New(time.Now())))}, options...)...)
 }
 
 func AnsweredOnTheWallClock(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return Answered(t, options...)
-	}
-	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeoutUntil(clock.DeadlineAt(end, bounded))}, options...)...)
+	return Answered(t, options...)
 }
 
 func Answered(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return options
-	}
-	giveUp := clock.DeadlineAt(end, bounded)
-	return append([]bus.ConnectOption{bus.WithStartHangGuardUntil(giveUp), bus.WithRequestWaitUntil(giveUp), bus.WithStartDeadline(giveUp)}, options...)
+	giveUp := testnats.GiveUpDeadline(t)
+	return append([]bus.ConnectOption{bus.WithFallbackWaitUntil(giveUp), bus.WithStartDeadline(giveUp)}, options...)
 }
 
 func AnsweredWait(t testing.TB) time.Duration {

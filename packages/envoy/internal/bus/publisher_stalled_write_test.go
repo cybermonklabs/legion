@@ -53,12 +53,9 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	fake := movedAtTheGiveUp(t, clocktest.New(start))
-	client, hold := heldHandshakeClient(t, WithClock(fake))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithBucketReadTimeout(RequestTimeout))
 	conn := client.Connection()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, conn)
 	const bucket, key, valueBound = "kv_stalled_size", "large", 4096
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, MaxValueSize: valueBound})
 	if err != nil {

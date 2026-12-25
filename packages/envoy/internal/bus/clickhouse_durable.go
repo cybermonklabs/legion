@@ -40,7 +40,7 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 }
 
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	ctx, cancel := c.clickHouseContext(ctx)
 	defer cancel()
 	js, logger, want := c.JS(), c.log(), ClickHouseDurableConfig()
 	info, err := js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))

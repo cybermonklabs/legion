@@ -1369,6 +1369,11 @@ func MaxWait(t testing.TB) natsgo.JSOpt {
 	return natsgo.MaxWait(left(t))
 }
 
+// GiveUpDeadline preserves the test's actual give-up, including unbounded mode.
+func GiveUpDeadline(t testing.TB) clock.Deadline {
+	return clock.DeadlineAt(testwait.GiveUpAt(t))
+}
+
 func Context(t testing.TB) context.Context {
 	var ctx context.Context
 	var cancel context.CancelFunc

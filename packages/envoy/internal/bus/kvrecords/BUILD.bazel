@@ -27,6 +27,7 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
