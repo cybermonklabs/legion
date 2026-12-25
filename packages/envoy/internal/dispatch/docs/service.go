@@ -655,7 +655,6 @@ func New(deps Deps) *Service {
 		service.beforeFailedEviction = service.waitForFailedEvictionHold
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
-	// kept for one release: decisions-step
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}

@@ -198,7 +198,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
-	withBuildDeadline(database)
+	WithBuildDeadline(database)
 	defer database.Pool.Close()
 	return write(ctx, database)
 }
@@ -221,7 +221,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		if err != nil {
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
-		database := withBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
+		database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
 		defer func() {
 			open, takenOut := held.split()
 			if open > 0 {

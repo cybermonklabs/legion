@@ -142,6 +142,8 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
+	args = append(args, refs.VisibilityArg(caller))
+	scopeColumn := askReaderScopeColumn(len(args))
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
 	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
@@ -158,7 +160,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		), `+refs.IssuePriorityTerms+`
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
+		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
 		`+inboxsql.AskReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
 		where `+listed+`
@@ -174,13 +176,15 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	defer rows.Close()
 	asks := []inboxAsk{}
 	for rows.Next() {
-		ask, err := scanInboxAsk(rows)
+		var scope *string
+		ask, err := scanInboxAsk(rows, &scope)
 		if err != nil {
 			return nil, err
 		}
 		if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
 			continue
 		}
+		ask.Scope = model.ScopeNamed(scope)
 		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {

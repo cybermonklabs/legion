@@ -349,7 +349,7 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	if err := each(c.asks, 0, ofAsk(func(row *AskRow, record Record) { row.Row = record })); err != nil {
 		return Page{}, err
 	}
-	if err := each(c.replies, -1, func(key string, record Record) error {
+	if err := each(c.replies, -3, func(key string, record Record) error {
 		row, err := ask(key)
 		if err != nil {
 			return err
