@@ -119,14 +119,15 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 	switch {
 	case len(mergeWindow) > 0:
+		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow)).WithPeriod(periods.windowReconcile)
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos).WithPeriod(periods.windowReconcile)
 		if natsClient != nil {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
-		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
+		go window.Run(ctx, windowReconcileLeases, leases.windowReadinessRepair, leases.windowReadinessSweep, windowRefreshWake)
 		worker := appCtx.ConflictWorker()
 		broker, err := openBroker(boot, slog.Default())
 		if err != nil {
