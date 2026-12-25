@@ -204,7 +204,8 @@ After the rollback, record a fresh activation (`ci-lane activate`), run the rele
 
 Before you roll forward to this release, do the same first step: let any running backfill end and wait until the consumer's `num_pending` and `num_ack_pending` are both 0, since a queued cover could be applied by the other build.
 
-During a roll, the old and the new build's CI writers can deadlock each other, since the build before takes none of this build's locks; Postgres aborts one, and the intake hands its messages back and applies them on redelivery, never parking one for the deadlock.
+During a roll, the old and the new build's CI writers can deadlock each other, since the build before takes none of this build's locks, and Postgres then aborts one of their transactions.
+Roll this release only from a release whose CI intake redelivers a message a lock conflict aborted (a deadlock, a serialization failure, a lock timeout or a statement timeout: SQLSTATE 40P01, 40001, 55P03 or 57014) rather than park it; then Postgres aborting either build's transaction loses nothing, since this release hands such a message back too.
 
 ## An outage nobody planned
 
