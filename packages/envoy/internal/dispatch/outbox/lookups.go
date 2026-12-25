@@ -572,12 +572,15 @@ func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []str
 // the lease a send is waited out for (model.MentionResumedSQL), is live (model.MentionLiveSQL), is
 // abandoned (model.MentionAbandonedSQL), whether any attempt of it failed or is abandoned
 // (mentionDeliveries.fallbackKeys; that flag and the sent one together say whether the group has
-// settled at all, which is what mentionDeliveries.settledKeys holds a key for), and whether an
+// settled at all, which is what mentionDeliveries.settledKeys holds a key for), whether an
 // attempt of it still owed a send was created more than the bound a role route's forward waits
-// an unnamed mention out for ago (unnamedForwardBound, unpinnedRoleMentions.record). That last
-// one is read of every group and carried by the unpinned ones alone: the attempts of a session
-// the reading can name decide their copies by their state, and the state of one past this bound
-// is mentionResending whichever side of it the attempt is. What mode those
+// an unnamed mention out for ago (unnamedForwardBound, unpinnedRoleMentions.record), and whether
+// one of them is an attempt only the later release sends. Those last two are read of every
+// group and carried by the unpinned ones alone: the attempts of a session the reading can name
+// decide their copies by their state, the state of one past this bound is mentionResending
+// whichever side of it the attempt is, and the state of one only the later release sends is
+// mentionSent, which a group naming no session holds for its role's holder alone
+// (resolveUnpinnedRoleMentions). What mode those
 // attempts went in does not matter: every attempt of one mention sends under the mention's own
 // key (model.CommentMentionIdempotencyKey),
 // so the mode comes from comment_mentions - one row per (comment, target), which is what makes
@@ -599,7 +602,8 @@ var mentionDeliveryQuery = `
 	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionAbandonedSQL("d") + `),
 	       bool_or(d.state = 'failed' or (d.state = 'pending' and not later.alone and ` + model.MentionAbandonedSQL("d") + `)),
 	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionResumedSQL("d") +
-	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `)
+	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `),
+	       bool_or(later.alone)
 	from comment_deliveries d
 	cross join lateral (select ` + model.LaterReleaseSendsAloneSQL("d") + ` as alone) later
 	left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
@@ -683,15 +687,15 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	}
 	var commentID, target, mode string
 	var sessionID *string
-	var sent, resending, sending, abandoned, failedSend, pastForwardBound bool
+	var sent, resending, sending, abandoned, failedSend, pastForwardBound, laterAlone bool
 	chosen := map[string]*fallbackChoice{}
 	_, err = pgx.ForEachRow(rows,
 		[]any{&commentID, &sessionID, &target, &mode, &sent, &resending, &sending, &abandoned, &failedSend,
-			&pastForwardBound},
+			&pastForwardBound, &laterAlone},
 		func() error {
 			deliveries := of(commentID)
 			state := mentionStateOf(sent, resending, sending, abandoned)
-			if sessionID == nil && (state == mentionSending || state == mentionResending) {
+			if sessionID == nil && (state == mentionSending || state == mentionResending || laterAlone && state == mentionSent) {
 				// An attempt of this target names no session and its send is still coming:
 				// only the role's holder says whose copies it decides, the mention's own
 				// idempotency key says what any copy of this comment it may yet be pinned to

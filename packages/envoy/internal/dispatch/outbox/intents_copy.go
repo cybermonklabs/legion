@@ -26,12 +26,13 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
 // intent(s) on this chain have settled:
 //   - if any attempt of one of them ended sent or queued naming sessionID, or is one only the
-//     later release sends (model.LaterReleaseSendsAloneSQL), returns skip = true (the session
-//     already got the comment through the mention, or gets it from that release);
+//     later release sends (model.LaterReleaseSendsAloneSQL) and that names sessionID or is of a
+//     role whose holder this read resolves to sessionID, returns skip = true (the session already
+//     got the comment through the mention, or gets it from that release);
 //   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
-//     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
-//     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
-//     the event's own key;
+//     attempt of a role target this session may hold (copyWaitsForIntentAttempt), and not one
+//     only the later release sends - returns errIntentCopyWaits, so the copy waits for the
+//     mention's outcome rather than going under the event's own key;
 //   - if the newest attempt of one of them naming sessionID (or a session:<sessionID> target)
 //     ended failed, returns dedupeKey = contracts.AgentSendDedupeKey(sessionID, mentionKey) so a
 //     host that already holds the mention drops the copy;
@@ -77,12 +78,12 @@ func decidePostIntentCopy(
 		return false, "", err
 	}
 	// The role reads below are made with no statement lane and no cursor held, and only for a
-	// role whose newest attempt is pending: a settled one decides the copy on its own.
+	// role whose attempt is pending: a settled one decides the copy on its own.
 	seenNewest := map[string]bool{}
 	taken, pending := false, false
 	var failedTarget, failedMode string
 	for _, read := range attempts {
-		if model.DeliveryTaken(read.state) || read.laterRelease {
+		if model.DeliveryTaken(read.state) || read.laterRelease && laterReleaseSendsTo(ctx, deps, read, sessionID) {
 			taken = true
 		}
 		if seenNewest[read.target] {
@@ -91,7 +92,7 @@ func decidePostIntentCopy(
 		seenNewest[read.target] = true
 		switch read.state {
 		case model.DeliveryStatePending:
-			if copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
+			if !read.laterRelease && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
 				pending = true
 			}
 		case model.DeliveryStateFailed:
@@ -110,6 +111,14 @@ func decidePostIntentCopy(
 		return false, contracts.AgentSendDedupeKey(sessionID, mentionKey), nil
 	}
 	return false, "", nil
+}
+
+func laterReleaseSendsTo(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) bool {
+	if !read.unpinnedRole {
+		return true
+	}
+	resolved, err := resolveRole(ctx, deps, strings.TrimPrefix(read.target, "role:"))
+	return err == nil && resolved.Holder == sessionID
 }
 
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's target

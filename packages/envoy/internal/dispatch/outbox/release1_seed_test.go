@@ -460,6 +460,66 @@ func seedLaterHeldBehindAPair(t *testing.T, db *store.Store, rig *relayRig, thre
 	return reply, event.ID
 }
 
+func seedLaterRoleEdit(t *testing.T, db *store.Store, rig *relayRig, post, role string) (string, int64) {
+	t.Helper()
+	target := "role:" + role
+	laterExec(t, db, "the edit's mention of "+target+" and its attempt, naming no session", `
+		with mentioned as (insert into comment_mentions (comment_id, target, delivery, added_at) values ($1, $2, 'steer', now()))
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
+		values ($1, $2, 1, 'steer', 'pending', now() - interval '10 minutes', now() - interval '10 minutes')
+	`, post, target)
+	edit := appendEvent(t, db, rig.broker, model.Event{
+		IssueKey: new(relayIssue), Type: "comment.edited", Actor: laterAuthor,
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: post, IssueKey: new(relayIssue), Author: laterAuthor, Body: "@" + role + ", a carried message edited to mention a role.",
+			Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
+		}},
+	})
+	laterExec(t, db, "the edit's intent", `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
+		                              reason, delivery, dedupe_id, claimed_at, created_at)
+		values ('comment', $1, $2, 1, $3, 'issue:' || $4, $5, $6, 'mention', 'steer', $7,
+		        now() - interval '10 minutes', now() - interval '10 minutes')
+	`, post, target, edit.ID, relayIssue, edit.Seq, role, model.MessageIdempotencyKey(post, "steer"))
+	return post, edit.ID
+}
+
+func seedLaterRolePair(t *testing.T, db *store.Store, rig *relayRig, thread, role string) (string, int64) {
+	t.Helper()
+	target := "role:" + role
+	body := "@" + role + ", a reply in the carried thread whose attempt both builds' intents name."
+	reply := seedComment(t, db, relayIssue, laterAuthor, body, &thread)
+	laterExec(t, db, "the reply's message, its mention and its attempt 1 on the comment side, naming no session", `
+		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')),
+		attempted as (
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
+			values ($1, $2, 1, 'steer', 'pending', now() - interval '10 minutes', now() - interval '10 minutes')
+		)
+		insert into messages (id, issue_key, author, body, target, in_reply_to)
+		select id, issue_key, author, body, $2, $3 from comments where id = $1
+	`, reply, target, thread)
+	laterExec(t, db, "the reply's attempt 1 on the message side, naming no session", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+		values ($1, 1, 'steer', '', 'pending', now() - interval '10 minutes', now() - interval '10 minutes', $2)
+	`, reply, laterJSON(t, laterAuthor))
+	event := appendEvent(t, db, rig.broker, model.Event{
+		IssueKey: new(relayIssue), Type: "comment.created", Actor: laterAuthor,
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: reply, IssueKey: new(relayIssue), Author: laterAuthor, Body: body, ReplyTo: &thread,
+			Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
+		}},
+	})
+	laterExec(t, db, "the later release's comment intent of attempt 1 and this build's message intent over it, neither on the event", `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+		                              dedupe_id, claimed_at, created_at)
+		values ('comment', $1, $2, 1, 'issue:' || $3, $4, 'mention', 'steer', $5,
+		        now() - interval '10 minutes', now() - interval '10 minutes'),
+		       ('message', $1, $2, 1, 'issue:' || $3, $4, 'direct', 'steer', $5,
+		        now() - interval '10 minutes', now() - interval '10 minutes')
+	`, reply, target, relayIssue, role, model.MessageIdempotencyKey(reply, "steer"))
+	return reply, event.ID
+}
+
 func retryLaterReplyInOrder(t *testing.T, db *store.Store, rig *relayRig, reply string) string {
 	t.Helper()
 	target := "session:" + laterReplied

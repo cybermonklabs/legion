@@ -24,24 +24,26 @@ import (
 )
 
 const (
-	laterDirect  = "s-direct"
-	laterCarried = "s-carried"
-	laterRetried = "s-retried"
-	laterCast    = "s-cast"
-	laterTaken   = "s-taken"
-	laterRolled  = "s-rolled"
-	laterMoved   = "s-moved"
-	laterEdited  = "s-edited"
-	laterReplied = "s-replied"
-	laterLate    = "s-late"
-	laterFlaky   = "s-flaky"
-	laterEarly   = "s-early"
-	laterWindow  = "s-window"
-	laterAdopted = "s-adopted"
-	laterMirror  = "s-mirrored"
-	laterNamed   = "s-named"
-	laterRaced   = "s-raced"
-	laterPaired  = "s-paired"
+	laterDirect   = "s-direct"
+	laterCarried  = "s-carried"
+	laterRetried  = "s-retried"
+	laterCast     = "s-cast"
+	laterTaken    = "s-taken"
+	laterRolled   = "s-rolled"
+	laterMoved    = "s-moved"
+	laterEdited   = "s-edited"
+	laterReplied  = "s-replied"
+	laterLate     = "s-late"
+	laterFlaky    = "s-flaky"
+	laterEarly    = "s-early"
+	laterWindow   = "s-window"
+	laterAdopted  = "s-adopted"
+	laterMirror   = "s-mirrored"
+	laterNamed    = "s-named"
+	laterRaced    = "s-raced"
+	laterPaired   = "s-paired"
+	laterHeld     = "s-held"
+	laterHeldRole = "later-held"
 )
 
 const (
@@ -749,9 +751,18 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 //   - a reply whose own intent of attempt 1 waits behind a newer pending intent of its key that
 //     both builds' intents of attempt 2 leave to that release.
 //
-// In each, the outbox publishes the event and sends s-paired no copy of it, that release
-// delivering the reply when it relays the attempt, holds no fallback copy of the reply, and the
-// reply's rows on both sides, its intents and attempts among them, read as they did.
+// Two rows mention the role later-held, which s-held holds, in place of s-paired, and s-held
+// claims T-1, so the event's claimant copy is bound for the role's holder and its route copy for
+// s-paired, which holds no role:
+//   - the carried post's own edit, its attempt of the role pending and naming no session under
+//     that release's comment intent on the edit, which the copy decision reads;
+//   - that release's mirror of a reply whose comment.created names no intent, its attempt of the
+//     role a pair naming no session, which the old mention rule reads.
+//
+// In each, the outbox publishes the event and sends the session the attempt is bound for no copy
+// of it, that release delivering the post when it relays the attempt, sends the route copy of a
+// role row to s-paired, holds no fallback copy of the post, and the post's rows on both sides, its
+// intents and attempts among them, read as they did.
 func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T) {
 	t.Parallel()
 	pairedOpened := func(opened time.Duration) func(*testing.T, *store.Store, *relayRig, string, string) (string, int64) {
@@ -762,42 +773,57 @@ func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T)
 	for _, row := range []struct {
 		name string
 		seed func(*testing.T, *store.Store, *relayRig, string, string) (string, int64)
+		role bool
 	}{
-		{"a paired attempt a mention reading would hold the copy back for", pairedOpened(10 * time.Minute)},
-		{"a paired attempt a mention reading would settle as abandoned", pairedOpened(73 * time.Hour)},
-		{"a mirror whose comment.created names no intent, its attempt 2 a pair", seedLaterMirroredPair},
-		{"a pair a comment Retry of this build made over the mirror of attempt 2", seedLaterRetriedOverItsMirror},
-		{"an intent of attempt 1 held behind a newer pair of its key", seedLaterHeldBehindAPair},
+		{"a paired attempt a mention reading would hold the copy back for", pairedOpened(10 * time.Minute), false},
+		{"a paired attempt a mention reading would settle as abandoned", pairedOpened(73 * time.Hour), false},
+		{"a mirror whose comment.created names no intent, its attempt 2 a pair", seedLaterMirroredPair, false},
+		{"a pair a comment Retry of this build made over the mirror of attempt 2", seedLaterRetriedOverItsMirror, false},
+		{"an intent of attempt 1 held behind a newer pair of its key", seedLaterHeldBehindAPair, false},
+		{"the carried post's edit mentioning a role, its attempt naming no session", seedLaterRoleEdit, true},
+		{"a mirror whose comment.created names no intent, its role attempt a pair", seedLaterRolePair, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterPaired: answersStored}, nil))
+			bound, mentioned, holders := laterPaired, laterPaired, map[string]string(nil)
+			if row.role {
+				bound, mentioned, holders = laterHeld, laterHeldRole, map[string]string{laterHeldRole: laterHeld}
+			}
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterPaired: answersStored}, holders))
 			db := rig.database
 			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-			laterExec(t, db, "T-1's route to the session the reply mentions",
+			laterExec(t, db, "T-1's route to s-paired",
 				`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
+			if row.role {
+				claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterHeld})
+			}
 			thread := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, which the reply answers.", laterCarried)
-			reply, event := row.seed(t, db, rig, thread, laterPaired)
+			post, event := row.seed(t, db, rig, thread, mentioned)
 			sides := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
-			before := storetest.LaterReleaseRows(t, db, []string{reply}, sides...)
+			before := storetest.LaterReleaseRows(t, db, []string{post}, sides...)
 
 			stop, atRest := runResting(t, New(rig.deps(t)), clocktest.New(time.Time{}))
 			t.Cleanup(stop)
-			atRest("the holder resting once it read the reply's event")
+			atRest("the holder resting once it read the post's event")
 			if publishedAt(t, db, event) == nil {
-				t.Errorf("the reply's comment.created %d is unpublished with the holder at rest, want it published: a "+
-					"copy of it waits on the later release's attempt", event)
+				t.Errorf("the post's event %d is unpublished with the holder at rest, want it published: a copy of it "+
+					"waits on the later release's attempt", event)
 			}
-			if rig.published.tookOn(contracts.LegacyAgentSubject(laterPaired), event) {
-				t.Errorf("the reply's comment.created %d went to %s's subject, which T-1's route names, want no copy "+
-					"there: the later release delivers the reply when it relays the attempt", event, laterPaired)
+			if rig.published.tookOn(contracts.LegacyAgentSubject(bound), event) {
+				t.Errorf("the post's event %d went to %s's subject, the session the later release's attempt is bound for, "+
+					"want no copy there: that release delivers the post when it relays the attempt", event, bound)
 			}
-			if fallbacks := storetest.LaterReleaseRows(t, db, []string{reply}, storetest.PostFallbackCopiesRead)["fallback copies"]; fallbacks != "0" {
-				t.Errorf("the outbox holds %s fallback copies of the reply, want none: a copy of it waits on the later "+
+			if row.role && !rig.published.tookOn(contracts.LegacyAgentSubject(laterPaired), event) {
+				t.Errorf("the post's event %d reached no copy on %s's subject, which T-1's route names and which holds "+
+					"no role, want the route copy sent: the later release's attempt of the role decides only its "+
+					"holder's copy", event, laterPaired)
+			}
+			if fallbacks := storetest.LaterReleaseRows(t, db, []string{post}, storetest.PostFallbackCopiesRead)["fallback copies"]; fallbacks != "0" {
+				t.Errorf("the outbox holds %s fallback copies of the post, want none: a copy of it waits on the later "+
 					"release's attempt", fallbacks)
 			}
-			if after := storetest.LaterReleaseRows(t, db, []string{reply}, sides...); !maps.Equal(after, before) {
-				t.Errorf("the reply's rows changed while the outbox published its event:\n%s", storetest.LaterReleaseDiff(before, after))
+			if after := storetest.LaterReleaseRows(t, db, []string{post}, sides...); !maps.Equal(after, before) {
+				t.Errorf("the post's rows changed while the outbox published its event:\n%s", storetest.LaterReleaseDiff(before, after))
 			}
 		})
 	}
