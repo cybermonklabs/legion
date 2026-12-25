@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +16,10 @@ import (
 // The architect's df70e4a1 rule at #12513's 691a4c3c, through the listener's routes: a role claim and
 // a clean stop by a live, registered session move no time on its known-session record past the
 // retention and change no field of it. The record is the session's own, written by its registration,
-// with only its last_seen moved back past the retention in the bucket. Control: the same record moved
-// back only two hours, inside the retention and past the refresh age, which the same act writes over.
+// with its last_seen moved back past the retention through the Go type, so its scope stays recorded
+// (the scope's recorded_at moves with last_seen). Control: the same record moved back only two hours,
+// inside the retention and past the refresh age: the act moves its last_seen, and keeps the topics of
+// the registration that wrote it.
 func TestTesterAttackAClaimAndACleanStopMoveNoTimeOnARecordPastTheRetention(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.tester-aged-writer"
@@ -59,10 +60,20 @@ func TestTesterAttackAClaimAndACleanStopMoveNoTimeOnARecordPastTheRetention(t *t
 				if expired {
 					age = session.KnownSessionRetention + time.Hour
 				}
-				before := raw()
+				entry, err := kv.Get(target)
+				if err != nil {
+					t.Fatalf("read the record of %s from the bucket: %v", target, err)
+				}
+				var record session.KnownSession
+				if err := json.Unmarshal(entry.Value(), &record); err != nil {
+					t.Fatalf("decode the record of %s: %v", target, err)
+				}
+				if !record.ScopeRecorded() {
+					t.Fatalf("setup: the registration's record of %s holds no recorded scope: %s", target, entry.Value())
+				}
 				aged := time.Now().Add(-age).UnixMilli()
-				before["last_seen"] = json.RawMessage(strconv.FormatInt(aged, 10))
-				encoded, err := json.Marshal(before)
+				record.LastSeen = aged
+				encoded, err := json.Marshal(record)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -76,7 +87,7 @@ func TestTesterAttackAClaimAndACleanStopMoveNoTimeOnARecordPastTheRetention(t *t
 					}
 					return found && got.LastSeen == aged
 				})
-				before = raw()
+				before := raw()
 				switch act {
 				case "claim":
 					claim := rig.claimAs(t, registered, target, "lead-reviewer")
@@ -93,6 +104,8 @@ func TestTesterAttackAClaimAndACleanStopMoveNoTimeOnARecordPastTheRetention(t *t
 					t.Errorf("the %s changed a record past the retention: before %s, after %s", act, mustJSON(t, before), mustJSON(t, after))
 				case !expired && string(after["last_seen"]) == string(before["last_seen"]):
 					t.Errorf("control: the %s left the last_seen of a record inside the retention at %s; the act writes nothing here, so the attack cannot fail", act, before["last_seen"])
+				case !expired && string(after["topics"]) != string(before["topics"]):
+					t.Errorf("control: the %s by the registration that wrote the record changed its topics from %s to %s", act, before["topics"], after["topics"])
 				}
 			})
 		}
