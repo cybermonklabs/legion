@@ -408,8 +408,16 @@ async function deleteThrough(user: UserEvent): Promise<HTMLElement> {
 }
 
 test.each([
-  { mode: "permanent removal", enabled: undefined, explanation: /permanent/i },
-  { mode: "recoverable delete", enabled: true, explanation: /restore.*back/i },
+  {
+    mode: "permanent removal",
+    enabled: undefined,
+    explanation: /\b(?:removal|deletion) is permanent\b/i,
+  },
+  {
+    mode: "recoverable delete",
+    enabled: true,
+    explanation: /\brestore (?:can bring|brings) it back\b/i,
+  },
 ])(
   "$mode asks first, sends the confirmed delete, and leaves the person on the document's address",
   async ({ enabled, explanation }) => {

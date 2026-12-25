@@ -118,7 +118,9 @@ test("an enabled closed issue allows deleting its document but not correcting it
     "true"
   );
   await user.click(screen.getByRole("button", { name: "Delete" }));
-  expect(screen.getByRole("dialog", { name: "Delete Notes?" })).toHaveTextContent(/restore.*back/i);
+  expect(screen.getByRole("dialog", { name: "Delete Notes?" })).toHaveTextContent(
+    /\brestore (?:can bring|brings) it back\b/i
+  );
 });
 
 test("an enabled project document offers recoverable delete", async () => {
@@ -128,7 +130,7 @@ test("an enabled project document offers recoverable delete", async () => {
 
   await user.click(screen.getByRole("button", { name: "Delete" }));
   const dialog = screen.getByRole("dialog", { name: "Delete Notes?" });
-  expect(dialog).toHaveTextContent(/restore.*back/i);
+  expect(dialog).toHaveTextContent(/\brestore (?:can bring|brings) it back\b/i);
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 });
 
@@ -140,7 +142,9 @@ test.each([
   renderHeader(false, notes, documentToolbar(artifactId, enabled));
 
   await user.click(screen.getByRole("button", { name: "Delete" }));
-  expect(screen.getByRole("dialog", { name: "Delete Notes?" })).toHaveTextContent(/permanent/i);
+  expect(screen.getByRole("dialog", { name: "Delete Notes?" })).toHaveTextContent(
+    /\b(?:removal|deletion) is permanent\b/i
+  );
 });
 
 test.each([
