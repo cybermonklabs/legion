@@ -226,12 +226,6 @@ go_vet(
 )
 
 # keep
-test_suite(
-    name = "gofmt",
-    tests = [":envoy_gofmt_subtree"],
-)
-
-# keep
 with_tools_test(
     name = "pack_envoy_binaries",
     size = "medium",
