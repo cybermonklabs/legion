@@ -262,6 +262,7 @@ var closeDoorSites = map[string]string{
 	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
 
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
+	"writeVersion: MoveTask(task.State)":                        "n: insert a preparation step on a task that remains running",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
 	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",

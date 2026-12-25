@@ -36,6 +36,7 @@ func init() {
 				issue := issues[keys[0]]
 				issue.CompletionPhase = phase.Testing
 				issue.CompletionRetroReport = new(false)
+				issue.CompletionPushes = new(false)
 				issues[keys[0]] = issue
 			}
 			state.Issues = issues
@@ -55,11 +56,16 @@ func completionPhaseStates() State {
 	for i, value := range storedCompletionPhases {
 		key := "COMPLETE-" + strconv.Itoa(i+1)
 		retroReport := i%2 == 0
+		var pushes *bool
+		if !retroReport {
+			pushes = new(false)
+		}
 		issues[key] = Issue{
 			Key: key, Generation: 1, Phase: value, Status: "in_progress", Tree: key,
 			Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{},
 			CompletionPhase:       value,
 			CompletionRetroReport: &retroReport,
+			CompletionPushes:      pushes,
 		}
 	}
 	return State{
