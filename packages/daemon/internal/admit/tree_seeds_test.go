@@ -11,10 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -117,4 +119,27 @@ func settleMovements(t *testing.T, pool *pgxpool.Pool, keys ...string) time.Time
 		markMoved(t, pool, key, settled)
 	}
 	return settled
+}
+
+func seedClaim(t *testing.T, records *store.Store, tree, issue string, role claim.Role, state supervise.ClaimState) {
+	t.Helper()
+	seedClaimForProject(t, records, testProject, tree, issue, role, state)
+}
+
+func seedClaimForProject(t *testing.T, records *store.Store, dispatchProject, tree, issue string, role claim.Role,
+	state supervise.ClaimState,
+) {
+	t.Helper()
+	project, err := claim.ProjectToken(dispatchProject)
+	if err != nil {
+		t.Fatalf("project token of %s: %v", dispatchProject, err)
+	}
+	token, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		t.Fatalf("%s token of %s: %v", role, issue, err)
+	}
+	if _, err := records.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree,
+		Issue: issue, Role: role, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
+		t.Fatalf("record the %s claim of %s in state %s: %v", role, issue, state, err)
+	}
 }

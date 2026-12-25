@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -115,11 +114,8 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			admission := New(records, engine, 1, testProject, nil)
-			if entrySweepGateOpens(t, pool, admission) {
-				t.Fatalf("before the sweep the entry sweep's gate opens for the reviewer's debt; want it shut: the debt has nothing to resend")
-			}
-			for _, sweep := range []string{"technical-review-owe", "technical-review-owe-again"} {
-				applyUnsettled(t, pool, "entry-sweep", sweep, intake.EntrySweep{}, engine, admission)
+			for i, sweep := range []string{"technical-review-owe", "technical-review-owe-again"} {
+				applyUnsettled(t, pool, "dispatch", sweep, otherIssueFact(int64(i+1)), engine, admission)
 				if got := issue(t, pool, key); got.Phase != phase.Reviewing {
 					t.Fatalf("%s moved the review to %s for verdict %q; want it left in reviewing", sweep, got.Phase, tc.decision)
 				}
@@ -139,9 +135,6 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 				if after := entryRun(t, pool, key, role); after.Ref != run.Ref || after.Entry != run.Entry || after.Mark != record.RunOpen {
 					t.Fatalf("%s changed the original review run: before %+v, after %+v", sweep, run, after)
 				}
-			}
-			if entrySweepGateOpens(t, pool, admission) {
-				t.Fatalf("after the sweeps the entry sweep's gate opens for the reviewer's debt; want it shut")
 			}
 		})
 	}

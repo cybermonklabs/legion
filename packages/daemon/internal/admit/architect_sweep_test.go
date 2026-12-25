@@ -164,7 +164,7 @@ func TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry(t *testin
 			tc.change(&fixture)
 			seedArchitectSweepRoot(t, pool, fixture)
 
-			applySweep(t, pool, admission, "architect-reach")
+			applyFactPass(t, pool, admission, "architect-reach")
 
 			starts := architectSweepStarts(t, pool, root)
 			if len(starts) != 1 {
@@ -232,7 +232,7 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 			tc.change(&fixture)
 			seedArchitectSweepRoot(t, pool, fixture)
 
-			applySweep(t, pool, admission, "architect-refusal")
+			applyFactPass(t, pool, admission, "architect-refusal")
 
 			if starts := architectSweepStarts(t, pool, root); len(starts) != 0 {
 				t.Fatalf("the architect starts of %s = %+v, want none: %s", root, starts, tc.why)
@@ -251,7 +251,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 		fixture.entry, fixture.given = 0, 0
 		seedArchitectSweepRoot(t, pool, fixture)
 
-		applySweep(t, pool, admission, "architect-raise-1")
+		applyFactPass(t, pool, admission, "architect-raise-1")
 
 		row := architectRow(t, pool, root)
 		if row.Entry != 1 || row.EntryTask == "" || row.EntryRaisedAt.IsZero() {
@@ -270,7 +270,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 				root, starts[0].task, row.EntryAwaiting)
 		}
 
-		applySweep(t, pool, admission, "architect-raise-2")
+		applyFactPass(t, pool, admission, "architect-raise-2")
 
 		if after := architectRow(t, pool, root); after.Entry != 1 {
 			t.Fatalf("the architect row of %s after a second pass = entry %d, want the 1 the first raised: one entry is raised once", root, after.Entry)
@@ -289,7 +289,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 		fixture.state, fixture.holdsTask, fixture.confirmed = supervise.StateReady, true, false
 		seedArchitectSweepRoot(t, pool, fixture)
 
-		applySweep(t, pool, admission, "architect-raise-pending")
+		applyFactPass(t, pool, admission, "architect-raise-pending")
 
 		if row := architectRow(t, pool, root); row.Entry != 0 {
 			t.Fatalf("the architect row of %s = entry %d, want none raised: a task in the claim's hands is not owed again", root, row.Entry)
@@ -311,7 +311,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 		takeSlot(t, pool, member)
 		putWorkerClaim(t, pool, root, member, claim.RoleTester, architectSweepGeneration, supervise.StateIdle)
 
-		applySweep(t, pool, admission, "worker-no-row")
+		applyFactPass(t, pool, admission, "worker-no-row")
 
 		if starts := convergeStarts(t, pool, member); len(starts) != 0 {
 			t.Fatalf("the starts of %s = %+v, want none: a phase worker whose row names no entry is owed none", member, starts)
@@ -334,7 +334,7 @@ func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
 
 	var first []convergeStart
 	for pass := range 10 {
-		applySweep(t, pool, admission, fmt.Sprintf("architect-repeat-%d", pass))
+		applyFactPass(t, pool, admission, fmt.Sprintf("architect-repeat-%d", pass))
 		if pass == 0 {
 			first = append(architectSweepStarts(t, pool, unclaimed), architectSweepStarts(t, pool, behind)...)
 		}
@@ -361,7 +361,7 @@ func TestTheArchitectSweepSendsTheTaskTheDerivationGivesOverTheRecord(t *testing
 	const root = "LEGION-830"
 	seedArchitectSweepRoot(t, pool, architectSweepRoot(root))
 
-	applySweep(t, pool, admission, "architect-derivation")
+	applyFactPass(t, pool, admission, "architect-derivation")
 
 	starts := architectSweepStarts(t, pool, root)
 	if len(starts) != 1 {
@@ -425,7 +425,7 @@ func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testi
 				root, given, seededEntry, row.Entry)
 		}
 
-		applySweep(t, pool, admission, "resume-lost-1")
+		applyFactPass(t, pool, admission, "resume-lost-1")
 
 		starts := architectSweepStarts(t, pool, root)
 		if len(starts) != 1 {
@@ -441,7 +441,7 @@ func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testi
 				root, after.Entry, row.Entry)
 		}
 
-		applySweep(t, pool, admission, "resume-lost-2")
+		applyFactPass(t, pool, admission, "resume-lost-2")
 
 		if again := architectSweepStarts(t, pool, root); len(again) != 1 || again[0] != starts[0] {
 			t.Fatalf("the architect starts of %s after a second sweep = %+v, want only the %+v the first wrote: that row is still on its way",
@@ -452,7 +452,7 @@ func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testi
 	t.Run("the resume's start still stands", func(t *testing.T) {
 		pool, admission, _, start := resumed(t)
 
-		applySweep(t, pool, admission, "resume-standing")
+		applyFactPass(t, pool, admission, "resume-standing")
 
 		if starts := architectSweepStarts(t, pool, root); len(starts) != 1 || starts[0] != start {
 			t.Fatalf("the architect starts of %s after the sweep = %+v, want only the %+v the resume wrote: a start at the raised entry is already on its way",
@@ -489,7 +489,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	runStart(t, pool, root)
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
 		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12), Actor: alice})
-	applySweep(t, pool, admission, "resume-lost-after-the-approval")
+	applyFactPass(t, pool, admission, "resume-lost-after-the-approval")
 
 	starts := architectStartsOf(t, pool, root)
 	if len(starts) != 1 || starts[0].Entry != resumed.Entry {
@@ -545,7 +545,7 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 			fixture.stands, fixture.carried, fixture.gateCarried = tc.stands, true, tc.gateCarried
 			seedArchitectSweepRoot(t, pool, fixture)
 
-			applySweep(t, pool, admission, "carried-phase")
+			applyFactPass(t, pool, admission, "carried-phase")
 
 			starts := architectSweepStarts(t, pool, root)
 			if len(starts) != 1 || starts[0].entry != seededEntry {

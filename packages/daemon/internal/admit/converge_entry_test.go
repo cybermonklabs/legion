@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,9 +246,24 @@ func startsNow(t *testing.T, pool *pgxpool.Pool, cases []convergeCase) map[strin
 	return held
 }
 
-func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
+func applyLingerDeadline(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
-	if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", eventID, intake.EntrySweep{}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "linger", eventID, intake.LingerDeadline{}, engineStub{}, admission); err != nil {
+		t.Fatalf("ApplyFact %s: %v", eventID, err)
+	}
+}
+
+var factPasses atomic.Int64
+
+func otherIssueFact(seq int64) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: "LEGION-9", Seq: seq, Type: "issue.updated", Status: "backlog",
+		Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}
+}
+
+func applyFactPass(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
+	t.Helper()
+	fact := otherIssueFact(factPasses.Add(1))
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, fact, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -263,20 +279,6 @@ func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsRunNames(t *testing.T
 
 	written := startsNow(t, pool, cases)
 	tick(t, pool, admission, "converge-pass-2")
-	assertNoSecondStart(t, pool, cases, written)
-}
-
-func TestTheEntrySweepConvergesEveryRoleBehindItsEntryWithNoFactArriving(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	cases, slots := seedConvergeRows(t, pool, convergeRows())
-	admission := quiet(t, slots)
-
-	applySweep(t, pool, admission, "converge-sweep-1")
-	assertConverged(t, pool, cases)
-
-	written := startsNow(t, pool, cases)
-	applySweep(t, pool, admission, "converge-sweep-2")
 	assertNoSecondStart(t, pool, cases, written)
 }
 
@@ -427,12 +429,11 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			}
 			admission := New(records, engine, 1, testProject, nil)
 			admission.now = func() time.Time { return sweepAt }
-			gate := entrySweepGateOpens(t, pool, admission)
-			applyUnsettled(t, pool, "entry-sweep", "textless-owe", intake.EntrySweep{}, engine, admission)
+			applyUnsettled(t, pool, "dispatch", "textless-owe", otherIssueFact(1), engine, admission)
 			rows := convergeStarts(t, pool, key)
 			if !tc.send {
-				if gate || !slices.Equal(rows, before) {
-					t.Fatalf("sweep gate open: %t, starts changed from %+v to %+v; want no replay", gate, before, rows)
+				if !slices.Equal(rows, before) {
+					t.Fatalf("starts changed from %+v to %+v; want no replay", before, rows)
 				}
 				if tc.name == "loss-limit-before-delivery" && len(gateNotices(t, pool, key, "worker-restarts-stopped")) != 1 {
 					t.Fatal("the sweep disturbed the loss-limit diagnostic")
@@ -440,7 +441,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 				return
 			}
 			if len(rows) != 1 {
-				t.Fatalf("ordinary entry sweep queued %d starts (gate open: %t); want one for the exact open step obligation %s/%d", len(rows), gate, subject, episode)
+				t.Fatalf("the pass queued %d starts; want one for the exact open step obligation %s/%d", len(rows), subject, episode)
 			}
 			var start record.SuperviseRequest
 			if err := pool.QueryRow(ctx, `select payload from outbox where id = $1`, rows[0].id).Scan(&start); err != nil {
@@ -448,16 +449,13 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			}
 			gotClaim, err := start.ClaimOf("legion", key)
 			want := record.ObligationRef{Kind: "step", Subject: subject, Episode: episode}
-			if !gate || err != nil || gotClaim != token || start.Generation != generation || start.PlanTask != task ||
+			if err != nil || gotClaim != token || start.Generation != generation || start.PlanTask != task ||
 				start.Role != role || start.Entry != entry || start.Phase != phase.Testing ||
 				start.OwedEffect != episode || start.ObligationGeneration != generation || start.Obligation == nil || *start.Obligation != want ||
 				!start.ResendEntry || start.ResumeTask || start.FreshSession || !strings.Contains(start.Task, "Resume the existing phase work.") {
-				t.Fatalf("ordinary entry sweep queued %+v on %s (%v), gate open: %t; want rendered same-entry work on %s carrying %+v", start, gotClaim, err, gate, token, want)
+				t.Fatalf("the pass queued %+v on %s (%v); want rendered same-entry work on %s carrying %+v", start, gotClaim, err, token, want)
 			}
-			if entrySweepGateOpens(t, pool, admission) {
-				t.Fatal("the sweep gate still sees work after the start was queued")
-			}
-			applyUnsettled(t, pool, "entry-sweep", "textless-owe-again", intake.EntrySweep{}, engine, admission)
+			applyUnsettled(t, pool, "dispatch", "textless-owe-again", otherIssueFact(2), engine, admission)
 			if got := convergeStarts(t, pool, key); len(got) != 1 || got[0] != rows[0] {
 				t.Fatalf("second sweep queued or replaced the deliverable start: before %+v, after %+v", rows, got)
 			}
@@ -630,7 +628,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 
 			engine := twoStepsEngine()
 			admission := New(records, engine, 1, testProject, nil)
-			applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe", intake.EntrySweep{}, engine, admission)
+			applyUnsettled(t, pool, "dispatch", "joined-entry-owe", otherIssueFact(1), engine, admission)
 			if tc.technical {
 				var given, served int64
 				if err := pool.QueryRow(ctx, `select given_entry, served_entry from claims where token = $1`, reviewer).Scan(&given, &served); err != nil {
@@ -667,7 +665,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 				if got := issue(t, pool, key); got.Phase != phase.Testing || len(got.Running) != 2 {
 					t.Fatalf("the sweep changed the group: phase %s, running %+v", got.Phase, got.Running)
 				}
-				applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe-again", intake.EntrySweep{}, engine, admission)
+				applyUnsettled(t, pool, "dispatch", "joined-entry-owe-again", otherIssueFact(2), engine, admission)
 				if again := convergeStarts(t, pool, key); !slices.Equal(again, before) {
 					t.Fatalf("another sweep changed the joined starts: before %+v, after %+v", before, again)
 				}

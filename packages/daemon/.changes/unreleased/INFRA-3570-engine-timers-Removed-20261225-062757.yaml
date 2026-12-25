@@ -4,7 +4,9 @@ body: |-
   ends no worker turn for silence (the stall backstop) and no controller turn for its length,
   reminds no architect of an overdue design gate, tells the controller of no stalled tree,
   and its tick lists no silent workers and no overdue merges. An admission pass no longer
-  sends a role the work of its entry again: the plugin's own ask recovers an owed entry. A
+  sends a live agent the work of its entry again: the plugin's own ask recovers it. A role
+  whose agent is missing (no claim, or a queued claim) is started on a pass a fact causes,
+  never on the controller tick, and a failed claim stays failed. A
   claim restored in `working` is no longer asked at each probe whether its turn still runs:
   it leaves `working` on its turn's end or its process's end. A release's first-turn wait no
   longer adds a margin to the claim's first-turn bound. The keys

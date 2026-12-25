@@ -1076,7 +1076,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if retired := spRetired(t, pool, spParent); !reflect.DeepEqual(retired, want) {
 			t.Fatalf("task retirements = %+v, want %+v", retired, want)
 		}
-		applySweep(t, pool, admission, "sweep")
+		applyFactPass(t, pool, admission, "sweep")
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 0 {
 			t.Fatalf("worker starts of %s after the entry sweep = %+v, want none during the wait", spParent, starts)
 		}

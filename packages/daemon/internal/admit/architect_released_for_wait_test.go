@@ -1,7 +1,6 @@
 package admit
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +38,7 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 				root, starts, seededEntry, workflow.ArchitectGateOpenLabel)
 		}
 
-		applySweep(t, pool, admission, "the-wait-stands")
+		applyFactPass(t, pool, admission, "the-wait-stands")
 
 		if again := architectSweepStarts(t, pool, root); len(again) != 1 {
 			t.Fatalf("the architect starts of %s after the sweep = %+v, want the one the pass wrote: a start on its way is not written twice", root, again)
@@ -67,11 +66,5 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		if holdsSlot(t, pool, root) {
 			t.Fatalf("%s holds a row while its open child %s goes first, want none: this test is about a root released for a wait", root, child)
 		}
-		want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
-		why := "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach, and the root's wait for its child takes nothing of that away"
-		if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
-			t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
-		}
-		assertNoArchitectWakes(t, pool, root)
 	})
 }

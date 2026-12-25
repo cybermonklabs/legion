@@ -41,7 +41,7 @@ func slottedKeys(t *testing.T, pool *pgxpool.Pool) []string {
 func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	behind, taken := seedConvergeRows(t, pool, convergeRows())
+	behind, taken := seedConvergeRows(t, pool, convergeRows()[:1])
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	registerController(t, pool)
 	admission := quiet(t, taken+1)
