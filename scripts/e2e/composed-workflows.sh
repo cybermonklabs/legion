@@ -31,7 +31,6 @@ usage() {
   echo "usage: $0 [--cases readers] [--control remove-issue|drop-client-issue] [--evidence-dir DIR]" >&2
   echo "       $0 --cases obsolete-holds --holds-pins FILE [--seed writers|real-copy] [--control NAME] --evidence-dir DIR" >&2
   echo "       $0 --capture-early [--history-repo DIR] --evidence-dir DIR" >&2
-  echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   echo "       $0 --capture-writer $holds_writer --forms $holds_writer_forms --evidence-dir DIR" >&2
   exit 2
 }
@@ -64,21 +63,14 @@ if [[ -n "$capture_early" ]]; then
 fi
 if [[ -n "$writer" ]]; then
   [[ -z "$cases_given$control$holds_pins" && -n "$forms" ]] || usage
-  if [[ "$writer" == "$holds_writer" ]]; then
-    holds_capture=1
-    pinned=$holds_writer
-  elif [[ "$writer" != "$pinned" ]]; then
-    refuse_input "no capture implementation for producer $writer"
-  fi
+  [[ "$writer" == "$holds_writer" ]] || refuse_input "no capture implementation for producer $writer"
+  holds_capture=1
+  pinned=$holds_writer
   [[ "$forms" != ,* && "$forms" != *, && "$forms" != *,,* ]] || usage
   IFS=, read -r -a selected_forms <<<"$forms"
   declared_forms=,
   for form in "${selected_forms[@]}"; do
-    if [[ -n "$holds_capture" ]]; then
-      [[ ",$holds_writer_forms," == *",$form,"* ]] || refuse_input "producer $writer cannot capture form $form"
-    else
-      case "$form" in ordinary-child|held-parent) ;; *) refuse_input "producer $writer cannot capture form $form" ;; esac
-    fi
+    [[ ",$holds_writer_forms," == *",$form,"* ]] || refuse_input "producer $writer cannot capture form $form"
     [[ "$declared_forms" != *",$form,"* ]] || refuse_input "duplicate form $form"
     declared_forms+="$form,"
   done
@@ -166,6 +158,15 @@ build_holds_driver() {
   go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" \
     -ldflags "-X github.com/sjawhar/legion/daemon/internal/daemon.obsoleteHoldsLoadedRevision=$revision" \
     -o "$output" ./internal/daemon
+}
+
+overlay_shared_harness() {
+  local checkout=$1 file=$2
+  cp "$root/$file" "$checkout/$file"
+  if [[ -d "$checkout/packages/envoy/githubtest" ]] || ! grep -q 'publicgithubtest' "$checkout/$file"; then return 0; fi
+  sed -i -E -e '/^[[:space:]]*publicgithubtest "github\.com\/sjawhar\/envoy\/githubtest"$/d' \
+    -e 's/\bpublicgithubtest\./githubtest./g' "$checkout/$file"
+  echo "composed-workflows: adapted $file to the daemon's internal/githubtest: that tree has no packages/envoy/githubtest" >&2
 }
 
 archive_holds_revision() {
@@ -344,7 +345,7 @@ if [[ -n "$holds_case" ]]; then
       build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" e2e,composed_v87_preplan_writer
     elif [[ "$role" == historical || "$role" == predecessor ]]; then
       cp "$root/$holds_harness" "$archive/$holds_harness"
-      cp "$root/$shared_harness" "$archive/$shared_harness"
+      overlay_shared_harness "$archive" "$shared_harness"
       if [[ "$role" == historical ]]; then
         cp "$root/$review_harness" "$archive/$review_harness"
         (cd "$archive" && bun install --frozen-lockfile --ignore-scripts)
@@ -551,10 +552,9 @@ else
   # shellcheck source-path=SCRIPTDIR source=lib/composed-archive.sh
   GIT_NO_REPLACE_OBJECTS=1 . "$root/scripts/e2e/lib/composed-archive.sh"
 fi
-capture_test=TestComposedWorkflowsCaptureWriter
 if [[ -n "$holds_capture" ]]; then
   holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
-  cp "$root/$harness_file" "$scratch/previous/$harness_file"
+  overlay_shared_harness "$scratch/previous" "$harness_file"
   cp "$root/$holds_harness" "$scratch/previous/$holds_harness"
   sha256sum "$root/$holds_harness" >"$evidence/writer-overlay.sha256"
   capture_test=TestComposedWorkflowsCaptureObsoleteHolds
@@ -596,18 +596,11 @@ set +e
 (
   set -e
   if [[ -n "$writer" ]]; then
-    if [[ -z "$holds_capture" ]]; then
-      cp "$root/$harness_file" "$scratch/previous/$harness_file"
-    fi
     root=$scratch/previous
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
-    if [[ -n "$holds_capture" ]]; then
-      unset LEGION_E2E_PREBUILT_ENVOY LEGION_E2E_COMPOSED_TRANSFER_DAEMON LEGION_E2E_COMPOSED_TRANSFER_DISPATCH
-      export LEGION_E2E_COMPOSED_HOLDS_WRITER="$writer"
-      live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence" 20m "$scratch/old-holds.test"
-    else
-      live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence"
-    fi
+    unset LEGION_E2E_PREBUILT_ENVOY LEGION_E2E_COMPOSED_TRANSFER_DAEMON LEGION_E2E_COMPOSED_TRANSFER_DISPATCH
+    export LEGION_E2E_COMPOSED_HOLDS_WRITER="$writer"
+    live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence" 20m "$scratch/old-holds.test"
   else
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"

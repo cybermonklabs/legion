@@ -15,9 +15,6 @@ Run this proof in CI or a build Job, not in an issue pod:
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
-bash scripts/e2e/composed-workflows.sh \
-  --capture-writer 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65 \
-  --forms ordinary-child,held-parent --evidence-dir DIR
 ```
 
 Run it from the checkout you want to test and set `COMPOSED_WORKFLOWS_EVIDENCE_DIR` to keep the transcript.
@@ -79,7 +76,7 @@ Keep `producer-manifest.json` and `producer-archive.sha256` beside each set.
 Preserve the run's bytes.
 Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
-The `4803fa09` capture overlays one `_test.go` harness and accepts `ordinary-child` and `held-parent` only.
+The shared harness, `composed_workflows_capture_test.go`, takes its fake GitHub from `packages/envoy/githubtest`; in an earlier tree that has no such package, the overlay imports it from the daemon's `internal/githubtest` instead.
 Capture overlays never change a producer's production or generated source.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
