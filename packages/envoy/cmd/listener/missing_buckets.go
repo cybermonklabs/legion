@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -34,6 +36,8 @@ const (
 	missingBucketLogInterval = 30 * time.Second
 	bucketCheckTimeout       = 10 * time.Second
 )
+
+var tester9444LowCopies atomic.Bool
 
 type missingBuckets struct {
 	mu     sync.Mutex
@@ -178,7 +182,14 @@ func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string
 			readCtx, cancel := context.WithTimeout(ctx, bucketCheckTimeout)
 			defer cancel()
 			_, errs[i] = bus.ProbeCopiedBucket(readCtx, js, bucket, func() (*nats.StreamInfo, error) {
-				return js.StreamInfo("KV_"+bucket, nats.Context(readCtx))
+				info, err := js.StreamInfo("KV_"+bucket, nats.Context(readCtx))
+				if err == nil && bucket == bus.SessionBucket && os.Getenv(bus.StreamsOperatorMadeEnvVar) == "1" {
+					tester9444LowCopies.Store(info.Config.Replicas < 3)
+					if info.Config.Replicas < 3 {
+						_, _ = fmt.Fprintf(os.Stderr, "tester9444: KV_%s holds %d copies, want 3\n", bucket, info.Config.Replicas)
+					}
+				}
+				return info, err
 			})
 		})
 	}

@@ -499,6 +499,10 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets,
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if d := deps.Load(); d != nil {
+			if tester9444LowCopies.Load() {
+				writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{Status: listenerwire.HealthUnhealthy, Error: "tester9444: a bucket holds fewer copies than declared"}}, issuers)
+				return
+			}
 			writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
 			return
 		}
