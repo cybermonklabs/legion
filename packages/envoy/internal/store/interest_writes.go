@@ -455,11 +455,11 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
 			return InterestRemoval{}, err
 		}
-		superseded, err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release)
+		weighed, superseded, err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release)
 		if err != nil {
 			return InterestRemoval{}, err
 		}
-		if err := r.deregisterInterests(ctx, sessionID, record.Topics, superseded, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		if err := r.deregisterInterests(ctx, sessionID, record.Topics, weighed, superseded, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 			return InterestRemoval{}, err
 		}
 		return InterestRemoval{Superseded: superseded}, nil
@@ -489,15 +489,18 @@ type InterestRemoval struct {
 	Superseded []string
 }
 
-func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string, sent kvchunk.Sent) error {
-	keep := func(topic string) bool {
+func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, weighed, superseded []string, sent kvchunk.Sent) error {
+	supersededLane := func(topic string) bool {
 		role, ok := roleOfTopic(topic)
 		return ok && slices.Contains(superseded, role)
 	}
-	if !slices.ContainsFunc(topics, keep) {
-		keep = nil
+	if !slices.ContainsFunc(topics, supersededLane) {
+		return r.removeInterestTopics(ctx, sessionID, nil, sent)
 	}
-	return r.removeInterestTopicsExcept(ctx, sessionID, keep, sent)
+	return r.removeInterestTopicsExcept(ctx, sessionID, func(topic string) bool {
+		role, ok := roleOfTopic(topic)
+		return ok && (slices.Contains(superseded, role) || !slices.Contains(weighed, role))
+	}, sent)
 }
 
 func (r *Registry) otherFormsHeld(ctx context.Context, sessionID string, topics []string) []string {
@@ -573,9 +576,6 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 }
 
 func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) error {
-	if keep == nil {
-		return r.removeInterestTopics(ctx, sessionID, nil, sent)
-	}
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
