@@ -7,18 +7,29 @@ permissions:
 cache-mode: none
 jobs:
   checkout-pair:
-    name: Checkout ${{ matrix.order }}
+    name: Checkout ${{ matrix.order }} ${{ matrix.fixture }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        order: [filtered-first, unfiltered-first]
+        include:
+          - order: filtered-first
+            fixture: pull-request
+            head: 56a0aa616bc15cff0a7937bef8ce86b24e3a1ced
+            input: 3f670058875b23225304324b64a540573f77a738
+            base: 59eefbc559464a5cf549724df2c9c907b5c99e5a
+          - order: unfiltered-first
+            fixture: staging-push
+            head: 67cf30bcebbf8d88ed2f194359e6a50121e6a1dd
+            input: 46b93cafb9874270872089edb23a14f6fd93dcf1
+            base: 3f670058875b23225304324b64a540573f77a738
     env:
       PROOF_ORDER: ${{ matrix.order }}
-      EXPECTED_HEAD: 56a0aa616bc15cff0a7937bef8ce86b24e3a1ced
-      PR_BASE: 3f670058875b23225304324b64a540573f77a738
-      EXPECTED_BASE: 59eefbc559464a5cf549724df2c9c907b5c99e5a
+      PROOF_FIXTURE: ${{ matrix.fixture }}
+      EXPECTED_HEAD: ${{ matrix.head }}
+      COMPARISON_INPUT: ${{ matrix.input }}
+      EXPECTED_BASE: ${{ matrix.base }}
     steps:
       - name: Prepare private trace files
         shell: bash
@@ -59,7 +70,7 @@ jobs:
           import subprocess
           import time
 
-          head, pr_base, expected_base = [os.environ[name] for name in ('EXPECTED_HEAD', 'PR_BASE', 'EXPECTED_BASE')]
+          head, comparison, expected_base = [os.environ[name] for name in ('EXPECTED_HEAD', 'COMPARISON_INPUT', 'EXPECTED_BASE')]
           filtered_first = os.environ['PROOF_ORDER'] == 'filtered-first'
           traces = [Path(os.environ['RUNNER_TEMP']) / f'checkout-{slot}.trace' for slot in ('first', 'second')]
           summaries = []
@@ -98,8 +109,13 @@ jobs:
               head_index = index(slot, head)
               start = time.monotonic()
               git(slot, '-c', 'protocol.version=2', 'fetch', '--no-tags', '--unshallow', '--filter=blob:none',
-                  'origin', head, f'+{pr_base}:refs/remotes/origin/main')
-              base = git(slot, 'merge-base', 'HEAD', pr_base).decode().strip()
+                  'origin', head, f'+{comparison}:refs/remotes/origin/main')
+              if os.environ['PROOF_FIXTURE'] == 'staging-push':
+                  group = git(slot, 'rev-list', '--first-parent', head, '--not', 'refs/remotes/origin/main').splitlines()
+                  assert len(group) == 4, group
+                  base = git(slot, 'rev-parse', group[-1].decode() + '^1').decode().strip()
+              else:
+                  base = git(slot, 'merge-base', 'HEAD', comparison).decode().strip()
               assert base == expected_base
               assert git(slot, 'rev-parse', '--is-shallow-repository').strip() == b'false'
               history_s = time.monotonic() - start
