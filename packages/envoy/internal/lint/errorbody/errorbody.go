@@ -14,7 +14,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
-	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError, testHookFailure in either package and the empty routeAnswer.Body schema marker of an api declareRow, and an api writeVersionedError that holds another number of errorBody literals than one",
+	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError, testHookFailure in either package and the empty StatusBody.Body schema marker of an api declareRow, and an api writeVersionedError that holds another number of errorBody literals than one",
 	Run:  run,
 }
 
@@ -99,8 +99,8 @@ func routeBodyMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast
 	if !ok {
 		return false
 	}
-	typ, ok := pass.TypesInfo.TypeOf(answer).(*types.Named)
-	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "routeAnswer" {
+	typ, ok := types.Unalias(pass.TypesInfo.TypeOf(answer)).(*types.Named)
+	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "StatusBody" {
 		return false
 	}
 	for _, node := range stack[:len(stack)-2] {

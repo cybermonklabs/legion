@@ -19,6 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. " +
 			"Answers the project's access as the write left it.",
 		Handler:     s.putProjectAccess,
+		GoingExempt: goingWriteProjectAccess,
 		Body:        requestBody{Kind: bodyJSON, Type: projectAccessInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		Scope:       scopeProject,

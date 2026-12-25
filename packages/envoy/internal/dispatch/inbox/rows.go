@@ -160,7 +160,7 @@ type Page struct {
 }
 
 // AbsentAtACut is what a read at a cut leaves out, as members of GET /api/v2/me/inbox's answer
-// (asof.AbsentFields): every thread and agent entry, which user_threads and the agent marks keep
+// (its declaration's AbsentFields): every thread and agent entry, which user_threads and the agent marks keep
 // no history of, the total, which counts those entries too, and every count: the thread counts
 // rest on those marks, and the ask counts on the reader's snoozes, which keep no history either.
 var AbsentAtACut = []string{"/items/*/thread", "/total", "/counts/asks_waiting", "/counts/threads_unread", "/counts/needs_you", "/counts/by_type"}

@@ -198,9 +198,6 @@ func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
 }
 
-// issueUploadRoute is the upload to an issue, which refuseUploadToAClosedIssue guards.
-const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
-
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
 // answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
 func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {

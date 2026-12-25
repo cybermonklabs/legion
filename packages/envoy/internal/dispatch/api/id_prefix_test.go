@@ -1015,8 +1015,7 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
 // is wrong fails by its own name. The route that answers no 404 for an id it does not hold
 // (NoNotFound) is held to that: its answer is anything but a 404.
-func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
-	t.Parallel()
+func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []apiRoute) {
 	handler, database := newTestHandlerWithTestHooks(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := chosenID("e0000009", 7)
@@ -1028,9 +1027,9 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
-		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
+		if route.Version != apiV1 || route.IDs == nil || !resolves(*route.IDs) {
 			continue
 		}
 		entry := *route.IDs
@@ -1073,7 +1072,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	}
 
 	t.Run("/api/v2", func(t *testing.T) {
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		stepOf := func(name, param string) (tourStep, bool) {
 			var first *tourStep
@@ -1096,7 +1095,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		driven := 0
 		for _, name := range slices.Sorted(maps.Keys(tour.routes)) {
 			route := tour.routes[name]
-			if route.IDs == nil || !route.IDs.resolves() {
+			if route.IDs == nil || !resolves(*route.IDs) {
 				continue
 			}
 			driven++

@@ -30,8 +30,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"step, entry, attempt, source_head, read_head, verdict, report, writer, written_at}. " +
 			"A missing required member or a value outside its form is 400 STEP_INPUT naming it, " +
 			"and an issue that does not exist 404 ISSUE_NOT_FOUND.",
-		Handler:  s.putIssueAttestation,
-		Resource: "attestations", Kind: kindItem, Key: "{generation}/{task}/{attester}/{place}",
+		Handler:     s.putIssueAttestation,
+		GoingExempt: goingWriteLegionRecord,
+		Resource:    "attestations", Kind: kindItem, Key: "{generation}/{task}/{attester}/{place}",
 		Body:  requestBody{Kind: bodyJSON, Type: attestationInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,

@@ -51,7 +51,7 @@ func delegationInventoryNeedsScope(route apiRoute) bool {
 		return true
 	}
 	for _, rule := range route.Authorities {
-		if rule.holdsFor(&v2Request{}) && len(rule.Scopes) != 0 {
+		if holdsFor(rule, &v2Request{}) && len(rule.Scopes) != 0 {
 			return true
 		}
 	}
@@ -213,7 +213,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 			t.Fatalf("faults = %q; want none", faults)
 		}
 		for _, route := range table {
-			if !delegationAdmits(route) {
+			if !route.policy().admitsDelegation(route.Method) {
 				t.Fatalf("%s %s is refused to a delegated token; want it admitted", route.Method, route.Pattern)
 			}
 		}

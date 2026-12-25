@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -53,10 +54,11 @@ var _ = declareRoute(routeDecl{
 		"INVALID_UPDATED_SINCE, INVALID_KEYWORDS_ONLY, or INVALID_QUERY as applicable. Older pages can still " +
 		"send these filters here. If indexed text would exceed the PostgreSQL search-vector size limit, the " +
 		"keyword index uses the opening part of the text.",
-	Handler:   (*server).search,
-	Successor: deletedFor(http.MethodGet, "/search-results"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
-	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
+	Handler:      (*server).search,
+	Successor:    deletedFor(http.MethodGet, "/search-results"),
+	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
+	Shape:        routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
+	AbsentFields: asof.SearchFields(),
 })
 
 func searchTimingDescription() string {

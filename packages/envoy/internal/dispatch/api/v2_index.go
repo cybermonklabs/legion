@@ -21,17 +21,17 @@ type routeIndexV2Entry struct {
 	Kind         string              `json:"kind"`
 	Key          string              `json:"key"`
 	TimeFields   []string            `json:"time_fields"`
-	Position     *routeIndexPosition `json:"position"`
-	List         *routeIndexList     `json:"list"`
+	Position     *RouteIndexPosition `json:"position"`
+	List         *RouteIndexList     `json:"list"`
 	CrossProject bool                `json:"cross_project"`
 }
 
-type routeIndexPosition struct {
+type RouteIndexPosition struct {
 	Field string `json:"field"`
 	Type  string `json:"type"`
 }
 
-type routeIndexList struct {
+type RouteIndexList struct {
 	DefaultLimit *int `json:"default_limit"`
 	MaxLimit     *int `json:"max_limit"`
 	MinLimit     int  `json:"min_limit"`
@@ -45,7 +45,7 @@ type routeIndexV2 struct {
 func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 	entries := make([]routeIndexV2Entry, len(routes))
 	for index, route := range routes {
-		entry := routeIndexV2Entry{
+		entries[index] = routeIndexV2Entry{
 			Method:       route.Method,
 			Path:         route.Pattern,
 			Auth:         route.Auth,
@@ -55,26 +55,38 @@ func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 			Kind:         string(route.Kind),
 			Key:          route.Key,
 			TimeFields:   append([]string{}, route.TimeFields...),
+			Position:     routeIndexPositionOf(route),
+			List:         routeIndexListOf(route),
 			CrossProject: route.CrossProject,
 		}
-		if route.Position != (positionField{}) {
-			entry.Position = &routeIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
-		}
-		if query, err := compileV2Query(route.Query); err == nil {
-			if _, pages := query.field("limit"); pages {
-				least, fallback, most := route.List.limits()
-				entry.List = &routeIndexList{MinLimit: least}
-				if !route.List.Whole {
-					entry.List.DefaultLimit, entry.List.MaxLimit = &fallback, &most
-				}
-			}
-		}
-		entries[index] = entry
 	}
 	slices.SortFunc(entries, func(left, right routeIndexV2Entry) int {
 		return cmp.Or(strings.Compare(left.Path, right.Path), strings.Compare(left.Method, right.Method))
 	})
 	return entries
+}
+
+func routeIndexPositionOf(route apiRoute) *RouteIndexPosition {
+	if route.Position == (PositionField{}) {
+		return nil
+	}
+	return &RouteIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
+}
+
+func routeIndexListOf(route apiRoute) *RouteIndexList {
+	query, err := compileV2Query(route.Query)
+	if err != nil {
+		return nil
+	}
+	if _, pages := query.Field("limit"); !pages {
+		return nil
+	}
+	least, fallback, most := route.List.Limits()
+	list := &RouteIndexList{MinLimit: least}
+	if !route.List.Whole {
+		list.DefaultLimit, list.MaxLimit = &fallback, &most
+	}
+	return list
 }
 
 const routeIndexV2Docs = "skill://using-dispatch"

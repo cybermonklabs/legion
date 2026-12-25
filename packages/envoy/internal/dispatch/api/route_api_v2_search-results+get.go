@@ -8,7 +8,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-results", Auth: authAny, Versions: onlyV2,
 		Sight:       sightFiltered,
-		Read:        declaredRead("GET /api/v1/search/results"),
+		Read:        s.declaredRead("GET /api/v1/search/results"),
 		Description: searchResultsV2Description,
 		Handler:     s.searchResultsV2,
 		Resource:    "search-results", Kind: kindCollection,

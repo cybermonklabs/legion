@@ -76,7 +76,7 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	sent := func(path string) []string {
 		var values []string
-		for _, name := range patternWildcards(route.Pattern) {
+		for _, name := range PatternWildcards(route.Pattern) {
 			values = append(values, f.value(route, name, of))
 		}
 		return values
