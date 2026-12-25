@@ -44,7 +44,11 @@ func TestSearchOwnIssueKeysOnAnswersWhatTheServerAnswers(t *testing.T) {
 		{"7777", "", []string{}},
 		{"harbour logbook", "", []string{}},
 	} {
-		server, err := searchOwnIssueKeysOn(ctx, served.searchReads(served.startSearch(ctx, searchParameters{})), row.q, row.scope)
+		parameters, err := served.startSearch(ctx, searchParameters{})
+		if err != nil {
+			t.Fatalf("start the server's search: %v", err)
+		}
+		server, err := searchOwnIssueKeysOn(ctx, served.searchReads(parameters), row.q, row.scope)
 		if err != nil {
 			t.Fatalf("the server's read of %q in %q: %v", row.q, row.scope, err)
 		}

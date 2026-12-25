@@ -1081,11 +1081,7 @@ func (s *server) prepareSearchOfThePresent(ctx context.Context, reads store.Quer
 	if err := s.searchItemsReady(ctx, reads); err != nil {
 		return 0, err
 	}
-	missing, err := s.searchIndexesMissing(ctx, reads)
-	if err != nil {
-		return 0, err
-	}
-	return missing, s.drainSearchItemsBeforeSearch(ctx)
+	return s.searchIndexesMissing(ctx, reads)
 }
 
 func (s *server) searchIndexesMissing(ctx context.Context, reads store.Queryer) (store.SearchIndexSet, error) {

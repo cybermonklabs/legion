@@ -761,13 +761,20 @@ func (s *server) searchSpan(ctx context.Context) time.Duration {
 // startSearch fixes, once, the clock a search's bounds are measured on and its deadline: ctx's own
 // deadline where its caller set one, and searchSpan from now where none did. Every statement the
 // search sends outside its stages' transactions runs under what is left of that deadline
-// (searchReads), and each stage keeps its own deadline within it.
-func (s *server) startSearch(ctx context.Context, parameters searchParameters) searchParameters {
+// (searchReads), and each stage keeps its own deadline within it. A search of the present first
+// drains search_items_queue where no worker runs (drainSearchItemsBeforeSearch): the drain stands
+// in for that worker, which runs outside every request, so it spends none of the deadline.
+func (s *server) startSearch(ctx context.Context, parameters searchParameters) (searchParameters, error) {
 	if parameters.clock == nil {
 		parameters.clock = s.clock()
 	}
 	if !parameters.deadline.IsZero() {
-		return parameters
+		return parameters, nil
+	}
+	if _, atCut := asof.CutFrom(ctx); !atCut && parameters.versions == nil {
+		if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
+			return parameters, err
+		}
 	}
 	now := parameters.clock.Now()
 	if deadline, set := ctx.Deadline(); set {
@@ -775,7 +782,7 @@ func (s *server) startSearch(ctx context.Context, parameters searchParameters) s
 	} else {
 		parameters.deadline = now.Add(s.searchSpan(ctx))
 	}
-	return parameters
+	return parameters, nil
 }
 
 // errSearchDeadlinePassed is a read searchReads did not send, since less than a millisecond was
@@ -1449,7 +1456,11 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who, viewer: viewer}
-	parameters = s.startSearch(r.Context(), parameters)
+	parameters, err := s.startSearch(r.Context(), parameters)
+	if err != nil {
+		s.writeHandlerError(w, r, s.searchRefusal(r.Context(), s.searchSpan(r.Context()), err))
+		return
+	}
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
 		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time(), parameters.deadline.Sub(parameters.clock.Now()))
 		var notReached *store.TextVersionsNotReachedError
@@ -1493,8 +1504,12 @@ func searchQueryTooComplex(err error) bool {
 
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
-	parameters = s.startSearch(ctx, parameters)
-	span, reads := s.searchSpan(ctx), s.searchReads(parameters)
+	span := s.searchSpan(ctx)
+	parameters, err := s.startSearch(ctx, parameters)
+	if err != nil {
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
+	}
+	reads := s.searchReads(parameters)
 	engine, err := readSearchEngine(asof.WithoutCut(ctx), reads, parameters.text)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, errorf(apicode.InvalidQuery,
@@ -1559,7 +1574,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	parameters = s.startSearch(ctx, parameters)
+	if parameters, err = s.startSearch(ctx, parameters); err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	reads := s.searchReads(parameters)
 	trace := searchTraceOf(ctx)
 	if trace == nil {
