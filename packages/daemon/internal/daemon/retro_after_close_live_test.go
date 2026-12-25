@@ -693,12 +693,12 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	before := r.retrosEndedRows(r.tree)
 	r.awaitRetroEffects(r.tree)
 	r.root.flushTurnEffects()
-	r.until("due architect session end and linger close effects of "+r.tree+" to finish", retroWait, func() bool {
+	r.until("due architect session ends and linger close effects of "+r.tree+" to finish", retroWait, func() bool {
 		var due bool
 		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from outbox
 			where issue = $1 and next_at <= now() and (kind = 'linger_close' or
 			(kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'architect')))`, r.tree).Scan(&due); err != nil {
-			r.fail("read due architect session end and linger close effects of %s: %v", r.tree, err)
+			r.fail("read due architect session ends and linger close effects of %s: %v", r.tree, err)
 		}
 		return !due
 	})

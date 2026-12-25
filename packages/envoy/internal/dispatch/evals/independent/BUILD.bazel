@@ -17,6 +17,8 @@ go_library(
 
 go_test(
     name = "independent_test",
+    size = "small",
+    timeout = "short",
     srcs = ["in_turn_test.go"],
     embed = [":independent"],
 )

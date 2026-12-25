@@ -141,6 +141,7 @@ func (p *deliveryRankProof) mixed() {
 func baseSaidReady(state string) bool {
 	return state == string(api.ClaimRunning) || supervise.SaidReady(supervise.ClaimState(state))
 }
+
 func rankDecode(p *deliveryRankProof, body json.RawMessage) api.AdmissionRankView {
 	p.t.Helper()
 	var rank api.AdmissionRankView
