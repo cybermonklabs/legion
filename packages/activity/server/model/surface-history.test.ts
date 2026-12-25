@@ -326,6 +326,8 @@ test("the writer rejects duplicate history callbacks before reading the first re
     );
     expect(reads).toBe(0);
     expect(model.current()).toBeNull();
+    await model.fillHistory(Date.now() + 1000, signal);
+    expect(model.current()).toBeNull();
   } finally {
     model.close();
   }

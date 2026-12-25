@@ -58,7 +58,7 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
           return model.refresh(sources, range, signal, refreshSteps, { onOperation });
         },
         fillHistory(budgetEndsAt: number, signal: AbortSignal) {
-          return fillSurfaceHistory(model, path, refreshSteps(), budgetEndsAt, signal);
+          return fillSurfaceHistory(model, path, refreshSteps, budgetEndsAt, signal);
         },
       };
     },

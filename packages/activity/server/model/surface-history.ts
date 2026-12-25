@@ -80,14 +80,15 @@ function saveTurn(db: Database, surface: string, startedAt: number, reason: stri
 export async function fillSurfaceHistory(
   model: Writer,
   path: string,
-  steps: readonly RefreshStep[],
+  refreshSteps: () => readonly RefreshStep[],
   budgetEndsAt: number,
   signal: AbortSignal
 ) {
   const generation = model.current();
   const remaining = budgetEndsAt - Date.now();
-  if (!generation || remaining < 1 || signal.aborted || !steps.some((step) => step.prepareHistory))
-    return;
+  if (!generation || remaining < 1 || signal.aborted) return;
+  const steps = refreshSteps();
+  if (!steps.some((step) => step.prepareHistory)) return;
   const lastAttempt = model.db.query<{ lastAttempt: number | null }, [string]>(
     "SELECT last_attempt_at AS lastAttempt FROM surface_history_status WHERE surface = ?"
   );
