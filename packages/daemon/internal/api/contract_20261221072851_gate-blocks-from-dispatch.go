@@ -11,8 +11,8 @@ package api
 // Verification document and its results), a plan task's body as the text its client cuts from the
 // version read (PlanDocument), and no reading. Every Dispatch client of the daemon states this
 // daemon's contract in `Legion-Daemon-Contract` on every request it sends Dispatch, and the daemon
-// repeats its boot whoami every 5 minutes, paused or idle, so Dispatch's record of it stays current;
-// a daemon at this entry or above is one Dispatch may serve a list-holding block to. register_gate
+// repeats its boot whoami every 5 minutes, paused or idle. Dispatch reads no such header and
+// records no daemon's contract, so no Dispatch read is gated on it. register_gate
 // records nothing and answers `502 BLOCKS_UNREADABLE`, naming the version and Dispatch's answer,
 // where Dispatch gives a version without its blocks: an answer with no blocks key, or a build's
 // `409 DOC_SCHEMA` or `409 DOC_NEWER_CONTENT`; and `409 VERSION_STORED_FILE`, naming the version
