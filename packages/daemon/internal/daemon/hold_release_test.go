@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -119,69 +120,112 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
-func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testing.T) {
+func TestPollHoldReleaseKeepsOtherRootHeldWhenOneEventIsGivenUp(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	conn := testnats.Connect(t, workflowNATS(t))
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := t.Context()
+	const project, pinned, lagging = "LEGION", "LEGION-301", "LEGION-302"
 	const giveUpDeliveries = 3
-	var events shelvedEvents
+	pool := isolatedOutboxPool(t)
+	js := workflowJetStream(t, workflowNATS(t))
+	board := newLiveDispatch(t, project)
+	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	board.listing()
+	roots := []struct{ key, rank string }{{pinned, "A"}, {lagging, "B"}}
+	var pinnedEvent json.RawMessage
+	var pinnedID, laggingID string
+	for _, root := range roots {
+		board.show(root.key, "todo")
+		board.sequence(root.key, root.rank, 2)
+		raw, id := board.storeNext(map[string]any{
+			"issue_key": root.key, "project": project, "seq": 2, "type": "issue.updated", "notify": true,
+			"actor": map[string]string{"kind": "user", "id": "operator"},
+			"payload": map[string]any{"key": root.key, "status": "todo", "rank": root.rank, "title": root.key,
+				"labels": []string{"legion"}, "last_seq": 2, "resolved_repo": liveRepo, "changed": []string{"title"}},
+		})
+		board.logEvents(root.key, raw)
+		if root.key == pinned {
+			pinnedEvent, pinnedID = raw, id
+		} else {
+			laggingID = id
+		}
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
-		Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, Logger: log,
+		Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)}, AckWait: time.Second, Logger: log,
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond, GiveUpDeliveries: giveUpDeliveries, GiveUpAfter: 300 * time.Millisecond,
-		ReadDispatchEvent:        events.Read,
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the controlled consumers"),
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "LEGION", log)
-	const pinned = "LEGION-301"
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 2, project, log)
 	var failures atomic.Int64
 	failing := applyFunc(func(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-		if issue, ok := fact.(intake.DispatchIssue); ok && issue.Key == pinned {
+		if issue, ok := fact.(intake.DispatchIssue); ok && issue.Key == pinned && issue.Seq == 2 {
 			failures.Add(1)
 			return intake.Result{}, errors.New("the pinned event's handling fails every time")
 		}
 		return engine.Apply(ctx, tx, fact)
 	})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{
-			Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "edge", Tree: "LEGION-300", Phase: phase.Admitted,
-			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-		})
-
+		for _, root := range roots {
+			if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{
+				Key: root.key, Tree: root.key, Project: project, Title: "before the update", Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main",
+				Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: root.rank, HandedOver: true, LastDispatchSeq: 1,
+			}); err != nil {
+				return err
+			}
+			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+				Key: root.key, Project: project, Seq: 1, Applied: true,
+				Status: record.Carry("todo"), Rank: record.Carry(root.rank), Labels: record.Carry([]string{"legion"}),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("seed root: %v", err)
+		t.Fatalf("seed roots and their applied revisions: %v", err)
 	}
-	repo := "acme/widgets"
-	ack, err := js.Publish(ctx, "notifications.dispatch.issue."+pinned+".issue.updated",
-		events.shelve(t, retainedIssueEnvelope(t, pinned, 401, 3, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo)))
-	if err != nil {
-		t.Fatalf("publish the pinned event: %v", err)
+
+	subject := "notifications.dispatch.issue." + project + "." + pinned + ".issue.updated"
+	publishEnvelopeOn(t, js, subject, "dispatch", pinnedID, string(pinnedEvent))
+	target, err := consumers.DispatchTarget(ctx)
+	if err != nil || target == 0 {
+		t.Fatalf("read the shared boot target: %d (%v)", target, err)
 	}
-	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, int64(ack.Sequence), intake.DispatchConsumerPosition{})
-	if !admission.Held() {
-		t.Fatal("Held() = false after seeding a behind record, want it held")
+	position, err := consumers.DispatchPosition(ctx)
+	if err != nil || position.AckFloorStream >= target || position.Idle {
+		t.Fatalf("position before delivery = %+v (%v), want busy below target %d", position, err, target)
+	}
+	listed, err := client.ListIssues(ctx, project, []string{"todo"})
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("boot listing = %+v (%v), want both roots", listed, err)
+	}
+	reconcileAdmission(t, pool, admission, listed, target, position)
+	w := &workflowRuntime{
+		pool: pool, admission: admission, handlers: []intake.Handler{failing, admission},
+		dispatchProject: project, bootID: "test-boot", log: log,
+		holdPollInterval: 20 * time.Millisecond, consumers: consumers, dispatch: client,
+	}
+	drainFixtureRank(t, pool, admission, client, w.handlers...)
+	if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
+		t.Fatalf("check held roots before the consumer reaches the target: %v", err)
+	}
+	if reads := board.issueLogReads(lagging); !slices.Contains(reads, lagging+">1") {
+		t.Fatalf("pre-floor reads of %s = %v, want history after its applied revision 1", lagging, reads)
+	}
+	if slots := slotHolders(t, pool); !admission.HoldsIssue(pinned) || !admission.HoldsIssue(lagging) || len(slots) != 0 {
+		t.Fatalf("before floor %d, holds = %t/%t and slots = %v, want both roots held and no slots",
+			target, admission.HoldsIssue(pinned), admission.HoldsIssue(lagging), slots)
 	}
 
 	run, cancel := context.WithCancel(ctx)
 	consumed := make(chan error, 1)
-	go func() { consumed <- consumers.Run(run, failing, admission) }()
-	w := &workflowRuntime{
-		pool: pool, admission: admission, handlers: []intake.Handler{failing, admission},
-		dispatchProject: "LEGION", bootID: "test-boot", log: log,
-		holdPollInterval: 20 * time.Millisecond, consumers: consumers,
-	}
+	go func() { consumed <- consumers.Run(run, w.handlers...) }()
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
 	t.Cleanup(func() {
@@ -192,19 +236,43 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		}
 	})
 
-	testwait.Eventually(t, "the hold releases once the pinned event is given up", func() bool {
-		if admission.Held() {
-			return false
+	testwait.Eventually(t, "the real acknowledgement floor to reach the shared target", func() bool {
+		position, err := consumers.DispatchPosition(ctx)
+		if err != nil {
+			t.Fatalf("read Dispatch position after retry: %v", err)
 		}
-		var reason string
-		if err := pool.QueryRow(ctx, `select coalesce(give_up_reason, '') from intake_failures where consumer = $1 and stream_seq = $2`,
-			"legion-go-LEGION-dispatch", int64(ack.Sequence)).Scan(&reason); err != nil || reason != string(record.GiveUpBound) {
-			t.Fatalf("the hold released with the pinned event's record at reason %q (%v), want it given up at its bound before the release", reason, err)
-		}
-		return true
+		return position.AckFloorStream >= target
 	})
-	if calls := failures.Load(); calls < giveUpDeliveries {
-		t.Fatalf("the pinned event was handled %d times before its give-up, want at least the %d deliveries of the bound", calls, giveUpDeliveries)
+	var receiptSubject []byte
+	var eventSource, eventID, reason string
+	var givenUp bool
+	var deliveries int
+	if err := pool.QueryRow(ctx, `select subject, coalesce(event_source, ''), coalesce(event_id, ''), coalesce(give_up_reason, ''),
+			given_up_at is not null, deliveries from intake_failures where project = $1 and consumer = $2 and stream_seq = $3`,
+		project, "legion-go-"+project+"-dispatch", target).Scan(&receiptSubject, &eventSource, &eventID, &reason, &givenUp, &deliveries); err != nil {
+		t.Fatalf("read the give-up at stream sequence %d: %v", target, err)
+	}
+	if !givenUp || reason != string(record.GiveUpBound) || string(receiptSubject) != subject || eventSource != "dispatch" || eventID != pinnedID {
+		t.Fatalf("give-up at %d = %t %q for %s %s on %s, want bound for dispatch %s on %s",
+			target, givenUp, reason, eventSource, eventID, receiptSubject, pinnedID, subject)
+	}
+	if calls := failures.Load(); calls < giveUpDeliveries || deliveries < giveUpDeliveries {
+		t.Fatalf("the pinned event was handled %d times with %d deliveries, want at least %d of each", calls, deliveries, giveUpDeliveries)
+	}
+
+	testwait.Eventually(t, "the root whose event was given up to release", func() bool { return !admission.HoldsIssue(pinned) })
+	drainFixtureRank(t, pool, admission, client, w.handlers...)
+	var applied int64
+	var otherGiveUp bool
+	if err := pool.QueryRow(ctx, `select applied_seq, exists (select 1 from intake_failures where event_id = $2 and given_up_at is not null)
+			from dispatch_issues where key = $1`, lagging, laggingID).Scan(&applied, &otherGiveUp); err != nil {
+		t.Fatalf("read the other root's event progress: %v", err)
+	}
+	if applied != 1 || otherGiveUp {
+		t.Fatalf("%s has applied sequence %d and give-up %t, want sequence 1 and no give-up of its update", lagging, applied, otherGiveUp)
+	}
+	if slots, held := slotHolders(t, pool), admission.HoldsIssue(lagging); !held || !slices.Equal(slots, []string{pinned}) {
+		t.Fatalf("after %s's give-up, %s held = %t and slots = %v, want it held and only %s slotted", pinned, lagging, held, slots, pinned)
 	}
 }
 
