@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math/big"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,51 @@ func TestFlowTargetPerRepository(t *testing.T) {
 			_, err := Load(writeConfigFile(t, body("{flow_target_hours: "+row.targets+"}")+row.extra), noEnv)
 			if err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Errorf("flow_target_hours: got %v, want refusal containing %q", err, row.want)
+			}
+		})
+	}
+}
+
+func TestFlowTargetTakesAtMost32Characters(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, written    string
+		asWritten, exact int
+		loads            bool
+	}{
+		{"32 characters as written", "85.50000000000000000000000000001", 32, 32, true},
+		{"32 characters as the exact decimal", "1e-30", 5, 32, true},
+		{"33 characters as written", "85.500000000000000000000000000001", 33, 33, false},
+		{"33 characters as the exact decimal", "1e-31", 5, 33, false},
+		{"the review's exponent", "!!float 1e550000", 8, 550001, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			written := strings.TrimPrefix(row.written, "!!float ")
+			parsed, ok := new(big.Rat).SetString(written)
+			if !ok {
+				t.Fatalf("the case's target %q is no decimal", written)
+			}
+			digits, _ := parsed.FloatPrec()
+			if len(written) != row.asWritten || len(parsed.FloatString(digits)) != row.exact {
+				t.Fatalf("the case's target %q takes %d characters as written and %d as the exact decimal, want %d and %d",
+					written, len(written), len(parsed.FloatString(digits)), row.asWritten, row.exact)
+			}
+			file := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO: {flow_target_hours: {acme/widgets: "+row.written+"}}\n", 1)
+			cfg, err := Load(writeConfigFile(t, file), noEnv)
+			if row.loads {
+				if err != nil {
+					t.Fatalf("flow_target_hours %s: got %v, want it loaded", row.written, err)
+				}
+				if got := cfg.Projects["DEMO"].FlowTargetHours["acme/widgets"]; got == nil || got.Cmp(parsed) != 0 {
+					t.Fatalf("flow_target_hours %s: got target %v, want %s", row.written, got, parsed.RatString())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "flow_target_hours") || !strings.Contains(err.Error(), "acme/widgets") ||
+				!strings.Contains(err.Error(), "at most 32 characters") {
+				t.Fatalf("flow_target_hours %s: got %v, want a refusal naming the key, the repository acme/widgets and the bound of at most 32 characters",
+					row.written, err)
 			}
 		})
 	}
