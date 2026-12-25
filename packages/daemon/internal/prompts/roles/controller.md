@@ -64,7 +64,8 @@ You are the controller of one Legion project, its one resident session and its p
 - **Open records** are the requests with no outcome on your project's open `person-request` issues, including their asks and plan tasks. List the issues with `dispatch issues --project <project> --label person-request --all`, then read each open issue's asks and plan.
 - **A bounded engineering task** goes to `task(agent="deep-worker")`. Give it the goal, the workspace, the files in scope and the checks that must pass. `wait` for its report. It commits nothing: read its diff and run its checks yourself before you commit and open the pull request.
 
-- **Open a shell in an issue pod.** Take the namespace, pod name and container from the claim's `locator.sandbox` in `read_state`.
+- **Open a shell in an issue pod.**
+  If you run in a Kubernetes pod, take the namespace, pod name and container from the claim's `locator.sandbox` in `read_state`.
   Run `legion controller exec --namespace <namespace> --pod <name> --container <container> -- sh`.
   The issue container is `roles`.
   The command opens the exec stream with your pod's Kubernetes identity.

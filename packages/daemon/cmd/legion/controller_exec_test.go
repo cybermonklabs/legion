@@ -138,6 +138,34 @@ func TestControllerExecReportsServerRefusal(t *testing.T) {
 	}
 }
 
+func TestControllerExecRejectsSPDYRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != controllerExecPath {
+			t.Errorf("unexpected %s request to %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		if r.Method == http.MethodGet {
+			http.Error(w, "WebSocket upgrade unsupported", http.StatusBadRequest)
+			return
+		}
+		if r.Method != http.MethodPost {
+			t.Errorf("unexpected exec method %s", r.Method)
+			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+			return
+		}
+		http.Redirect(w, r, "/api/v1/namespaces/legion/pods/issue", http.StatusSeeOther)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	config := &rest.Config{Host: server.URL}
+	err := controllerExec(ctx, config, "legion", "issue", "roles", []string{"true"}, remotecommand.StreamOptions{Stdout: &bytes.Buffer{}})
+	if err == nil || !strings.Contains(err.Error(), "redirect not allowed") {
+		t.Fatalf("exec error = %v, want a redirect refusal", err)
+	}
+}
+
 func TestControllerExecRequiresExplicitTargetAndCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"legion", "controller", "exec", "--namespace", "legion", "--pod", "issue", "--container", "roles"}
