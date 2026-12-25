@@ -200,3 +200,14 @@ go_module_proxy_repository = repository_rule(
     },
     doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
 )
+
+def _graph_proxy_impl(_module_ctx):
+    go_module_proxy_repository(
+        name = "go_module_proxy_graph",
+        srcs = ["@@//:go_work"],
+        graph = True,
+        skeleton = "@@//bazel/go:workspace_import_skeleton",
+        worker_drops = "@@//bazel/go:worker_workspace_drops",
+    )
+
+graph_proxy = module_extension(implementation = _graph_proxy_impl)

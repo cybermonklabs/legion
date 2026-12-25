@@ -101,13 +101,8 @@ go_module_proxy_repository(
     srcs = ["@@//tools:pinned_go_licenses"],
 )
 
-go_module_proxy_repository(
-    name = "go_module_proxy_graph",
-    srcs = ["@@//:go_work"],
-    graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
-)
+graph_proxy = use_extension("//bazel/go:module_proxy.bzl", "graph_proxy")
+use_repo(graph_proxy, "go_module_proxy_graph")
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
