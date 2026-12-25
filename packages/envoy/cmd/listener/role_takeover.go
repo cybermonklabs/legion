@@ -731,6 +731,12 @@ func keepTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, taken
 	marked, holding, tooLarge, markErr := markTooLargeFrame(ctx, cfg, taken, takenHeldByEnd, err)
 	switch {
 	case !tooLarge:
+		if err == nil && ack.Duplicate {
+			holding, err = takenHoldingAt(ctx, cfg, taken.target.role, ack.Sequence)
+			if err == nil && holding == takenHeldByEnd {
+				err = fmt.Errorf("cannot complete role %s's taken copy at %d: its ended mark has no size-refusal reason", taken.target.role, ack.Sequence)
+			}
+		}
 		return ack, false, err
 	case markErr != nil:
 		return bus.StoredAck{}, false, markErr

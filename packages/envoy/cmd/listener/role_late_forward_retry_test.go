@@ -179,6 +179,147 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	}
 }
 
+func TestALateSendSettlesFromItsTakenIDAndRetryUsesItsCurrentHolder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		holding       takenHolding
+		unreadable    bool
+		retryOriginal bool
+	}{
+		{name: "unread withdrawal recovers at the original holder", holding: takenHeldByWithdrawal, unreadable: true, retryOriginal: true},
+		{name: "unread withdrawal retries at a different holder", holding: takenHeldByWithdrawal, unreadable: true},
+		{name: "unread full copy retries at a different holder", holding: takenHeldByCopy, unreadable: true},
+		{name: "unread ended mark retries at a different holder", holding: takenHeldByEnd, unreadable: true},
+		{name: "known full copy stands before a different-holder retry", holding: takenHeldByCopy},
+		{name: "known ended mark stands before a different-holder retry", holding: takenHeldByEnd},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig, _ := newLateForwardRig(t)
+			const a, b, role = "ses_lateretry_arbitration_a", "ses_lateretry_arbitration_b", "lateretry-arbitration"
+			const message = "a late send whose taken id another writer already holds"
+			rig.gone(a)
+			rig.gone(b)
+			rig.claim(rig.away, a, role)
+			body := keyedRoleMessage(t, role, crashSender, message)
+			var taken endingCopy
+			var arbitration bus.StoredAck
+			var reads atomic.Int32
+			faults := takeoverFaultSet{
+				skipClaimHandover: func(r string) bool { return r == role },
+				beforeWithdraw: func(r string, seq uint64) {
+					if r != role {
+						return
+					}
+					frame := firstFrameOf(t, rig, a, message)
+					if frame.seq != seq {
+						t.Fatalf("the route withdraws frame %d, want its stored forward %d", seq, frame.seq)
+					}
+					taken = takenCopyEnding(role, frame.item, seq, frame.at, bus.Keep{Origin: contracts.LegacyAgentSubject(a)})
+					item := taken.item
+					if row.holding != takenHeldByCopy {
+						item = takenFrameMark(item, row.holding)
+					}
+					var err error
+					arbitration, err = rig.harness.client.PublishStoredAckKeptFor(rig.ctx, bus.KeptRoleSubject(role), item, taken.id.msgID, taken.id.keep)
+					if err != nil || arbitration.Duplicate {
+						t.Fatalf("store the first arbitration record: %+v, %v; want a fresh store", arbitration, err)
+					}
+				},
+				lateMarkRead: func(r string, seq uint64) error {
+					if r != role {
+						return nil
+					}
+					reads.Add(1)
+					if seq != arbitration.Sequence {
+						return fmt.Errorf("read arbitration sequence %d, want %d", seq, arbitration.Sequence)
+					}
+					if row.unreadable {
+						return fmt.Errorf("the stream did not answer the arbitration read")
+					}
+					return nil
+				},
+			}
+			setTakeoverFaults(t, rig.cfg(), faults)
+			held, release := rig.holdForward(message)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+			testwait.Receive(t, "the original holder's forward waiting past its fence", held)
+			rig.claim(rig.away, b, role)
+			rig.clock.advance(56 * time.Minute)
+			release()
+			first := testwait.Receive(t, "the late send's settlement of its duplicate arbitration record", answered)
+			frame := firstFrameOf(t, rig, a, message)
+			wantReads := int32(1)
+			if row.unreadable {
+				wantReads = 2
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(first.Body.Bytes(), &refusal); err != nil ||
+					first.Code != http.StatusServiceUnavailable || refusal.Code != listenerwire.CodeMaybeStored ||
+					first.Header().Get("Retry-After") != "1" {
+					t.Fatalf("the late send answered %d %s (Retry-After %q), want 503 maybe_stored with Retry-After: 1",
+						first.Code, first.Body.String(), first.Header().Get("Retry-After"))
+				}
+			} else if answer := requireAnswered(t, "the late send whose taken id is readable", first, a); answer.EventID != frame.item.EventID {
+				t.Fatalf("the late send names event %s, want its stored frame's %s", answer.EventID, frame.item.EventID)
+			}
+			if got := reads.Load(); got != wantReads {
+				t.Fatalf("the late send read its duplicate arbitration record %d times, want %d", got, wantReads)
+			}
+			if original, current := len(rig.stored(contracts.LegacyAgentSubject(a))), len(rig.stored(contracts.LegacyAgentSubject(b))); original != 1 || current != 0 {
+				t.Fatalf("the late settlement left %d forwards to A and %d to B, want the original alone and no fresh forward", original, current)
+			}
+			kept := rig.stored(bus.KeptRoleSubject(role))
+			if len(kept) != 1 || kept[0].seq != arbitration.Sequence || kept[0].item.EventID != frame.item.EventID {
+				t.Fatalf("the late settlement left arbitration records %+v, want the original at %d for %s", kept, arbitration.Sequence, frame.item.EventID)
+			}
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: faults.skipClaimHandover})
+			if holding := takenIDHolding(t, rig, role, taken.id.msgID); holding != row.holding {
+				t.Fatalf("the retained arbitration record holds %d, want %d", holding, row.holding)
+			}
+
+			holder := b
+			if row.retryOriginal {
+				holder = a
+				rig.claim(rig.away, a, role)
+			}
+			retry := requireAnswered(t, "the caller's same-key retry after reads recover",
+				rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), holder)
+			subject := contracts.LegacyAgentSubject(holder)
+			reached := rig.stored(subject)
+			if row.retryOriginal {
+				if retry.EventID != frame.item.EventID || !retry.Duplicate || len(reached) != 2 || pastForwards(t, rig, subject) != 1 {
+					t.Fatalf("the original-holder retry answered %+v and left %+v, want the original event and one forward past its withdrawal", retry, reached)
+				}
+				for _, stored := range reached {
+					if stored.item.EventID != frame.item.EventID {
+						t.Fatalf("the recovered forward names %s, want the retained frame's %s", stored.item.EventID, frame.item.EventID)
+					}
+				}
+				if got := rig.stored(contracts.LegacyAgentSubject(b)); len(got) != 0 {
+					t.Fatalf("B holds %+v after the role returned to A, want nothing", got)
+				}
+			} else {
+				if retry.EventID == "" || retry.EventID == frame.item.EventID || retry.Duplicate ||
+					len(reached) != 1 || reached[0].item.EventID != retry.EventID || pastForwards(t, rig, subject) != 0 {
+					t.Fatalf("the different-holder retry answered %+v and left %+v, want a fresh event on B's own forwarding key", retry, reached)
+				}
+				again := requireAnswered(t, "a second same-key retry to B",
+					rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), b)
+				if again.EventID != retry.EventID || !again.Duplicate || len(rig.stored(subject)) != 1 {
+					t.Fatalf("the second retry answered %+v, want B's stored event %s without another forward", again, retry.EventID)
+				}
+			}
+			if got := rig.stored(bus.KeptRoleSubject(role)); len(got) != 1 || got[0].seq != arbitration.Sequence {
+				t.Fatalf("the caller retry changed the arbitration record to %+v, want the original at %d", got, arbitration.Sequence)
+			}
+			if letters := envoyLetters(rig, crashSender); len(letters) != 0 {
+				t.Fatalf("the route sent %+v, want no new dead letter", letters)
+			}
+		})
+	}
+}
+
 func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	t.Parallel()
 	rig, listenerURL := newLateForwardRig(t)

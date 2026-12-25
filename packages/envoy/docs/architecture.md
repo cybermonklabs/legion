@@ -117,7 +117,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   One that meets a withdrawal mark or a copy sends none, since the message goes on by the current copy or by the kept lane.
   The publish route's retry and the kept walk store a withdrawal mark and go on past the frame; one that meets an ended mark or a copy forwards nothing past it.
   For a frame of another role, which a reused key names, they store an ended mark, send no letter and forward nothing past it.
-  An earlier release's walk skips an ended mark as a withdrawal mark, whose key and message id it has.
+  Origin headers, size endings and ended-mark writes deploy together only after every serving listener process and supported rollback build can read and complete the recorded end.
+  That reader floor stays while the marks remain stored, up to 72 hours.
   Where the kept walk's current copy is too large as well, that copy's own end, not the frame's, tells the sender.
   The relay acknowledges a frame whose role copy ended as it does once a copy stores.
   The publish route and the send route answer a role message whose forward or keep is past the max with `413` before anything is kept, and the answer names the origin header only where the message fits every bound without it, a forward's relay frame included; a forward refused past a late frame whose copy is too large is answered `503 maybe_stored`, since the holder may have that frame.

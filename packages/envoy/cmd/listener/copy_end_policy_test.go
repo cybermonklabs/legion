@@ -386,6 +386,118 @@ func storeEarlierTakenCopy(t *testing.T, rig *copyEndRig, role string, seq uint6
 	return copied
 }
 
+func TestAFittingTakeoverCopyDoesNotAcknowledgeAnUnletteredEnd(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{"the relay", "the takeover pass"} {
+		t.Run(reader, func(t *testing.T) {
+			t.Parallel()
+			taken, _ := newFittingTakenDuplicate(t, takenHeldByEnd)
+			requireTakenDuplicateHeld(t, taken, reader, nil)
+		})
+	}
+}
+
+func TestAFittingTakeoverCopyPreservesAFullCopyOrWithdrawal(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{"the relay", "the takeover pass"} {
+		for _, row := range []struct {
+			name    string
+			holding takenHolding
+		}{{name: "a full copy", holding: takenHeldByCopy}, {name: "a withdrawal mark", holding: takenHeldByWithdrawal}} {
+			t.Run(reader+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				taken, original := newFittingTakenDuplicate(t, row.holding)
+				taken.read(t, reader)
+				kept := storedEnvelopes(t, taken.rig.harness.client, bus.KeptRoleSubject(taken.role))
+				if copiesOf(kept, taken.input.EventID) != 1 {
+					t.Fatalf("the kept lane holds %v, want the duplicate's original record once", eventsOf(kept))
+				}
+				for _, stored := range kept {
+					if stored.item.EventID == taken.input.EventID &&
+						(stored.item.DedupeKey != original.DedupeKey || stored.item.Payload != original.Payload || stored.item.PayloadSummary != original.PayloadSummary) {
+						t.Fatal("the duplicate's original copy or withdrawal mark was changed")
+					}
+				}
+				if letters := sentTo(t, taken.rig.harness.client, copyEndSender); len(letters) != 0 {
+					t.Fatalf("the sender's subject holds %+v, want no dead letter for a confirmed copy or withdrawal", letters)
+				}
+			})
+		}
+	}
+}
+
+func TestAFittingTakeoverCopyHoldsWhenItsDuplicateCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{"the relay", "the takeover pass"} {
+		for _, row := range []struct {
+			name    string
+			holding takenHolding
+		}{{name: "a full copy", holding: takenHeldByCopy}, {name: "a withdrawal mark", holding: takenHeldByWithdrawal}, {name: "an ended mark", holding: takenHeldByEnd}} {
+			t.Run(reader+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				taken, _ := newFittingTakenDuplicate(t, row.holding)
+				unread := errors.New("the stream did not answer the duplicate's read")
+				setTakeoverFaults(t, taken.cfg, takeoverFaultSet{lateMarkRead: func(string, uint64) error {
+					return unread
+				}})
+				requireTakenDuplicateHeld(t, taken, reader, unread)
+			})
+		}
+	}
+}
+
+func newFittingTakenDuplicate(t *testing.T, holding takenHolding) (copyEndTaken, contracts.Envelope) {
+	t.Helper()
+	taken := newCopyEndTaken(t, copyEndInputs[0], listenerCopy("copy-end-fitting", copyEndSender, "the input"), false, false)
+	seq := taken.after - 1
+	raw, err := taken.rig.harness.client.JS().GetMsg(bus.Stream, seq)
+	if err != nil {
+		t.Fatalf("read the frame at %d: %v", seq, err)
+	}
+	forwarded := roleForward{item: taken.input, sessionID: copyEndPrevious, holderEpoch: 1}.forwarded()
+	copy := takenCopyEnding(taken.role, forwarded, seq, raw.Time, bus.KeepOf(raw.Subject, raw.Header))
+	original := copy.item
+	if holding != takenHeldByCopy {
+		original = takenFrameMark(original, holding)
+	}
+	stored := taken.rig.store(t, bus.KeptRoleSubject(taken.role), original, copy.id.msgID, copy.id.keep)
+	ack, err := storeTakenCopy(testwait.Context(t), taken.cfg, taken.role, copy.item, copy.id.msgID, copy.id.keep)
+	if err != nil || !ack.Duplicate || ack.Sequence != stored {
+		t.Fatalf("the fitting full copy = %+v, %v; want a successful duplicate of the record at %d", ack, err, stored)
+	}
+	return taken, original
+}
+
+func requireTakenDuplicateHeld(t *testing.T, taken copyEndTaken, reader string, wantErr error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	seq := taken.after - 1
+	if reader == "the relay" {
+		if result, acks := taken.takeOver(t); !result.handled || result.ended || result.nakUntil.IsZero() || acks != 0 {
+			t.Fatalf("the relay = %+v with %d acks, want the frame given back without acknowledgement", result, acks)
+		}
+	} else {
+		records, err := taken.rig.harness.client.TakeoverRecords(ctx, taken.role)
+		if err != nil || len(records) != 1 {
+			t.Fatalf("read the record of %s: %v, %v", taken.role, records, err)
+		}
+		result, err := runTakeoverPass(ctx, taken.cfg, records[0])
+		if err == nil || (wantErr != nil && !errors.Is(err, wantErr)) || result.done || result.record.Record.Next != seq || result.record.Record.Finished {
+			t.Fatalf("the pass = %+v, done %t, %v; want failure at frame %d without advancing or finishing", result.record.Record, result.done, err, seq)
+		}
+		records, err = taken.rig.harness.client.TakeoverRecords(ctx, taken.role)
+		if err != nil || len(records) != 1 || records[0].Record.Next != seq || records[0].Record.Finished {
+			t.Fatalf("the stored takeover record = %v, %v; want the unfinished cursor held at %d", records, err, seq)
+		}
+	}
+	if kept := storedEnvelopes(t, taken.rig.harness.client, bus.KeptRoleSubject(taken.role)); len(kept) != 1 || kept[0].item.EventID != taken.input.EventID {
+		t.Fatalf("the kept lane holds %v, want the original duplicate alone and no copy of the next frame", eventsOf(kept))
+	}
+	if letters := sentTo(t, taken.rig.harness.client, copyEndSender); len(letters) != 0 {
+		t.Fatalf("the sender's subject holds %+v, want no letter without a known end reason", letters)
+	}
+}
+
 // TestAFrameEndedBeforeItsWithdrawalIsNotForwarded holds the store under a frame's taken id as the
 // one decision of a frame that fits as a forward and not as a takeover copy: the replaced holder's
 // relay, or the takeover pass, ends the frame after the publish route has read the claim and before

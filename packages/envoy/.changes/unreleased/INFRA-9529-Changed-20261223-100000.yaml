@@ -25,9 +25,9 @@ body: |-
   store, sends no letter and is counted on `envoy_role_kept_copy_superseded_total{reason}`.
   The letter for a takeover or relay copy says that an earlier forward may have reached a holder.
   The first mark stored under that frame's copy id says whether its reader sends the letter or a
-  current copy goes on. An earlier listener reads both marks as a withdrawal, so in a rolling
-  release, and for at most 72 hours after a rollback, a sender can get a dead letter for a message
-  that was delivered.
+  current copy goes on. Origin headers, size endings and ended-mark writes deploy together only after
+  every serving listener process and supported rollback build has the ended-mark readers.
+  That reader floor stays while the marks remain stored, up to 72 hours.
   The publish and send routes answer `413` naming `Envoy-Origin-Subject` only where the request fits
   every bound without that header, and the `413` of the bound it fails otherwise, counted on
   `envoy_role_send_too_large_total{route,reason}`.
