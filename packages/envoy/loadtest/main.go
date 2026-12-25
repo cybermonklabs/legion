@@ -2,199 +2,254 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/sjawhar/envoy/loadtest/githubfake"
+	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
-const usage = `usage: loadgen <command> [flags]
-
-commands:
-  proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
-  seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
-  seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
-  seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
-                   asks, messages, session answer windows) through Dispatch; writes polls-seed.json
-  refs-shape       check the references answers of the LGA issues against production's shape
-  refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
-  run              one load step against the stack in stack.json; writes summary.json and profiles
-  loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
-  loop-seed-write  write that plan to a Dispatch through its API, resumably
-                   (public.loadtest_loop_ids maps each planned object to the one it created);
-                   writes loopseed.meta.json
-  loop-seed-check  compare a written loop seed with its plan over Postgres; exit 1 on a failed line
-  loop-seed-export read public.loadtest_loop_ids and that plan into loopseed.seed.json: the ids, quote rows
-                   and search terms a run needs to drive the loop (run -loop-seed)
-  plan-docs        print, without a stack, the documents a step's in-window edits and uploads write
-                   the most versions to (the run's own plan of the same flags, seed.json)
-  tables           render TABLES.md and pprof tops from step directories
-  seed-finish      after seed: wait for the outbox, the block-index backfill and, with -url, for
-                   meaning search to embed the seed; vacuum, install the commit-time trigger
-  stub-embed       serve Azure's embeddings route over https with a certificate it generates
-                   (-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,
-                   so a deployment with no Azure still embeds what the seed writes
-  oidc-mint        generate a P-256 key and one ES256 token of it per -sub, each written to its own
-                   file, for a cluster copy's own token issuer (cluster.sh up); prints the key's
-                   public half as JSON
-  cgroup-merge     reduce a cluster sampler's cgroup.jsonl to a step directory's cgroup.json
-  vm-sample        sample the VMs' containers and the VMs themselves over ssh (vm/sample.sh) into
-                   a cgroup.jsonl, the file cgroup-merge reads
-  cloudsql-cpu     a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes
-                   the step's cloudsql-cpu.json
-  pg-statements    reset pg_stat_statements at a step's start, sample the lock waits of pg_locks
-                   over it, and write the step's pg-statements.json when the step ends (SIGTERM)
-  pg-size          the database's size into the step's pg-size.json: -phase start, then -phase end
-  curves           CURVES.md, curves.csv, KNEES.md, refine.txt and TREND.md from cluster step directories
-  step-check       one step directory judged against acceptance A3 of dispatch://INFRA-988: every
-                   offered rate of R5 and the unit sessions within 5% of the step's own targets,
-                   no proposal past 30 unit sessions at once, every measurement of R6 present and
-                   a pass or a fail for each criterion of R8; exit 1 on a failed clause
-  server-latency   the server's time per route from a step's dispatch.log request lines (count,
-                   p50, p95, p99, max, 5xx, mean db_ms) and a verdict per route; exit 1 on a fail
-  codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
-  backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
-  restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
-  series-sessions  print the session count of the series step at a load factor
-  open-docs-day    a production day's document-socket lines (Cloud Logging) and pod memory (Cloud
-                   Monitoring) as series.json and peak.json, and with -dispatch-url the reading file
-  open-docs        hold a whole-number multiple of the reading file's documents open on a Dispatch,
-                   each of its row's size with its row's sockets, typing, for a warm-up and a
-                   measured time; writes open-docs.json
-  open-docs-series one run of open-docs as series.json: each 15 s, each Dispatch process's working set
-                   and memory.max (cgroup.jsonl), and the documents open by the run's access lines,
-                   every one and the drive's own; checks each socket of open-docs.json has its line
-  open-docs-judge  judge one series.json, a run's or a day's, and exit 1 naming each miss: a Dispatch
-                   process that ended, a limit or a reading missing, a working set at 80% of its
-                   limit, a drive socket with no line, documents below 95% of the target; with -out
-                   writes judge.txt and open-docs-judge.json
-  trigger-sql      print the commit-time trigger SQL (commit-trigger.sql)
-  box-busy         print the box's busy fraction over the next 5 s, from /proc/stat
-  replay-fetch     read a project's state at -at and its writes to -until from a Dispatch, read-only;
-                   writes a replay bundle (DISPATCH_URL, DISPATCH_TOKEN_FILE)
-  replay-pack      pack a replay bundle as deterministic zstd tar parts
-  replay-unpack    unpack replay-pack's parts into a directory
-  replay-verify-bundle
-                   check every file of a bundle against bundle.meta.json's sha256; print counts
-  replay-seed      recreate a replay bundle's state on the stack through Dispatch's API, resumably
-                   (public.loadtest_replay_ids maps each logged id to the local one)
-  replay-check-seed
-                   compare a replay seed's documents with the bundle; exit 1 on a difference
-  replay-checksum  print row counts and an md5 of every version's markdown and comment body
-  replay-logical-dump
-                   write a replay seed's documents and comments with every uuid and timestamp masked
-  replay-plan      print, without a stack, the actions and requests a replay run would send (run's
-                   -replay-* flags and -rng-seed), as JSON counts
-
-Run "loadgen <command> -h" for a command's flags.
-`
+var loadgenCommands = []struct {
+	name, summary string
+	run           func([]string) error
+}{
+	{"proxy", "Add latency to TCP connections to Postgres or the listener", runProxy},
+	{"restore", "Restore a dump of production's dispatch database and record it as the copy's source", runRestore},
+	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},
+	{"ci-lane", "Read a guarded copy's CI lane: its mode, latest control and CI record's size", func(args []string) error { return runCILaneRead(args, os.Stdout) }},
+	{"mix-fetch", "Capture a day's request and session mix", runMixFetch},
+	{"mix-redact", "Redact a captured request-log entry or HTTP response to a fixture", runMixRedact},
+	{"sample-filter", "Keep only the fields a stand-in reads from a sample before it enters the run", runSampleFilter},
+	{"mix-credentials", "Create throwaway caller credentials for a guarded test copy", runMixCredentialsCommand},
+	{"route-census", "Check which workload routes appear in the request log", runRouteCensus},
+	{"seed", "Create projects, issues and comments, and Legion's work on some, through the Dispatch API", runSeed},
+	{"seed-refs", "Add production-shaped references to the seed", runSeedRefs},
+	{"seed-polls", "Add the polls run's fixtures to the seed through the Dispatch API", runSeedPolls},
+	{"refs-shape", "Check the shape of seeded issues' references responses", runRefsShape},
+	{"refs-fetch", "Write a TSV of seeded issues' references responses", runRefsFetch},
+	{"run", "Run and measure one synthetic, replay or saved-mix load step", runLoad},
+	{"loop-seed-plan", "Plan the Verified Linux spec loop's seed without a stack", runLoopSeedPlan},
+	{"loop-seed-write", "Write a spec loop seed through the Dispatch API", runLoopSeedWrite},
+	{"loop-seed-check", "Compare a written spec loop seed with its plan", runLoopSeedCheck},
+	{"loop-seed-export", "Export the IDs and inputs a spec loop run needs", runLoopSeedExport},
+	{"plan-docs", "Count planned document versions without a stack", func(args []string) error { return runPlanDocs(args, os.Stdout) }},
+	{"tables", "Render TABLES.md and pprof tops from step directories", runTables},
+	{"github-fake", "Serve the load stack's GitHub with the latency sample's delays and count each call", runGitHubFake},
+	{"pr-heads", "Write the copy's pull request heads at its multiple", runPRHeads},
+	{"delivery-settings", "Give a copy that holds no delivery settings agent-infra's through the Dispatch API, and record whether it gave them", runDeliverySettings},
+	{"attribution-passes", "Record a step's attribution passes and the load test's staging from the copy's database", runAttributionPasses},
+	{"pr-subscribers", "Hold sessions subscribed to a day's peak of pull requests times a multiple on the copy's heads", runPRSubscribers},
+	{"webhooks", "Post signed GitHub webhooks to the copy's listener at a day's rate of each event", runWebhooks},
+	{"webhook-rates", "Count a day's deliveries to the listener's GitHub route by event, action and hour", runWebhookRates},
+	{"seed-finish", "Wait for the seed to settle, vacuum and install the commit-time trigger", runSeedFinish},
+	{"stub-embed", "Serve deterministic embeddings over HTTPS", runStubEmbed},
+	{"stub-merge-window", "Serve the merge window's conflict worker's questions, each answered clean after a sampled time", runStubMergeWindow},
+	{"stub-chat", "Serve the Anthropic Messages calls of the command bar's card and of Rewrite and Define over HTTPS, each call at a sampled time", runStubChat},
+	{"stub-identity", "Serve Google's sign-in for Dispatch's client over HTTPS, each token answer at a sampled time", runStubIdentity},
+	{"stub-broker", "Serve the secrets broker's routes Dispatch calls, holding no record, each answered after a sampled time", runStubBroker},
+	{"stub-legion", "Serve each project's Legion daemon's whole reads and publish its state events, at the day's times, sizes and rates", runStubLegion},
+	{"legion-settings", "Name the Legion daemons' stand-in in each project's Legion setting through the Dispatch API", runLegionSettings},
+	{"stub-file-store", "Serve the Cloud Storage calls of Dispatch's file store over HTTPS, holding generated bytes of each recorded size", runStubFileStore},
+	{"file-store-rewrite", "Give the copy's byteless file versions the sums of generated bytes of their sizes", runFileStoreRewrite},
+	{"oidc-mint", "Mint tokens and print the public key for a test issuer", runOIDCMint},
+	{"cgroup-merge", "Reduce cgroup samples to a step directory's cgroup.json", runCgroupMerge},
+	{"vm-sample", "Sample VM and container cgroups over SSH", runVMSample},
+	{"cloudsql-cpu", "Read a step's Cloud SQL CPU and memory from Cloud Monitoring", runCloudSQLCPU},
+	{"pod-cpu", "Write db-cpu.json from the Postgres pod's cgroup samples", runPodCPU},
+	{"scrape-processes", "Scrape metrics from each Dispatch pod", runScrapeProcesses},
+	{"fleet-peers", "Record Dispatch processes from the copy's database", runFleetPeers},
+	{"judge-input", "Assemble the inputs for loadgen judge", runJudgeInput},
+	{"job-files", "Write framed step files to stdout for Cloud Logging", runJobFiles},
+	{"job-files-fetch", "Reassemble framed step files from Cloud Logging", runJobFilesFetch},
+	{"judge", "Judge a run and write report.json and REPORT.md", runJudge},
+	{"effects", "Check write, numbering, cycle and frame-order invariants", runEffects},
+	{"prod-latency", "Compare production p95 from metrics and request logs", runProdLatency},
+	{"pg-statements", "Record Postgres statement deltas and lock waits", runPGStatements},
+	{"pg-size", "Record the database size before or after a step", runPGSize},
+	{"background", "Count the owed work of each background loop R20 covers, and raise each re-mark loop at a run's start", runBackground},
+	{"curves", "Judge steps, plot load curves and find where the series stops passing", runCurves},
+	{"step-check", "Check one step against the spec loop's acceptance criteria", runStepCheck},
+	{"server-latency", "Judge the server's time per route from a step's request lines", runServerLatency},
+	{"codepaths", "Break down a step's CPU and memory by code path", runCodepaths},
+	{"backlog", "Publish a backlog to the sessions' agent subjects", runBacklog},
+	{"restart-report", "Report backlog delivery and duplicates after a restart", runRestartReport},
+	{"series-sessions", "Print the session count for a load factor", runSeriesSessions},
+	{"open-docs-day", "Read a production day's document sockets and pod memory", openDocsDayRun},
+	{"open-docs", "Hold a multiple of a day's open documents on a Dispatch", openDocsDriveRun},
+	{"open-docs-lists", "List a copy's documents for open-docs -docs and -fallback", openDocsListsRun},
+	{"open-docs-series", "Write one open-docs run as series.json", openDocsSeriesRun},
+	{"open-docs-judge", "Judge one open-docs series.json and name each miss", openDocsJudgeRun},
+	{"open-docs-reading", "Print the reading of open documents open-docs holds without -mix", func(args []string) error { return runOpenDocsReading(args, os.Stdout) }},
+	{"trigger-sql", "Print the commit-time trigger SQL", runTriggerSQL},
+	{"box-busy", "Print the box's busy CPU fraction over " + boxBusyBeforeWindow.String(), runBoxBusy},
+	{"replay-fetch", "Capture a project's state and writes as a replay bundle", runReplayFetch},
+	{"replay-input", "Print the replay manifest or residual notes the binary carries", func(args []string) error { return runReplayInput(args, os.Stdout) }},
+	{"replay-pack", "Pack a replay bundle as deterministic zstd tar parts", runReplayPack},
+	{"replay-unpack", "Unpack replay bundle parts into a directory", runReplayUnpack},
+	{"replay-verify-bundle", "Verify a bundle's SHA-256 checksums and print counts", runReplayVerifyBundle},
+	{"replay-seed", "Recreate a replay bundle's state through the Dispatch API", runReplaySeed},
+	{"replay-creator-sql", "Print the statement that gives a replay seed's project the creation replay-seed writes", runReplayCreatorSQL},
+	{"replay-check-seed", "Compare a replay seed's documents with the bundle", runReplayCheckSeed},
+	{"replay-checksum", "Print row counts and content checksums for a replay seed", runReplayChecksum},
+	{"replay-logical-dump", "Dump replay documents and comments with IDs and timestamps masked", runReplayLogicalDump},
+	{"replay-plan", "Count what a replay or saved-mix run would send without a stack", runReplayPlanCommand},
+	{"schedule-check", "Check a saved-mix run's schedule against its mix and flags without a copy record or a stack", func(args []string) error { return runScheduleCheck(args, os.Stdout) }},
+}
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+	code, _ := runLoadgen(os.Args[1:], os.Stdout, os.Stderr)
+	os.Exit(code)
+}
+
+func runGitHubFake(args []string) error {
+	fs := newCommandFlagSet("github-fake", githubfake.Synopsis, githubfake.Description)
+	flags := githubfake.RegisterFlags(fs)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	var err error
-	switch os.Args[1] {
-	case "proxy":
-		err = runProxy(os.Args[2:])
-	case "seed":
-		err = runSeed(os.Args[2:])
-	case "seed-refs":
-		err = runSeedRefs(os.Args[2:])
-	case "seed-polls":
-		err = runSeedPolls(os.Args[2:])
-	case "refs-shape":
-		err = runRefsShape(os.Args[2:])
-	case "refs-fetch":
-		err = runRefsFetch(os.Args[2:])
-	case "run":
-		err = runLoad(os.Args[2:])
-	case "loop-seed-plan":
-		err = runLoopSeedPlan(os.Args[2:])
-	case "loop-seed-write":
-		err = runLoopSeedWrite(os.Args[2:])
-	case "loop-seed-check":
-		err = runLoopSeedCheck(os.Args[2:])
-	case "loop-seed-export":
-		err = runLoopSeedExport(os.Args[2:])
-	case "plan-docs":
-		err = runPlanDocs(os.Args[2:], os.Stdout)
-	case "tables":
-		err = runTables(os.Args[2:])
-	case "seed-finish":
-		err = runSeedFinish(os.Args[2:])
-	case "stub-embed":
-		err = runStubEmbed(os.Args[2:])
-	case "oidc-mint":
-		err = runOIDCMint(os.Args[2:])
-	case "cgroup-merge":
-		err = runCgroupMerge(os.Args[2:])
-	case "vm-sample":
-		err = runVMSample(os.Args[2:])
-	case "cloudsql-cpu":
-		err = runCloudSQLCPU(os.Args[2:])
-	case "pg-statements":
-		err = runPGStatements(os.Args[2:])
-	case "pg-size":
-		err = runPGSize(os.Args[2:])
-	case "curves":
-		err = runCurves(os.Args[2:])
-	case "step-check":
-		err = runStepCheck(os.Args[2:])
-	case "server-latency":
-		err = runServerLatency(os.Args[2:])
-	case "codepaths":
-		err = runCodepaths(os.Args[2:])
-	case "backlog":
-		err = runBacklog(os.Args[2:])
-	case "restart-report":
-		err = runRestartReport(os.Args[2:])
-	case "series-sessions":
-		err = runSeriesSessions(os.Args[2:])
-	case "open-docs-day":
-		err = openDocsDayRun(os.Args[2:])
-	case "open-docs":
-		err = openDocsDriveRun(os.Args[2:])
-	case "open-docs-series":
-		err = openDocsSeriesRun(os.Args[2:])
-	case "open-docs-judge":
-		err = openDocsJudgeRun(os.Args[2:])
-	case "replay-fetch":
-		err = runReplayFetch(os.Args[2:])
-	case "replay-pack":
-		err = runReplayPack(os.Args[2:])
-	case "replay-unpack":
-		err = runReplayUnpack(os.Args[2:])
-	case "replay-verify-bundle":
-		err = runReplayVerifyBundle(os.Args[2:])
-	case "replay-seed":
-		err = runReplaySeed(os.Args[2:])
-	case "replay-check-seed":
-		err = runReplayCheckSeed(os.Args[2:])
-	case "replay-checksum":
-		err = runReplayChecksum(os.Args[2:])
-	case "replay-logical-dump":
-		err = runReplayLogicalDump(os.Args[2:])
-	case "replay-plan":
-		err = runReplayPlan(os.Args[2:])
-	case "trigger-sql":
-		fmt.Print(commitTriggerSQL)
-	case "box-busy":
-		busy, ok := boxBusy(context.Background(), boxBusyBeforeWindow)
-		if !ok {
-			err = fmt.Errorf("/proc/stat gave no ticks")
-		} else {
-			fmt.Printf("%.4f\n", busy)
-		}
-	default:
-		fmt.Fprintf(os.Stderr, "loadgen: unknown command %q\n\n%s", os.Args[1], usage)
-		os.Exit(2)
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	command, err := flags.Command(ctx)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "loadgen %s: %v\n", os.Args[1], err)
-		os.Exit(1)
+		return err
+	}
+	return githubfake.Serve(ctx, command, os.Stderr)
+}
+
+func printLoadgenUsage(w io.Writer) {
+	_, _ = fmt.Fprintln(w, "usage: loadgen <command> [flags]\n\ncommands:")
+	for _, cmd := range loadgenCommands {
+		_, _ = fmt.Fprintf(w, "  %-21s %s\n", cmd.name, cmd.summary)
+	}
+	_, _ = fmt.Fprintln(w, "\nRun \"loadgen <command> -h\" for the command's usage and flags.")
+	_, _ = fmt.Fprintf(w, "\nA command names a person to Dispatch in the X-Dispatch-User header, or, with %s (the address of\n", signin.IssuerEnv)
+	_, _ = fmt.Fprintf(w, "loadgen stub-identity) and %s (the PEM roots of its certificate) set, signs the person in through\n", signin.RootsEnv)
+	_, _ = fmt.Fprintln(w, "the server's /auth/start and /auth/callback at that issuer once and sends the session's cookies.")
+}
+
+func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
+	if len(args) == 0 {
+		printLoadgenUsage(stderr)
+		return 2, nil
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		printLoadgenUsage(stdout)
+		return 0, nil
+	}
+	for _, cmd := range loadgenCommands {
+		if cmd.name != args[0] {
+			continue
+		}
+		err := cmd.run(args[1:])
+		if err == nil {
+			return 0, nil
+		}
+		var help commandHelp
+		if errors.As(err, &help) {
+			help.flags.SetOutput(stdout)
+			help.flags.Usage()
+			return 0, help.flags
+		}
+		status, message := 1, err.Error()
+		var badFlags commandFlagError
+		if errors.As(err, &badFlags) {
+			message = safeFlagDiagnostic(message)
+			status = 2
+		}
+		var withStatus exitStatusError
+		if errors.As(err, &withStatus) {
+			status = withStatus.status
+		}
+		_, _ = fmt.Fprintf(stderr, "loadgen %s: %s\n", cmd.name, message)
+		return status, nil
+	}
+	_, _ = fmt.Fprintf(stderr, "loadgen: unknown command %q\n\n", args[0])
+	printLoadgenUsage(stderr)
+	return 2, nil
+}
+
+func newCommandFlagSet(name, synopsis, description string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.Usage = func() {
+		w := fs.Output()
+		_, _ = fmt.Fprintf(w, "usage: loadgen %s", name)
+		if synopsis != "" {
+			_, _ = fmt.Fprintf(w, " %s", synopsis)
+		}
+		_, _ = fmt.Fprintf(w, "\n\n%s\n", description)
+		fs.PrintDefaults()
+	}
+	return fs
+}
+
+type commandHelp struct{ flags *flag.FlagSet }
+
+func (commandHelp) Error() string { return flag.ErrHelp.Error() }
+func (commandHelp) Unwrap() error { return flag.ErrHelp }
+
+type commandFlagError struct{ error }
+
+type exitStatusError struct {
+	status int
+	err    error
+}
+
+func (e exitStatusError) Error() string { return e.err.Error() }
+func (e exitStatusError) Unwrap() error { return e.err }
+
+func safeFlagDiagnostic(text string) string {
+	switch {
+	case strings.HasPrefix(text, "flag needs an argument: -"):
+		return text
+	case strings.HasPrefix(text, "flag provided but not defined: -"):
+		return "flag provided but not defined (argument not printed); see -h"
+	}
+	for _, form := range []struct{ prefix, before string }{
+		{"invalid value ", " for flag -"},
+		{"invalid boolean value ", " for -"},
+	} {
+		value, ok := strings.CutPrefix(text, form.prefix)
+		if !ok {
+			continue
+		}
+		quoted, err := strconv.QuotedPrefix(value)
+		if err != nil {
+			break
+		}
+		tail, ok := strings.CutPrefix(value[len(quoted):], form.before)
+		if name, reason, found := strings.Cut(tail, ": "); ok && found {
+			return "invalid value for -" + name + " (value not printed): " + reason + "; see -h"
+		}
+	}
+	return "invalid flag syntax (argument not printed); see -h"
+}
+
+func parseCommandFlags(fs *flag.FlagSet, args []string) error {
+	out, usage := fs.Output(), fs.Usage
+	var badFlags bool
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() { badFlags = true }
+	err := parseArgs(fs, args)
+	fs.SetOutput(out)
+	fs.Usage = usage
+
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return commandHelp{fs}
+	case badFlags:
+		return commandFlagError{err}
+	default:
+		return err
 	}
 }
 
@@ -213,13 +268,57 @@ func seriesSessions(f float64) int {
 }
 
 func runSeriesSessions(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: loadgen series-sessions <factor>")
+	fs := newCommandFlagSet("series-sessions", "<factor>", "Prints the number of sessions for the given positive load factor.")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	f, err := strconv.ParseFloat(args[0], 64)
+	if fs.NArg() != 1 {
+		return errors.New("name one factor")
+	}
+	f, err := strconv.ParseFloat(fs.Arg(0), 64)
 	if err != nil || !finite(f) || f <= 0 {
-		return fmt.Errorf("factor %q is not a positive number", args[0])
+		return fmt.Errorf("factor %q is not a positive number", fs.Arg(0))
 	}
 	fmt.Println(seriesSessions(f))
+	return nil
+}
+
+func runTriggerSQL(args []string) error {
+	fs := newCommandFlagSet("trigger-sql", "", "Prints the SQL that installs the commit-time trigger used by loadgen run.")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	fmt.Print(commitTriggerSQL)
+	return nil
+}
+
+func runOpenDocsReading(args []string, w io.Writer) error {
+	fs := newCommandFlagSet("open-docs-reading", "", "Prints "+openDocsDefaultMixName+", the reading of open documents the binary carries, which loadgen open-docs holds without -mix.")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	_, err := w.Write(openDocsDefaultMix)
+	return err
+}
+
+func runBoxBusy(args []string) error {
+	fs := newCommandFlagSet("box-busy", "", fmt.Sprintf("Reads /proc/stat for %s and prints the box's busy fraction (0 to 1).", boxBusyBeforeWindow))
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	busy, ok := boxBusy(context.Background(), boxBusyBeforeWindow)
+	if !ok {
+		return errors.New("/proc/stat gave no ticks")
+	}
+	fmt.Printf("%.4f\n", busy)
 	return nil
 }

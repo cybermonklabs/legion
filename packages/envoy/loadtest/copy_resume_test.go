@@ -1,0 +1,534 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+// TestCopyResumesWhereItStopped stops a copy after a few of its replicate steps, runs it again
+// under the same copy id, and finds each kind exactly three times, the census the first run
+// counted, and every step of public.loadtest_copy_progress written once.
+func TestCopyResumesWhereItStopped(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	writeResumeCopySource(t, database)
+	ctx := context.Background()
+	before := map[string]int64{}
+	for _, kind := range append(slices.Clone(copyTestKinds), copyKindWorkflowNodes, copyKindWorkflowTuples) {
+		before[kind] = countTable(t, ctx, database.Pool, kind)
+	}
+	opts := copyOptions{CopyID: "resume-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40, RecoveryPoint: time.Now().UTC()}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the first run of the copy ended with %v, want errCopyStopped", err)
+	}
+	var stepsDone int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from public.loadtest_copy_progress where copy_id = 'resume-test' and step = 'replicate'`).Scan(&stepsDone); err != nil {
+		t.Fatal(err)
+	}
+	if stepsDone != 40 {
+		t.Fatalf("the stopped copy wrote %d replicate steps, want 40", stepsDone)
+	}
+	opts.StopAfterSteps = 0
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+	if err != nil {
+		t.Fatalf("the resumed copy: %v", err)
+	}
+	for _, k := range rec.Kinds {
+		if k.Clone != before[k.Kind] {
+			t.Errorf("the resumed copy's census counts %d %s, the clone held %d", k.Clone, k.Kind, before[k.Kind])
+		}
+	}
+	for _, kind := range copyTestKinds {
+		if after := countTable(t, ctx, database.Pool, kind); after != copyTestMultiple*before[kind] {
+			t.Errorf("%s after the resumed copy: %d, want %d", kind, after, copyTestMultiple*before[kind])
+		}
+	}
+	var twice int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from (select step, table_name, replica from public.loadtest_copy_progress where copy_id = 'resume-test' group by 1, 2, 3 having count(*) > 1) d`).Scan(&twice); err != nil {
+		t.Fatal(err)
+	}
+	if twice != 0 {
+		t.Errorf("%d steps of the copy are written twice", twice)
+	}
+}
+
+func embeddingsHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select i.relname::text, pg_get_indexdef(i.oid)
+		from pg_index x join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+		where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	indexes := map[string]string{}
+	var name, definition string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &definition}, func() error {
+		indexes[name] = definition
+		return nil
+	}); err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	return indexes
+}
+
+func migratedHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
+	t.Helper()
+	indexes := embeddingsHNSWIndexes(t, ctx, pool)
+	if len(indexes) == 0 {
+		t.Fatal("the migrated database holds no HNSW index on embeddings, so the copy rebuilds none")
+	}
+	return indexes
+}
+
+func requireHNSWIndexesRebuilt(t *testing.T, ctx context.Context, pool *store.Pool, before map[string]string) {
+	t.Helper()
+	after := embeddingsHNSWIndexes(t, ctx, pool)
+	for name, definition := range before {
+		got, ok := after[name]
+		switch {
+		case !ok:
+			t.Errorf("the copy left no HNSW index %s on embeddings", name)
+		case got != definition:
+			t.Errorf("the copy rebuilt %s as %q, the migrations built it as %q", name, got, definition)
+		}
+	}
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			t.Errorf("the copy left an HNSW index %s on embeddings that the migrated database did not hold", name)
+		}
+	}
+}
+
+// TestCopyRebuildsTheEmbeddingsIndex copies a small source and finds every HNSW index of
+// embeddings the migrated database held before the copy present after it with the same
+// definition, and checkCopyComplete refusing a copy whose buildindex step is missing. A check
+// constraint refuses timestamp updates and replica writes while any HNSW index remains live, so the
+// copy must drop every index before the shift, not merely before writing replicas.
+func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "HNSW", 2)
+	before := migratedHNSWIndexes(t, ctx, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `
+		create function public.loadtest_hnsw_dropped() returns boolean language sql stable as $$
+			select not exists (
+				select 1 from pg_index x
+				join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+				where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'
+			)
+		$$;
+		alter table public.issues add constraint loadtest_hnsw_dropped
+			check (public.loadtest_hnsw_dropped()) not valid
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, "update public.issues set updated_at = updated_at + interval '1 second'"); err == nil {
+		t.Fatal("the timestamp-update control passed with live HNSW indexes")
+	} else {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "loadtest_hnsw_dropped" {
+			t.Fatalf("the timestamp-update control returned %v, want the live-index constraint refusal", err)
+		}
+		t.Log("control: a timestamp update with live HNSW indexes was refused by loadtest_hnsw_dropped (23514)")
+	}
+	opts := copyOptions{
+		CopyID: "hnsw-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: time.Now().Add(-72 * time.Hour).UTC(),
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
+	if err := checkCopyComplete(ctx, database, "hnsw-test", nil); err != nil {
+		t.Fatalf("checkCopyComplete on a finished copy: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from public.loadtest_copy_progress where copy_id = 'hnsw-test' and step = $1`, copyStepBuildIndex); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCopyComplete(ctx, database, "hnsw-test", nil); err == nil {
+		t.Fatal("checkCopyComplete passed a copy whose buildindex step is missing")
+	}
+}
+
+// TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex stops a copy at its first replicate step,
+// after its dropindex step and before its buildindex step (StopAfterSteps counts replicate
+// steps), finds no HNSW index of embeddings there, then resumes the copy under the same copy id
+// and finds every HNSW index the migrated database held back with the same definition: the
+// resumed copy rebuilds them from the definitions the drop step recorded, since the catalog no
+// longer holds them.
+func TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "HNSW", 2)
+	before := migratedHNSWIndexes(t, ctx, database.Pool)
+	opts := copyOptions{CopyID: "hnsw-resume", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 1, RecoveryPoint: time.Now().UTC()}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the first run of the copy ended with %v, want errCopyStopped", err)
+	}
+	for step, want := range map[string]bool{copyStepDropIndex: true, copyStepBuildIndex: false} {
+		var done bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from public.loadtest_copy_progress where copy_id = 'hnsw-resume' and step = $1)`, step).Scan(&done); err != nil {
+			t.Fatal(err)
+		}
+		if done != want {
+			t.Fatalf("the stopped copy's %s step done = %t, want %t", step, done, want)
+		}
+	}
+	if left := embeddingsHNSWIndexes(t, ctx, database.Pool); len(left) > 0 {
+		t.Fatalf("after the copy's dropindex step embeddings still holds the HNSW indexes %v", slices.Sorted(maps.Keys(left)))
+	}
+	opts.StopAfterSteps = 0
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("the resumed copy: %v", err)
+	}
+	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
+}
+
+// TestEachReplicaTakesARankOfItsOwnInOrder copies two projects at m = 3 and verifies that every
+// issue in each project holds a distinct base-62 rank, every replica's rank sits strictly between
+// its source's rank and the next source's rank (and after the last source's rank for the project's
+// last issue), and a server built at the head moves a replica issue between two others with no error.
+func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "RNKA", 4)
+	writeSmallCopySource(t, database, "RNKB", 3)
+
+	type rankedIssue struct {
+		key  string
+		rank string
+	}
+	readProjectRanks := func(project string) []rankedIssue {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `select key, rank from issues where project_key = $1 order by rank collate "C", key`, project)
+		if err != nil {
+			t.Fatalf("read ranks for %s: %v", project, err)
+		}
+		defer rows.Close()
+		var out []rankedIssue
+		for rows.Next() {
+			var r rankedIssue
+			if err := rows.Scan(&r.key, &r.rank); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	srcByProject := map[string][]rankedIssue{
+		"RNKA": readProjectRanks("RNKA"),
+		"RNKB": readProjectRanks("RNKB"),
+	}
+	np := map[string]int{"RNKA": 4, "RNKB": 3}
+
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple:        copyTestMultiple,
+		PrivateProjects: []string{},
+		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+
+	for _, project := range []string{"RNKA", "RNKB"} {
+		after := readProjectRanks(project)
+		src := srcByProject[project]
+		if len(after) != len(src)*copyTestMultiple {
+			t.Fatalf("%s holds %d issues after copy, want %d", project, len(after), len(src)*copyTestMultiple)
+		}
+		byKey := map[string]string{}
+		for i, r := range after {
+			byKey[r.key] = r.rank
+			if i > 0 && after[i-1].rank >= r.rank {
+				t.Errorf("%s ranks not strictly increasing: %s (%q) >= %s (%q)", project, after[i-1].key, after[i-1].rank, r.key, r.rank)
+			}
+		}
+		for idx, s := range src {
+			prev := s.rank
+			next := ""
+			if idx+1 < len(src) {
+				next = src[idx+1].rank
+			}
+			if got := byKey[s.key]; got != s.rank {
+				t.Errorf("%s source rank changed from %q to %q", s.key, s.rank, got)
+			}
+			for r := 1; r < copyTestMultiple; r++ {
+				rkKey := replicaKey(t, s.key, np[project], r)
+				got, ok := byKey[rkKey]
+				if !ok {
+					t.Fatalf("missing replica %s", rkKey)
+				}
+				if got <= prev {
+					t.Errorf("%s rank %q is not strictly after %q", rkKey, got, prev)
+				}
+				if next != "" && got >= next {
+					t.Errorf("%s rank %q is not strictly before next source %s (%q)", rkKey, got, src[idx+1].key, next)
+				}
+				prev = got
+			}
+		}
+	}
+
+	handler := newCopyTestServer(t, database)
+	afterA := readProjectRanks("RNKA")
+	targetKey := replicaKey(t, "RNKA-1", np["RNKA"], 1)
+	afterKey := afterA[len(afterA)-2].key
+	beforeKey := afterA[len(afterA)-1].key
+	patchBody := fmt.Sprintf(`{"rank":{"after":%q,"before":%q}}`, afterKey, beforeKey)
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/issues/"+targetKey, strings.NewReader(patchBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Dispatch-User", "alice")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH rank on replica %s (%s): status=%d body=%s", targetKey, patchBody, rec.Code, rec.Body.String())
+	}
+
+	moved := readProjectRanks("RNKA")
+	movedByKey := map[string]string{}
+	for _, r := range moved {
+		movedByKey[r.key] = r.rank
+	}
+	if movedByKey[afterKey] >= movedByKey[targetKey] || movedByKey[targetKey] >= movedByKey[beforeKey] {
+		t.Fatalf("moved replica %s rank %q is not strictly between %s (%q) and %s (%q)",
+			targetKey, movedByKey[targetKey], afterKey, movedByKey[afterKey], beforeKey, movedByKey[beforeKey])
+	}
+}
+
+// TestCopyReplicatesSearchTextVersions proves that search_text_versions is kept and replicated
+// (not emptied and rebuilt with FillToHorizon), holding m times the source's rows with each
+// replica's keys, ids and search vectors, even when the event log holds an event payload that
+// FillToHorizon cannot read. STV-1's spec is edited once and its first version stored as a delta,
+// so each replica's rows that name that version hold the words only its text has.
+func TestCopyReplicatesSearchTextVersions(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "STV", 3)
+	var spec string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'STV-1' and is_primary`).Scan(&spec); err != nil {
+		t.Fatalf("read the spec of STV-1: %v", err)
+	}
+	t.Run("edit STV-1's spec", func(t *testing.T) {
+		copyTestPost(t, newCopyTestServer(t, database), "/api/v1/artifacts/"+spec+"/edits",
+			`{"ops":[{"op":"replace","find":"Copied text.","with":"Edited text."}]}`)
+	})
+	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
+
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		t.Fatalf("FillToHorizon before copy: %v", err)
+	}
+	before := countTable(t, ctx, database.Pool, "search_text_versions")
+	if before == 0 {
+		t.Fatal("search_text_versions held 0 rows before copy")
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update events set payload = '{}'::jsonb where id = (select min(id) from events)
+	`); err != nil {
+		t.Fatalf("corrupt first event payload: %v", err)
+	}
+
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple:        copyTestMultiple,
+		PrivateProjects: []string{},
+		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+
+	after := countTable(t, ctx, database.Pool, "search_text_versions")
+	if after != before*copyTestMultiple {
+		t.Fatalf("search_text_versions holds %d rows after copy, want %d (%d * %d)", after, before*copyTestMultiple, before, copyTestMultiple)
+	}
+	for r := range copyTestMultiple {
+		key := replicaKey(t, "STV-1", 3, r)
+		var n int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from search_text_versions
+			where kind = 'issue' and id = $1 and issue_key = $1 and project_key = 'STV'
+			  and search @@ plainto_tsquery('english', $1)
+		`, key).Scan(&n); err != nil {
+			t.Fatalf("check search_text_versions for %s: %v", key, err)
+		}
+		if n == 0 {
+			t.Errorf("search_text_versions holds no matching issue row for %s", key)
+		}
+		var commentRows int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from search_text_versions v
+			join comments c on c.id::text = v.id
+			where v.kind = 'comment' and v.issue_key = $1 and c.issue_key = $1
+		`, key).Scan(&commentRows); err != nil {
+			t.Fatalf("check comment search_text_versions for %s: %v", key, err)
+		}
+		if commentRows == 0 {
+			t.Errorf("search_text_versions holds no matching comment row for %s", key)
+		}
+		for _, named := range []struct {
+			number int
+			holds  bool
+		}{{1, true}, {2, false}} {
+			var rows, matched int
+			if err := database.Pool.QueryRow(ctx, `
+				select count(*), count(*) filter (where search @@ plainto_tsquery('english', 'copied'))
+				from search_text_versions
+				where kind = 'issue' and id = $1 and spec_version = $2
+			`, key, named.number).Scan(&rows, &matched); err != nil {
+				t.Fatalf("read the rows of %s that name version %d of its spec: %v", key, named.number, err)
+			}
+			want := 0
+			if named.holds {
+				want = rows
+			}
+			if rows == 0 || matched != want {
+				t.Errorf("%d of the %d rows of %s that name version %d of its spec hold the word \"copied\", want %d", matched, rows, key, named.number, want)
+			}
+		}
+	}
+	var cursorID, maxEventID int64
+	if err := database.Pool.QueryRow(ctx, `select (select event_id from search_text_versions_fill where id = 1), (select max(id) from events)`).Scan(&cursorID, &maxEventID); err != nil {
+		t.Fatal(err)
+	}
+	if cursorID != maxEventID {
+		t.Errorf("search_text_versions_fill.event_id = %d, want max(events.id) = %d", cursorID, maxEventID)
+	}
+}
+
+// TestTheCopyOfASettledCloneOwesNoDecisionsBackfill copies a clone whose asks and ask_followers
+// rows each name their node, as production's do once its decisions step has run, and finds the
+// copy owing that step's backfill nothing (graphcensus.AsksOwed): the copy writes each replica's
+// node_kind and node_address beside each replica's graph_nodes, so a server's first boot on a copy
+// of production runs no backfill (docs.DecisionStep.Boot). Its control copies the same source with
+// the ask's node columns null, as a row a release before them wrote holds them, and finds every
+// replica of that row owed, so the copy carries what the clone owes in both directions: it neither
+// drops a marker the clone holds nor sets one the clone left unset.
+func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const followerSession = "backfill-follower"
+
+	writeSource := func(t *testing.T, database *store.Store, key string) string {
+		t.Helper()
+		var askID string
+		if !t.Run("write "+key, func(t *testing.T) {
+			handler := newCopyTestServer(t, database)
+			copyTestPost(t, handler, "/api/v1/projects", `{"key":"`+key+`","name":"Decisions backfill"}`)
+			for _, title := range copySmallTitles[:2] {
+				copyTestPost(t, handler, "/api/v1/issues", `{"project":"`+key+`","title":"`+title+`","spec":"# Spec\n\nCopied text.\n"}`)
+			}
+			raw := copyTestPost(t, handler, "/api/v1/issues/"+key+"-1/asks", `{"question":"Ship `+key+`-1?","urgency":"low","options":[{"label":"Yes","description":"Ship"}]}`)
+			var ask struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(raw, &ask); err != nil || ask.ID == "" {
+				t.Fatalf("decode the ask from %s: %v", raw, err)
+			}
+			askID = ask.ID
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/asks/"+askID+"/followers/"+followerSession, nil)
+			req.Header.Set("X-Dispatch-User", "alice")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("PUT /api/v1/asks/%s/followers/%s -> %d: %s", askID, followerSession, rec.Code, rec.Body.String())
+			}
+		}) {
+			t.FailNow()
+		}
+		return askID
+	}
+	type nodeRows struct {
+		Asks, AsksUnmarked, Followers, FollowersUnmarked int64
+	}
+	count := func(t *testing.T, database *store.Store) nodeRows {
+		t.Helper()
+		var n nodeRows
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from asks), (select count(*) from asks where node_kind is null),
+			       (select count(*) from ask_followers), (select count(*) from ask_followers where node_kind is null)
+		`).Scan(&n.Asks, &n.AsksUnmarked, &n.Followers, &n.FollowersUnmarked); err != nil {
+			t.Fatalf("count the asks and their followers: %v", err)
+		}
+		return n
+	}
+	owed := func(t *testing.T, database *store.Store) bool {
+		t.Helper()
+		owed, err := graphcensus.AsksOwed(ctx, database)
+		if err != nil {
+			t.Fatalf("graphcensus.AsksOwed: %v", err)
+		}
+		return owed
+	}
+	copyAt := func(t *testing.T, database *store.Store, copyID string) {
+		t.Helper()
+		if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+			CopyID:          copyID,
+			Multiple:        copyTestMultiple,
+			PrivateProjects: []string{},
+			SkipMigrate:     true,
+			RecoveryPoint:   time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("copyDatabase: %v", err)
+		}
+	}
+
+	settled := storetest.Open(t)
+	writeSource(t, settled, "SETTLED")
+	source := count(t, settled)
+	if source.Asks != 1 || source.Followers == 0 || source.AsksUnmarked != 0 || source.FollowersUnmarked != 0 {
+		t.Fatalf("the settled source holds %+v, want one ask and at least one follower, each naming its node", source)
+	}
+	if owed(t, settled) {
+		t.Fatal("the settled source owes the decisions backfill before the copy, so the server wrote a row that names no node")
+	}
+	copyAt(t, settled, "settled-backfill")
+	if owed(t, settled) {
+		t.Error("the copy of the settled source owes the decisions backfill, so a server's first boot on it would run the backfill")
+	}
+	want := nodeRows{Asks: copyTestMultiple * source.Asks, Followers: copyTestMultiple * source.Followers}
+	if got := count(t, settled); got != want {
+		t.Errorf("the copy of the settled source holds %+v, want %+v: %d times the source's asks and followers, each naming its node", got, want, copyTestMultiple)
+	}
+
+	unsettled := storetest.Open(t)
+	askID := writeSource(t, unsettled, "OWED")
+	if _, err := unsettled.Pool.Exec(ctx, `update asks set node_kind = null, node_address = null where id = $1`, askID); err != nil {
+		t.Fatalf("unmark the ask %s: %v", askID, err)
+	}
+	if !owed(t, unsettled) {
+		t.Fatal("the source whose ask names no node owes the decisions backfill nothing before the copy")
+	}
+	copyAt(t, unsettled, "owed-backfill")
+	if !owed(t, unsettled) {
+		t.Error("the copy of the source whose ask names no node owes the decisions backfill nothing, so the copy marked a row the clone left unmarked")
+	}
+	if got := count(t, unsettled); got.Asks != copyTestMultiple || got.AsksUnmarked != copyTestMultiple {
+		t.Errorf("the copy of the source whose ask names no node holds %+v, want %d asks, each naming no node", got, copyTestMultiple)
+	}
+}

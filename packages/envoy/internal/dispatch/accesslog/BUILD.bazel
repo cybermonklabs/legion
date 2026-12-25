@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "accesslog_test.go",
         "github_calls_test.go",
+        "metrics_abort_test.go",
         "metrics_test.go",
         "shares_test.go",
     ],

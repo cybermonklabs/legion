@@ -48,8 +48,8 @@ func replayRequestBundle(t *testing.T, text string, versions []int, payloads ...
 	var window strings.Builder
 	for i, p := range payloads {
 		key := "ACME-1"
-		event := replayEvent{ID: int64(i + 1), IssueKey: &key, Project: state.Project, Seq: i + 1, Type: p.kind,
-			Actor: replayActor{Kind: "session", ID: "session-fixture"}, CreatedAt: at.Add(time.Duration(i+1) * time.Second), Payload: json.RawMessage(p.body)}
+		event := replayEvent{ID: int64(i + 1), IssueKey: &key, Seq: i + 1, Type: p.kind,
+			Actor: servedActor{Kind: "session", ID: "session-fixture"}, CreatedAt: at.Add(time.Duration(i+1) * time.Second), Payload: json.RawMessage(p.body)}
 		window.Write(marshal(event))
 		window.WriteByte('\n')
 	}

@@ -1659,9 +1659,7 @@ const PullRequestHeadBatch = 200
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where read_via is null
-		  and ((state = 'open' and checked_at is null)
-		    or (state = 'merged' and checked_at is null))
+		where `+StaleHeadUnread+`
 		order by repo, number
 		limit $1
 	`, limit)
@@ -1674,9 +1672,7 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 	}
 	rejudged, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where read_via is null
-		  and ((state = 'open' and attribution_rule < $1 and checked_at is not null)
-		    or (state = 'merged' and attribution_rule < $1 and checked_at is not null))
+		where `+StaleHeadBelowRule("$1")+`
 		order by state <> 'open', checked_at, repo, number
 		limit $2
 	`, AttributionRuleVersion, rejudge)
@@ -1684,6 +1680,22 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		return nil, err
 	}
 	return append(heads, rejudged...), nil
+}
+
+// StaleHeadUnread is the predicate of a pull_request_heads row the reconcile reads because no read
+// has reached it since its last write (ListStalePullRequestHeads): an open or merged row with no
+// read_via and no checked_at.
+const StaleHeadUnread = `read_via is null
+		  and ((state = 'open' and checked_at is null)
+		    or (state = 'merged' and checked_at is null))`
+
+// StaleHeadBelowRule is the predicate of a pull_request_heads row the reconcile reads again because
+// a rule older than rule judged it (ListStalePullRequestHeads, with rule the bound
+// AttributionRuleVersion): an open or merged row with no read_via that a read stamped below rule.
+func StaleHeadBelowRule(rule string) string {
+	return `read_via is null
+		  and ((state = 'open' and attribution_rule < ` + rule + ` and checked_at is not null)
+		    or (state = 'merged' and attribution_rule < ` + rule + ` and checked_at is not null))`
 }
 
 // RejudgedHeadsPerPass is how many rows one reconcile pass offers under the rule-version clause

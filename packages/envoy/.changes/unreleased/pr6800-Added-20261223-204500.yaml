@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `loadgen mix-fetch -schedule-hours` counts every request line of each named UTC hour
+  by minute and writes `schedule-<day>T<HH>.json`. `loadgen run -source mix` and
+  `loadgen replay-plan -source mix` take `-schedule FILE` and `-schedule-start-minute N`,
+  shape each request arrival of the measured window by its source minute's factor, and
+  report the requests offered, dropped and sent in each source minute with the file's
+  name, hash and busiest minute; a request or a live socket open counts as sent once the
+  transport wrote it. `loadgen schedule-check` checks a schedule against its mix and
+  window with no copy record. `cluster.sh replay-mix` and `cluster.sh tenfold` pass the
+  file through and have loadgen check it before anything is made, and `cluster.sh run-job`
+  keeps each input file's base name in its mounted path.
+time: 2026-12-23T20:45:00Z
+custom:
+  Issue: pr6800

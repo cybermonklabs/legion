@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# restart-step.sh: one load step, on the stack's own processes, whose listener is killed in the
-# middle of the window and started again, and the report of what the sessions then got (README.md,
-# "The listener restart").
+# restart-step.sh: run a load step, kill and restart its listener during the window, and
+# report what its sessions received.
 #
+#   restart-step.sh -h | --help
 #   restart-step.sh <name> [--events 40] [--sessions 1000] [--requests 600] [--duration 300s]
 #     [--out <dir>] [--warm-at 60] [--kill-at 120] [--down 30] [--backlog-per 3]
-#     [--backlog-over 25s] [--warm-over 10s] [other run-step.sh flags]
+#     [--backlog-over 25s] [--warm-over 10s] [other run-step.sh flags that take a value]
 #
 # --warm-at, --kill-at and --down are whole seconds; --duration, --backlog-over and --warm-over are
 # durations as Go reads them ("25s", "1m30s").
+# --events and --requests set the rates per second; --sessions sets the simulated session count.
+# --out defaults to $LOADTEST_ROOT/runs/<name>. The name takes letters, digits, '.', '_' and '-'.
+# See `run-step.sh --help` for the remaining flags and their defaults.
 #
 # The step is a run-step.sh step under consumer delivery, as every step is: every session asks for
 # a consumer of its own. Counted from the window start:
 #
-#   --warm-at   one envelope per session (`loadgen backlog -per 1`), so every session has answered
-#               a frame done and holds a resume point, as a session running for a while does. With
-#               LOADTEST_NO_RESUME=1 this step is left out: no session holds a resume point, and
-#               its registrations carry none.
+#   --warm-at   one envelope per session (`loadgen backlog -per 1`) over --warm-over, so every
+#               session has answered a frame and holds a resume point. With LOADTEST_NO_RESUME=1
+#               this step is skipped: no session holds a resume point, and its registrations
+#               carry none.
 #   --kill-at   the listener is SIGKILLed.
 #   +2 s        the backlog: --backlog-per envelopes to each session over --backlog-over, so every
 #               session has a backlog while the listener is down.
@@ -33,9 +36,10 @@
 # restart-report.json in the step directory and fails when a relay frame would reach a session's
 # transcript twice. A step that failed for any other reason fails this script.
 #
-# The step directory holds, beside what a step writes: restart.json (the kill, the start that
-# stayed up and its first answer, in Unix ns, and the start attempts), backlog.json and warm.json
-# (the backlog runs' summaries) and restart-report.json.
+# The step directory holds, beside what a step writes: restart.json (old_pid, new_pid, kill_ns,
+# first_start_ns, restart_ns, answered_ns in Unix ns, and starts), backlog.json and warm.json
+# (the backlog runs' summaries; see `loadgen backlog -h`) and restart-report.json (see `loadgen
+# restart-report -h`).
 #
 # One run at a time per LOADTEST_ROOT: this script takes the root's lock (common.sh) and the
 # run-step.sh it starts inherits it. A failure of this script ends that step, so the root is free
@@ -46,12 +50,18 @@
 # list too wide for the pod's CPU quota and `auto` without the server list are refused before
 # anything starts, and the generator's list is settled once (check_cpu_lists) and exported, so the
 # step's run-step.sh and this script's own stack.sh calls inside the window take it as given.
+# LOADTEST_ROOT defaults to ${TMPDIR:-/tmp}/dispatch-loadtest. See `stack.sh --help` for
+# LOADTEST_SRC, LOADTEST_DISPATCH_SRC and other stack settings, and `run-step.sh --help` for
+# the quiet-box gate settings.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 
 [ $# -ge 1 ] || usage

@@ -27,6 +27,7 @@ var table = []Class{
 	{Name: "go", Tools: []string{Golangci}},
 	{Name: "go-module", Tools: []string{Golangci}},
 	{Name: "go-script", Reason: "A Go file under packages/pi-legion/scripts/ or scripts/e2e/lib/, which `go run` runs alone or which runs inside another module through an overlay or a copy, outside any module of its own. golangci-lint reads Go by package inside a module, and the SDK-backed gofmt targets hold these files."},
+	{Name: "go-bazel", Reason: "A Go file that only Bazel builds, outside any Go module: the Go under bazel/. golangci-lint reads Go by package inside a module, and the nogo of MODULE.bazel includes packages/daemon, packages/envoy and tools alone, so no linter reads these files."},
 	{Name: "image-go-module", Reason: "A Go module that only an image's build runs, under the Go its go directive names, which is newer than the repository's: packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile tests servetest. golangci-lint runs under the repository's Go, which refuses to load the module."},
 	{Name: "typescript", Tools: jsTools},
 	{Name: "javascript", Tools: jsTools},

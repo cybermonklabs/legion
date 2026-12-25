@@ -119,7 +119,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if !delivery.sendPage(ctx, after, []relayedEvent{event}) {
+				if !delivery.sendLive(ctx, after, event) {
 					return
 				}
 				after = event.Event.ID
@@ -162,7 +162,15 @@ type socketEventDelivery struct {
 	ended  <-chan struct{}
 }
 
+func (d *socketEventDelivery) sendLive(ctx context.Context, after int64, event relayedEvent) bool {
+	return d.sendEach(ctx, after, []relayedEvent{event}, true)
+}
+
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []relayedEvent) bool {
+	return d.sendEach(ctx, after, events, false)
+}
+
+func (d *socketEventDelivery) sendEach(ctx context.Context, after int64, events []relayedEvent, live bool) bool {
 	var viewer model.Viewer
 	var seesUnknownReplySource func() bool
 	var resolvedEpoch <-chan struct{}
@@ -192,7 +200,9 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				}
 			}
 		}
-		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
+		frame := liveEventFrameAt(d.sub, event, d.epoch)
+		frame.live = live
+		if d.stream.SendWait(ctx, frame) != nil {
 			return false
 		}
 		after = event.Event.ID
@@ -529,6 +539,7 @@ type queuedLiveEvent struct {
 	epoch     <-chan struct{}
 	position  int64
 	createdAt time.Time
+	live      bool
 }
 
 func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) queuedLiveEvent {

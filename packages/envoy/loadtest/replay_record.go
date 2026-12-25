@@ -363,7 +363,7 @@ func endStateDigest(docs []replayEndDoc) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func endStateBlockIndexes(served []servedBlock) map[string]string {
+func endStateBlockIndexes(served []servedArtifactBlock) map[string]string {
 	ix := make(map[string]string, len(served))
 	for i, b := range served {
 		top := strconv.Itoa(i)
@@ -424,7 +424,7 @@ func readEndStateBlocks(ctx context.Context, a *api, docs []replayEndDoc, local 
 		if !res.ok() {
 			return fmt.Errorf("artifact %s blocks: status %d %s: %v", d.ArtifactID, res.status, res.errorCode(), res.err)
 		}
-		var served []servedBlock
+		var served []servedArtifactBlock
 		if err := json.Unmarshal(res.body, &served); err != nil {
 			return fmt.Errorf("artifact %s blocks: %w", d.ArtifactID, err)
 		}

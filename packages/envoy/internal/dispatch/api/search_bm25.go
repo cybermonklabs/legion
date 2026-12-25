@@ -1074,7 +1074,7 @@ func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet
 	if s.searchIndexesBuilt.Load() {
 		return 0, nil
 	}
-	missing, err := s.deps.Store.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return 0, err
 	}
@@ -1088,7 +1088,7 @@ func (s *server) searchItemsReady(ctx context.Context) error {
 	if s.searchItemsFilled.Load() {
 		return nil
 	}
-	done, err := s.deps.Store.SearchItemsFillDone(ctx)
+	done, err := store.SearchItemsFillDone(ctx, s.deps.Store.Pool)
 	if errors.Is(err, store.ErrSearchItemsFillGone) {
 		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
 		return errorf(apicode.SearchItemsNotFilled,

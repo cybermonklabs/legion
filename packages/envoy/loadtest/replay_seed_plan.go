@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
@@ -12,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
@@ -158,7 +156,7 @@ func planComments(is *replayIssue) commentPlan {
 	return plan
 }
 
-func splitAtAnswer(thread []commentStep, answer *replayAskAnswer) (before, after []commentStep) {
+func splitAtAnswer(thread []commentStep, answer *servedAskAnswer) (before, after []commentStep) {
 	if answer == nil {
 		return thread, nil
 	}
@@ -203,7 +201,7 @@ func fallbackCandidates(text string) []string {
 			continue
 		}
 		if strings.HasPrefix(trimmed, ":::") {
-			if trimmed == ":::" {
+			if closesTypedBlock(trimmed) {
 				directive = max(0, directive-1)
 			} else {
 				directive++
@@ -291,7 +289,7 @@ func approvalSummary(question string) string {
 	return strings.TrimSpace(question[loc[1]:])
 }
 
-func reviewFor(ans *replayAskAnswer) (map[string]any, error) {
+func reviewFor(ans *servedAskAnswer) (map[string]any, error) {
 	if ans == nil || len(ans.Selected) != 1 {
 		return nil, fmt.Errorf("an approval answer selects exactly one option")
 	}
@@ -311,20 +309,7 @@ func reviewFor(ans *replayAskAnswer) (map[string]any, error) {
 	return nil, fmt.Errorf("approval option %d characters long is neither Approve nor Request changes", len(ans.Selected[0]))
 }
 
-type liveIssue struct {
-	Status    string   `json:"status"`
-	Priority  *int     `json:"priority"`
-	Labels    []string `json:"labels"`
-	Parent    *string  `json:"parent"`
-	BlockedBy []string `json:"blocked_by"`
-	Route     *string  `json:"route"`
-	Claim     *struct {
-		Actor replayActor `json:"actor"`
-		At    time.Time   `json:"at"`
-	} `json:"claim"`
-}
-
-func issuePatch(cur liveIssue, want *replayIssue) map[string]any {
+func issuePatch(cur servedIssue, want *replayIssue) map[string]any {
 	body := map[string]any{}
 	if want == nil {
 		if cur.Status != "done" {
@@ -379,7 +364,7 @@ func sameSet(a, b []string) bool {
 	return slices.Equal(slices.Compact(x), slices.Compact(y))
 }
 
-func claimWanted(cur liveIssue, want *replayIssue) bool {
+func claimWanted(cur servedIssue, want *replayIssue) bool {
 	if want == nil || want.Claim == nil {
 		return false
 	}
@@ -438,11 +423,8 @@ func countWindowWrites(window []replayEvent) windowWrites {
 		case evArtifactVersion:
 			ww.Writes[*ev.IssueKey]++
 		case evCommentCreated:
-			var p struct {
-				Anchor  *replayAnchor `json:"anchor"`
-				ReplyTo *string       `json:"reply_to"`
-			}
-			if json.Unmarshal(ev.Payload, &p) != nil || (p.Anchor == nil && p.ReplyTo == nil) {
+			var p servedCommentEventPayload
+			if decodePayload(ev, &p) != nil || (p.Anchor == nil && p.ReplyTo == nil) {
 				continue
 			}
 			ww.Writes[*ev.IssueKey]++

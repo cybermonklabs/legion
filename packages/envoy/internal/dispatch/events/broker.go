@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,7 +16,8 @@ import (
 )
 
 type Broker struct {
-	stream *Stream[model.Event]
+	stream   *Stream[model.Event]
+	delivery atomic.Pointer[LiveDelivery]
 }
 
 const brokerBuffer = 64
@@ -150,13 +152,16 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
 		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
-	`, args...).QueryRow(func(row pgx.Row) error {
+	`, args...).Query(func(rows pgx.Rows) error {
 		var threadLogins []string
 		var closedAt *time.Time
 		var rankRevision *int64
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision); err != nil {
+		if _, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
+			return struct{}{}, row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision)
+		}); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
+		commitStamps.Add(rows.Conn(), appendedEvent{id: event.ID, delivery: b.Delivery()})
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)
 			if err != nil {
@@ -509,6 +514,19 @@ func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subs
 
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
-func (b *Broker) Publish(e model.Event) { b.stream.Publish(e) }
+func (b *Broker) TimeDelivery(delivery *LiveDelivery) { b.delivery.Store(delivery) }
+
+func (b *Broker) Delivery() *LiveDelivery {
+	if b == nil {
+		return nil
+	}
+	return b.delivery.Load()
+}
+
+func (b *Broker) Publish(committed ...model.Event) {
+	for _, event := range committed {
+		b.stream.Publish(event)
+	}
+}
 
 func (b *Broker) CloseAll() { b.stream.CloseAll() }

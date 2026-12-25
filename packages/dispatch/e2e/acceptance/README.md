@@ -354,10 +354,13 @@ timed beside a request that indexes the same document itself, a reading that gat
 takes the first three inputs, `DATABASE_URL`, the built `envoy-dispatch` on `PATH`, and two
 required inputs of the production reading: `PRODUCTION_PROJECT`, the Google Cloud project whose
 Cloud Monitoring holds production's disk use, and `PRODUCTION_DATABASE_ID`, the Cloud SQL instance
-whose disk use it reads, through this pod's own Google identity. This repository is public and
-names neither, so the driver refuses to start without them (exit 2). `PRODUCTION_WINDOW_DAYS` is
-optional (21 unset, refused below 14). It writes a corpus under an issue of its own and removes
-it on exit, since a corpus left behind is read by the next run as growth:
+whose disk use it reads, through this pod's own Google identity: the access token
+`gcloud auth print-access-token` prints, so `gcloud` must be on `PATH` too. This repository is
+public and names neither the project nor the instance, so the driver refuses to start without
+them (exit 2).
+`PRODUCTION_WINDOW_DAYS` is optional (21 unset, refused below 14). It writes a corpus under an
+issue of its own and removes it on exit, since a corpus left behind is read by the next run as
+growth:
 
 ```bash
 DATABASE_URL=postgres://dispatch@127.0.0.1:5433/dispatch_e2e DISPATCH_URL=http://127.0.0.1:8777 \

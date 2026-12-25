@@ -117,9 +117,9 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the production workflow, its two reusable publishers, dispatch-grant-backfill.yaml and
-# image-candidate.yaml. Rules 1–3 and 6 read jobs with steps. Rule 4 checks the calling edges.
-# Rule 5 reads job conditions, with and without steps.
+# Scope: the production workflow, its two reusable publishers, dispatch-grant-backfill.yaml,
+# image-candidate.yaml and dispatch-ci-inputs.yaml. Rules 1–3 and 6 read jobs with steps.
+# Rule 4 checks the calling edges. Rule 5 reads job conditions, with and without steps.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it as //.github/scripts:check_release_credentials, and its tests as

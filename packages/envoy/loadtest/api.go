@@ -25,14 +25,19 @@ type api struct {
 	client *http.Client
 }
 
+const (
+	apiDialTimeout    = 5 * time.Second
+	apiRequestTimeout = 30 * time.Second
+)
+
 func newAPI(base, token string, maxIdle int) *api {
 	tr := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		DialContext:         (&net.Dialer{Timeout: apiDialTimeout}).DialContext,
 		MaxIdleConns:        maxIdle,
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: apiRequestTimeout}}
 }
 
 type who struct {
@@ -194,14 +199,18 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 }
 
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
+	return a.callJSON(ctx, method, path, w, body, key, sendOptions{})
+}
+
+func (a *api) callJSON(ctx context.Context, method, path string, w who, body any, key string, opts sendOptions) callResult {
 	if body == nil {
-		return a.callRawKeyed(ctx, method, path, w, "", nil, key)
+		return a.send(ctx, method, path, w, "", nil, key, opts)
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return callResult{err: err}
 	}
-	return a.callRawKeyed(ctx, method, path, w, "application/json", payload, key)
+	return a.send(ctx, method, path, w, "application/json", payload, key, opts)
 }
 
 func (a *api) callRaw(ctx context.Context, method, path string, w who, contentType string, payload []byte) callResult {
@@ -209,6 +218,20 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 }
 
 func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return a.send(ctx, method, path, w, contentType, payload, key, sendOptions{})
+}
+
+type sendOptions struct {
+	ifNoneMatch string
+	anonymous   bool
+	credential  *callerCredential
+}
+
+func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
+	return a.callJSON(ctx, method, path, w, body, "", opts)
+}
+
+func (a *api) send(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, opts sendOptions) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -241,10 +264,21 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if w.person != "" {
-		req.Header.Set("X-Dispatch-User", w.person)
-	} else {
+	switch {
+	case opts.anonymous:
+	case w.person != "":
+		if err := setPerson(ctx, req.Header, a.base, w.person, isWrite(method)); err != nil {
+			return callResult{err: err}
+		}
+	case opts.credential != nil:
+		if err := opts.credential.present(req.Header, method, a.base+path); err != nil {
+			return callResult{err: err}
+		}
+	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	if opts.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", opts.ifNoneMatch)
 	}
 	if key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -291,8 +325,16 @@ func (a *api) callRetry(ctx context.Context, method, path string, w who, body an
 }
 
 func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
+	return retryCall(ctx, key, func() callResult { return a.callKeyed(ctx, method, path, w, body, key) })
+}
+
+func (a *api) callRetryRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return retryCall(ctx, key, func() callResult { return a.callRawKeyed(ctx, method, path, w, contentType, payload, key) })
+}
+
+func retryCall(ctx context.Context, key string, call func() callResult) callResult {
 	for attempt := 0; ; attempt++ {
-		res := a.callKeyed(ctx, method, path, w, body, key)
+		res := call()
 		transient := res.transient() ||
 			(key != "" && res.status == http.StatusConflict && errorCode(res.body) == contracts.IdempotencyKeyInFlight)
 		if res.ok() || !transient || attempt >= 6 || ctx.Err() != nil {

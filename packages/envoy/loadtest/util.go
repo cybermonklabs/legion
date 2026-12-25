@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -23,8 +24,9 @@ func envOr(name, def string) string {
 	return def
 }
 
-func sleepUntil(ctx context.Context, t time.Time) bool {
-	c := clock.Real()
+func sleepUntil(ctx context.Context, t time.Time) bool { return sleepUntilOn(ctx, clock.Real(), t) }
+
+func sleepUntilOn(ctx context.Context, c clock.Clock, t time.Time) bool {
 	d := t.Sub(c.Now())
 	if d <= 0 {
 		return ctx.Err() == nil
@@ -66,6 +68,25 @@ func writeJSONFile(path string, v any, mode os.FileMode, lg *log.Logger) {
 	if err != nil {
 		lg.Printf("write %s: %v", path, err)
 	}
+}
+
+func writeIndentedJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+func nearestRank[T cmp.Ordered](sorted []T, q float64) T {
+	rank := int(math.Ceil(q * float64(len(sorted))))
+	if rank < 1 {
+		rank = 1
+	}
+	if rank > len(sorted) {
+		rank = len(sorted)
+	}
+	return sorted[rank-1]
 }
 
 const metaMode os.FileMode = 0o600

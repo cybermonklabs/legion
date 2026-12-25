@@ -1,0 +1,146 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const podCPUFileName = "db-cpu.json"
+
+const (
+	podCPUSource      = "pod"
+	cloudsqlCPUSource = "cloudsql"
+)
+
+const podCPUDefaultRole = "postgres"
+
+func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (cloudsqlCPUFile, error) {
+	_, good, cut := rs.series()
+	var last *cgroupSample
+	for i := range good {
+		if !good[i].At.After(we) {
+			last = &good[i]
+		}
+	}
+	if last == nil {
+		return cloudsqlCPUFile{}, fmt.Errorf("the samples hold no good sample of %s up to %s", role, we.UTC().Format(time.RFC3339))
+	}
+	limit := cpuMaxCores(last.CPUMax)
+	if limit == nil {
+		return cloudsqlCPUFile{}, fmt.Errorf("%s's container %s/%s has no CPU limit (cpu.max %q), which its CPU is a share of", role, last.Pod, last.Container, last.CPUMax)
+	}
+	f := cloudsqlCPUFile{
+		Source:           podCPUSource,
+		Instance:         last.Pod,
+		Metric:           fmt.Sprintf("pod/%s/%s cpu usage over cpu limit", last.Pod, last.Container),
+		WindowStart:      ws,
+		WindowEnd:        we,
+		WindowS:          we.Sub(ws).Seconds(),
+		AlignmentPeriodS: time.Minute.Seconds(),
+		LimitCores:       *limit,
+		Points:           []cloudsqlCPUPoint{},
+		MemoryMetric:     fmt.Sprintf("pod/%s/%s working set", last.Pod, last.Container),
+		MemoryPoints:     []cloudsqlMemoryPoint{},
+	}
+	var values []float64
+	for m, minute := range cgroupMinutes(good, cut, ws, we) {
+		if minute == nil {
+			continue
+		}
+		at := ws.Add(time.Duration(m+1) * time.Minute)
+		u := minute.Cores / *limit
+		values = append(values, u)
+		f.Points = append(f.Points, cloudsqlCPUPoint{At: at, Utilization: u, Cores: minute.Cores})
+		f.MemoryPoints = append(f.MemoryPoints, cloudsqlMemoryPoint{At: at, Bytes: minute.WorkingSetBytesMean})
+	}
+	if len(values) == 0 {
+		return cloudsqlCPUFile{}, fmt.Errorf("no whole minute of %s from %s to %s has samples without a gap over %s: a window with no sample is not 0",
+			role, ws.UTC().Format(time.RFC3339), we.UTC().Format(time.RFC3339), cgroupMaxGap)
+	}
+	f.Samples = len(values)
+	sum := 0.0
+	for _, u := range values {
+		sum += u
+	}
+	f.UtilizationMean = sum / float64(len(values))
+	f.UtilizationMax = slices.Max(values)
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	f.UtilizationP95 = nearestRank(sorted, 0.95)
+	f.CoresMean, f.CoresPeak60s = f.UtilizationMean**limit, f.UtilizationMax**limit
+	bytes := 0.0
+	for i := range good {
+		s := &good[i]
+		if s.At.Before(ws) || s.At.After(we) {
+			continue
+		}
+		f.MemorySamples++
+		bytes += float64(s.workingSet())
+		f.MemoryBytesMax = max(f.MemoryBytesMax, float64(s.workingSet()))
+	}
+	if f.MemorySamples > 0 {
+		f.MemoryBytesMean = bytes / float64(f.MemorySamples)
+	}
+	if limitBytes, err := strconv.ParseFloat(strings.TrimSpace(last.MemoryMax), 64); err == nil && limitBytes > 0 {
+		f.MemoryLimitBytes, f.MemoryUtilizationMean = new(limitBytes), new(f.MemoryBytesMean/limitBytes)
+	}
+	return f, nil
+}
+
+func runPodCPU(args []string) error {
+	flags := newCommandFlagSet("pod-cpu", "-step <step dir> -samples <cgroup.jsonl> [-role postgres] [-out <file>]",
+		`Writes db-cpu.json: the CPU of the run's database, the copy's Postgres pod, over the step's
+window (meta.json), from the cluster sampler's cgroup samples of its container. It holds one point
+for each whole minute the samples span without a gap: the container's mean cores over that minute
+divided by its CPU limit. It also holds the p95 and the highest of the points, the limit in cores,
+and the container's working set as its memory. The file has the shape of cloudsql-cpu.json, with
+source "pod", and the judge reads it in place of a Cloud SQL reading. A window with no such
+minute is refused, and no file is written.`)
+	step := flags.String("step", "", "the step directory whose meta.json gives the window (required)")
+	samples := flags.String("samples", "", "the run's cgroup.jsonl, the cluster sampler's samples (required)")
+	role := flags.String("role", podCPUDefaultRole, "the sampler's role of the Postgres container")
+	out := flags.String("out", "", "where the JSON is written (default <step>/"+podCPUFileName+")")
+	if err := parseCommandFlags(flags, args); err != nil {
+		return err
+	}
+	switch {
+	case flags.NArg() > 0:
+		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	case *step == "":
+		return errors.New("-step is required: the step directory whose meta.json gives the window")
+	case *samples == "":
+		return errors.New("-samples is required: the run's cgroup.jsonl")
+	case *role == "":
+		return errors.New("-role is required: the sampler's role of the Postgres container")
+	}
+	if *out == "" {
+		*out = filepath.Join(*step, podCPUFileName)
+	}
+	ws, we, _, err := readStepWindow(*step)
+	if err != nil {
+		return err
+	}
+	roles, err := readCgroupSamples(*samples, ws.Add(-cgroupIdleBefore), we, we)
+	if err != nil {
+		return err
+	}
+	rs := roles[*role]
+	if rs == nil {
+		return fmt.Errorf("%s holds no sample of role %s", *samples, *role)
+	}
+	f, err := summarizePodCPU(*role, rs, ws, we)
+	if err != nil {
+		return err
+	}
+	if err := writeIndentedJSON(*out, f); err != nil {
+		return err
+	}
+	newLogger("pod-cpu").Printf("wrote %s: %d minutes of %s, p95 %.3f and highest %.3f of %g cores; working set mean %.0f MiB",
+		*out, f.Samples, f.Instance, f.UtilizationP95, f.UtilizationMax, f.LimitCores, mib(f.MemoryBytesMean))
+	return nil
+}

@@ -49,7 +49,10 @@ WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
-FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+# gosrc: the Go module source with the freshly generated contracts, shared by the build stage (the
+# listener binaries and the image notices) and loadgen-build (the loadtest image's loadgen), so
+# neither stage compiles what only the other ships.
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS gosrc
 
 WORKDIR /src
 
@@ -66,6 +69,17 @@ COPY packages/envoy ./
 RUN cd infra && go work init . ..
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
+
+# loadgen-build: the loadtest image's static load generator and the fixturebuckets command cluster.sh
+# up provisions the copy's NATS with, alone, on gosrc, so the envoy image's build stage never
+# compiles them and this stage never compiles the listener binaries. loadgen imports
+# internal/contracts and listenerwire, generated in gosrc.
+FROM gosrc AS loadgen-build
+RUN mkdir -p /out \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -o /out/loadgen ./loadtest \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -o /out/fixturebuckets ./internal/testnats/cmd/fixturebuckets
+
+FROM gosrc AS build
 
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
@@ -108,6 +122,66 @@ RUN build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COM
 COPY --from=web /repo/packages/dispatch/web/dist /srv/dispatch-web
 ENV DISPATCH_WEB_DIST=/srv/dispatch-web
 ENTRYPOINT ["/out/dispatchd-test"]
+
+# The loadtest image, a stage of its own on the same runtime base as the listener image below: the
+# Dispatch load test's own image, which the run's Job in dispatch-scratch
+# runs. packages/envoy/loadtest/cluster/cluster.sh's run-job prints that Job, which runs
+# /usr/local/bin/cluster.sh in in-cluster mode from this image. It carries cluster.sh and its
+# manifests, kubectl, jq and the static loadgen and fixturebuckets loadgen-build built, and nothing
+# of the listener.
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
+
+LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
+
+# kubectl and jq by a pinned version and a sha256 checked before either is installed, one pair per
+# platform the image is built for (TARGETARCH), as the worker image pins its downloaded tools
+# (packages/daemon/docker/worker.Dockerfile). kubectl is pinned to the version that image is — the
+# minor of the production cluster's API server the load test runs against — and its sha256 is the one
+# Kubernetes publishes beside the binary (https://dl.k8s.io/release/v<version>/bin/linux/<arch>/kubectl.sha256);
+# jq's are the jqlang release's own sha256sum.txt. A bump moves a version with its two digests.
+ARG TARGETARCH
+ARG KUBECTL_VERSION=1.35.9
+ARG KUBECTL_SHA256_amd64=3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c6eb
+ARG KUBECTL_SHA256_arm64=39c98bca82875d9a9ddfb6f3c5ab17c3f78ea0801230683e538a67d5c053308d
+ARG JQ_VERSION=1.7.1
+ARG JQ_SHA256_amd64=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
+ARG JQ_SHA256_arm64=4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
+RUN set -eu; \
+    apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*; \
+    case "$TARGETARCH" in \
+      amd64) kubectl_sha="$KUBECTL_SHA256_amd64"; jq_sha="$JQ_SHA256_amd64" ;; \
+      arm64) kubectl_sha="$KUBECTL_SHA256_arm64"; jq_sha="$JQ_SHA256_arm64" ;; \
+      *) echo "loadtest stage: unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
+    esac; \
+    t="$(mktemp -d)"; \
+    curl -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl"; \
+    curl -fsSLo "$t/jq" "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-${TARGETARCH}"; \
+    printf '%s  %s\n' "$kubectl_sha" "$t/kubectl" "$jq_sha" "$t/jq" > "$t/SHA256SUMS"; \
+    sha256sum --check --strict "$t/SHA256SUMS"; \
+    install -m 0755 "$t/kubectl" /usr/local/bin/kubectl; \
+    install -m 0755 "$t/jq" /usr/local/bin/jq; \
+    rm -rf "$t"; \
+    groupadd -r loadtest && useradd -r -g loadtest -m -d /home/loadtest loadtest
+
+# The static loadgen and fixturebuckets loadgen-build built, which cluster.sh runs in-cluster
+# (INCLUSTER_LOADGEN, INCLUSTER_FIXTUREBUCKETS).
+COPY --from=loadgen-build /out/loadgen /usr/local/bin/loadgen
+COPY --from=loadgen-build /out/fixturebuckets /usr/local/bin/fixturebuckets
+# cluster.sh at the path run-job names (RUNJOB_CLUSTER_SH), the manifests beside it where cluster.sh
+# reads them (MANIFESTS=$here/manifests), and common.sh at the parent cluster.sh sources
+# (source "$here/../common.sh"): /usr/local/bin/cluster.sh finds manifests at /usr/local/bin/manifests
+# and common.sh at /usr/local/common.sh, as it finds them beside its checkout copy.
+COPY packages/envoy/loadtest/cluster/cluster.sh /usr/local/bin/cluster.sh
+COPY packages/envoy/loadtest/cluster/standins.sh packages/envoy/loadtest/cluster/prewindow.sh packages/envoy/loadtest/cluster/cilane.sh /usr/local/bin/
+COPY packages/envoy/loadtest/cluster/manifests /usr/local/bin/manifests
+COPY packages/envoy/loadtest/common.sh /usr/local/common.sh
+
+ARG LEGION_COMMIT=
+LABEL org.opencontainers.image.revision=${LEGION_COMMIT}
+ENV LOADTEST_CLUSTER_COMMIT=${LEGION_COMMIT}
+
+USER loadtest
 
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 

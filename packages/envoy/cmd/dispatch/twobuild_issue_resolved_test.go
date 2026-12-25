@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -224,7 +225,7 @@ func patchIssue(issue string, fields map[string]any) sourceWrite {
 
 func issueResolvedFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	done, err := builds.database.IssueResolvedFillDone(context.Background())
+	done, err := store.IssueResolvedFill.Done(context.Background(), builds.database.Pool)
 	if err != nil {
 		t.Fatalf("read the fill of issue_resolved: %v", err)
 	}
