@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const launchFromVersion = 20261224033233
+const launchFromVersion = 20261225083748
 
 func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 	t.Parallel()

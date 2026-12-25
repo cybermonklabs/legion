@@ -411,6 +411,49 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 	}
 }
 
+func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		holds  bool
+		starts int
+	}{
+		{"the issue leaves the start's work during the window", false, 0},
+		{"the control: the work still holds at the window's end", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			holds := true
+			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+			until := h.clock.Now().Add(testProbe)
+			refused := false
+			s.refuseWhere(func(method string, _ Claim) bool {
+				if refused || method != "AdmitClaim" {
+					return false
+				}
+				refused = true
+				return true
+			})
+			if err := h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase}); !errors.Is(err, s.err) {
+				t.Fatalf("the spawn that opens the window returned %v, want the store's refusal", err)
+			}
+			h.advance(testProbe / 2)
+			if err := h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase}); err != nil {
+				t.Fatalf("the spawn inside the window answered %v, want it taken", err)
+			}
+
+			holds = tc.holds
+			h.advance(until.Sub(h.clock.Now()))
+
+			if n := h.starts(h.token); n != tc.starts {
+				t.Fatalf("once the window ended %d processes started, want %d", n, tc.starts)
+			}
+			if got := h.claim(); !tc.holds && (got.State != StateQueued || got.Locator != nil) {
+				t.Fatalf("once the window ended the claim is %s with process %+v, want it queued as the spawn found it", got.State, got.Locator)
+			}
+		})
+	}
+}
+
 func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 	t.Parallel()
 	for _, request := range []struct {

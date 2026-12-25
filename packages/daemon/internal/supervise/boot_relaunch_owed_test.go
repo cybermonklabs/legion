@@ -37,7 +37,7 @@ func bootSweeps(t *testing.T, h *harness, sweeps int) {
 			h.advance(testProbe)
 			continue
 		case released:
-			_ = h.handle(spawnUnfinished)
+			_ = h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
 		}
 		return
 	}

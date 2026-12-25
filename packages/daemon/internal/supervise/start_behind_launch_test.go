@@ -42,9 +42,9 @@ func wantBehind(t *testing.T, h *harness, m *Machine, err error) {
 
 // A workflow start that reaches a claim whose launch is another start's, unfinished over no
 // process and judged at other work, waits before anything of it is recorded (StartedBy,
-// startWaitsBehindLaunch): the launch gate judges that launch at its own work alone, so a refusal of
-// it at its turn would end the claim's session and retire the task the later start had queued, and
-// the later start would make no launch of its own. Here the pacing parks the launch of row 7,
+// startWaitsBehindLaunch): the end of a stale-epoch relaunch (relaunchRefused) judges that launch
+// at its own work alone, so it would end the claim's session and retire the task the later start had
+// queued, and the later start would make no launch of its own. Here the pacing parks the launch of row 7,
 // task a at entry 1, and a second start, row 8, is recorded against the claim.
 func TestAStartOfOtherWorkWaitsBehindAnotherStartsUnfinishedLaunch(t *testing.T) {
 	t.Parallel()

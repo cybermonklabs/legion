@@ -1,4 +1,4 @@
--- 20261224033246_claims_start_fence.up.sql — the exact work of a claim's unfinished launch.
+-- 20261225083749_claims_start_fence.up.sql — the exact work of a claim's unfinished launch.
 --
 -- Run the way back with every daemon on the database stopped, in the recorded application order
 -- described in docs/kubernetes/the-ways-back-a-rollback-runs.md. The phase, run, plan task and
@@ -6,6 +6,6 @@
 --
 -- begin;
 -- alter table claims drop column if exists start_fence;
--- delete from schema_version where version = 20261224033246;
+-- delete from schema_version where version = 20261225083749;
 -- commit;
 alter table claims add column start_fence jsonb not null default '{}'::jsonb;
