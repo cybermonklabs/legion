@@ -707,8 +707,11 @@ func (l *marksLoop) reanswer(ctx context.Context, s MarkStore, key []byte, job *
 }
 
 // answerApplied answers job's mark applied, once the partition lets it go (awaitAnswerable), with
-// each registered context's last copy below P and handled position; part (2)'s batch bound settles
-// it with no answer, and a mailbox read that fails sends none, for the owner's retry to decide.
+// the last copy below P and the handled position of each context registered below P: each the heads
+// view held registered when the mark was decided, and each it holds registered once the answer may
+// go whose mailbox holds a message below P, as a registration below P that the session hold held at
+// the decision does once drained. Part (2)'s batch bound settles it with no answer, and a read of
+// the heads view or a mailbox that fails sends none, for the owner's retry to decide.
 func (l *marksLoop) answerApplied(ctx context.Context, job *markJob, key []byte) {
 	p := l.p
 	if job.bound.Load() {
@@ -717,21 +720,41 @@ func (l *marksLoop) answerApplied(ctx context.Context, job *markJob, key []byte)
 	if err := l.awaitAnswerable(ctx, job.sid, job.src.Position()); err != nil || job.bound.Load() {
 		return
 	}
-	applied := &native.MarkApplied{P: job.src.Seq}
+	now, err := l.sessionContexts(ctx, job.sid)
+	if err != nil {
+		p.log.Warn("the owner could not read the session's contexts once a mark's answer could go; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "error", err)
+		return
+	}
+	decided := map[protocol.ContextKey]bool{}
+	var keys []protocol.ContextKey
 	for _, c := range job.candidates {
-		if c.status != listenerwire.FanoutContextStatusRegistered {
-			continue
+		if c.status == listenerwire.FanoutContextStatusRegistered {
+			decided[c.key] = true
+			keys = append(keys, c.key)
 		}
-		last, err := l.lastBelow(ctx, c.key, job.src.Position())
+	}
+	for _, c := range now {
+		if c.status == listenerwire.FanoutContextStatusRegistered && !decided[c.key] {
+			keys = append(keys, c.key)
+		}
+	}
+	applied := &native.MarkApplied{P: job.src.Seq}
+	for _, k := range keys {
+		last, err := l.lastBelow(ctx, k, job.src.Position())
 		if err != nil {
-			p.log.Warn("the owner could not read a context's last copy below a mark; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "context", c.key.Context, "error", err)
+			p.log.Warn("the owner could not read a context's last copy below a mark; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "context", k.Context, "error", err)
 			return
 		}
+		// A registration that takes effect stores its marker at its own source, so a context
+		// registered since the decision with nothing below P in its mailbox was registered above P.
+		if last == 0 && !decided[k] {
+			continue
+		}
 		var handled uint64
-		if h, ok := p.positions.Handled(c.key.Session, c.key.Context); ok && h.MailboxStreamID == job.mailboxes {
+		if h, ok := p.positions.Handled(k.Session, k.Context); ok && h.MailboxStreamID == job.mailboxes {
 			handled = h.MailboxSeq
 		}
-		applied.Contexts = append(applied.Contexts, native.MarkAppliedContext{Context: c.key.Context, LastBelowP: last, Handled: handled})
+		applied.Contexts = append(applied.Contexts, native.MarkAppliedContext{Context: k.Context, LastBelowP: last, Handled: handled})
 	}
 	slices.SortFunc(applied.Contexts, func(a, b native.MarkAppliedContext) int {
 		switch {
