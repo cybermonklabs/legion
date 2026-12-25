@@ -539,6 +539,7 @@ interface MentionComposerProps {
   readonly finishing?: boolean;
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
+  readonly fallbackDraft?: { readonly body: string; readonly clear: () => void } | undefined;
   readonly hostDraft?: HostDraft;
   readonly heldSend?: boolean;
   readonly intake?: Ref<DraftIntake>;
@@ -578,6 +579,7 @@ export function MentionComposer({
   finishing = false,
   frame,
   edit: hostEdit,
+  fallbackDraft,
   heldSend = false,
   hostDraft,
   seedMentions = [],
@@ -644,6 +646,7 @@ export function MentionComposer({
       anchor,
       composerName: keptName,
       edit,
+      fallbackBody: fallbackDraft?.body,
       held: outgoing.held,
       inline,
       kind,
@@ -1261,7 +1264,10 @@ export function MentionComposer({
     keptOffers,
     kind,
     offered,
-    onBodyChange,
+    onBodyChange: (change: MentionFieldChange) => {
+      onBodyChange(change);
+      if (change.body === "") fallbackDraft?.clear();
+    },
     pickerIssue,
     pickerProject,
     sendBusy,

@@ -113,6 +113,7 @@ export interface MountDraft {
 export function mountDraft({
   anchor,
   edit,
+  fallbackBody = "",
   held,
   kind,
   owner,
@@ -123,6 +124,7 @@ export function mountDraft({
   ...names
 }: ShownAddress &
   KeptUnder & {
+    readonly fallbackBody?: string | undefined;
     readonly held: HeldSend | undefined;
     readonly seedMentions: readonly { readonly target: string; readonly title: string }[];
     readonly unsent: UnsentDrafts;
@@ -143,7 +145,7 @@ export function mountDraft({
   const fresh = {
     ask: undefined,
     away: false,
-    body: edit?.body ?? seededDraft(seedMentions, "", owner),
+    body: edit?.body ?? seededDraft(seedMentions, fallbackBody, owner),
     changed: undefined,
     replacement: "",
     taken: false,
