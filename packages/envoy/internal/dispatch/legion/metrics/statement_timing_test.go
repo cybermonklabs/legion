@@ -123,14 +123,18 @@ func logReading(t *testing.T, side, statement, place, commit string, plan measur
 
 //nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too.
 func TestStatementTimings(t *testing.T) {
-	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
-	runner := benchtime.Open(t, databaseURL)
 	commit := benchCommit(t)
-	database := benchtime.OpenStore(t, databaseURL)
 	ctx := t.Context()
-	project := runner.Subjects().Project
+	database := openBeforeIssueSessions(t)
 
 	requireMainSchema(t, ctx, database.Pool)
+	t.Logf("measurement baseline migrated through %d", versionBeforeIssueSessions(t))
+	seedMetricsMeasurements(t, ctx, database.Pool)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
+		t.Fatalf("analyze baseline events: %v", err)
+	}
+	runner := benchtime.OpenUnbound(t, database.Pool.Config().ConnString())
+	project := metricsMeasurementProject(t, ctx, database.Pool)
 	root, keys := largestTree(t, ctx, database.Pool, project)
 	place := fmt.Sprintf("seed %s %s", project, root)
 	reads := measuredReads()
@@ -181,6 +185,9 @@ func TestStatementTimings(t *testing.T) {
 			mainArgs = append(mainArgs, askTurnEventTypes)
 		}
 		rows, differs := read.answers(t, ctx, database.Pool, mainTexts[i], mainArgs, traced.sql, traced.args)
+		if rows == 0 {
+			t.Errorf("%s: main's statement answered no rows on the seeded tree of %s", read.name, root)
+		}
 		if differs != "" {
 			t.Errorf("%s: the new statement answers other rows than main's text on the tree of %s: %s", read.name, root, differs)
 		} else {
@@ -235,8 +242,7 @@ func requireMainSchema(t *testing.T, ctx context.Context, pool *store.Pool) {
 		t.Fatalf("look for this change's tables and indexes: %v", err)
 	}
 	if len(found) > 0 {
-		t.Fatalf("%s already holds %s: TestStatementTimings starts from main's schema (a database cmd/dispatch-seed of 6fe28d84 migrated and seeded) and applies this head's migrations itself, so seed a database again",
-			benchtime.DatabaseURLEnv, strings.Join(found, ", "))
+		t.Fatalf("the pre-migration measurement database already holds %s", strings.Join(found, ", "))
 	}
 }
 
@@ -303,9 +309,6 @@ func headMigrations(t *testing.T) []headMigration {
 
 func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	if err := database.MigrateThrough(ctx, versionBeforeIssueSessions(t)); err != nil {
-		t.Fatalf("migrate through the version before this change's: %v", err)
-	}
 	migrations := headMigrations(t)
 	var total time.Duration
 	for _, migration := range migrations {
@@ -456,20 +459,20 @@ type insertCostResult struct {
 	upsert                   *statementStats
 }
 
-//nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too (TestStatementTimings).
+//nolint:paralleltest // Measurements need a quiet server and reset its statement counters.
 func TestEventInsertCost(t *testing.T) {
-	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
-	if databaseURL == "" {
-		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed) at this build's schema, which TestStatementTimings leaves; CI leaves it unset")
-	}
 	commit := benchCommit(t)
-	database := benchtime.OpenStore(t, databaseURL)
 	ctx := t.Context()
-	pool := database.Pool
+	database := storetest.Open(t)
+	seedMetricsMeasurements(t, ctx, database.Pool)
+	pool := storetest.Traced(t, database.Pool, nil, map[string]string{"pg_stat_statements.track": "all"})
 
 	requireStatementStatistics(t, ctx, pool)
 	requireInsertTrigger(t, ctx, pool)
 	issue := chooseInsertCostIssue(t, ctx, pool)
+	if issue.events == 0 || issue.pairs == 0 {
+		t.Fatalf("%s has %d events and %d session pairs: the head fixture must have both before the measurement", issue.key, issue.events, issue.pairs)
+	}
 	restoreInsertCostIssue(t, pool, issue)
 	t.Logf("TestEventInsertCost: events are written on %s, which held %d events and %d pairs in issue_sessions; commit %s", issue.key, issue.events, issue.pairs, commit)
 
@@ -542,14 +545,12 @@ func requireInsertTrigger(t *testing.T, ctx context.Context, pool *store.Pool) {
 	err := pool.QueryRow(ctx, `select tgenabled::text from pg_trigger where tgrelid = 'events'::regclass and tgname = $1`, insertTrigger).Scan(&enabled)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		t.Fatalf("%s has no trigger %s on events: TestEventInsertCost measures this head's trigger, so it needs a database at this head's schema; run TestStatementTimings first, which migrates it",
-			benchtime.DatabaseURLEnv, insertTrigger)
+		t.Fatalf("the migrated measurement database has no trigger %s on events", insertTrigger)
 	case err != nil:
 		t.Fatalf("read the trigger %s: %v", insertTrigger, err)
 	}
 	if enabled != "O" {
-		t.Fatalf("the trigger %s on events is not enabled (tgenabled %q): an earlier run was interrupted while it was disabled. Run `alter table events enable trigger %s` and run again",
-			insertTrigger, enabled, insertTrigger)
+		t.Fatalf("the trigger %s on events is not enabled (tgenabled %q)", insertTrigger, enabled)
 	}
 }
 
@@ -564,13 +565,14 @@ type insertCostIssue struct {
 
 func chooseInsertCostIssue(t *testing.T, ctx context.Context, pool *store.Pool) insertCostIssue {
 	t.Helper()
+	project := metricsMeasurementProject(t, ctx, pool)
 	var issue insertCostIssue
 	if err := pool.QueryRow(ctx, `
 		select i.key, i.last_seq, i.last_event_at, i.last_event_at_seq, i.updated_at
 		from issues i
-		where i.project_key = (select project_key from issues group by project_key order by count(*) desc, project_key limit 1)
+		where i.project_key = $1
 		order by (select count(*) from events e where e.issue_key = i.key), i.key
-		limit 1`).Scan(&issue.key, &issue.lastSeq, &issue.lastEventAt, &issue.lastEventAtSeq, &issue.updatedAt); err != nil {
+		limit 1`, project).Scan(&issue.key, &issue.lastSeq, &issue.lastEventAt, &issue.lastEventAtSeq, &issue.updatedAt); err != nil {
 		t.Fatalf("choose the issue the events are written on: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `select count(*) from events where issue_key = $1`, issue.key).Scan(&issue.events); err != nil {

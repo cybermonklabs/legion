@@ -63,9 +63,20 @@ func Open(t *testing.T, databaseURL string) *Runner {
 	if databaseURL == "" {
 		t.Skip(DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
 	}
+	runner := OpenUnbound(t, databaseURL)
+	runner.subjects = bindSubjects(t, runner.conn)
+	t.Logf("measurement subjects: %s", runner.subjects)
+	return runner
+}
+
+func OpenUnbound(t *testing.T, databaseURL string) *Runner {
+	t.Helper()
+	if databaseURL == "" {
+		t.Fatal("open the measurement database: no database URL")
+	}
 	config, err := store.ConnConfig(databaseURL)
 	if err != nil {
-		t.Fatalf("read %s: %v", DatabaseURLEnv, err)
+		t.Fatalf("read the measurement database URL: %v", err)
 	}
 	config.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 	config.RuntimeParams["jit"] = "off"
@@ -77,8 +88,6 @@ func Open(t *testing.T, databaseURL string) *Runner {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	runner := &Runner{conn: conn}
 	runner.logSettings(t)
-	runner.subjects = bindSubjects(t, conn)
-	t.Logf("measurement subjects: %s", runner.subjects)
 	return runner
 }
 
