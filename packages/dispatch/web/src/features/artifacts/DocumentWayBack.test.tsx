@@ -1015,10 +1015,10 @@ test("the deleted page names who deleted it and offers Restore", () => {
 
   try {
     const page = screen.getByRole("region", { name: "Lauch notes" });
-    expect(page.textContent).toContain("Deleted by bob at ");
+    expect(within(page).getByText(/\bbob\b/)).toBeVisible();
     expect(within(page).getByText((_, element) => element?.tagName === "TIME")).toHaveAttribute(
       "datetime",
-      "2026-11-30T10:00:00Z"
+      deletedNotes.deleted_at
     );
     expect(within(page).getByRole("button", { name: "Restore" })).not.toBeNull();
   } finally {

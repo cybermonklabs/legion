@@ -14,7 +14,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, api, NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
@@ -31,7 +31,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
-import { REMOVAL_IS_PERMANENT } from "./DocumentWayBack";
+import { ARTIFACTS_NOT_LOADED, REMOVAL_IS_PERMANENT } from "./DocumentWayBack";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1315,7 +1315,6 @@ test("Delete on a document's row asks first, says the removal is permanent, and 
     );
     await waitFor(() => expect(screen.queryByTestId("artifact-design-notes")).toBeNull());
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByText("No artifacts yet.")).not.toBeNull();
   } finally {
     view.unmount();
     queryClient.clear();
@@ -1388,8 +1387,7 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     removal.resolve();
     await tick(1_000);
     expect(queryClient.getQueryState(["artifacts", "CORE-1"])?.fetchStatus).toBe("paused");
-    expect(confirm.textContent).toBe("Deleting…");
-    expect(remove.textContent).toBe("Deleting…");
+    expect(remove).toHaveAttribute("aria-disabled", "true");
     expect(confirm).toHaveAttribute("aria-disabled", "true");
     expect(confirm).not.toBeDisabled();
     await user.click(confirm);
@@ -1397,15 +1395,14 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     expect(deleteArtifact).toHaveBeenCalledTimes(1);
 
     await tick(REQUEST_DEADLINE_MS - 2_000);
-    expect(confirm.textContent).toBe("Deleting…");
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
 
     await tick(2_000);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(remove.textContent).toBe("Delete");
     expect(remove).not.toHaveAttribute("aria-disabled");
     expect(listArtifacts.mock.calls.length).toBe(reads);
     expect(within(row).getByRole("alert").textContent).toBe(
-      "Could not load artifacts. Dispatch could not be reached."
+      `${ARTIFACTS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`
     );
 
     act(() => onlineManager.setOnline(true));

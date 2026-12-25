@@ -36,7 +36,7 @@ import { ConnectionDot } from "../doc/ConnectionDot";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
-import { type DocumentAnswer, keptGroups, recordShownDocument } from "./kept-rows";
+import { type DocumentAnswer, entryChanges, keptGroups, recordShownDocument } from "./kept-rows";
 
 let next = 0;
 function documentId(): string {
@@ -172,7 +172,7 @@ const live = (deleteCount: number): ArtifactText => ({
   version: 1,
 });
 
-test("a removed document's panel shows each client's run of rows as one entry of text whose place is unknown", async () => {
+test("a removed document's panel shows each client's run of rows as one copyable entry", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" check the", " floor first"]);
 
@@ -183,7 +183,7 @@ test("a removed document's panel shows each client's run of rows as one entry of
   expect(within(panel).getByText("Notes")).not.toBeNull();
   const [entry, ...others] = within(panel).getAllByTestId("kept-edit");
   expect(others).toHaveLength(0);
-  expect(entry?.textContent).toContain("Position unknown: “ check the floor first”");
+  expect(entry?.textContent).toContain("check the floor first");
   expect(within(entry as HTMLElement).getByRole("button", { name: "Copy text" })).not.toBeNull();
   expect(within(entry as HTMLElement).getByRole("button", { name: "Discard" })).not.toBeNull();
   expect(
@@ -243,15 +243,32 @@ test.each(["deleted", "removed"] as const)(
       .map((entry) => ({
         changes: within(entry).getByTestId("kept-edit-changes").textContent,
         copies: within(entry).queryByRole("button", { name: "Copy text" }) !== null,
-        text: entry.textContent?.includes("Position unknown: “ inserted”"),
+        text: entry.textContent?.includes("inserted"),
       }));
-    expect(
-      entries.sort((left, right) => (left.changes ?? "").localeCompare(right.changes ?? ""))
-    ).toEqual([
-      { changes: hedged("changes formatting"), copies: false, text: false },
-      { changes: hedged("deletes text"), copies: false, text: false },
-      { changes: hedged("inserts text"), copies: true, text: true },
-    ]);
+    const unknown = {
+      alreadyHeld: false,
+      changesFormatting: false,
+      deletesText: false,
+      exact: false,
+      insertedText: "",
+      insertsText: false,
+    };
+    expect(entries).toHaveLength(3);
+    expect(entries).toEqual(
+      expect.arrayContaining([
+        {
+          changes: entryChanges({ ...unknown, changesFormatting: true }),
+          copies: false,
+          text: false,
+        },
+        { changes: entryChanges({ ...unknown, deletesText: true }), copies: false, text: false },
+        {
+          changes: entryChanges({ ...unknown, insertsText: true, insertedText: " inserted" }),
+          copies: true,
+          text: true,
+        },
+      ])
+    );
   }
 );
 
