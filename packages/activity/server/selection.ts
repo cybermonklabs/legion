@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
 import { HttpError } from "./http";
-import type { ReadModel } from "./model";
+import { type ReadModel, stageMarksMissingStart } from "./model";
 import { belongingPeriods } from "./model/session-spans";
 
 export type Bindings = Record<string, number | string | null>;
@@ -196,6 +196,40 @@ function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
   };
 }
 
+/**
+ * Keeps a project's "stage marks" note only in a selection that can hold that project's issues:
+ * that project, an issue scope with an issue of it, or all projects. (Experiment scopes show no
+ * such note.) The note's project is its `stage_marks_missing` row whose note start
+ * (`stageMarksMissingStart`) begins the note, so the note is never parsed. A note that matches no
+ * row is kept, so an unexpected note is shown rather than hidden. Without a note, nothing more
+ * is read; a read model older than that table has no such note.
+ */
+function stageMarksNotesIn(db: Database, scope: Scope, rows: CoverageRow[]): CoverageRow[] {
+  if (
+    (scope.kind !== "project" && scope.kind !== "roots") ||
+    !rows.some(({ source }) => source === "stage marks")
+  )
+    return rows;
+  const missing = db
+    .query<{ project: string; since: number }, []>("SELECT project, since FROM stage_marks_missing")
+    .all()
+    .map(({ project, since }) => ({ project, start: stageMarksMissingStart(project, since) }));
+  // The projects of the selection's issues: the scope's own project, or its roots and their
+  // descendants.
+  const { sql, bindings } = scopeFilter(scope, { issue: "issue_key", project: "project" });
+  const held = new Set(
+    db
+      .query<{ project: string }, Bindings>(`SELECT DISTINCT project FROM issues WHERE ${sql}`)
+      .all(bindings)
+      .map(({ project }) => project)
+  );
+  return rows.filter(({ source, detail }) => {
+    if (source !== "stage marks" || detail === null) return true;
+    const note = missing.find(({ start }) => detail.startsWith(start));
+    return note === undefined || held.has(note.project);
+  });
+}
+
 /** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
  * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
 export function experimentScopeSql(
@@ -263,7 +297,7 @@ function resolveSelection(
       `The read model covers ${iso(generation.from)} to ${iso(generation.to)}.`
     );
   }
-  const coverage = model.db
+  const rows = model.db
     .query<CoverageRow, [number]>(`
     SELECT *, NULL AS versions FROM coverage
     WHERE CASE
@@ -274,8 +308,8 @@ function resolveSelection(
     END
     ORDER BY source, host
   `)
-    .all(scope.kind === "experiments" ? 1 : 0)
-    .map((row) => coverageAt(row, to));
+    .all(scope.kind === "experiments" ? 1 : 0);
+  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => coverageAt(row, to));
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
   coverage.push({
