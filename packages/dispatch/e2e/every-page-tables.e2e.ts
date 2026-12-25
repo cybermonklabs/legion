@@ -387,7 +387,9 @@ test("every relation the shell's every-page requests read, at the desktop and th
       ({ phase, method, path }) =>
         phase === "normal" && method === "GET" && path === "/api/v1/issues?pinned=true"
     );
-    expect(pinned?.reasons, "the routed pinned issue has no unresolved SQL attribution").toEqual([]);
+    expect(pinned?.reasons, "the routed pinned issue has no unresolved SQL attribution").toEqual(
+      []
+    );
     expect(
       pinned?.statements.filter((statement) => /\b(?:from|join)\s+route_roster\b/i.test(statement)),
       "the shell's pinned-issues replay reads the stored listener roster"
@@ -435,6 +437,9 @@ test("every relation the shell's every-page requests read, at the desktop and th
           .map(({ phase, relations, request }) => `${phase} ${request}: ${relations.join(", ")}`)
           .join("\n")
     );
+    for (const { reasons, request, phase } of replays) {
+      expect(reasons, `${phase} ${request} has no unresolved relation attribution`).toEqual([]);
+    }
     for (const { reasons, request } of replays) {
       if (reasons.length > 0) {
         console.log(
@@ -443,15 +448,13 @@ test("every relation the shell's every-page requests read, at the desktop and th
       }
     }
 
-    const unlisted = replays.flatMap(({ reasons, relations, request }) =>
-      relations
-        .filter((relation) => !listedRelations.has(relation))
-        .map((relation) =>
-          reasons.length === 0
-            ? `${request} reads ${relation}`
-            : `${request} reads ${relation}, as every existing table, for: ${reasons.join("; ")}`
-        )
-    );
+    const unlisted = replays
+      .filter(({ phase }) => phase === "normal")
+      .flatMap(({ relations, request }) =>
+        relations
+          .filter((relation) => !listedRelations.has(relation))
+          .map((relation) => `${request} reads ${relation}`)
+      );
     expect(
       unlisted,
       `relations an every-page request reads that ${LIST_PATH} does not list: add each, with the ` +

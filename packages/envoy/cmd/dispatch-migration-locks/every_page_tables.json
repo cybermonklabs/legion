@@ -10,67 +10,67 @@
     },
     {
       "relation": "artifact_retirements",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "artifact_reviews",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "artifact_versions",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "artifacts",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
+      "source": "conservative coverage for the auxiliary GET /api/v1/inbox: listInbox, internal/dispatch/api/inbox.go"
     },
     {
       "relation": "ask_block_refs",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "ask_block_state",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "ask_blocks",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "ask_followers",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "ask_rewrites",
-      "source": "the Inbox ask-detail batch for the web shell's every-page request GET /api/v1/inbox reads ask_rewrites through askRewritesStatement (internal/dispatch/api/text_rewrites.go); packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed this read in the normal, cold and warm phases with no fallback reasons"
+      "source": "the auxiliary GET /api/v1/inbox ask-detail batch reads ask_rewrites through askRewritesStatement (internal/dispatch/api/text_rewrites.go); retained conservatively beside the shell's every-page set"
     },
     {
       "relation": "asks",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
+      "source": "conservative coverage for the auxiliary GET /api/v1/inbox: listInbox, internal/dispatch/api/inbox.go"
     },
     {
       "relation": "block_refs",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "comment_block_refs",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "comment_blocks",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "comment_deliveries",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "comment_mentions",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "comments",
-      "source": "the web shell's every-page requests GET /api/v1/inbox, GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the shell's GET /api/v1/me/replies?kind=reply%2Cagent&limit=1 and the auxiliary GET /api/v1/inbox; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays them"
     },
     {
       "relation": "components",
@@ -90,7 +90,7 @@
     },
     {
       "relation": "document_blocks",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "event_horizon",
@@ -98,15 +98,15 @@
     },
     {
       "relation": "events",
-      "source": "the web shell's every-page requests GET /api/v1/inbox, GET /api/v1/issues?pinned=true, GET /auth/whoami, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the shell's GET /api/v1/issues?pinned=true, GET /auth/whoami and GET /ws/live?web_build=<the page build>, and the auxiliary GET /api/v1/inbox; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays them"
     },
     {
       "relation": "graph_nodes",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "graph_tuples",
-      "source": "the web shell's every-page requests GET /api/v1/inbox, GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the shell's GET /api/v1/me/replies?kind=reply%2Cagent&limit=1 and the auxiliary GET /api/v1/inbox; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays them"
     },
     {
       "relation": "issue_component_members",
@@ -126,15 +126,15 @@
     },
     {
       "relation": "issues",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
+      "source": "conservative coverage for the auxiliary GET /api/v1/inbox: listInbox, internal/dispatch/api/inbox.go"
     },
     {
       "relation": "message_block_refs",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "message_blocks",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
     },
     {
       "relation": "message_deliveries",
@@ -190,11 +190,15 @@
     },
     {
       "relation": "projects",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox (internal/dispatch/api/inbox.go) reads askReadFrom; ownerProjectJoin in internal/dispatch/api/ask_rows.go joins projects"
+      "source": "conservative coverage for the auxiliary GET /api/v1/inbox: listInbox (internal/dispatch/api/inbox.go) reads askReadFrom; ownerProjectJoin in internal/dispatch/api/ask_rows.go joins projects"
     },
     {
       "relation": "refs",
-      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+      "source": "the auxiliary GET /api/v1/inbox replay, retained conservatively beside the shell's every-page set; packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays it"
+    },
+    {
+      "relation": "route_roster",
+      "source": "the web shell's GET /api/v1/issues?pinned=true with a routed pinned issue reads the stored listener roster through routeRosterQuery (internal/dispatch/api/issue_route_status.go); packages/dispatch/e2e/every-page-tables.e2e.ts captures and replays the request with no fallback reasons"
     },
     {
       "relation": "server_process_excerpts_owed_by_document",
@@ -238,7 +242,7 @@
     },
     {
       "relation": "user_ask_snooze",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
+      "source": "conservative coverage for the auxiliary GET /api/v1/inbox: listInbox, internal/dispatch/api/inbox.go"
     },
     {
       "relation": "user_issue_state",
