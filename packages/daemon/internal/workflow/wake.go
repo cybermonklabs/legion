@@ -169,6 +169,12 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 }
 
 func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.ListenerWake) (intake.Result, error) {
+	if fact.Kind == intake.ListenerWakeRoleGrant {
+		if grant := e.cfg.RoleGranted; grant != nil {
+			pg.OnCommit(ctx, func() { grant(claim.Token(fact.Role), fact.Session, fact.Epoch) })
+		}
+		return intake.Result{}, nil
+	}
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
 	}

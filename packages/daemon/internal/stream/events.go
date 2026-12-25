@@ -4,7 +4,6 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -21,12 +20,34 @@ type Hello struct {
 }
 
 type TurnStart struct {
-	Claim      claim.Token
-	DeliveryID string
+	Claim claim.Token
 }
 
 type TurnEnd struct {
-	Claim claim.Token
+	Claim    claim.Token
+	Terminal bool
+}
+
+type CardTaken struct {
+	Claim   claim.Token
+	EventID string
+}
+
+type LegacyPrompt struct {
+	Claim        claim.Token
+	Generation   uint64
+	ConnSequence uint64
+	Delivery     string
+	Send         string
+	Worked       bool
+}
+
+type TaskIdle struct {
+	Claim        claim.Token
+	Generation   uint64
+	ConnSequence uint64
+	Delivery     string
+	Key          string
 }
 
 type ToolStep struct {
@@ -39,37 +60,10 @@ type ToolStep struct {
 	ConnSequence uint64
 }
 
-type PromptResult struct {
-	Claim        claim.Token
-	DeliveryID   string
-	SendID       string
-	AgentInvoked bool
-	Status       string
-	Error        string
-	Retryable    bool
-	HTTPStatus   int
-	Provider     string
-	Model        string
-	Code         string
-	Outcome      runtime.Outcome
-	TurnSequence uint64
-	Generation   uint64
-}
-
-type LateRefusal struct {
-	Claim        claim.Token
-	DeliveryID   string
-	SendID       string
-	Error        string
-	Outcome      runtime.Outcome
-	Replayed     bool
-	Unanswered   bool
-	ConnSequence uint64
-}
-
 type Answered struct {
 	Claim           claim.Token
 	Provider, Model string
+	StopReason      string
 	Generation      uint64
 }
 
@@ -95,9 +89,10 @@ type Passed struct {
 func (Hello) isEvent()        {}
 func (TurnStart) isEvent()    {}
 func (TurnEnd) isEvent()      {}
+func (CardTaken) isEvent()    {}
+func (LegacyPrompt) isEvent() {}
+func (TaskIdle) isEvent()     {}
 func (ToolStep) isEvent()     {}
-func (PromptResult) isEvent() {}
-func (LateRefusal) isEvent()  {}
 func (Answered) isEvent()     {}
 func (FinalTotals) isEvent()  {}
 func (Closed) isEvent()       {}

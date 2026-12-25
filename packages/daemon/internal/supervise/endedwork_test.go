@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -9,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -69,31 +67,6 @@ func (h *harness) wantEndedLine(cause string) {
 		if _, ok := lines[0].attr(key); !ok {
 			h.t.Errorf("the line names no %s", key)
 		}
-	}
-}
-
-func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateIdle)
-	h.reportActivity("subagent")
-	h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	retired, at := h.generation(), h.clock.Now().Add(testRPC)
-
-	h.advance(testRPC)
-
-	h.wantCalls("Suspend", 1)
-	h.wantCalls("Resume", 1)
-	h.wantState(StateLaunching)
-	h.wantEnded(EndedWork{At: at, Cause: endRetired, Generation: retired,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(endRetired)
-	if _, held, _ := h.store.ClaimActivity(h.ctx, h.token, h.generation()); held {
-		t.Error("the relaunched launch reads a report, want the launch's write to have cleared the retired process's")
 	}
 }
 
@@ -227,13 +200,13 @@ func TestARelaunchRecordsAtAParkedWakesTurn(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-		sent := h.pending().ID
 		h.observe(runtime.StaleAddress)
 		waiting := h.wantWaitingWake(WakeLaunch)
 		if got := h.store.load(h.token).EndedWork; got.Cause != "" {
 			t.Fatalf("the park recorded %+v, want nothing before the turn lets the process go", got)
 		}
-		h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
+		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		h.reportActivity("async-job")
 		parked := h.generation()
 
@@ -353,7 +326,7 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 	h.reportActivity("async-job")
 	failed, at := h.generation(), h.clock.Now()
 
-	h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+	h.errorTurn(RequestTurnOutcome{Message: "invalid_request_error", HTTPStatus: 400})
 
 	h.wantState(StateFailed)
 	cause := endFailed(h.claim().Failure)
@@ -394,6 +367,7 @@ func TestARelaunchRecordsNoReportOfAnEarlierLaunch(t *testing.T) {
 	h.relaunched()
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	second, at := h.generation(), h.clock.Now()
 	if second == first {
 		t.Fatalf("the relaunch kept launch %d, want a new one", first)
@@ -444,6 +418,7 @@ func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 			}
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			if !row.before {
 				h.advance(time.Second)
 				h.reportActivity(row.kinds...)
@@ -460,7 +435,8 @@ func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 			if !p.Interrupted {
 				t.Fatalf("the task after the death is %+v, want it taken back from the turn", p)
 			}
-			message, _ := p.message(h.claim())
+			prefix, body, _ := p.message(h.claim())
+			message := prefix + body
 			wantSays(t, message, row.says...)
 			wantSaysNot(t, message, row.saysNot...)
 		})
@@ -499,6 +475,7 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 			}
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			if !row.before {
 				h.advance(time.Second)
 				h.reportActivity(row.kinds...)
@@ -520,7 +497,7 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 	}
 }
 
-func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T) {
+func TestARelaunchRecordsAReportOlderThanATakesTurnAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name          string
@@ -529,11 +506,11 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 		reported      bool
 		says, saysNot []string
 	}{
-		{name: "a report before the busy answer said nothing runs", before: true,
+		{name: "a report before the take said nothing runs", before: true,
 			says: []string{saysNoReport, saysTurnGoneUnreported, saysEveryOtherGone}, saysNot: []string{"stopped with that process", saysTurnGone}},
-		{name: "a report before the busy answer named a subagent", before: true, kinds: []string{"subagent"},
+		{name: "a report before the take named a subagent", before: true, kinds: []string{"subagent"},
 			says: []string{saysSubagentStopped, saysNoReport, saysTurnGoneUnreported}, saysNot: []string{saysEveryOtherGone, saysTurnGone}},
-		{name: "a report after the busy answer said nothing runs", reported: true,
+		{name: "a report after the take said nothing runs", reported: true,
 			says: []string{saysTurnGone}, saysNot: []string{saysNoReport, saysTurnGoneUnreported, saysEveryOtherGone, "stopped with that process"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -543,13 +520,13 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 				h.reportActivity(row.kinds...)
 				h.advance(time.Second)
 			}
-			h.conn.FailPrompt(busyRefusal())
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+			h.take()
 			h.wantState(StateWorking)
-			answered := h.clock.Now()
+			taken := h.clock.Now()
 			for where, start := range map[string]time.Time{"the machine": h.claim().LastTurnStart, "the store": h.store.load(h.token).LastTurnStart} {
-				if !start.Equal(answered) {
-					t.Errorf("%s dates the turn the busy answer recorded from %v, want the answer's %v", where, start, answered)
+				if !start.Equal(taken) {
+					t.Errorf("%s dates the turn the take opened from %v, want the take's %v", where, start, taken)
 				}
 			}
 			if !row.before {
@@ -562,97 +539,16 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 
 			h.wantState(StateLaunching)
 			h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true,
-				Generation: died, Turn: true, Background: len(row.kinds) > 0, Kinds: row.kinds, Reported: row.reported})
+				Generation: died, Turn: true, TaskTurn: true, Background: len(row.kinds) > 0, Kinds: row.kinds, Reported: row.reported})
 			p := h.pending()
-			if p.Interrupted || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the task after the death is %+v, want the one the busy answer left waiting, in no turn", p)
+			if !p.Interrupted || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the task after the death is %+v, want it taken back from the turn its take opened", p)
 			}
-			message, _ := p.message(h.claim())
+			prefix, body, _ := p.message(h.claim())
+			message := prefix + body
 			wantSays(t, message, row.says...)
 			wantSaysNot(t, message, row.saysNot...)
 		})
-	}
-}
-
-func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *testing.T) {
-	t.Parallel()
-	for _, through := range []struct {
-		name  string
-		drops bool
-	}{
-		{name: "the answer confirms the task an earlier daemon sent"},
-		{name: "the answer follows the drop of that task", drops: true},
-	} {
-		for _, row := range []struct {
-			name          string
-			before        bool
-			says, saysNot []string
-		}{
-			{name: "a report before the answer said nothing runs", before: true,
-				says: []string{saysNoReport, saysTurnGoneUnreported, saysEveryOtherGone}, saysNot: []string{saysTurnGone}},
-			{name: "a report after the answer said nothing runs",
-				says: []string{saysTurnGone}, saysNot: []string{saysNoReport, saysTurnGoneUnreported, saysEveryOtherGone}},
-		} {
-			t.Run(through.name+": "+row.name, func(t *testing.T) {
-				h := newBareHarness(t)
-				holds := true
-				h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
-				if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-					t.Fatal(err)
-				}
-				h.start(queuedClaim())
-				h.reach(StateIdle)
-				h.advance(time.Second)
-				if row.before {
-					h.reportActivity()
-					h.advance(time.Second)
-				}
-				h.must(RequestDeliver{Claim: h.token, Task: "the next task", Phase: phase.Implementing})
-				h.wantPrompts(2)
-
-				h.restart()
-				if _, askFirst := h.marks(); !askFirst {
-					t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
-				}
-				holds = !through.drops
-				h.conn.SetStreaming(true)
-				h.advance(time.Second)
-				h.connect()
-
-				h.wantState(StateWorking)
-				h.wantPrompts(2)
-				answered := h.clock.Now()
-				for where, start := range map[string]time.Time{"the machine": h.claim().LastTurnStart, "the store": h.store.load(h.token).LastTurnStart} {
-					if !start.Equal(answered) {
-						t.Errorf("%s dates the turn the agent says it is in from %v, want the answer's %v", where, start, answered)
-					}
-				}
-				if p := h.claim().Pending; through.drops != (p == nil) || (p != nil && p.ConfirmedAt.IsZero()) {
-					t.Fatalf("after the answer the claim holds %+v, want the task dropped = %v, else confirmed", p, through.drops)
-				}
-				if !row.before {
-					h.advance(time.Second)
-					h.reportActivity()
-				}
-				died, at := h.generation(), h.clock.Now()
-
-				h.observe(runtime.Gone)
-
-				h.wantState(StateLaunching)
-				h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true,
-					Generation: died, Turn: true, TaskTurn: !through.drops, Reported: !row.before})
-				sentence := RelaunchSentence(h.claim().EndedWork)
-				if !through.drops {
-					p := h.pending()
-					if !p.Interrupted {
-						t.Fatalf("the task after the death is %+v, want it taken back from the turn", p)
-					}
-					sentence, _ = p.message(h.claim())
-				}
-				wantSays(t, sentence, row.says...)
-				wantSaysNot(t, sentence, row.saysNot...)
-			})
-		}
 	}
 }
 
@@ -982,17 +878,23 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 	}
 }
 
-func idleWithItsResultToCome(t *testing.T, kinds ...string) (h *harness, task string) {
+func takenUnderACompaction(t *testing.T, kinds ...string) (h *harness, task string, release func(), compacted chan error) {
 	t.Helper()
 	h = newHarness(t)
 	h.reach(StateIdle)
-	h.turnEndsWithItsResultToCome(h.taskTheAgentTook())
 	h.advance(time.Second)
 	h.reportActivity(kinds...)
-	return h, h.pending().Task
+	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
+	release, compacted = h.compactHeld()
+	h.take()
+	p := h.pending()
+	if p.ConfirmedAt.IsZero() {
+		t.Fatalf("the card taken under the compaction left %+v, want the task confirmed", p)
+	}
+	return h, p.Task, release, compacted
 }
 
-func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *testing.T) {
+func TestARelaunchRecordsTheTaskTakenBackFromACardTakenUnderACompaction(t *testing.T) {
 	t.Parallel()
 	for _, report := range []struct {
 		name          string
@@ -1011,15 +913,10 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 		}{
 			{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) },
 				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
-			{name: "a repoint", end: func(h *harness) { h.observe(runtime.StaleAddress) }, cause: endRepointed},
-			{name: "a stale-plugin relaunch", end: func(h *harness) {
-				h.deps.PluginContract, h.m.deps.PluginContract = 25, 25
-				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			}, cause: endStalePlugin},
 			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
 		} {
 			t.Run(tc.name+": "+report.name, func(t *testing.T) {
-				h, task := idleWithItsResultToCome(t, report.kinds...)
+				h, task, release, compacted := takenUnderACompaction(t, report.kinds...)
 				cutOff, at := h.generation(), h.clock.Now()
 
 				tc.end(h)
@@ -1030,6 +927,11 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 				}
 				h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Displaced: tc.displaced, Generation: cutOff, TaskTurn: true,
 					Background: len(report.kinds) > 0, Kinds: report.kinds, Reported: true})
+				release()
+				if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+					t.Fatalf("the compaction whose process was let go answered %v, want ErrCompactProcessGone", err)
+				}
+				h.m.Wait()
 				sent := len(h.prompts())
 				h.relaunched()
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -1044,24 +946,4 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 			})
 		}
 	}
-}
-
-func TestARelaunchRecordsNoTaskTurnForAnIdleClaimsSuspensionThatTakesNothingBack(t *testing.T) {
-	t.Parallel()
-	h, _ := idleWithItsResultToCome(t, "subagent")
-	stopped, at := h.generation(), h.clock.Now()
-
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"})
-
-	h.wantState(StateSuspended)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the suspended claim holds %+v, want the task its turn confirmed retired rather than taken back", p)
-	}
-	cause := endSuspended(SuspendedByOperator)
-	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stopped,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(cause)
-	sentence := RelaunchSentence(h.claim().EndedWork)
-	wantSays(t, sentence, saysNoTurn, saysSubagentStopped)
-	wantSaysNot(t, sentence, saysTaskTurn, saysTurnCut)
 }

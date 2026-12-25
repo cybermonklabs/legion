@@ -124,7 +124,8 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Tasks:          supervisorTasks(sup),
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
@@ -212,6 +213,7 @@ func (r *fleetRig) restart() *fleetRig {
 	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = rt, conns, st
+	tasksOf(sup).heldThrough(sup)
 	r.t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
@@ -307,9 +309,9 @@ func (r *fleetRig) machineOf(issue string, role claim.Role) *supervise.Machine {
 	return m
 }
 
-func (r *fleetRig) prompts(issue string, role claim.Role) []fake.Prompt {
+func (r *fleetRig) published(issue string, role claim.Role) []rigTask {
 	r.t.Helper()
-	return r.workers[r.token(issue, role)].Prompts()
+	return tasksOf(r.sup).to(r.token(issue, role))
 }
 
 type fleetHandoffs struct {
@@ -646,6 +648,11 @@ func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testi
 	rig.handle(fleetIssueA, claim.RoleImplementer, supervise.RequestDeliver{Claim: implementer,
 		Task: "implement the plan", ID: phaseTask, Phase: phase.Implementing, Generation: 1})
 	rig.sent(fleetIssueA, claim.RoleImplementer)
+	testwait.Eventually(t, "the implementer's phase task to be published", func() bool {
+		p := rig.claimOf(fleetIssueA, claim.RoleImplementer).Pending
+		return p != nil && p.ID == phaseTask && !p.DeliveredAt.IsZero()
+	})
+	rig.handle(fleetIssueA, claim.RoleImplementer, supervise.StreamCardTaken{Claim: implementer, EventID: tasksOf(rig.sup).eventOf(phaseTask)})
 	rig.handle(fleetIssueA, claim.RoleImplementer, supervise.StreamTurnStart{Claim: implementer})
 	if c := rig.claimOf(fleetIssueA, claim.RoleImplementer); c.State != supervise.StateWorking {
 		t.Fatalf("the implementer is %s once its turn started, want working", c.State)
@@ -660,8 +667,8 @@ func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testi
 		if c.Pending != nil {
 			t.Fatalf("%s's %s holds %+v once its round opened, want nothing queued for the round", fleetIssueA, role, c.Pending)
 		}
-		if prompts := rig.prompts(fleetIssueA, role); len(prompts) != 0 {
-			t.Errorf("%s's %s was prompted %+v once its round opened, want no prompt: the round's ask is no task", fleetIssueA, role, prompts)
+		if sent := rig.published(fleetIssueA, role); len(sent) != 0 {
+			t.Errorf("%s's %s was published %+v once its round opened, want no task: the round's ask is no task", fleetIssueA, role, sent)
 		}
 	}
 
@@ -672,22 +679,21 @@ func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testi
 		t.Fatalf("the implementer in its turn holds %+v once its round opened, want its own phase task", c.Pending)
 	}
 
+	rig.sup.post(implementer, workedAnswered(implementer, rig.claimOf(fleetIssueA, claim.RoleImplementer).Generation))
 	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
-	rig.sup.post(implementer, supervise.StreamPromptResult{Claim: implementer, DeliveryID: phaseTask, AgentInvoked: true})
 	testwait.Eventually(t, "the implementer's phase task to retire with its turn", func() bool {
 		c := rig.claimOf(fleetIssueA, claim.RoleImplementer)
 		return c.Pending == nil && c.State != supervise.StateWorking
 	})
-	if prompts := rig.prompts(fleetIssueA, claim.RoleImplementer); len(prompts) != 1 || prompts[0].DeliveryID != phaseTask {
-		t.Errorf("the implementer was prompted %+v by the end of its turn, want its phase task alone", prompts)
+	if sent := rig.published(fleetIssueA, claim.RoleImplementer); len(sent) != 1 || sent[0].DeliveryID != phaseTask {
+		t.Errorf("the implementer was published %+v by the end of its turn, want its phase task alone", sent)
 	}
 	for _, role := range others {
 		if c := rig.claimOf(fleetIssueA, role); c.Pending != nil {
 			t.Errorf("%s's %s holds %+v by the end of the implementer's turn, want nothing queued for the round", fleetIssueA, role, c.Pending)
 		}
-		if prompts := rig.prompts(fleetIssueA, role); len(prompts) != 0 {
-			t.Errorf("%s's %s was prompted %+v by the end of the implementer's turn, want no prompt: the round's ask is no task",
-				fleetIssueA, role, prompts)
+		if sent := rig.published(fleetIssueA, role); len(sent) != 0 {
+			t.Errorf("%s's %s was published %+v by the end of the implementer's turn, want no task for the round", fleetIssueA, role, sent)
 		}
 	}
 }

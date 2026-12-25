@@ -70,7 +70,8 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Tasks:          supervisorTasks(sup),
+				Limits:         supervise.Limits{LaunchFailures: 2},
 				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				PluginContract: 24,
 				RefreshGate:    supervise.NewRefreshGate(0),
@@ -178,7 +179,8 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 			sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Tasks:          supervisorTasks(sup),
+				Limits:         supervise.Limits{LaunchFailures: 2},
 				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				PluginContract: 24,
 				RefreshGate:    supervise.NewRefreshGate(0),
@@ -245,7 +247,8 @@ func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Tasks:          supervisorTasks(sup),
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
 		RefreshGate:    supervise.NewRefreshGate(0),
@@ -525,8 +528,8 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 			planner := mustClaimToken(t, childKey, claim.RolePlanner)
 			if tc.tree != "" {
 				if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-					values ($1, 'legion', $2, $3, 'planner', 1, 'ses-planner', '/tmp/planner.jsonl', $4, 0, 0, 0, 0)`,
+					state, launch_failures, uncertain_streak)
+					values ($1, 'legion', $2, $3, 'planner', 1, 'ses-planner', '/tmp/planner.jsonl', $4, 0, 0)`,
 					string(planner), tc.tree, childKey, tc.state); err != nil {
 					t.Fatalf("store the planner's claim: %v", err)
 				}

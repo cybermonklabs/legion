@@ -179,7 +179,7 @@ func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 	if m.owedWrite != nil {
 		m.owedWrite.stops = []PauseStop{stop}
 	}
-	m.publishAnswered(written)
+	m.publishAnswered(ctx, written)
 	m.recorded(ctx, written)
 	if err == nil && carried {
 		m.wroteCarried()
@@ -212,11 +212,6 @@ func (m *Machine) OwedPauseStops() []PauseStop {
 }
 
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
-	if c.Pending != nil {
-		pending := *c.Pending
-		pending.ShimRecord = m.shimRecord(pending)
-		c.Pending = &pending
-	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err
@@ -236,21 +231,6 @@ func (m *Machine) putStops(ctx context.Context, c Claim) error {
 	}
 	m.settleOwedWrite(ctx, "PauseStopped")
 	return nil
-}
-
-func (m *Machine) stopWaitsForResult() bool {
-	return m.held != nil && m.held.Pause != 0 && m.resultPending()
-}
-
-func (m *Machine) pauseHoldAtResult() bool {
-	return m.claim.State == StateIdle && m.held != nil && m.held.Pause != 0
-}
-
-func (m *Machine) stopAtResult(ctx context.Context) error {
-	if !m.pauseHoldAtResult() {
-		return nil
-	}
-	return m.suspendHeld(ctx)
 }
 
 func (m *Machine) wakeLetOut(at time.Time) {

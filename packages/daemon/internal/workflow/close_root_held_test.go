@@ -36,8 +36,8 @@ func seedClaimTurn(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Ro
 	t.Helper()
 	token := treeRoleToken(t, issue, role)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, $3, 1, '', '', 'ready', 0, 0, 0, 0) on conflict (token) do nothing`,
+		state, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, '', '', 'ready', 0, 0) on conflict (token) do nothing`,
 		token, issue, string(role)); err != nil {
 		t.Fatalf("seed the %s claim of %s: %v", role, issue, err)
 	}

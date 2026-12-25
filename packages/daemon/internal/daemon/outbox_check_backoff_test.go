@@ -70,12 +70,10 @@ func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 	}{
 		{name: "launch failures at the limit", cause: supervise.CauseDied,
 			failed: supervise.Budgets{LaunchFailures: 2}, want: supervise.Budgets{LaunchFailures: 1}},
-		{name: "launch failures at the limit, a prompt failure beside them", cause: supervise.CauseNeverRegistered,
-			failed: supervise.Budgets{LaunchFailures: 2, PromptFailures: 1}, want: supervise.Budgets{LaunchFailures: 1, PromptFailures: 1}},
+		{name: "launch failures at the limit, a death beside them", cause: supervise.CauseNeverRegistered,
+			failed: supervise.Budgets{LaunchFailures: 2, Deaths: 1}, want: supervise.Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "deaths at the launch failure limit", cause: supervise.CauseDied,
 			failed: supervise.Budgets{LaunchFailures: 1, Deaths: 2}, want: supervise.Budgets{LaunchFailures: 1, Deaths: 1}},
-		{name: "prompt retirements at their limit", cause: supervise.CausePromptRetiresExhausted,
-			failed: supervise.Budgets{PromptFailures: 2, PromptRetires: 2}, want: supervise.Budgets{PromptFailures: 1, PromptRetires: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -100,7 +98,7 @@ func TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook(t *testing.T
 		cause  supervise.FailureCause
 		failed supervise.Budgets
 	}{
-		{name: "a provider error", cause: supervise.CauseProviderError, failed: supervise.Budgets{LaunchFailures: 1, PromptFailures: 1}},
+		{name: "a provider error", cause: supervise.CauseProviderError, failed: supervise.Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "a prompt refused at launch", cause: supervise.CauseLaunchRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -489,8 +487,9 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 	r.run()
 
 	numbered, found := r.sup.Machine(tester.Token)
-	if !found || numbered.Claim().Pending == nil || len(r.worker(tester.Token).Prompts()) != 1 {
-		t.Fatal("the numbered tester did not receive the saved reassessment")
+	tasks := tasksOf(r.sup).to(tester.Token)
+	if !found || numbered.Claim().Pending == nil || len(tasks) != 1 || tasks[0].EventID == "" {
+		t.Fatalf("the numbered tester did not receive the saved reassessment: published %#v", tasks)
 	}
 	r.wantNothingSent(issue.Key, claim.RoleReviewer)
 	if response := reportHeldProductionLook(t, r, numbered.Claim()); response.Code != http.StatusOK {
@@ -614,7 +613,6 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 
 	worker := r.live(issue.Key, issue.Key, claim.RoleTester)
 	worker.Role = claim.RoleReviewer
-	conn := r.worker(worker.Token)
 	admitted := false
 	r.runner.acts = outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 		r.admitClaims(worker)
@@ -638,8 +636,8 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 		t.Fatalf("the ineligible claim recorded a start or delivery: start=%+v, pending=%+v, state=%s",
 			held.Start, held.Pending, held.State)
 	}
-	if got := len(conn.Prompts()); got != 0 {
-		t.Fatalf("the ineligible claim received %d prompts; want none", got)
+	if got := tasksOf(r.sup).to(worker.Token); len(got) != 0 {
+		t.Fatalf("the ineligible claim received task publications %#v; want none", got)
 	}
 }
 

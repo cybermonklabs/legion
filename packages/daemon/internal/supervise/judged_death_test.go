@@ -86,9 +86,6 @@ func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudg
 			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), EndReading: runtime.PodEndNotOurs}})
 
 			c := h.claim()
-			if c.ProcessGone && h.armed(TimerTurn) {
-				t.Errorf("TimerTurn is armed over the process %s reported gone, want it disarmed", ended.Incarnation)
-			}
 			waiting, queue, told := h.wantWaitingWake(WakeLaunch), wakepace.Second, endFromOutside+"."
 			if row.death {
 				queue, told = wakepace.First, "the process died"
@@ -290,10 +287,12 @@ func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
 			readRunning(t, h)
 			h.must(StreamTurnEnd{Claim: h.token})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			h.must(StreamTurnEnd{Claim: h.token})
 			const task = "the next task"
 			h.must(RequestDeliver{Claim: h.token, Task: task})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			if got, p := h.claim().EndedWork, h.pending(); !got.Told || got.Tells() || p.Task != task || p.ConfirmedAt.IsZero() {
 				t.Fatalf("the death's record is %+v over the task %+v, want it told by the task sent again and a new task's turn running", got, p)
 			}
@@ -322,12 +321,12 @@ func TestASuspensionAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testi
 	readRunning(t, h)
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	p := h.pending()
 	if p.ConfirmedAt.IsZero() || !h.claim().EndedWork.Told {
 		t.Fatalf("the task sent again is %+v under the record %+v, want it confirmed and the death's record told", p, h.claim().EndedWork)
 	}
 	h.reportActivity()
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: p.ID, AgentInvoked: true})
 	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the suspension answered %v, want it held for the turn", err)
 	}
@@ -366,11 +365,11 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTypesTheRecordUnderItsOwnCause(
 		if h.m.View().WakeWaiting != nil {
 			h.advanceToTurn(h.m)
 		}
-		task := h.pending().Task
+		task := h.pending()
 		sent := len(h.prompts())
 		h.relaunched()
-		if told := h.wantPrompts(sent + 1)[sent].Message; told != task {
-			t.Fatalf("the relaunched role was sent %q, want its task %q alone", told, task)
+		if told, want := h.wantPrompts(sent + 1)[sent].Message, copyTask(task.ID)+task.Task; told != want {
+			t.Fatalf("the relaunched role was sent %q, want its task with only the copy notice %q", told, want)
 		}
 	}
 	t.Run("a displacement, its relaunch refused, a restart, then a report read neither way", func(t *testing.T) {
@@ -439,6 +438,7 @@ func TestARunningReadLeavesNoTurnOfTheDeathItEnded(t *testing.T) {
 			t.Fatalf("the running process was sent\n%q\nwant\n%q", again, want)
 		}
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), EndReading: runtime.PodEndNotOurs}})
 		cutOff := "Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. " +
 			"So the subagents and background jobs of that turn are gone. " +
@@ -515,7 +515,7 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeat
 				base, want := sends(t, withTask, false, end.observation)
 				h, got := sends(t, withTask, true, end.observation)
 				if withTask && len(want) != 2 || !withTask && (len(want) != 0 || base.claim().Pending != nil) {
-					t.Fatalf("premise: with no false death the role was sent %q and holds %+v, want its task at the turn's end and at the relaunch's ready where it holds one, and nothing where it holds none",
+					t.Fatalf("premise: with no false death the role was sent %q and holds %+v, want its task at its delivery and at the relaunch's ready where it holds one, and nothing where it holds none",
 						want, base.claim().Pending)
 				}
 				if !slices.Equal(got, want) {
@@ -574,7 +574,9 @@ func TestARunningReadTellsNothingOfTheDeathItEnded(t *testing.T) {
 				h.restart()
 			}
 			sends(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
-			sends(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
+			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
+			sends(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 			told(t, h)
 		})
 	}
@@ -587,7 +589,7 @@ func TestARunningReadAfterARefusedTakeBackLeavesTheTaskAsTheDeathFoundIt(t *test
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), OutOfMemory: true}})
 	h.relaunched()
 	h.must(StreamTurnStart{Claim: h.token})
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true})
+	h.take()
 	before, earlier := h.pending(), h.claim().EndedWork
 	if !before.Interrupted || !before.OutOfMemory || before.ConfirmedAt.IsZero() || earlier.Tells() {
 		t.Fatalf("premise: the relaunch holds the task %+v under the record %+v, want it confirmed with the earlier end's marks, that end told",
@@ -636,6 +638,7 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 	}
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	before := h.pending()
 	if before.ConfirmedAt.IsZero() || !before.Interrupted || !before.OutOfMemory {
 		t.Fatalf("premise: the next turn holds the task %+v, want it confirmed with the first death's marks", before)
@@ -662,7 +665,7 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T) {
 	t.Parallel()
 	const oomDetail = "the pod's roles container was OOMKilled"
-	sends := func(t *testing.T, cause runtime.DeathCause, invoked, falseDeath, landed, resultFirst bool) (string, []string, Delivery) {
+	sends := func(t *testing.T, cause runtime.DeathCause, falseDeath, landed, answerFirst bool) (string, []string, Delivery) {
 		t.Helper()
 		h := newHarness(t)
 		h.reach(StateWorking)
@@ -672,17 +675,14 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 		earlier := h.claim().EndedWork.Cause
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		if p, e := h.pending(), h.claim().EndedWork; !p.Interrupted || !p.OutOfMemory || p.ConfirmedAt.IsZero() || e.Tells() {
 			t.Fatalf("premise: G's turn holds the task %+v under the record %+v, want it confirmed with G-1's marks and G-1's record told", p, e)
 		}
 		h.restart()
 		sent, ran := len(h.prompts()), h.pending().ID
-		result := func() {
-			r := StreamPromptResult{Claim: h.token, DeliveryID: ran}
-			if invoked {
-				r.AgentInvoked, r.Error, r.HTTPStatus = true, "overloaded_error", 529
-			}
-			h.must(r)
+		failed := func() {
+			h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: stopReasonError, Generation: h.generation()})
 		}
 		if falseDeath {
 			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -697,22 +697,24 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 			if p := h.pending(); landed && (p.ID != ran || !p.ConfirmedAt.IsZero()) || !landed && (err == nil || p.ID != ran) {
 				t.Fatalf("premise: the false death answered %v and left the task %+v, want its take-back landed=%v", err, p, landed)
 			}
-			if resultFirst {
-				result()
+			if answerFirst {
+				failed()
 			}
 			readRunning(t, h)
 			switch p, e := h.pending(), h.claim().EndedWork; {
 			case landed && (!p.Interrupted || !p.OutOfMemory || !p.ConfirmedAt.IsZero() || e.SentAgain != p.ID || e.Cause != earlier || !e.Tells()):
 				t.Fatalf("after the read G holds the task %+v under the record %+v, want it sent again with G-1's marks under G-1's record, put back untold", p, e)
-			case !landed && !resultFirst && (!p.Interrupted || !p.OutOfMemory || p.ConfirmedAt.IsZero()):
+			case !landed && (!p.Interrupted || !p.OutOfMemory || p.ConfirmedAt.IsZero()):
 				t.Fatalf("premise: after the read G holds the task %+v, want it confirmed with G-1's marks", p)
 			}
 		}
-		if !falseDeath || !resultFirst {
-			result()
+		if !falseDeath || !answerFirst {
+			failed()
 		}
 		h.must(StreamTurnEnd{Claim: h.token})
-		h.advance(promptRetryMax)
+		if h.armed(TimerPromptRetry) {
+			h.advance(promptRetryFirst)
+		}
 		var got []string
 		for _, p := range h.prompts()[sent:] {
 			got = append(got, p.Message)
@@ -728,49 +730,39 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 		{"no memory limit recorded", runtime.DeathCause{}, outOfMemoryTask},
 	} {
 		for _, landed := range []bool{false, true} {
-			for _, invoked := range []bool{true, false} {
-				for _, resultFirst := range []bool{false, true} {
-					name := limit.name + ", the take-back refused"
-					if landed {
-						name = limit.name + ", the take-back landed"
-					}
-					if invoked {
-						name += ", a provider error"
-					} else {
-						name += ", a result not invoked"
-					}
-					if resultFirst {
-						name += ", before the read"
-					} else {
-						name += ", after the read"
-					}
-					t.Run(name, func(t *testing.T) {
-						earlier, want, held := sends(t, limit.cause, invoked, false, landed, resultFirst)
-						_, got, _ := sends(t, limit.cause, invoked, true, landed, resultFirst)
-						if len(want) != 1 || !strings.HasPrefix(want[0], "Your previous turn on this task was interrupted. Your process ended because "+earlier+". ") ||
-							!strings.Contains(want[0], saysSubagentStopped) || !strings.Contains(want[0], limit.note) ||
-							strings.Contains(want[0], outOfMemoryStatement) != (limit.note == outOfMemoryTask) ||
-							(held.ProviderErrorNote != "") != invoked || !strings.HasSuffix(want[0], held.Task) {
-							t.Fatalf("premise: with no false death the role was sent %q holding %+v, want one retry of its task behind G-1's interruption under %q, its subagent, the note %q and a provider-error note where the result was a provider error",
-								want, held, earlier, limit.note)
-						}
-						if !landed {
-							if !slices.Equal(got, want) {
-								t.Fatalf("after the false death and the read the role was sent\n%q\nwant what the same steps send with no false death\n%q", got, want)
-							}
-							return
-						}
-						retry := want[0]
-						if held.ProviderErrorNote != "" {
-							retry = strings.Replace(retry, held.ProviderErrorNote+"\n\n", "", 1)
-						}
-						if len(got) != 1 || strings.Count(got[0], sentAgainTask) != 1 || !strings.HasSuffix(got[0], sentAgainTask+held.Task) ||
-							strings.Replace(got[0], sentAgainTask, "", 1) != retry {
-							t.Fatalf("after the false death, its take-back landed, and the read the role was sent\n%q\nwant, with the sentence of a task sent again in front of the task, what the same steps send with no false death less the provider-error note of the replaced prompt\n%q",
-								got, retry)
-						}
-					})
+			for _, answerFirst := range []bool{false, true} {
+				name := limit.name + ", the take-back refused"
+				if landed {
+					name = limit.name + ", the take-back landed"
 				}
+				if answerFirst {
+					name += ", the provider's failure answered before the read"
+				} else {
+					name += ", the provider's failure answered after the read"
+				}
+				t.Run(name, func(t *testing.T) {
+					earlier, want, held := sends(t, limit.cause, false, landed, answerFirst)
+					_, got, _ := sends(t, limit.cause, true, landed, answerFirst)
+					if len(want) != 1 || !strings.HasPrefix(want[0], "Your previous turn on this task was interrupted. Your process ended because "+earlier+". ") ||
+						!strings.Contains(want[0], saysSubagentStopped) || !strings.Contains(want[0], limit.note) ||
+						strings.Contains(want[0], outOfMemoryStatement) != (limit.note == outOfMemoryTask) ||
+						held.ProviderErrorNote == "" || !strings.HasSuffix(want[0], held.Task) {
+						t.Fatalf("premise: with no false death the role was sent %q holding %+v, want one retry of its task behind G-1's interruption under %q, its subagent, the note %q and a provider-error note",
+							want, held, earlier, limit.note)
+					}
+					if !landed {
+						if !slices.Equal(got, want) {
+							t.Fatalf("after the false death and the read the role was sent\n%q\nwant what the same steps send with no false death\n%q", got, want)
+						}
+						return
+					}
+					retry := strings.Replace(want[0], held.ProviderErrorNote+"\n\n", "", 1)
+					if len(got) != 1 || strings.Count(got[0], sentAgainTask) != 1 || !strings.HasSuffix(got[0], sentAgainTask+held.Task) ||
+						strings.Replace(got[0], sentAgainTask, "", 1) != retry {
+						t.Fatalf("after the false death, its take-back landed, and the read the role was sent\n%q\nwant, with the sentence of a task sent again in front of the task, what the same steps send with no false death less the provider-error note of the replaced turn\n%q",
+							got, retry)
+					}
+				})
 			}
 		}
 	}
@@ -792,97 +784,41 @@ func landsAFalseDeath(t *testing.T, h *harness, ran string) string {
 	return c.EndedWork.Cause
 }
 
-func TestAResultOfThePromptADeathReplacedIsStaleUntilTheTaskGoesAgain(t *testing.T) {
+func TestACardOfTheMessageADeathReplacedTakesNothingUntilTheTaskGoesAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	ran := h.pending().ID
+	replaced := h.tasks.eventOf(ran)
 	landsAFalseDeath(t, h, ran)
 	sent := len(h.prompts())
 
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
-	if lines := h.logs.lines("dropped a stale event", ran); len(lines) != 1 {
-		t.Fatalf("the replaced prompt's result was dropped %d times, want once: %v", len(lines), lines)
-	}
-	if p := h.pending(); p.ID != ran || p.ProviderErrorNote != "" || h.armed(TimerPromptRetry) {
-		t.Fatalf("after the replaced prompt's result the task is %+v (retry armed %v), want %s with no provider error taken from it",
-			p, h.armed(TimerPromptRetry), ran)
+	h.must(StreamCardTaken{Claim: h.token, EventID: replaced})
+	h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: stopReasonError, Generation: h.generation()})
+	if p := h.pending(); p.ID != ran || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("after the card of the replaced message the task is %+v, want %s untaken", p, ran)
 	}
 
 	h.must(StreamTurnEnd{Claim: h.token})
+	if p := h.pending(); p.ID != ran || p.ProviderErrorNote != "" || h.armed(TimerPromptRetry) {
+		t.Fatalf("after the replaced turn's end on the provider's failure the task is %+v (retry armed %v), want %s with no provider error taken from it",
+			p, h.armed(TimerPromptRetry), ran)
+	}
 	resent := h.wantPrompts(sent + 1)[sent]
 	if resent.DeliveryID != ran || !strings.HasSuffix(resent.Message, sentAgainTask+owedTask) {
 		t.Fatalf("the turn's end sent %+v, want the task %s again behind the sentence of a task sent again", resent, ran)
 	}
+	if key := h.tasks.all()[sent].DedupeKey; key != ran+"."+replaced {
+		t.Fatalf("the task went again under key %q, want %q, named by the message the take-back replaced", key, ran+"."+replaced)
+	}
 
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true, Status: "completed"})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
+	h.must(StreamTurnEnd{Claim: h.token})
 	if c := h.claim(); c.Pending != nil {
-		t.Fatalf("after the result of the send the claim holds %+v, want the task settled", c.Pending)
+		t.Fatalf("after the end of the turn that took the message published again the claim holds %+v, want the task settled", c.Pending)
 	}
 	h.wantPrompts(sent + 1)
-}
-
-func TestATaskSentAgainAfterACleanResultSaysNothingOfAnInterruption(t *testing.T) {
-	t.Parallel()
-	const oomDetail = "the pod's roles container was OOMKilled"
-	sends := func(t *testing.T, falseDeath bool) ([]string, string) {
-		t.Helper()
-		h := newHarness(t)
-		h.reach(StateWorking)
-		h.reportActivity("subagent")
-		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-			Detail: oomDetail, OutOfMemory: true, Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}}})
-		h.relaunched()
-		h.must(StreamTurnStart{Claim: h.token})
-		ran := h.pending().ID
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
-		earlier := h.claim().EndedWork
-		if p := h.pending(); !p.Interrupted || !p.OutOfMemory || p.ConfirmedAt.IsZero() || earlier.Tells() || earlier.ToldBy != ran {
-			t.Fatalf("premise: G's clean result leaves the task %+v under the record %+v, want it confirmed with G-1's marks, G-1's record told by %s",
-				p, earlier, ran)
-		}
-		sent := len(h.prompts())
-		var falseCause string
-		if falseDeath {
-			falseCause = landsAFalseDeath(t, h, ran)
-			for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-				want := earlier
-				if c.Pending != nil {
-					want.SentAgain = c.Pending.ID
-				}
-				if p := c.Pending; p == nil || p.Interrupted || p.OutOfMemory || !reflect.DeepEqual(c.EndedWork, want) {
-					t.Errorf("%s holds the task %+v under the record %+v after the read, want it sent again with no mark of an interruption under G-1's record, still told: %+v",
-						whose, p, c.EndedWork, want)
-				}
-			}
-		}
-		h.must(StreamTurnEnd{Claim: h.token})
-		h.advance(promptRetryMax)
-		h.reportActivity()
-		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-			EndReading: runtime.PodEndNotOurs}})
-		if h.m.View().WakeWaiting != nil {
-			h.advanceToTurn(h.m)
-		}
-		h.relaunched()
-		var got []string
-		for _, p := range h.prompts()[sent:] {
-			got = append(got, p.Message)
-		}
-		return got, falseCause
-	}
-	if want, _ := sends(t, false); len(want) != 0 {
-		t.Fatalf("premise: with no false death the role was sent %q after the clean result, want nothing", want)
-	}
-	got, falseCause := sends(t, true)
-	falseEnd := interruptedTask(falseCause)
-	main := []string{falseEnd + owedTask, falseEnd + owedTask}
-	want := []string{strings.Replace(main[0], falseEnd, sentAgainTask, 1), strings.Replace(main[1], falseEnd, "", 1)}
-	t.Logf("the role was sent\n%q\nmain sends\n%q", got, main)
-	if !slices.Equal(got, want) {
-		t.Errorf("after the clean result, the false death and the read the role was sent\n%q\nwant main's text with the false death's sentence replaced by the sentence of a task sent again, then without it\n%q\nmain sends\n%q",
-			got, want, main)
-	}
 }
 
 func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing.T) {
@@ -894,13 +830,7 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 		endFromOutside
 		nothing
 	)
-	type result int
-	const (
-		providerError result = iota
-		notInvoked
-		clean
-	)
-	sends := func(t *testing.T, inTurn bool, r result, next then, falseDeath bool) (EndedWork, []string, string, string) {
+	sends := func(t *testing.T, inTurn, errored bool, next then, falseDeath bool) (EndedWork, []string, string, string, string) {
 		t.Helper()
 		h := newHarness(t)
 		if inTurn {
@@ -918,6 +848,7 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 		}
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		if p, e := h.pending(), h.claim().EndedWork; p.Interrupted != inTurn || p.OutOfMemory != inTurn || p.ConfirmedAt.IsZero() ||
 			e.Tells() || e.ToldBy != p.ID || e.TaskTurn != inTurn {
 			t.Fatalf("premise: G's turn holds the task %+v under the record %+v, want it confirmed, G-1's record told by it", p, e)
@@ -933,16 +864,13 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 				}
 			}
 		}
-		res := StreamPromptResult{Claim: h.token, DeliveryID: ran}
-		switch r {
-		case providerError:
-			res.AgentInvoked, res.Error, res.HTTPStatus = true, "overloaded_error", 529
-		case clean:
-			res.AgentInvoked = true
+		if errored {
+			h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: stopReasonError, Generation: h.generation()})
 		}
-		h.must(res)
 		h.must(StreamTurnEnd{Claim: h.token})
-		h.advance(promptRetryMax)
+		if h.armed(TimerPromptRetry) {
+			h.advance(promptRetryFirst)
+		}
 		var note string
 		if p := h.claim().Pending; p != nil {
 			note = p.ProviderErrorNote
@@ -950,6 +878,7 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 		switch next {
 		case laterDeath:
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
 				Detail: "a later death"}})
 			h.relaunched()
@@ -966,24 +895,23 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 		for _, p := range h.prompts()[sent:] {
 			got = append(got, p.Message)
 		}
-		return earlier, got, note, falseCause
+		return earlier, got, note, falseCause, ran
 	}
 	for _, row := range []struct {
-		name   string
-		inTurn bool
-		r      result
-		next   then
+		name    string
+		inTurn  bool
+		errored bool
+		next    then
 	}{
-		{"G-1's death in its task's turn, a result not invoked, a later death", true, notInvoked, laterDeath},
-		{"G-1's death in its task's turn, a provider error, a later death", true, providerError, laterDeath},
-		{"G-1's death in its task's turn, a provider error, an end from outside the pod", true, providerError, endFromOutside},
-		{"G-1's death in its task's turn, a clean result, an end from outside the pod", true, clean, endFromOutside},
-		{"G-1's death in ready, a provider error", false, providerError, nothing},
-		{"G-1's death in ready, a clean result", false, clean, nothing},
+		{"G-1's death in its task's turn, G's turn ending on the provider's failure, a later death", true, true, laterDeath},
+		{"G-1's death in its task's turn, G's turn ending on the provider's failure, an end from outside the pod", true, true, endFromOutside},
+		{"G-1's death in its task's turn, G's turn ending clean, an end from outside the pod", true, false, endFromOutside},
+		{"G-1's death in ready, G's turn ending on the provider's failure", false, true, nothing},
+		{"G-1's death in ready, G's turn ending clean", false, false, nothing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, want, note, _ := sends(t, row.inTurn, row.r, row.next, false)
-			earlier, got, _, falseCause := sends(t, row.inTurn, row.r, row.next, true)
+			_, want, note, _, _ := sends(t, row.inTurn, row.errored, row.next, false)
+			earlier, got, _, falseCause, id := sends(t, row.inTurn, row.errored, row.next, true)
 			if note != "" {
 				for i := range want {
 					want[i] = strings.Replace(want[i], note+"\n\n", "", 1)
@@ -997,11 +925,11 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 			switch row.next {
 			case laterDeath:
 				if len(want) != 2 {
-					t.Fatalf("premise: with no false death the role was sent %q, want the retry and the next process's prompt", want)
+					t.Fatalf("premise: with no false death the role was sent %q, want the retry and the next process's message", want)
 				}
 				said = append(said, strings.TrimSuffix(want[1], owedTask))
 			case endFromOutside:
-				said = append(said, g1)
+				said = append(said, g1+copyTask(id))
 			}
 			falseEnd := interruptedTask(falseCause)
 			main := make([]string, len(said))
@@ -1012,22 +940,25 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 			}
 			t.Logf("the role was sent\n%q\nmain sends\n%q", got, main)
 			if !slices.Equal(got, wantGot) {
-				t.Fatalf("after the false death and the read the role was sent\n%q\nwant main's text with the false death's sentence replaced by G-1's end, the later death's joined to it, and the sentence of a task sent again in the first\n%q\nmain sends\n%q",
+				t.Fatalf("after the false death and the read the role was sent\n%q\nwant main's text with the false death's sentence replaced by G-1's end, the later death's in the next process's, and the sentence of a task sent again in the first\n%q\nmain sends\n%q",
 					got, wantGot, main)
 			}
-			if row.r == clean {
+			if !row.errored {
 				if len(want) != 0 {
-					t.Fatalf("premise: with no false death the role was sent %q after a clean result, want nothing", want)
+					t.Fatalf("premise: with no false death the role was sent %q after a clean turn's end, want nothing", want)
 				}
 				return
 			}
-			lessSentAgain := make([]string, len(got))
+			withoutResendNotices := make([]string, len(got))
 			for i, p := range got {
-				lessSentAgain[i] = strings.Replace(p, sentAgainTask, "", 1)
+				withoutResendNotices[i] = strings.Replace(p, sentAgainTask, "", 1)
 			}
-			if !slices.Equal(lessSentAgain, want) {
-				t.Fatalf("after the false death and the read the role was sent, less the sentence of a task sent again,\n%q\nwant what the same steps send with no false death, less the provider-error note of the replaced prompt\n%q",
-					lessSentAgain, want)
+			if row.next == endFromOutside {
+				withoutResendNotices[1] = strings.Replace(withoutResendNotices[1], copyTask(id), "", 1)
+			}
+			if !slices.Equal(withoutResendNotices, want) {
+				t.Fatalf("after the false death and the read the role was sent, less the resend and copy notices,\n%q\nwant what the same steps send with no false death, less the provider-error note of the replaced turn\n%q",
+					withoutResendNotices, want)
 			}
 		})
 	}
@@ -1050,6 +981,7 @@ func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
 			e, RelaunchSentence(e))
 	}
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.restart()
 	for whose, c := range map[string]Claim{"the restored claim": h.claim(), "the store": h.store.load(h.token)} {
 		if e := c.EndedWork; e.Tells() || e.Cause != first.Cause || e.Earlier == nil || !e.Earlier.Told {
@@ -1090,21 +1022,21 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 	const interrupted = "Your previous turn on this task was interrupted. Your process ended because "
 	const instruction = "Before you do any of that work again, check what it already did. Then continue the task.\n\n"
 	const afterEarlierEnd = interrupted + memory + ". " + cut + instruction + outOfMemoryGuidance
-	taskTurn := func(h *harness, _ fake.Prompt) { h.must(StreamTurnStart{Claim: h.token}) }
+	taskTurn := func(h *harness) {
+		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
+	}
 	for _, row := range []struct {
 		name     string
-		turn     func(h *harness, ready fake.Prompt)
+		turn     func(h *harness)
 		noLimit  bool
 		tookBack bool
 		want     string
 	}{
-		{name: "a turn the agent was in when its task came",
-			turn: func(h *harness, ready fake.Prompt) {
-				h.must(StreamPromptResult{Claim: h.token, DeliveryID: ready.DeliveryID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-				h.must(StreamTurnStart{Claim: h.token})
-			},
+		{name: "a turn of the agent's own, which has not taken the task's card",
+			turn: func(h *harness) { h.must(StreamTurnStart{Claim: h.token}) },
 			want: afterEarlierEnd + owedTask},
-		{name: "the task's own turn, its prompt's result still to come", tookBack: true,
+		{name: "the task's own turn, which took its card", tookBack: true,
 			turn: taskTurn,
 			want: afterEarlierEnd + sentAgainTask + owedTask},
 		{name: "the task's own turn after an OOM kill with no recorded limit", tookBack: true, noLimit: true,
@@ -1137,7 +1069,7 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 				sent := len(h.prompts())
 				h.relaunched()
 				ready := h.wantPrompts(sent + 1)[sent]
-				row.turn(h, ready)
+				row.turn(h)
 
 				store := &unansweredCheckLaunchStore{memStore: h.store}
 				h.m.deps.Store = store
@@ -1169,6 +1101,7 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 						h.wantWaitingWake(WakeLaunch)
 					}
 				}
+				sent = len(h.prompts())
 				if v.waits {
 					h.conn.SetStreaming(true)
 					h.observe(runtime.Alive)
@@ -1179,11 +1112,15 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 				} else {
 					readRunning(t, h)
 				}
-				sent = len(h.prompts())
 				h.must(StreamTurnEnd{Claim: h.token})
-				got := h.wantPrompts(sent + 1)[sent]
+				got := ready
+				if row.tookBack {
+					got = h.wantPrompts(sent + 1)[sent]
+				} else {
+					h.wantPrompts(sent)
+				}
 				if got.Message != row.want {
-					t.Fatalf("after the read G was sent\n%q\nwant\n%q", got.Message, row.want)
+					t.Fatalf("after the read the message of the task that stands for G is\n%q\nwant\n%q", got.Message, row.want)
 				}
 				for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
 					want := earlier
@@ -1199,14 +1136,23 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 				}
 
 				h.must(StreamTurnStart{Claim: h.token})
-				if e := h.claim().EndedWork; e.Tells() || e.ToldBy != got.DeliveryID {
-					t.Fatalf("the turn of the task left the record %+v, want it told by %s", e, got.DeliveryID)
+				h.take()
+				e := h.claim().EndedWork
+				if row.tookBack && (e.Tells() || e.ToldBy != got.DeliveryID) {
+					t.Fatalf("the take of the task's message left the record %+v, want it told by %s", e, got.DeliveryID)
+				}
+				if !row.tookBack && !e.Tells() {
+					t.Fatalf("the take of the message published before the false death left the record %+v told, want it untold: that death's record cleared what this daemon knew the message carried", e)
 				}
 				sent = len(h.prompts())
 				h.must(StreamTurnEnd{Claim: h.token})
 				h.must(RequestDeliver{Claim: h.token, Task: next})
-				if again := h.wantPrompts(sent + 1)[sent].Message; again != next {
-					t.Fatalf("G's next task went as %q, want its text alone", again)
+				want := next
+				if !row.tookBack {
+					want = relaunchSentence(h.claim().EndedWork.inFrontOf(h.pending()), true) + "\n\n" + next
+				}
+				if again := h.wantPrompts(sent + 1)[sent].Message; again != want {
+					t.Fatalf("G's next task went as %q, want %q", again, want)
 				}
 			})
 		}

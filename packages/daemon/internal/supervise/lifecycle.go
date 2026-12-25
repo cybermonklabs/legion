@@ -223,9 +223,6 @@ func (m *Machine) watchAgain() {
 			m.armRegistration()
 		}
 	}
-	if p := m.claim.Pending; p != nil && !m.processGone && m.outstandingPrompt(p.ID) && p.ConfirmedAt.IsZero() && !armed(TimerTurn) {
-		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
-	}
 }
 
 type waitingRelaunch struct {

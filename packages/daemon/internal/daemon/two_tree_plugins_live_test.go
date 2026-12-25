@@ -164,6 +164,7 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 				r.t.Fatalf("old-plugins-no-relaunch: %s before %+v after %+v", token, previous, actual)
 			}
 			r.note("matching contract %d: observed no relaunch of %s, session %s PID %d", current.Contract, token, actual.Session, actual.ShimPID)
+			r.oldTaskWaited(token, previous, nil)
 			continue
 		}
 		r.await("the normal stale refusal/relaunch of "+string(token), 2*time.Minute, func() bool {
@@ -193,6 +194,7 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 		}
 		r.note("OLD %s contract %d -> current %s contract %d: session %s/%s PID %d/%d, plugins %v/%v", old.Commit, old.Contract, current.Commit, current.Contract,
 			previous.Session, actual.Session, previous.ShimPID, actual.ShimPID, previous.PluginDigests, actual.PluginDigests)
+		r.oldTaskWaited(token, previous, &actual)
 	}
 	result, _ := r.repeatCompletion(claim.RoleImplementer, "take the next task after the plugin upgrade", map[string]any{"op": "read_build"})
 	if result.isError {
@@ -209,6 +211,51 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 		r.t.Fatalf("old-plugins-next-task: loaded plugin/server contracts %+v, want %d/%d: %s", build, current.Contract, h.currentServer.Contract, result.text)
 	}
 	r.note("the next task's real read_build reports loaded plugin contract %d and server contract %d: %s", build.PluginContract, *build.DaemonContract, result.text)
+}
+
+const envoyGateMessage = "supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process that replaces it"
+
+func (r *lateCompletionLive) oldTaskWaited(token claim.Token, previous twoTreePane, refreshed *twoTreePane) {
+	r.t.Helper()
+	h := r.twoTree
+	envoyContract := api.TaskPluginFloor()
+	if h.currentServer.Contract < envoyContract || previous.Claim.PluginContract >= envoyContract {
+		r.note("%s: server contract %d, OLD plugin contract %d, Envoy task contract %d: no task is held for the plugin",
+			token, h.currentServer.Contract, previous.Claim.PluginContract, envoyContract)
+		return
+	}
+	for _, task := range r.envoy.tasksTo(token) {
+		if task.Generation <= previous.Claim.Generation {
+			r.t.Fatalf("old-plugins-task-gate: the server published delivery %s to %s's OLD launch %d (session %s): %+v",
+				task.DeliveryID, token, previous.Claim.Generation, previous.Session, task)
+		}
+	}
+	gated := slices.ContainsFunc(daemonMessages(r.t, h.logs.String(), envoyGateMessage), func(line map[string]any) bool {
+		return line["claim"] == string(token) && line["pluginContract"] == float64(previous.Claim.PluginContract)
+	})
+	held := r.claim(token).Pending
+	if refreshed == nil {
+		r.note("%s on plugin contract %d below the Envoy task contract %d was published nothing (the server's line that the task waits for the plugin's refresh: %t)",
+			token, previous.Claim.PluginContract, envoyContract, gated)
+		return
+	}
+	if held == nil || held.ConfirmedAt != nil {
+		r.note("%s's OLD launch %d was published nothing; after the refresh it holds no task to publish", token, previous.Claim.Generation)
+		return
+	}
+	var published paneTask
+	r.await("the task "+string(token)+" holds to be published to the refreshed launch", 2*time.Minute, func() bool {
+		for _, task := range r.envoy.tasksTo(token) {
+			if task.DeliveryID == held.ID && task.Status == http.StatusOK && task.EventID != "" &&
+				task.Holder == refreshed.Session && task.Generation == refreshed.Claim.Generation {
+				published = task
+				return true
+			}
+		}
+		return false
+	})
+	r.note("%s's OLD launch %d was published nothing and charged nothing; after the refresh the server published delivery %s to launch %d, session %s, as event %s",
+		token, previous.Claim.Generation, held.ID, refreshed.Claim.Generation, refreshed.Session, published.EventID)
 }
 
 func (h *twoTreeHarness) storeEvidence() map[string]any {

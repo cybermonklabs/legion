@@ -80,12 +80,11 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 		t.Fatalf("after the retry the %s is %s with process %+v and %d launch failures, want it launched and nothing charged",
 			role, launched.State, launched.Locator, launched.Budgets.LaunchFailures)
 	}
-	conn := connected(h, token)
+	hasConnection(h, token)
 	h.ready(token, "ses_"+string(role), launched.Generation)
 	settled(h, token)
-	prompts := conn.Prompts()
-	if len(prompts) != 1 || !strings.Contains(prompts[0].Message, task) {
-		t.Fatalf("the %s's agent was sent %#v at its ready, want the one task the spawn carried", role, prompts)
+	if published := h.tasks.to(token); len(published) != 1 || !strings.Contains(published[0].Message, task) {
+		t.Fatalf("the %s's agent was published %#v at its ready, want the one task the spawn carried", role, published)
 	}
 }
 
@@ -149,11 +148,11 @@ func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T)
 			if launched.Locator == nil || launched.Budgets.LaunchFailures != 0 {
 				t.Fatalf("the minute's retry left the claim with process %v and %d launch failures, want it launched, charged nothing", launched.Locator, launched.Budgets.LaunchFailures)
 			}
-			conn := connected(h, answered.Token)
+			hasConnection(h, answered.Token)
 			h.ready(answered.Token, "ses_"+string(role), launched.Generation)
 			settled(h, answered.Token)
-			if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, task) {
-				t.Fatalf("the %s's agent was sent %#v at its ready, want the one task the spawn carried", role, prompts)
+			if published := h.tasks.to(answered.Token); len(published) != 1 || !strings.Contains(published[0].Message, task) {
+				t.Fatalf("the %s's agent was published %#v at its ready, want the one task the spawn carried", role, published)
 			}
 		})
 	}

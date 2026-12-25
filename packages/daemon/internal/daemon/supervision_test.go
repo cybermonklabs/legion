@@ -323,6 +323,7 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	tasks := taskListenerFor(t, &cfg)
 	rt := fake.NewRuntime()
 	var record built
 	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
@@ -349,21 +350,22 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration: %v", err)
 	}
+	queue := tasks.takeTasks(token, "ses_architect")
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_architect", Secret: registered.Secret, Generation: 1,
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
 
-	prompt := sh.prompt()
-	if prompt.Message != "Say hello." || prompt.DeliveryID == "" {
-		t.Fatalf("the daemon prompted %+v, want the queued task with its delivery id", prompt)
+	task := sh.task(queue)
+	if task.Message != "Say hello." || task.DeliveryID == "" {
+		t.Fatalf("the daemon published %+v, want the queued task with its delivery id", task)
 	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	sh.send(envoyCard(task.EventID))
 	sh.send(shimwire.AgentStart{})
 	testwait.Eventually(t, "the turn to start", func() bool { return d.claim(token).State == string(supervise.StateWorking) })
+	sh.send(workedAnswer())
 	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the turn to end", func() bool {
 		c := d.claim(token)
 		return c.State == string(supervise.StateIdle) && c.Pending == nil
@@ -374,25 +376,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		architectView.Locator == nil || architectView.Locator.Tmux == nil || architectView.Locator.Claim != token {
 		t.Fatalf("the state shows the architect as %+v, want the idle claim with its nested locator", architectView)
 	}
-
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: "Say it again."}, true); status != http.StatusOK {
-		t.Fatalf("deliver = %d; body %s", status, body)
-	}
-	second := sh.prompt()
-	sh.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: true})
-	testwait.Eventually(t, "the acknowledgement to be recorded", func() bool {
-		c := d.claim(token)
-		return c.Pending != nil && c.Pending.DeliveredAt != nil
-	})
-	acknowledged := d.claim(token).Pending.ID
-	sh.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: false,
-		Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
-		Code:  shimwire.CodeSessionBusy})
-	testwait.Eventually(t, "the refused task to return to waiting", func() bool {
-		c := d.claim(token)
-		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
-	})
 
 	loc := d.claim(token).Locator
 	rt.Emit(runtime.Observation{Locator: *loc, Kind: runtime.Gone, Detail: "pane gone"})
@@ -537,6 +520,7 @@ func (c *heldClock) run(due func(*heldTimer) bool) int {
 func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	tasks := taskListenerFor(t, &cfg)
 	rt := fake.NewRuntime()
 	var record built
 	o := fakeRuntime(rt, &record)
@@ -590,13 +574,14 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 	second := lastLaunch(t, rt, token)
 	sh := dialShim(t, record.address, second.BootToken)
 	secret := register(second.BootToken).Secret
+	queue := tasks.takeTasks(token, "ses_architect")
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_architect", Secret: secret, Generation: 2,
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
-	if prompt := sh.prompt(); prompt.Message != "Say hello." {
-		t.Fatalf("the relaunched agent was prompted %+v, want the task the claim held", prompt)
+	if task := sh.task(queue); task.Message != "Say hello." {
+		t.Fatalf("the relaunched agent was published %+v, want the task the claim held", task)
 	}
 	if c := d.claim(token); c.State != string(supervise.StateReady) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("after the relaunched agent's ready the claim is %s with %d launch failures, want ready with 0",
@@ -1256,41 +1241,24 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		want supervise.Event
 	}{
 		{stream.Hello{Claim: token, Generation: 3}, supervise.StreamHello{Claim: token, Generation: 3}},
-		{stream.TurnStart{Claim: token, DeliveryID: "d1"}, supervise.StreamTurnStart{Claim: token, DeliveryID: "d1"}},
-		{stream.TurnEnd{Claim: token}, supervise.StreamTurnEnd{Claim: token}},
+		{stream.TurnStart{Claim: token}, supervise.StreamTurnStart{Claim: token}},
+		{stream.TurnEnd{Claim: token, Terminal: true}, supervise.StreamTurnEnd{Claim: token}},
+		{stream.TurnEnd{Claim: token}, supervise.StreamTurnEnd{Claim: token, Continues: true}},
+		{stream.CardTaken{Claim: token, EventID: "0123456789abcdef0123456789abcdef"},
+			supervise.StreamCardTaken{Claim: token, EventID: "0123456789abcdef0123456789abcdef"}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
-			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
-				HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
-			Outcome: runtime.OutcomeAgentBusy},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
-				Outcome: runtime.OutcomeAgentBusy}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
-			Unanswered: true, ConnSequence: 3},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
-				Unanswered: true, ConnSequence: 3}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4}},
 		{stream.Closed{Claim: token}, supervise.StreamClosed{Claim: token}},
 		{stream.Answered{Claim: token, Provider: "second", Model: "second-model", Generation: 3},
 			supervise.StreamAnswered{Claim: token, Model: "second/second-model", Generation: 3}},
 		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
 			supervise.StreamAnswered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4}},
+		{stream.Answered{Claim: token, Provider: "anthropic", Model: "claude", StopReason: "error", Generation: 4},
+			supervise.StreamAnswered{Claim: token, Model: "anthropic/claude", StopReason: "error", Generation: 4}},
 	}
 	for _, testCase := range cases {
 		got, err := superviseEvent(testCase.in)
@@ -1302,16 +1270,8 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 
 func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
-	pending := machine.Claim().Pending
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the turn of %s: %v", token, err)
-	}
-	if pending == nil || pending.ConfirmedAt.IsZero() {
-		return
-	}
-	result := supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true}
-	if err := machine.Handle(ctx, result); err != nil {
-		t.Fatalf("report the end of the prompt %s ran: %v", token, err)
 	}
 }
 

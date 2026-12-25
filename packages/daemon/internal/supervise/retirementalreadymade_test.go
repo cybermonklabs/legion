@@ -66,13 +66,26 @@ func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	delete(h.store.deliveries, testToken)
 	h.store.mu.Unlock()
 
+	var wakes []string
 	h.m.mu.Lock()
+	h.m.deps.DeliveryHoldEnds = func(_ Claim, source string) {
+		wakes = append(wakes, source)
+		if got := h.store.load(testToken); got.Pending != nil || got.CompletedPhase != want {
+			t.Errorf("hold ended before retirement committed: pending=%+v, completion=%+v", got.Pending, got.CompletedPhase)
+		}
+	}
 	err := h.m.retirePending(h.ctx)
 	h.m.mu.Unlock()
 	if err != nil {
 		t.Fatalf("read the committed retirement: %v", err)
 	}
+	if !slices.Equal(wakes, []string{PendingTaskHold}) {
+		t.Errorf("after reading the committed retirement, hold wakes = %q, want one from the pending task", wakes)
+	}
 	h.observe(runtime.Alive)
+	if !slices.Equal(wakes, []string{PendingTaskHold}) {
+		t.Errorf("after repairing the later claim write, hold wakes = %q, want the original wake alone", wakes)
+	}
 	if got := h.store.load(testToken).CompletedPhase; got != want {
 		t.Fatalf("the stored completion after a committed retirement is %+v, want %+v", got, want)
 	}
@@ -135,13 +148,9 @@ func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
 		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
 	h.must(StreamTurnStart{Claim: h.token})
-	delivery := h.promptInTurn()
-	if delivery == "" {
-		t.Fatal("the assignment prompt is not outstanding")
-	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.take()
 	h.store.fail("RetireDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
 		t.Fatalf("the first retirement returned %v, want a lost answer", err)
 	}
 	h.store.fail("RetireDelivery", nil)
@@ -265,7 +274,7 @@ func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 	want := []ClaimState{StateWorking, StateIdle, StateWorking}
 	applied := 0
 	for i, ev := range later {
-		if err := h.handleQuiet(ev); err != nil {
+		if err := h.handle(ev); err != nil {
 			t.Errorf("the claim refused %T after the one decision the refusal cost: %v", ev, err)
 			continue
 		}

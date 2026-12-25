@@ -86,8 +86,8 @@ func (r *roleHoldersRig) seedClaim(issue string, role claim.Role, session string
 		r.t.Fatalf("the token of %s's %s: %v", issue, role, err)
 	}
 	if _, err := r.pool.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
-		values ($1, 'legion', $2, $2, $3, 1, $4, '', $5, 0, 0, 0, 0, now() - $6::interval)`,
+		state, launch_failures, uncertain_streak, updated_at)
+		values ($1, 'legion', $2, $2, $3, 1, $4, '', $5, 0, 0, now() - $6::interval)`,
 		string(token), issue, string(role), session, string(state), fmt.Sprintf("%d seconds", int(ago.Seconds()))); err != nil {
 		r.t.Fatalf("seed the %s claim of %s: %v", role, issue, err)
 	}
@@ -222,8 +222,8 @@ func TestTheExecutorPublishesNoSessionItsClaimDoesNotHold(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := r.pool.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
-			values ($1, 'legion', $2, $2, $3, 1, $4, '', 'working', 0, 0, 0, 0, now())`,
+			state, launch_failures, uncertain_streak, updated_at)
+			values ($1, 'legion', $2, $2, $3, 1, $4, '', 'working', 0, 0, now())`,
 			string(token), issue, string(seeded.role), seeded.session); err != nil {
 			t.Fatalf("seed the %s claim: %v", seeded.role, err)
 		}
@@ -267,8 +267,8 @@ func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *test
 			t.Fatal(err)
 		}
 		if _, err := r.pool.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
-			values ($1, 'legion', $2, $2, $3, 1, $4, $5, 'working', 0, 0, 0, 0, now())`,
+			state, launch_failures, uncertain_streak, updated_at)
+			values ($1, 'legion', $2, $2, $3, 1, $4, $5, 'working', 0, 0, now())`,
 			string(token), issue, string(seeded.role), seeded.session, seeded.file); err != nil {
 			t.Fatalf("seed the %s claim: %v", seeded.role, err)
 		}

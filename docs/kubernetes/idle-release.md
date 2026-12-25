@@ -5,7 +5,7 @@ A pod qualifies once it has had no turn in progress and no turn due for the idle
 A turn is due when the next phase reminder of a phase worker that owes its phase falls inside the idle period:
 the worker's session reports when its next reminder timer is due, and the daemon reads from its own record whether the claim owes its phase, by the rule the owed route reads (`record.PhaseOwed`), of the run and the entry the claim serves as that route reads them (`Claim.ServingAt`, `internal/supervise/machine.go`).
 The reminder keeps no phase of its own: when its timer is due it asks the daemon what the claim owes (`POST /legion/v1/claims/owed`), and it reminds only when the answer says the claim owes work.
-A reminder then carries the task the daemon records for the claim's step (`POST /legion/v1/claims/task`) where the daemon records one, so a worker that never received its task is given it again.
+The daemon first sends a pending task through Envoy. The reminder can recover the same task through `POST /legion/v1/claims/task` after a refused card.
 When the answer is that the claim owes nothing, the timer sends no reminder and clears the next reminder the session reports, so that reminder holds no pod.
 When the read fails or gets no answer within 3 seconds (`OWED_READ_BOUND_MS`), the timer sends no reminder and arms the next one at the reminder's interval, whose time the session reports, so the claim is asked again; while the daemon cannot answer, that reported reminder holds the pod of a claim that owes its phase.
 The agent of a retro after a close is reminded too, since the answer says it owes that retro, but its reminder holds no pod: its issue is done, so it owes no phase, and it is released once its turn ends and woken by a message to its role.

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -29,7 +31,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		}
 		return intake.Result{}, nil
 	}
-	if fact.Role == claim.RoleArchitect {
+	if fact.Role == claim.RoleArchitect && fact.Reoffer == nil {
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
 			return intake.Result{}, err
 		}
@@ -65,8 +67,10 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNotWorker)
 			return intake.Result{}, nil
 		}
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready); err != nil {
-			return intake.Result{}, err
+		if fact.Reoffer == nil {
+			if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready); err != nil {
+				return intake.Result{}, err
+			}
 		}
 		if !stepped {
 			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNoStep)
@@ -191,6 +195,19 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskPhaseFinished)
 		return nil
 	}
+	if reoffer := fact.Reoffer; reoffer != nil {
+		current, err := store.ReadClaimForUpdate(ctx, tx, token)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.Pending != nil || current.Generation != fact.Launch || current.Session != reoffer.Session ||
+			current.WorkRevisionOp != reoffer.Operation || !current.CompletedPhaseOwns(reoffer.Key) {
+			return nil
+		}
+	}
 	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
 	if err != nil {
 		return err
@@ -218,7 +235,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if OwedEntry(run, *root, role, entry.Entry.Entry) {
+	if fact.Reoffer == nil && OwedEntry(run, *root, role, entry.Entry.Entry) {
 		if err := e.sendOwedEntry(ctx, tx, scope, role, entry, rows, startMarks{}); err != nil {
 			return err
 		}
@@ -226,8 +243,13 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 			"issue", issue.Key, "role", role, "phase", at, "entry", entry.Entry.Entry, "launch", fact.Launch)
 		return nil
 	}
-	if held.CompletedPhase.Matches(held.Session, issue.GenerationOf("start", role), scope.workPhase(), scope.pullRequestTask(), entry.Entry.Entry, held.WorkRevision) {
+	finishedAssignment := held.CompletedPhase.Matches(held.Session, issue.GenerationOf("start", role), scope.workPhase(),
+		scope.pullRequestTask(), entry.Entry.Entry, held.WorkRevision)
+	switch {
+	case fact.Reoffer == nil && finishedAssignment:
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskCompleted)
+		return nil
+	case fact.Reoffer != nil && !finishedAssignment:
 		return nil
 	}
 	resume, err := e.resumeTaskFrom(ctx, tx, scope.of(role), rows)
@@ -259,6 +281,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, entry.Entry.Entry,
 		startMarks{resumeTask: true, resend: true, roundNamed: named}, e.cfg.TaskPluginFloor)); err != nil {
 		return err
+	}
+	if fact.Reoffer != nil {
+		e.logOnCommit(ctx, "workflow: re-offering the completed assignment after a restarted daemon received its refusal",
+			"claim", token, "key", fact.Reoffer.Key, "issue", issue.Key, "role", role)
+		return nil
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
 		"issue", issue.Key, "role", role, "phase", at, "launch", fact.Launch)

@@ -472,7 +472,7 @@ func seedDrainProject(t *testing.T, pool *pgxpool.Pool) {
 			t.Fatalf("the implementer token of %s: %v", key, err)
 		}
 		claims = append(claims, []any{string(held), token, tree, key, string(claim.RoleImplementer), int64(1),
-			"ses-" + key, "/sessions/ses-" + key + ".jsonl", string(supervise.StateWorking), int64(1), int64(0), int64(0), int64(0), int64(0)})
+			"ses-" + key, "/sessions/ses-" + key + ".jsonl", string(supervise.StateWorking), int64(1), int64(0), int64(0)})
 	}
 	for i := range drainRunning {
 		root := drainRoot(i)
@@ -502,7 +502,7 @@ func seedDrainProject(t *testing.T, pool *pgxpool.Pool) {
 			{"slots", []string{"issue", "index", "admitted_at"}, slots},
 			{"tree_lifecycles", []string{"project", "tree", "epoch", "authority"}, lifecycles},
 			{"claims", []string{"token", "project", "tree", "issue", "role", "generation", "session", "session_file", "state",
-				"serving_generation", "launch_failures", "prompt_failures", "prompt_retires", "uncertain_streak"}, claims},
+				"serving_generation", "launch_failures", "uncertain_streak"}, claims},
 		} {
 			if _, err := tx.CopyFrom(context.Background(), pgx.Identifier{table.name}, table.columns, pgx.CopyFromRows(table.rows)); err != nil {
 				return fmt.Errorf("copy %d rows into %s: %w", len(table.rows), table.name, err)

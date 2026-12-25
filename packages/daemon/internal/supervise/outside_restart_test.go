@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -21,8 +20,7 @@ type outsideStood string
 
 const (
 	stoodInTaskTurn     outsideStood = "in a turn of its confirmed task"
-	stoodInEntryTurn    outsideStood = "in a turn of its confirmed task of a workflow entry"
-	stoodOwingTask      outsideStood = "ready holding its task sent and not confirmed"
+	stoodOwingTask      outsideStood = "ready holding its task published and not taken"
 	stoodInMessageTurn  outsideStood = "in a message's turn"
 	stoodHoldingNothing outsideStood = "holding nothing"
 )
@@ -75,6 +73,8 @@ func (c outsideCell) cannotHappen() string {
 		return "I4"
 	case c.recordStored && c.takeBack == takeBackNone && !c.decisionStored:
 		return "I5"
+	case c.recordStored && c.takeBack == takeBackTaken && !c.decisionStored:
+		return "I6"
 	}
 	return ""
 }
@@ -99,11 +99,8 @@ func (c outsideCell) order(n int) outsideOrder {
 	o := outsideOrder{name: fmt.Sprintf("row %d: %s", n, c), stood: stoodInTaskTurn,
 		recordStored: c.recordStored, takeBack: c.takeBack, decisionStored: c.decisionStored,
 		restart: c.restart, told: endFromOutside}
-	switch {
-	case c.takeBack == takeBackNone:
+	if c.takeBack == takeBackNone {
 		o.stood, o.told = stoodOwingTask, ""
-	case c.recordStored && c.takeBack == takeBackTaken && !c.decisionStored:
-		o.stood = stoodInEntryTurn
 	}
 	report := atReportOutside
 	if !c.outside {
@@ -130,6 +127,7 @@ func possibleOrders(t *testing.T) []outsideOrder {
 	t.Helper()
 	var orders []outsideOrder
 	ruled := map[string]int{}
+	numbered := 0
 	takeBacks := []takeBackWrite{takeBackNone, takeBackTaken, takeBackRefused, takeBackUnknownLanded, takeBackUnknownLost}
 	for _, recordStored := range []bool{true, false} {
 		for _, takeBack := range takeBacks {
@@ -138,21 +136,27 @@ func possibleOrders(t *testing.T) []outsideOrder {
 					for _, replayFirst := range []bool{false, true} {
 						for _, outside := range []bool{true, false} {
 							c := outsideCell{recordStored, takeBack, decisionStored, restart, replayFirst, outside}
-							if rule := c.cannotHappen(); rule != "" {
+							rule := c.cannotHappen()
+							if rule != "" && rule != "I6" {
 								ruled[rule]++
 								continue
 							}
-							orders = append(orders, c.order(len(orders)+1))
+							numbered++
+							if rule != "" {
+								ruled[rule]++
+								continue
+							}
+							orders = append(orders, c.order(numbered))
 						}
 					}
 				}
 			}
 		}
 	}
-	want := map[string]int{"I1": 40, "I2": 24, "I3": 24, "I4": 20, "I5": 4}
-	if !maps.Equal(ruled, want) || len(orders) != 48 {
-		t.Fatalf("the product leaves %d cells, its rules taking %v; want the table's 48, the rules taking %v",
-			len(orders), ruled, want)
+	want := map[string]int{"I1": 40, "I2": 24, "I3": 24, "I4": 20, "I5": 4, "I6": 4}
+	if !maps.Equal(ruled, want) || numbered != 48 || len(orders) != 44 {
+		t.Fatalf("the product leaves %d numbered cells and %d that can happen, its rules taking %v; want the table's 48 and 44 of them, the rules taking %v",
+			numbered, len(orders), ruled, want)
 	}
 	return orders
 }
@@ -295,10 +299,6 @@ func (s *unknownOutcomeStore) MarkDeliveryRan(ctx context.Context, token claim.T
 	return errOutcomeUnknown
 }
 
-type claimRefusedStore struct{ *memStore }
-
-func (claimRefusedStore) PutClaim(context.Context, Claim) error { return errStoreRefused }
-
 func TestAnEndFromOutsideMetAgainIsContinuedUnchargedInEveryPossibleOrder(t *testing.T) {
 	t.Parallel()
 	for _, o := range append(possibleOrders(t), besideTheProduct()...) {
@@ -414,19 +414,7 @@ func (o outsideOrder) stand(h *harness) string {
 	case stoodInTaskTurn:
 		h.reach(StateWorking)
 		if p := h.pending(); p.Task != owedTask || p.ConfirmedAt.IsZero() {
-			h.t.Fatalf("pending %+v, want the task %q confirmed by the turn the end cuts off", p, owedTask)
-		}
-		return owedTask
-	case stoodInEntryTurn:
-		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: h.token, Task: owedTask, ID: "outbox:40", Row: 40,
-			Phase: phase.Implementing, Generation: 7, Entry: 1})
-		h.must(StreamTurnStart{Claim: h.token})
-		p, handshake := h.pending(), h.claim().Handshake
-		if p.Task != owedTask || p.ConfirmedAt.IsZero() || !slices.Contains(h.outstanding(), p.ID) ||
-			!handshake.ConfirmedAt.Equal(p.ConfirmedAt) {
-			h.t.Fatalf("pending %+v with prompts %v outstanding and the handshake %+v, want the entry's task confirmed by the turn the end cuts off and its prompt waiting on its result",
-				p, h.outstanding(), handshake)
+			h.t.Fatalf("pending %+v, want the task %q taken by the turn the end cuts off", p, owedTask)
 		}
 		return owedTask
 	case stoodOwingTask:
@@ -452,11 +440,7 @@ func (o outsideOrder) breakD1(h *harness) {
 	case takeBackUnknownLanded, takeBackUnknownLost:
 		h.m.deps.Store = &unknownOutcomeStore{memStore: h.store, landed: o.takeBack == takeBackUnknownLanded}
 	}
-	switch {
-	case o.decisionStored || o.takeBack.failed() || o.displacedFirst:
-	case o.recordStored:
-		h.m.deps.Store = claimRefusedStore{h.store}
-	default:
+	if !o.decisionStored && !o.takeBack.failed() && !o.displacedFirst {
 		h.store.fail("PutClaim", errStoreRefused)
 	}
 	if o.refused {

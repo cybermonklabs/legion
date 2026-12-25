@@ -367,7 +367,7 @@ func owedAndSent(t *testing.T, h *harness, token claim.Token) (string, int) {
 	if pending == nil {
 		t.Fatalf("%s holds no task, want the task it owes on the ladder", token)
 	}
-	return pending.ID, len(claimConn(t, h, token).Prompts())
+	return pending.ID, len(h.tasks.to(token))
 }
 
 func wantGivenBack(t *testing.T, h *harness, token claim.Token, owed string, sent int) {
@@ -377,19 +377,9 @@ func wantGivenBack(t *testing.T, h *harness, token claim.Token, owed string, sen
 		t.Errorf("the claim the read gave back is %s recording session %q, want it idle, as the compaction found it, on the session it had",
 			after.State, after.Session)
 	}
-	if prompts := claimConn(t, h, token).Prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != owed {
-		t.Errorf("the connection was sent %#v by the request, want one prompt of the task the claim owes, %s", prompts, owed)
+	if published := h.tasks.to(token)[sent:]; len(published) != 1 || published[0].DeliveryID != owed {
+		t.Errorf("the daemon published %#v by the request, want one publish of the task the claim owes, %s", published, owed)
 	}
-}
-
-func claimConn(t *testing.T, h *harness, token claim.Token) *fake.Conn {
-	t.Helper()
-	registered, ok := h.conns.Conn(token)
-	conn, isFake := registered.(*fake.Conn)
-	if !ok || !isFake {
-		t.Fatalf("%s has connection %#v registered, want the fake connection the window registered", token, registered)
-	}
-	return conn
 }
 
 type processVerdict struct {

@@ -202,12 +202,12 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	}
 	seed := func(first, last int) {
 		t.Helper()
-		_, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		_, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, uncertain_streak)
 		select case when n % 2 = 0 then 'legion-legion-legion-'||n||'-implementer' else 'legion-o'||to_hex(n)||'-o'||to_hex(n)||'-'||n||'-implementer' end,
 			case when n % 2 = 0 then 'legion' else 'o'||to_hex(n) end,
 			case when n % 2 = 0 then 'LEGION-'||n else 'O'||upper(to_hex(n))||'-'||n end,
 			case when n % 2 = 0 then 'LEGION-'||n else 'O'||upper(to_hex(n))||'-'||n end,
-			'implementer', 0, 's'||n, '', 'retired', 0,0,0,0 from generate_series($1::int,$2::int) n`, first, last)
+			'implementer', 0, 's'||n, '', 'retired', 0,0 from generate_series($1::int,$2::int) n`, first, last)
 		if err != nil {
 			t.Fatal(err)
 		}

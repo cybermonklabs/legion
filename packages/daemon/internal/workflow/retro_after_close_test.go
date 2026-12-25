@@ -374,8 +374,8 @@ func lingering(t *testing.T, pool *pgxpool.Pool, key string) {
 func seedRunClaim(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, generation uint64, state, suspendedBy, session string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, $6, $7, 0, 0, 0, 0)
+		suspended_by, serving_generation, launch_failures, uncertain_streak)
+		values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, $6, $7, 0, 0)
 		on conflict (token) do update set state = excluded.state, suspended_by = excluded.suspended_by, session = excluded.session,
 		serving_generation = excluded.serving_generation`,
 		treeRoleToken(t, issue, role), issue, string(role), session, state, suspendedBy, int64(generation)); err != nil {

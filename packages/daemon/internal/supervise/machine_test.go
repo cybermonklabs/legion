@@ -24,16 +24,12 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 		h := newBareHarness(t)
 		return h.deps
 	}
-	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract"} {
+	for _, field := range []string{"Limits.LaunchFailures", "Timeouts.RegistrationIntervals", "PluginContract"} {
 		t.Run(field, func(t *testing.T) {
 			deps := base()
 			switch field {
 			case "Limits.LaunchFailures":
 				deps.Limits.LaunchFailures = 0
-			case "Limits.PromptFailures":
-				deps.Limits.PromptFailures = 0
-			case "Limits.PromptRetires":
-				deps.Limits.PromptRetires = 0
 			case "Timeouts.RegistrationIntervals":
 				deps.Timeouts.RegistrationIntervals = 0
 			case "PluginContract":
@@ -832,76 +828,6 @@ func TestAstraDuplicateObservations(t *testing.T) {
 	h.wantCalls("Resume", 1)
 }
 
-func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
-	t.Parallel()
-	crash := func(t *testing.T) (*harness, fake.Prompt) {
-		t.Helper()
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-		sent := h.wantPrompts(1)[0]
-		if stored, ok := h.store.delivery(testToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
-			t.Fatalf("stored delivery %+v, want it acknowledged and unconfirmed", stored)
-		}
-
-		h.restart()
-		h.conn.SetStreaming(true)
-		h.connect()
-
-		h.wantState(StateWorking)
-		h.wantPrompts(1)
-		if p := h.pending(); p.ID != sent.DeliveryID || p.ConfirmedAt.IsZero() {
-			t.Errorf("pending %+v, want the sent delivery confirmed", p)
-		}
-		if stored, _ := h.store.delivery(testToken); stored.ConfirmedAt.IsZero() {
-			t.Error("the confirmation was not persisted")
-		}
-		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
-		h.wantState(StateIdle)
-		if _, ok := h.store.delivery(testToken); !ok {
-			t.Fatal("the turn's end retired the delivery the agent's word alone confirmed, want it held for its result")
-		}
-		return h, sent
-	}
-
-	t.Run("its result retires the delivery", func(t *testing.T) {
-		h, sent := crash(t)
-		h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: sent.DeliveryID, AgentInvoked: true})
-		if _, ok := h.store.delivery(testToken); ok {
-			t.Error("the delivery outlived its result")
-		}
-		h.advance(pastARestartsBound)
-		h.wantPrompts(1)
-	})
-
-	t.Run("with no result a prompt of the task goes out after the bound", func(t *testing.T) {
-		h, sent := crash(t)
-		h.advance(pastARestartsBound)
-		again := h.wantPrompts(2)[1]
-		if stored, ok := h.store.delivery(testToken); again.DeliveryID != sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
-			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under its id %s", again, stored, ok, sent.DeliveryID)
-		}
-	})
-}
-
-func TestAfterARestartAnIdleAgentIsSentTheSameDelivery(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	first := h.wantPrompts(1)[0]
-
-	h.restart()
-	h.connect()
-
-	second := h.wantPrompts(2)[1]
-	if second.DeliveryID != first.DeliveryID {
-		t.Errorf("re-sent under %s, want the same delivery id %s", second.DeliveryID, first.DeliveryID)
-	}
-	h.wantState(StateReady)
-}
-
 func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -950,6 +876,7 @@ func TestATurnsStartAndEndAreRecordedAndSurviveARestart(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	firstStart := h.clock.Now()
 	h.advance(90 * time.Second)
 	h.must(StreamTurnEnd{Claim: testToken})

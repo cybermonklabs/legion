@@ -34,6 +34,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		h.m.deps.PluginContract = PodUpdateContract
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
@@ -63,6 +64,7 @@ func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunc
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	sent := h.wantPrompts(1)
 	h.m.deps.PluginContract = PodUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
@@ -95,34 +97,6 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %q", *h.m.staleRelaunch)
 	}
 	h.wantCalls("Resume", 0)
-}
-
-func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, PodUpdateContract-2)
-	h.reach(StateIdle)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	h.m.deps.PluginContract = PodUpdateContract
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	if h.m.staleRelaunch == nil {
-		t.Fatal("no relaunch is held for the turn")
-	}
-	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
-	sent := len(h.prompts())
-	h.must(RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract,
-	})
-
-	h.must(StreamTurnEnd{Claim: h.token})
-
-	h.wantState(StateIdle)
-	h.wantCalls("Resume", 0)
-	released := h.wantPrompts(sent + 1)[sent]
-	if released.Message != "review the pull request" {
-		t.Errorf("the task sent after the turn = %q, want the one that waited behind the relaunch", released.Message)
-	}
 }
 
 func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T) {

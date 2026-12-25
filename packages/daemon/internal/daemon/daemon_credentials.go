@@ -211,6 +211,13 @@ func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	return notify.New(envoyURL, c.bearer)
 }
 
+func taskPublisher(envoyURL string, credential listenerCredential) notify.TaskPublisher {
+	if envoyURL == "" {
+		return nil
+	}
+	return credential.publisher(envoyURL)
+}
+
 func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger, hooks brokerRenewalHooks) {
 	var due <-chan time.Time
 	wait := time.Until(client.RenewalAt(held))

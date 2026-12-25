@@ -23,47 +23,30 @@ func promptRetryDelay(attempt int) time.Duration {
 	return min(promptRetryFirst<<min(max(attempt-1, 0), 5), promptRetryMax)
 }
 
-func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
-	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
-	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
-		line:   "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
-		attrs:  []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
-		turn:   "this claim's turn",
-		next:   fmt.Sprintf("the daemon keeps the task and sends it again every %s at most", promptRetryMax),
-		before: func(ctx context.Context) error { return m.takeBackPending(ctx, taskRead) },
-	})
-	if err != nil || failed {
-		return err
-	}
-	return m.providerErrorClears(ctx, cause)
-}
-
-func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
+func (m *Machine) applyUnpromptedTurnOutcome(ctx context.Context, r RequestTurnOutcome, back askBack) error {
 	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
 	turn := providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
 		line:  "supervise: a turn that ran no prompt of the daemon's ended in a provider error",
 		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
-		turn:  "a turn this claim's agent ran with no prompt of the daemon's",
-		next: "the last of them ran no prompt of the daemon's (a phase reminder, an Envoy message or a " +
-			"background job's result), so the daemon sends no task again for it",
-	}
-	back := askBackNone
-	if !beforeClean {
-		back = m.askTakeBack(r)
+		turn:  "a turn this claim's agent ran",
+		next: "a task the last of them took goes to the agent again after the ladder's wait; " +
+			"nothing else is sent again for it",
 	}
 	if back != askBackNone {
-		turn.line = "supervise: a turn that carried a task the plugin was answered ended in a provider error; the task is kept and sent again"
-		turn.next = fmt.Sprintf("the last of them carried a task its plugin was answered, which the daemon keeps and sends again every %s at most", promptRetryMax)
-		turn.before = func(ctx context.Context) error { return m.takeBackAsked(ctx, back) }
+		turn.line = "supervise: a turn that carried a task the plugin was answered ended in a provider error; the task is kept and published again"
+		turn.before = func(ctx context.Context) error {
+			return m.takeBackAsked(ctx, back, classifyProviderError(r.HTTPStatus, r.Code).cause)
+		}
 	}
 	cause, failed, err := m.providerErrorTurnEnded(ctx, turn)
-	m.turnOutcomeFailed = failed
 	if err != nil || failed {
 		return err
 	}
-	if back != askBackNone {
+	if back == askBackRetired && m.claim.Pending != nil {
+		return nil
+	}
+	if back == askBackPending {
 		return m.providerErrorClears(ctx, cause)
 	}
 	return m.persist(ctx)
@@ -92,9 +75,6 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err
 		}
-	}
-	if err := m.chargePrompt(ctx, runtime.OutcomeProviderError); err != nil {
-		return class.cause, false, err
 	}
 	if class.fails == "" {
 		return class.cause, false, nil
@@ -131,14 +111,15 @@ func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
 	p.ProviderErrorNote = providerErrorTask(cause)
 	written := m.putClaimAndDelivery(ctx, m.stored(), *p)
 	m.recorded(ctx, written)
-	if err := m.saved(m.claimWriteFailed("PutClaimAndDelivery", written)); err != nil {
+	err := m.saved(m.claimWriteFailed("PutClaimAndDelivery", written))
+	if err != nil && m.refusal != nil {
 		return err
 	}
 	after := promptRetryDelay(p.ProviderErrorRetries)
-	m.arm(TimerPromptRetry, after, p.ID)
+	AfterTurnCommit(ctx, func(context.Context) { m.arm(TimerPromptRetry, after, p.ID) })
 	m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",
 		"delivery", p.ID, "attempt", p.ProviderErrorRetries, "wait", after, "cause", cause)
-	return nil
+	return err
 }
 
 func promptRetryDue(m *Machine, ctx context.Context, _ Event) error {
@@ -188,7 +169,7 @@ func (m *Machine) replaceable(p *Delivery) bool {
 	if !p.ConfirmedAt.IsZero() || m.send != nil {
 		return false
 	}
-	return m.waitsForProviderError(p.ID) || (relaunchTask(p.ID) && !m.awaitsResult())
+	return m.waitsForProviderError(p.ID) || (relaunchTask(p.ID) && !m.publicationStands(p))
 }
 
 func (m *Machine) replaceOwedTask(ctx context.Context) (bool, error) {

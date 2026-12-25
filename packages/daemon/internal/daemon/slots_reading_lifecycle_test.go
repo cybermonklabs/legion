@@ -70,7 +70,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 	m.deps = supervise.Deps{Runtime: m.rt, Conns: fake.NewConns(), Store: m.st, Specs: outboxSpecs{}, Clock: m.clock,
 		Log: quietLogger(), PluginContract: 24, PluginRelaunchable: true, RefreshGate: supervise.NewRefreshGate(0),
 		ClaimActivity: r.st.ClaimActivity,
-		Limits:        supervise.Limits{LaunchFailures: 6, PromptFailures: 3, PromptRetires: 3},
+		Limits:        supervise.Limits{LaunchFailures: 6},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond}}
 	m.open(c)

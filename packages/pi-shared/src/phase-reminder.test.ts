@@ -28,9 +28,11 @@ import {
   reminderText,
 } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
+import { forgetTaskInputs } from "./task-input";
 
 afterEach(() => {
   jest.useRealTimers();
+  forgetTaskInputs(implementer.sessionID);
 });
 
 const CONTRACT = 60;
@@ -219,6 +221,8 @@ function rig(options: {
   readonly claim?: () => ClaimCapability | undefined;
   readonly now?: () => number;
 }): Rig {
+  const initial = options.claim === undefined ? implementer : options.claim();
+  if (initial !== undefined) forgetTaskInputs(initial.sessionID);
   const timers: ArmedTimer[] = [];
   const sent: string[] = [];
   const entries: PhaseStallEntry[] = [];
@@ -2474,4 +2478,14 @@ test("the carried delivery is kept through a retried run's start, taken once, an
   await kept.reminder.inputStarted(recordedTask(TASK));
   kept.reminder.turnStarted();
   expect(kept.reminder.turnCarried()).toBe("outbox:44");
+});
+
+test("a task card the turn reads names its key as carried by that turn, taken once, and a session change forgets it", () => {
+  const { reminder } = rig({});
+  reminder.cardTaken("outbox:42.event-1");
+  expect(reminder.turnCarried()).toBe("outbox:42.event-1");
+  expect(reminder.turnCarried()).toBeUndefined();
+  reminder.cardTaken("outbox:43");
+  reminder.sessionChanged();
+  expect(reminder.turnCarried()).toBeUndefined();
 });

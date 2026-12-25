@@ -157,10 +157,11 @@ func newRHRRun(t *testing.T) *rhrRun {
 	overlays := r.writeProfile(work, home, profile)
 
 	rt := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, home, profile)
-	rt.daemonURL, rt.envoyURL, rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	rt.daemonURL = r.cfg.DaemonURL
 	rt.dispatchURL, rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile
 	rt.overlays = func(token claim.Token) []string { return overlays[token] }
 	r.rt = rt
+	r.usePaneEnvoy()
 	r.gate = &rhrGatedRuntime{localRuntime: rt, gates: map[claim.Token]chan struct{}{}}
 	r.gate.hold(r.seededTokens()...)
 	r.tester = r.panes[r.token(r.u, claim.RoleTester)].stand.arm("Issue: "+r.u+". Phase: testing.",

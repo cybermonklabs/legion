@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-var replayLimits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
+var replayLimits = supervise.Limits{LaunchFailures: 3}
 
 func terminalClaims(t *testing.T, project string, n int) []supervise.Claim {
 	t.Helper()

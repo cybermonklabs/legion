@@ -12,9 +12,11 @@ func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	task := h.wantPrompts(1)[0].DeliveryID
 
 	for death := 1; death <= 2; death++ {
+		taken := h.tasks.eventOf(task)
 		h.observe(runtime.Gone)
 		h.relaunched()
 
@@ -26,8 +28,11 @@ func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 		if want := interruptedTask(h.claim().EndedWork.Cause) + "implement the plan"; resent.Message != want {
 			t.Fatalf("death %d: re-sent %q, want %q", death, resent.Message, want)
 		}
+		if key := task + "." + taken; h.tasks.all()[death].DedupeKey != key {
+			t.Fatalf("death %d: the task was published again under key %q, want %q, named by the message the dead turn took", death, h.tasks.all()[death].DedupeKey, key)
+		}
 		if p := h.pending(); !p.ConfirmedAt.IsZero() || p.ID != resent.DeliveryID {
-			t.Fatalf("death %d: pending %+v, want the re-sent task, unconfirmed until its turn starts", death, p)
+			t.Fatalf("death %d: pending %+v, want the re-sent task, untaken until its card is", death, p)
 		}
 		stored := h.store.load(testToken)
 		if stored.ServingGeneration != 0 || stored.Pending == nil {
@@ -38,6 +43,7 @@ func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 			t.Fatalf("death %d: stored task %q interrupted=%v, want the workflow's text marked interrupted", death, p.Task, p.Interrupted)
 		}
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.wantState(StateWorking)
 	}
 
@@ -55,6 +61,7 @@ func TestAnInterruptedTasksNoteIsTheEndThatCutItsLastTurn(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 
 	h.must(RuntimeObservation{Observation: runtime.Observation{
 		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), OutOfMemory: true,
@@ -68,6 +75,7 @@ func TestAnInterruptedTasksNoteIsTheEndThatCutItsLastTurn(t *testing.T) {
 	}
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.wantState(StateWorking)
 	h.observe(runtime.Gone)
 	h.relaunched()
@@ -86,12 +94,13 @@ func TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 
 	h.observe(runtime.Gone)
 
 	h.wantState(StateLaunching)
 	if p := h.pending(); p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the death = %+v, want it unconfirmed with its read mark kept", p)
+		t.Fatalf("pending after the death = %+v, want it untaken with its read mark kept", p)
 	}
 	if run := h.claim().ServingRun(); run != 5 {
 		t.Fatalf("ServingRun() = %d after the death, want 5", run)
@@ -103,7 +112,7 @@ func TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
-	h.wantPrompts(1)
+	first := h.tasks.all()[0]
 
 	h.observe(runtime.Gone)
 	h.relaunched()
@@ -111,23 +120,8 @@ func TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas(t *testing.T) {
 	if resent := h.wantPrompts(2)[1]; resent.Message != "implement the plan" {
 		t.Fatalf("re-sent %q, want the task as it was", resent.Message)
 	}
-}
-
-func TestARefusalOfTheResentTaskIsJudgedAgainstItsOwnAcknowledgement(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
-	h.must(StreamTurnStart{Claim: testToken})
-	h.observe(runtime.Gone)
-	h.relaunched()
-	resent := h.wantPrompts(2)[1].DeliveryID
-
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "the model provider refused the request"})
-
-	h.wantBudgets(Budgets{Deaths: 1, PromptFailures: 1})
-	if p := h.pending(); p.ID != resent || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the refusal = %+v, want the task %s kept unread and unconfirmed under its id", p, resent)
+	if again := h.tasks.all()[1]; again.DedupeKey != first.DedupeKey {
+		t.Fatalf("the task was published again under key %q, want the key %q of its first publish: no turn took it", again.DedupeKey, first.DedupeKey)
 	}
 }
 
@@ -137,6 +131,7 @@ func TestAnInterruptedTaskWhoseWriteFailedIsTakenBackAtTheNextDeath(t *testing.T
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 
 	h.store.fail("PutDelivery", errBoom)
 	gone := RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}
@@ -153,7 +148,7 @@ func TestAnInterruptedTaskWhoseWriteFailedIsTakenBackAtTheNextDeath(t *testing.T
 
 	stored := h.store.load(testToken)
 	if p := stored.Pending; p == nil || !p.ConfirmedAt.IsZero() || !p.Interrupted || stored.ServingGeneration != 0 {
-		t.Fatalf("after the restart: pending %+v serving run %d, want the task kept, unconfirmed and interrupted, no run served",
+		t.Fatalf("after the restart: pending %+v serving run %d, want the task kept, untaken and interrupted, no run served",
 			stored.Pending, stored.ServingGeneration)
 	}
 }

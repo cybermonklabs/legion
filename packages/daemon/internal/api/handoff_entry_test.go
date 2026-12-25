@@ -129,6 +129,10 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	if !ok {
 		t.Fatal("no machine for the tester")
 	}
+	publishedTask(t, machine, "outbox:78")
+	if err := machine.Handle(t.Context(), supervise.StreamTurnStart{Claim: tester.token}); err != nil {
+		t.Fatalf("start the tester's own turn: %v", err)
+	}
 	c := machine.Claim()
 	if p := c.Pending; p == nil || !p.ConfirmedAt.IsZero() || p.Entry != 2 {
 		t.Fatalf("the tester's delivery is %+v, want entry 2's task pending and unconfirmed", p)
@@ -258,7 +262,7 @@ func TestAFailedWorkersRestartKeepsTheEntryItStillServes(t *testing.T) {
 
 	applyEntryFact(t, h, engine, "claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester,
 		Reason: "the launch budget ran out", Cause: supervise.CauseLaunchRefused, Budgets: supervise.Budgets{LaunchFailures: 3},
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}})
+		Limits: supervise.Limits{LaunchFailures: 3}})
 	assertIssuePhase(t, h, phase.Testing)
 	_, restart := queuedStart(t, h, "LEGION-208", claim.RoleTester)
 	if restart.Entry != testing {
@@ -440,7 +444,6 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 		Commit: headSHA, Report: tester.report("test", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 
-	conn := connected(h, tester.token)
 	deliverPhaseTask(t, h, tester.token, "outbox:78", "test LEGION-208 again", phase.Testing, 2, 1)
 	settled(h, tester.token)
 	machine, ok := h.supervisor.Machine(tester.token)
@@ -450,10 +453,11 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 	if p := machine.Claim().Pending; p != nil {
 		t.Fatalf("the tester holds %+v, want entry 2's task dropped: the issue has left the phase it was queued for", p)
 	}
-	for _, prompt := range conn.Prompts() {
-		if prompt.DeliveryID == "outbox:78" {
-			t.Fatalf("entry 2's task was sent as %+v, want it dropped rather than worked a second time", prompt)
-		}
+	if published := h.tasks.of("outbox:78"); len(published) != 0 {
+		t.Fatalf("entry 2's task was published as %+v, want it dropped rather than worked a second time", published)
+	}
+	if published := h.tasks.of("outbox:77"); len(published) == 0 {
+		t.Fatal("entry 1's task was never published: the publishes this test reads are not the claim's")
 	}
 }
 
@@ -637,9 +641,7 @@ func takeTask(t *testing.T, h *harness, token claim.Token, id, task string, entr
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: token, DeliveryID: id}); err != nil {
-		t.Fatalf("start the turn of %s: %v", token, err)
-	}
+	startsTaskTurn(t, machine, token, id)
 }
 
 func queueTask(t *testing.T, h *harness, token claim.Token, id, task string, entry int64, generation uint64) {
@@ -689,10 +691,9 @@ func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task stri
 		t.Fatalf("no machine for %s", token)
 	}
 	if machine.Claim().State == supervise.StateWorking {
-		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
-			t.Fatalf("end the turn of %s: %v", token, err)
-		}
+		finishesTurn(t, machine, token)
 	}
+	hasConnection(h, token)
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: task, ID: id,
 		Phase: p, Generation: generation, Entry: entry}); err != nil {
 		t.Fatalf("deliver %s to %s: %v", id, token, err)

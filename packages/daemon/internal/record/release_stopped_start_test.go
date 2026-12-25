@@ -133,8 +133,8 @@ func putSuspendedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Tok
 	project, err := claim.ProjectToken("legion")
 	must(t, err)
 	if _, err := tx.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 0, 0, 0, 0, $6)`,
+		state, launch_failures, uncertain_streak, suspended_by)
+		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 0, 0, $6)`,
 		string(token), project, key, string(role), string(supervise.StateSuspended), string(by)); err != nil {
 		t.Fatalf("record the claim %s (%s) on %s suspended by %s: %v", token, role, key, by, err)
 	}

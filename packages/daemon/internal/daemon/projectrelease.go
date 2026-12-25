@@ -167,7 +167,6 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 
 type projectReleaseTiming struct {
 	boundClock         clock.Clock
-	deliveryNow        func(claim.Token) time.Time
 	settleOnBoundClock bool
 	reread             time.Duration
 	poll               time.Duration

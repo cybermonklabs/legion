@@ -3,7 +3,6 @@ package supervise
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -15,19 +14,14 @@ import (
 type Budgets struct {
 	LaunchFailures int
 	Deaths         int
-	PromptFailures int
-	PromptRetires  int
 }
 
 type Limits struct {
 	LaunchFailures int
-	PromptFailures int
-	PromptRetires  int
 }
 
 func (b Budgets) Spent(l Limits) bool {
-	return spentAt(b.LaunchFailures, l.LaunchFailures) || spentAt(b.Deaths, l.LaunchFailures) ||
-		spentAt(b.PromptFailures, l.PromptFailures) || spentAt(b.PromptRetires, l.PromptRetires)
+	return spentAt(b.LaunchFailures, l.LaunchFailures) || spentAt(b.Deaths, l.LaunchFailures)
 }
 
 func spentAt(count, limit int) bool { return limit > 0 && count >= limit }
@@ -43,8 +37,6 @@ func (b Budgets) OneAttemptLeft(l Limits) Budgets {
 	}
 	short(&b.LaunchFailures, l.LaunchFailures)
 	short(&b.Deaths, l.LaunchFailures)
-	short(&b.PromptFailures, l.PromptFailures)
-	short(&b.PromptRetires, l.PromptRetires)
 	return b
 }
 
@@ -357,42 +349,4 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 func (m *Machine) turnOpen() bool {
 	_, open := m.claim.OpenTurn()
 	return m.claim.State == StateWorking || open
-}
-
-func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
-	if !Charges(o) {
-		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o))
-		return nil
-	}
-	failures := m.claim.Budgets.PromptFailures + 1
-	if failures < m.deps.Limits.PromptFailures {
-		m.claim.Budgets.PromptFailures = failures
-		m.log.Warn("supervise: prompt failure", "outcome", string(o), "promptFailures", failures,
-			"limit", m.deps.Limits.PromptFailures)
-		return m.persist(ctx)
-	}
-	if m.held != nil {
-		return m.suspendHeld(ctx)
-	}
-	retires := m.claim.Budgets.PromptRetires + 1
-	last := retires >= m.deps.Limits.PromptRetires
-	if last {
-		m.recordEnd(ctx, endRetired, "", false, false, false)
-	} else {
-		if err := m.checkLaunch(ctx); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
-		}
-		if err := m.suspendProcess(ctx, endRetired); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
-		}
-	}
-	m.claim.Budgets.PromptRetires = retires
-	m.log.Warn("supervise: retired after prompt failures", "outcome", string(o), "promptFailures", failures,
-		"relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)
-	if last {
-		m.claim.Budgets.PromptFailures = failures
-		return m.fail(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
-	}
-	m.claim.Budgets.PromptFailures = 0
-	return m.launch(ctx, noEnd)
 }

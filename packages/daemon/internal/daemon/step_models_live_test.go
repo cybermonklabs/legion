@@ -883,7 +883,8 @@ func claudeStandinEnvironment(url string) []string {
 
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
-	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
+	r.rt.daemonURL = r.cfg.DaemonURL
+	r.usePaneEnvoy()
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}
 	r.rt.overlays = func(token claim.Token) []string {
@@ -1045,6 +1046,7 @@ func (r *stepModelsLive) overrides() overrides {
 type stepModelsArchitect struct {
 	session, secret string
 	sh              *shim
+	writing         sync.Mutex
 }
 
 func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchitect {
@@ -1065,6 +1067,7 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 		t.Fatal(err)
 	}
 	writeProofFile(t, sessionFile, "")
+	tasks := r.notices.takeTasks(issue.architect, a.session)
 	a.sh = dialShim(t, r.rt.stream, spec.BootToken)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: spec.BootToken, SessionID: a.session, OmpSessionFile: sessionFile, AgentID: a.session, PluginContract: api.DaemonAPIVersion(),
@@ -1078,6 +1081,7 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 	}
 	a.secret = registered.Secret
 	a.sh.serve(a.serve)
+	a.work(tasks)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: issue.architect, SessionID: a.session, Secret: a.secret, Generation: spec.Generation,
 	}, false); status != http.StatusNoContent {
@@ -1087,8 +1091,13 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 	return a
 }
 
+func (a *stepModelsArchitect) send(frame shimwire.Frame) {
+	a.writing.Lock()
+	defer a.writing.Unlock()
+	_ = a.sh.writer.WriteFrame(frame)
+}
+
 func (a *stepModelsArchitect) serve() {
-	reply := func(frame shimwire.Frame) { _ = a.sh.writer.WriteFrame(frame) }
 	for {
 		line, err := a.sh.lines.ReadBytes('\n')
 		if err != nil {
@@ -1100,18 +1109,34 @@ func (a *stepModelsArchitect) serve() {
 		}
 		switch f := frame.(type) {
 		case shimwire.NegotiateProtocol:
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			streaming := false
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			reply(shimwire.AgentStart{DeliveryID: f.DeliveryID})
-			reply(shimwire.AgentEnd{})
-			reply(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		}
 	}
+}
+
+func (a *stepModelsArchitect) work(tasks <-chan rigTask) {
+	a.sh.serving.Add(1)
+	go func() {
+		defer a.sh.serving.Done()
+		for {
+			select {
+			case task, held := <-tasks:
+				if !held {
+					return
+				}
+				a.send(envoyCard(task.EventID))
+				a.send(shimwire.AgentStart{})
+				a.send(workedAnswer())
+				a.send(shimwire.AgentEnd{})
+			case <-a.sh.stopping:
+				return
+			}
+		}
+	}()
 }
 
 func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {

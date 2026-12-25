@@ -16,6 +16,11 @@ export const MINTED_DEDUPE_KEY_PATTERN =
   "^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$";
 
 const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
+const legionTaskDedupeKey = /^(?:envoy\.role\.forward\.)?legion-task:(.+)$/;
+
+export function legionTaskKey(key: string | undefined): string | undefined {
+  return key === undefined ? undefined : legionTaskDedupeKey.exec(key)?.[1];
+}
 
 export function dedupeKeyNamesItsEvent(envelope: {
   readonly source?: string | undefined;
@@ -26,6 +31,8 @@ export function dedupeKeyNamesItsEvent(envelope: {
   if (key === undefined) return false;
   if (envelope.source === "dispatch" || mintedDedupeKey.test(key)) return true;
   switch (envelope.source) {
+    case "legion-task":
+      return legionTaskKey(key) !== undefined;
     case "github":
       return (
         envelope.source_event_id !== undefined &&

@@ -31,11 +31,11 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.claims.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
- ('shown-open', 'legion', 'LEGION-99001', 'LEGION-99001', 'tester', 0, '', '', 'retired', 'the recorded failure', 'died', 0, 0, 0, 0),
- ('shown-lingering', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
- ('shown-ended', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
- ('shown-boundary', 'legion', 'LEGION-99004', 'LEGION-99004', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0)`)
+	_, err = r.claims.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause, launch_failures, uncertain_streak) values
+ ('shown-open', 'legion', 'LEGION-99001', 'LEGION-99001', 'tester', 0, '', '', 'retired', 'the recorded failure', 'died', 0, 0),
+ ('shown-lingering', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'retired', '', '', 0, 0),
+ ('shown-ended', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'retired', '', '', 0, 0),
+ ('shown-boundary', 'legion', 'LEGION-99004', 'LEGION-99004', 'tester', 0, '', '', 'retired', '', '', 0, 0)`)
 	if err != nil {
 		t.Fatal(err)
 	}

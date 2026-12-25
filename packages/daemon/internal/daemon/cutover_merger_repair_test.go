@@ -69,8 +69,8 @@ const cutoverEntrySweep = time.Second
 
 func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	t.Parallel()
-	t.Run("the relaunch's result before the merging task", cutoverBootsTwice)
-	t.Run("the merging task before the relaunch's result", cutoverRetiresTheRelaunchInDoubt)
+	t.Run("the relaunch turn ends before the merging task", cutoverBootsTwice)
+	t.Run("the merging task goes during the relaunch turn", cutoverReplacesTakenRelaunch)
 }
 
 func cutoverBootsTwice(t *testing.T) {
@@ -222,23 +222,29 @@ func cutoverBootsTwice(t *testing.T) {
 
 const cutoverStalePluginEnd = "Your previous process ended because it ran an older plugin and was started again on the current one."
 
-func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
+func cutoverReplacesTakenRelaunch(t *testing.T) {
 	rig := newCutoverRig(t)
-	releaseResult := rig.holdRelaunchResult(t, rig.a)
+	endTurn := rig.holdRelaunchResult(t, rig.a)
 	rig.boot(t)
 	rig.connect(t, rig.a)
 
-	rig.await(t, "A's merger to be idle holding the relaunch delivery its turn confirmed", func() bool {
-		held := rig.daemon.claim(rig.a.merger)
-		return held.State == string(supervise.StateIdle) && held.Pending != nil &&
-			(supervise.Delivery{ID: held.Pending.ID}).Relaunch() && held.Pending.ConfirmedAt != nil
+	var relaunchID string
+	rig.await(t, "A's merger to take the relaunch card and stay in its turn", func() bool {
+		c := rig.daemon.claim(rig.a.merger)
+		if c.State != string(supervise.StateWorking) || c.Pending == nil || c.Pending.ConfirmedAt == nil ||
+			!(supervise.Delivery{ID: c.Pending.ID}).Relaunch() {
+			return false
+		}
+		relaunchID = c.Pending.ID
+		return true
 	})
 	rig.merging.release()
-	rig.await(t, "the merging task to take the relaunch delivery's place on A's merger", func() bool {
-		held := rig.daemon.claim(rig.a.merger)
-		return held.Pending != nil && !(supervise.Delivery{ID: held.Pending.ID}).Relaunch()
+	rig.await(t, "A's merging task to be published during its relaunch turn", func() bool {
+		c := rig.daemon.claim(rig.a.merger)
+		return c.State == string(supervise.StateWorking) && c.Pending != nil && c.Pending.ID != relaunchID &&
+			c.Pending.Phase == phase.Merging && c.Pending.DeliveredAt != nil && c.Pending.ConfirmedAt == nil
 	})
-	releaseResult()
+	endTurn()
 	rig.settled(t, rig.a)
 
 	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !strings.HasPrefix(relaunches[0], cutoverStalePluginEnd) {
@@ -249,11 +255,11 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	if len(told) != 1 {
 		t.Fatalf("A's merger was given the tasks %q, want its merging task %q once", told, want)
 	}
-	front, behind := strings.CutSuffix(told[0], "\n\n"+want)
-	if !behind || !strings.HasPrefix(front, cutoverStalePluginEnd) || !strings.HasSuffix(front, "Then continue the task.") ||
-		strings.Contains(front, "\n\n") || strings.Count(told[0], cutoverStalePluginEnd) != 1 {
-		t.Fatalf("A's merger was given %q, want its merging task %q once, behind the sentence of what its relaunch ended, which opens %q, once: "+
-			"the retirement of the relaunch delivery, whose confirmation was in doubt, gives back what that confirmation told", told[0], want, cutoverStalePluginEnd)
+	replacement := "This task replaces the earlier task " + relaunchID + "."
+	if !strings.Contains(told[0], replacement) || !strings.HasSuffix(told[0], "\n\n"+want) ||
+		strings.Contains(told[0], cutoverStalePluginEnd) {
+		t.Fatalf("A's merger was given %q, want the task %q naming its replacement of %s without repeating the relaunch sentence",
+			told[0], want, relaunchID)
 	}
 }
 
@@ -274,6 +280,7 @@ type cutoverRig struct {
 	upgraded                       map[string]cutoverMergerRow
 	mu                             sync.Mutex
 	agents                         map[claim.Token][]*cutoverAgent
+	notices                        *noticeListener
 	withheld                       string
 	merging                        *cutoverStartHold
 	results                        map[claim.Token]<-chan struct{}
@@ -332,14 +339,15 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
 	cfg.AdmissionCap = 16
-	listener := httptest.NewServer(newNoticeListener())
+	notices := newNoticeListener()
+	listener := httptest.NewServer(notices)
 	t.Cleanup(listener.Close)
 	cfg.EnvoyURL = listener.URL
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &cutoverRig{cfg: cfg, project: project, pool: st.Pool(), records: record.NewStore(), built: &built{},
+	rig := &cutoverRig{cfg: cfg, project: project, pool: st.Pool(), records: record.NewStore(), built: &built{}, notices: notices,
 		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core),
 		board:  newLiveDispatch(t, cfg.Project), agents: map[claim.Token][]*cutoverAgent{}, upgraded: map[string]cutoverMergerRow{}}
 	rig.board.lists = true
@@ -691,6 +699,7 @@ func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s's merger: %v", issue.key, err)
 	}
+	agent.takeFrom(t.Context(), r.notices.takeTasks(issue.merger, held.Session))
 	if status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{ClaimToken: issue.merger,
 		SessionID: held.Session, Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s's merger = %d; body %s", issue.key, status, body)
@@ -699,7 +708,7 @@ func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 
 func (r *cutoverRig) relaunchRetired(t *testing.T, issue cutoverIssue) {
 	t.Helper()
-	r.await(t, "the relaunch delivery of "+issue.key+"'s merger to have its prompt's result and be retired", func() bool {
+	r.await(t, "the relaunch delivery of "+issue.key+"'s merger to have its turn end and be retired", func() bool {
 		return len(r.relaunchPrompts(issue.merger)) != 0 && r.daemon.claim(issue.merger).Pending == nil
 	})
 }
@@ -1094,27 +1103,43 @@ func (a *cutoverAgent) serve() {
 				return
 			}
 			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			relaunch := (supervise.Delivery{ID: f.DeliveryID}).Relaunch()
-			a.mu.Lock()
-			if relaunch {
-				a.relaunches = append(a.relaunches, f.Message)
-			} else {
-				a.tasks = append(a.tasks, f.Message)
-			}
-			a.mu.Unlock()
-			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			a.send(shimwire.AgentStart{})
-			a.send(shimwire.AgentEnd{})
-			if relaunch && a.resultHeld != nil {
-				<-a.resultHeld
-			}
-			a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
 		case shimwire.Shutdown:
 			_ = a.conn.Close()
 			return
 		}
 	}
+}
+
+func (a *cutoverAgent) takeFrom(ctx context.Context, queue <-chan rigTask) {
+	go func() {
+		for {
+			var task rigTask
+			select {
+			case <-ctx.Done():
+				return
+			case next, ok := <-queue:
+				if !ok {
+					return
+				}
+				task = next
+			}
+			relaunch := (supervise.Delivery{ID: task.DeliveryID}).Relaunch()
+			a.mu.Lock()
+			if relaunch {
+				a.relaunches = append(a.relaunches, task.Message)
+			} else {
+				a.tasks = append(a.tasks, task.Message)
+			}
+			a.mu.Unlock()
+			a.send(envoyCard(task.EventID))
+			a.send(shimwire.AgentStart{})
+			a.send(workedAnswer())
+			if relaunch && a.resultHeld != nil {
+				<-a.resultHeld
+			}
+			a.send(shimwire.AgentEnd{})
+		}
+	}()
 }
 
 func (a *cutoverAgent) send(frame shimwire.Frame) {

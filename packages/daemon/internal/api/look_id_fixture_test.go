@@ -216,8 +216,7 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		return f
 	}
 
-	conn := fake.NewConn()
-	h.conns.Register(token, conn)
+	h.conns.Register(token, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.StreamHello{Claim: token, Generation: machine.Claim().Generation}); err != nil {
 		t.Fatalf("hello %s: %v", token, err)
 	}
@@ -242,8 +241,8 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	if c.Pending == nil || c.Pending.DeliveredAt.IsZero() || c.Pending.LookID != hiddenLookID {
 		t.Fatalf("sent fixture pending = %+v, want sent delivery carrying %q", c.Pending, hiddenLookID)
 	}
-	if len(conn.Prompts()) == 0 {
-		t.Fatalf("sent fixture sent no prompt over the connection")
+	if published := h.tasks.of("outbox:look-1"); len(published) == 0 || published[0].EventID == "" {
+		t.Fatalf("sent fixture published %+v, want the look task stored for the tester's role", published)
 	}
 	return f
 }

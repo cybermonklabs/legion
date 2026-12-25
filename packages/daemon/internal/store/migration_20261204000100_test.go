@@ -23,8 +23,8 @@ const taskHeldRelease = "the release that holds a task where it stands"
 var taskHeldAddedFields = []string{"PlanTask"}
 
 var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303, claimPodReplacementHoldVersion,
-	deliveryShimRecordVersion, claimStartObligationVersion, claimWakePlaceVersion, claimAnsweredModelVersion, backgroundSinceVersion, workerPromptReasonVersion,
-	terminalCapabilityHashVersion, deliveryPluginContractFloorVersion}
+	deliveryShimRecordVersion, claimStartObligationVersion, claimWakePlaceVersion, claimAnsweredModelVersion, backgroundSinceVersion,
+	deliveryEnvoyEventVersion, workerPromptReasonVersion, terminalCapabilityHashVersion, deliveryEarlierPublishKeyVersion, deliveryPluginContractFloorVersion}
 
 func decodeWithout(payload []byte, shape any, added []string) error {
 	of := reflect.TypeOf(shape)

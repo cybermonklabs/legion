@@ -412,9 +412,9 @@ func (c *stubConn) request(ctx context.Context, build func(id string) shimwire.F
 	}
 }
 
-func (c *stubConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+func (c *stubConn) tell(ctx context.Context, message string) error {
 	_, err := c.request(ctx, func(id string) shimwire.Frame {
-		return shimwire.Prompt{ID: id, DeliveryID: send.Delivery, Message: message}
+		return shimwire.Prompt{ID: id, Message: message}
 	})
 	return err
 }
@@ -920,8 +920,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	}
 
 	conn := r.stream.await(t, spec.Claim)
-	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "hello"); err != nil {
-		t.Fatalf("Prompt: %v", err)
+	if err := conn.tell(ctx, "hello"); err != nil {
+		t.Fatalf("tell: %v", err)
 	}
 	conn.awaitEvent(t, shimwire.TypeAgentStart)
 	if state, err := conn.GetState(ctx); err != nil || state.IsStreaming {
@@ -1050,8 +1050,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	}
 
 	conn2 := r.stream.await(t, spec.Claim)
-	if err := conn2.Prompt(ctx, runtime.NewSend("delivery-2"), "ignore SIGTERM"); err != nil {
-		t.Fatalf("Prompt: %v", err)
+	if err := conn2.tell(ctx, "ignore SIGTERM"); err != nil {
+		t.Fatalf("tell: %v", err)
 	}
 	conn2.holdShutdowns.Store(true)
 	before = len(r.recorded())

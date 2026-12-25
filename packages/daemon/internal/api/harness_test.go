@@ -244,6 +244,7 @@ type harness struct {
 	handler            http.Handler
 	rankHandlers       []intake.Handler
 	readied            *[]supervise.Claim
+	tasks              *taskPublisher
 	reported           *[]capabilities.Report
 	reportedContextErr *[]error
 	roleHolders        *[]supervise.Claim
@@ -286,18 +287,19 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	t.Cleanup(cancel)
 	st := testStore(t)
 	tokens := NewBootTokens(st)
-	rt, conns := fake.NewRuntime(), fake.NewConns()
+	rt, conns, tasks := fake.NewRuntime(), fake.NewConns(), &taskPublisher{}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	sup := &testSupervisor{
 		ctx: ctx,
 		deps: supervise.Deps{
 			Runtime: rt, Conns: conns, Store: tokens.Recording(st), Specs: fixedSpecs{}, Clock: stillClock{}, Log: quiet,
-			Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
+			Limits: supervise.Limits{LaunchFailures: 3},
 			Timeouts: supervise.Timeouts{
 				Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 			},
 			PluginContract:     DaemonAPIVersion(),
 			PluginRelaunchable: relaunchable,
+			Tasks:              tasks,
 			RefreshGate:        supervise.NewRefreshGate(0),
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue
@@ -315,13 +317,14 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		machines: map[claim.Token]*supervise.Machine{},
 		prompts:  map[claim.Token]string{},
 	}
+	tasks.holder = sup.sessionOf
 	readied := &[]supervise.Claim{}
 	reported, reportedContextErr := &[]capabilities.Report{}, &[]error{}
 	roleHolders, roleHoldersErr := &[]supervise.Claim{}, new(error)
 	rounds := &PodUpdateRounds{}
 	serverLog := &lockedLog{}
 	h := &harness{
-		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
+		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tasks: tasks, tokens: tokens, supervisor: sup,
 		readied:            readied,
 		reported:           reported,
 		reportedContextErr: reportedContextErr,

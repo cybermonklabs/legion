@@ -54,6 +54,7 @@ func (r *conflictLive) bootLogged() {
 func (c *liveClaimant) silent(within time.Duration) {
 	t := c.p.t
 	t.Helper()
+	before := len(c.p.notices.sentTo(c.token))
 	if err := c.sh.conn.SetReadDeadline(time.Now().Add(within)); err != nil {
 		t.Fatalf("set the read deadline on the %s's connection: %v", c.role, err)
 	}
@@ -61,11 +62,20 @@ func (c *liveClaimant) silent(within time.Duration) {
 	var timeout net.Error
 	switch {
 	case errors.As(err, &timeout) && timeout.Timeout():
-		return
 	case err != nil:
 		t.Fatalf("read the %s's connection: %v", c.role, err)
 	default:
 		t.Fatalf("the daemon sent the %s %q, want nothing at all", c.role, strings.TrimSpace(string(line)))
+	}
+	if sent := c.p.notices.sentTo(c.token); len(sent) != before {
+		t.Fatalf("the daemon published the %s %d tasks, the first %q, want none", c.role, len(sent)-before, firstLine(sent[before].Message))
+	}
+	select {
+	case task, held := <-c.tasks:
+		if held {
+			t.Fatalf("Envoy handed the %s the task %s (%q), which the step never took, want none", c.role, task.DeliveryID, firstLine(task.Message))
+		}
+	default:
 	}
 }
 

@@ -206,6 +206,7 @@ mock.module("@oh-my-pi/pi-ai/error", () => ({
 
 const environmentKeys = [
   "ENVOY_NATS_URL",
+  "NATS_AUTH",
   "ENVOY_URL",
   "LEGION_CONTROLLER",
   "LEGION_CONTROLLER_START_MESSAGE",
@@ -809,7 +810,6 @@ async function claimPane(options: {
   process.env.LEGION_ROLE = options.role;
   process.env.LEGION_WORKSPACE = workspace;
   process.env.LEGION_STATE_DIR = stateDir;
-  process.env.LEGION_CLAIM_FIRST_TURN_BOUND_MS = "3600000";
 
   const requests: DaemonRequest[] = [];
   let readyAttempts = 0;
@@ -1491,10 +1491,7 @@ describe("live arm launch", () => {
 const isRoleSetPath = (path: string): boolean =>
   path === "/v1/roles/set" || path === "/v1/roles/set-if-holder";
 
-async function firstTurn(pane: ClaimPane): Promise<void> {
-  const agentStart = pane.handlersFor("agent_start").at(-1);
-  if (agentStart === undefined) throw new Error("the entry registered no agent_start handler");
-  await agentStart({}, pane.context);
+async function waitForRoleClaim(pane: ClaimPane): Promise<void> {
   const claimed = (): boolean =>
     pane.requests.some(
       (request) =>
@@ -1504,7 +1501,23 @@ async function firstTurn(pane: ClaimPane): Promise<void> {
         "role" in request.body &&
         request.body.role === pane.claimToken
     );
-  await until("the session's first turn to claim its Envoy role", claimed);
+  await until("the boot to claim its Envoy role", claimed);
+}
+
+async function waitForClaimedReady(pane: ClaimPane): Promise<void> {
+  await waitForRoleClaim(pane);
+  const readyAfterClaim = (): boolean => {
+    const claim = pane.requests.findIndex(
+      (request) =>
+        isRoleSetPath(request.path) &&
+        typeof request.body === "object" &&
+        request.body !== null &&
+        "role" in request.body &&
+        request.body.role === pane.claimToken
+    );
+    return pane.requests.slice(claim + 1).some((request) => request.path === "/legion/v1/claims/ready");
+  };
+  await until("the boot to tell the daemon ready again once it holds its role", readyAfterClaim);
 }
 
 const daemonRequests = <T extends { readonly path: string }>(requests: readonly T[]) =>
@@ -1809,7 +1822,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       "LEGION_CONTROLLER_SECRET or LEGION_CONTROLLER_SECRET_FILE is required to claim the controller."
     );
   });
-  test("a claim registers, reports ready, measures nothing, and takes its Envoy role at the session's first turn", async () => {
+  test("a claim registers, reports ready, measures nothing, and takes its Envoy role during boot", async () => {
     const calls: string[] = [];
     const pane = await bootPane({
       role: "tester",
@@ -1840,9 +1853,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       },
     ]);
-    expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
-
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     const roleClaimBody = {
       session_id: "ses_worker",
@@ -1870,7 +1881,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
     answer = { ...pane.registration, replaces: "ses_worker_before" };
     await pane.start();
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     const roleClaims = pane.requests.filter((request) => request.path === "/v1/roles/set");
     expect(roleClaims.map((request) => request.body)).toEqual([
@@ -1979,6 +1990,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       sessionFile: rootFile,
     });
     expect(root.tools.find((tool) => tool.name === "legion")).toBeDefined();
+    await waitForClaimedReady(root);
     const requestsAfterRoot = root.requests.length;
 
     const subagent = await createPi();
@@ -2408,6 +2420,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           return undefined;
         },
       });
+      await waitForClaimedReady(booted);
       const legionTool = booted.tools.find((tool) => tool.name === "legion");
       if (legionTool === undefined) throw new Error("the worker has no legion tool");
       return {
@@ -3359,6 +3372,43 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await turnsUntil("the run's start to name the card", () => carried().length === 1);
       expect(carried()).toEqual(["outbox:42"]);
     });
+
+    test.each([
+      ["envoy.role.forward.legion-task:outbox:42", "outbox:42"],
+      ["legion-task:outbox:42.a1b2c3d4e5f60718", "outbox:42.a1b2c3d4e5f60718"],
+      ["agent.ses_peer.0123456789abcdef0123456789abcdef", undefined],
+      ["envoy.role.forward.publish.0123456789abcdef0123456789abcdef", undefined],
+    ] as const)(
+      "a run that read the task card stamped %s and ended before its first request names %s as carried",
+      async (dedupeKey, carried) => {
+        const worker = await bootStalling({});
+        await worker.arrives({
+          message: {
+            role: "custom",
+            customType: "envoy-message",
+            content: "Write the retro of REPO-43.",
+            display: true,
+            timestamp: Date.now(),
+            details: { event_id: "evt-task-1", dedupe_key: dedupeKey, envoyCard: "evt-task-1", handOver: "idle" },
+          },
+        });
+        const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+        await worker.starts();
+        await hook(worker.handlers, "session_stop")(
+          { ...settlingOn(""), last_assistant_message: undefined },
+          worker.context
+        );
+        await worker.ends({ messages: [reply, { role: "user" }] });
+        const [outcome] = turnOutcomes(worker);
+        expect(outcome).toMatchObject({
+          outcome: "refused",
+          message: "Oh My Pi ended this run with no reply and sent no provider request for it",
+          unprompted: true,
+        });
+        if (carried === undefined) expect(outcome).not.toHaveProperty("carried");
+        else expect(outcome).toMatchObject({ carried });
+      }
+    );
 
     test.each(["legion-workspace-recreated", "other-context-note"])(
       "an idle context-only %s message preserves the owed resume reminder",
@@ -4618,13 +4668,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         expect(readyPosts()).toBe(failed);
         jest.advanceTimersByTime(1);
         await turn();
-        expect(readyPosts()).toBe(failed + 1);
+        expect(readyPosts()).toBeGreaterThanOrEqual(failed + 1);
       }
       await booting;
     } finally {
       jest.useRealTimers();
     }
-    expect(readyPosts()).toBe(3);
+    await until("the ready after the role claim", () => readyPosts() === 4);
     expect(recovered.exits).toEqual([]);
   });
 
@@ -4695,7 +4745,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
     });
     await pane.start();
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     holder = "";
     pane.intervals[0]?.();
@@ -4802,6 +4852,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
       pane.activeTools.push(...MEASURED_TOOLS);
       await pane.start();
+      await waitForClaimedReady(pane);
       return {
         pane,
         calls,
@@ -4838,6 +4889,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           (request) => request.path === "/legion/v1/claims/ready"
         )
       ).toEqual([
+        {
+          path: "/legion/v1/claims/ready",
+          body: {
+            claimToken: session.pane.claimToken,
+            sessionId: "ses_capability_due",
+            secret: session.pane.registration.secret,
+            generation: session.pane.registration.generation,
+          },
+        },
         {
           path: "/legion/v1/claims/ready",
           body: {
@@ -5141,8 +5201,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_refused",
         ready: (attempt) => {
-          if (attempt === 2) return Response.json({ error: "claim is suspended" }, { status: 409 });
-          if (attempt === 3) throw new Error("connection refused");
+          if (attempt === 3) return Response.json({ error: "claim is suspended" }, { status: 409 });
+          if (attempt === 4) throw new Error("connection refused");
           return new Response(null, { status: 204 });
         },
       });
@@ -5285,7 +5345,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_hung",
         ready: (attempt) =>
-          attempt === 2
+          attempt === 3
             ? Promise.withResolvers<Response>().promise
             : new Response(null, { status: 204 }),
       });
@@ -8442,7 +8502,7 @@ function registrationBeforeClaim(
 describe.skipIf(skip)("a Legion session's title", () => {
   test("a phase worker is titled by its role and issue before its role claim registers it with Envoy", async () => {
     const worker = await bootPane({ role: "implementer" });
-    await firstTurn(worker);
+    await waitForRoleClaim(worker);
 
     expect(worker.title.set).toEqual(["Legion implementer · REPO-43"]);
     expect(registrationBeforeClaim(worker.requests, worker.claimToken)).toMatchObject({
@@ -8465,7 +8525,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
       issue: "REPO-42",
       sessionId: "ses_root_title",
     });
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     expect(pane.title.set).toEqual(["Legion architect · REPO-42"]);
     expect(registrationBeforeClaim(pane.requests, pane.claimToken)).toMatchObject({
@@ -8515,7 +8575,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
       role: "reviewer",
       title: { name: "Reviewing the flaky e2e", source: "user" },
     });
-    await firstTurn(worker);
+    await waitForRoleClaim(worker);
 
     expect(worker.title.set).toEqual([]);
     expect(registrationBeforeClaim(worker.requests, worker.claimToken)).toMatchObject({

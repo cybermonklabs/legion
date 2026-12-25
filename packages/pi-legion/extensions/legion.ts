@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { legionTaskKey } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -674,7 +675,6 @@ export default function legionExtension(pi: PiApi): void {
     controllerSession.handleAgentStart(context);
     if (!subagentEvent(context)) {
       if (reminderSession(context)) phaseReminder.turnStarted();
-      claimSession.firstTurnStarted();
       sessionRuns.set(context.sessionManager.getSessionId(), {});
     }
     if (await modelFallbackSession(context)) modelFallback.runStarted();
@@ -741,6 +741,15 @@ export default function legionExtension(pi: PiApi): void {
           ? details.dedupe_key
           : undefined;
       await phaseReminder.news(key);
+      const eventId =
+        typeof details === "object" &&
+        details !== null &&
+        "legionTaskEventId" in details &&
+        typeof details.legionTaskEventId === "string"
+          ? details.legionTaskEventId
+          : undefined;
+      const taskKey = legionTaskKey(key) ?? eventId;
+      if (taskKey !== undefined) phaseReminder.cardTaken(taskKey);
     } else if (isInbound(message)) phaseReminder.apply({ kind: "inbound" });
     else {
       const own = reminderCardText(message);

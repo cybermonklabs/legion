@@ -51,8 +51,8 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 				token := agentClaimToken(r.t, reconcileRoot, step.agent)
 				tokens[step.agent] = token
 				if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-					serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-					values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+					serving_generation, launch_failures, uncertain_streak, given_entry, suspended_by)
+					values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 1, '')`,
 					string(token), reconcileRoot, string(step.role), "ses-"+string(step.agent)); err != nil {
 					return err
 				}

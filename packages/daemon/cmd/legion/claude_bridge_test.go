@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,11 +103,11 @@ func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer shim.Close()
-	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nread -r prompt\n"+
-		"uuid=${prompt#*\\\"uuid\\\":\\\"}\nuuid=${uuid%%\\\"*}\n"+
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nread -r task\n"+
+		"uuid=${task#*\\\"uuid\\\":\\\"}\nuuid=${uuid%%\\\"*}\n"+
 		`printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$uuid"`+"\n"+
 		"cat "+shellprefix.Literal(turn)+"\n", stdout)
-	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: "go"})
+	p.task("t1", "go")
 	p.await("the bridge logging Claude Code's exit", func() bool {
 		return strings.Contains(p.logged(), "Claude Code exited with status 0")
 	})
@@ -134,7 +135,7 @@ func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 		}
 		types = append(types, frame.Type)
 	}
-	if want := []string{"response", "agent_start", "tool_execution_start", "agent_end", "prompt_result"}; !slices.Equal(types, want) {
+	if want := []string{"agent_start", "tool_execution_start", "agent_end"}; !slices.Equal(types, want) {
 		t.Errorf("the shim read frames %q, want %q:\n%s", types, want, p.logged())
 	}
 	if len(left) > 0 {
@@ -308,6 +309,26 @@ func (p *claudeBridgeProcess) send(f shimwire.Frame) {
 		p.t.Fatal(err)
 	}
 	if _, err := p.stdin.Write(append(line, '\n')); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *claudeBridgeProcess) task(id, content string) {
+	p.t.Helper()
+	sockets, err := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*", "inbox.sock"))
+	if err != nil || len(sockets) != 1 {
+		p.t.Fatalf("the bridge's inbox under %s: %q, %v; want one", p.tmp, sockets, err)
+	}
+	conn, err := net.Dial("unix", sockets[0])
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.t.Cleanup(func() { _ = conn.Close() })
+	line, err := json.Marshal(claudebridge.InboxDelivery{ID: id, Content: content})
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if _, err := conn.Write(append(line, '\n')); err != nil {
 		p.t.Fatal(err)
 	}
 }

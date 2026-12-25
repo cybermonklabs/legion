@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
@@ -46,18 +46,20 @@ func TestAProviderErrorsTakeBackHoldsWithoutARestart(t *testing.T) {
 	failProviderTakeBack(h)
 	h.wantState(StateIdle)
 	wantTakeBackPending(h, before.Pending.Task)
+	if p := h.pending(); p.ProviderErrorRetries != 1 {
+		t.Fatalf("provider-error retries after the failed write = %d, want the first attempt counted", p.ProviderErrorRetries)
+	}
 	wantNoTakeBackRetirement(h)
 
 	h.store.fail("PutDelivery", nil)
 	h.advance(testProbe)
 	h.observe(runtime.Alive)
-	if message := h.wantPrompts(sent + 1)[sent].Message; !strings.HasSuffix(message, before.Pending.Task) {
-		t.Fatalf("retry sent %q, want the task %q again", message, before.Pending.Task)
-	}
+	wantPublishedAgainOfItsOwn(h, sent, before.Pending)
 	h.must(StreamTurnStart{Claim: h.token})
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-	if message := h.climbs(sent+1, 30*time.Second); !strings.HasSuffix(message, before.Pending.Task) {
-		t.Fatalf("the ladder sent %q, want the task %q again", message, before.Pending.Task)
+	h.take()
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
+	if message := h.climbs(sent+1, time.Minute); !strings.HasSuffix(message, before.Pending.Task) {
+		t.Fatalf("the ladder published %q, want the task %q again", message, before.Pending.Task)
 	}
 	wantNoTakeBackRetirement(h)
 }
@@ -97,9 +99,6 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	stored := h.store.load(h.token)
 	memory := h.claim()
 	memory.Step = stored.Step
-	if memory.Pending != nil && stored.Pending != nil {
-		memory.Pending.ShimRecord = stored.Pending.ShimRecord
-	}
 	if !reflect.DeepEqual(StoredClaim(stored), StoredClaim(memory)) || !reflect.DeepEqual(stored.Pending, memory.Pending) {
 		t.Fatalf("stored claim or delivery differs from memory after writes recover: state = %s, delivery = %+v", stored.State, stored.Pending)
 	}
@@ -119,66 +118,17 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	h.wantState(StateIdle)
 	wantTakeBackPending(h, before.Pending.Task)
 	h.observe(runtime.Alive)
-	if message := h.wantPrompts(sent + 1)[sent].Message; !strings.HasSuffix(message, before.Pending.Task) {
-		t.Fatalf("after restart the daemon sent %q, want the task %q again", message, before.Pending.Task)
-	}
+	wantPublishedAgainOfItsOwn(h, sent, before.Pending)
 	wantNoTakeBackRetirement(h)
 	if deaths := h.claim().Budgets.Deaths; deaths != stored.Budgets.Deaths {
 		t.Fatalf("deaths after restart and Alive = %d, want the stored count %d", deaths, stored.Budgets.Deaths)
 	}
 }
 
-func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
-	t.Parallel()
-	h := workingClaim(t)
-	task := h.pending().Task
-	h.observe(runtime.Gone)
-	h.wantState(StateLaunching)
-	gated := newGatedConn()
-	h.conns.Register(h.token, gated)
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-	h.register()
-	if err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the re-send", gated.entered)
-	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
-		t.Fatal(err)
-	}
-	if before := h.store.load(h.token); before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() || before.Budgets.Deaths != 1 {
-		t.Fatalf("before the refusal, store has state %s, pending %+v and deaths %d, want working with a confirmed task and one death",
-			before.State, before.Pending, before.Budgets.Deaths)
-	}
-	h.store.fail("PutDelivery", errBoom)
-	gated.FailPrompt(busyRefusal())
-	gated.release <- struct{}{}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	wantTakeBackPending(h, task)
-	h.conns.Remove(h.token)
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil && !errors.Is(err, errBoom) {
-		t.Fatalf("turn end returned %v, want nil or %v", err, errBoom)
-	}
-
-	if stored := h.store.load(h.token); stored.State == StateIdle && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
-		t.Errorf("claim-alone write before restart: store has the claim idle beside the task still confirmed, which a restart retires as served")
-	}
-	h.store.fail("PutDelivery", nil)
-	h.restart()
-	h.observe(runtime.Uncertain)
-	got := h.claim()
-	if got.Pending == nil || got.Pending.Task != task {
-		t.Errorf("lost task %q after restart and Uncertain: pending = %+v, delivery log = %v", task, got.Pending, h.store.deliveryLog())
-	}
-	wantNoTakeBackRetirement(h)
-	if got.Budgets.Deaths != 1 {
-		t.Errorf("deaths after restart and Uncertain = %d, want 1", got.Budgets.Deaths)
-	}
-}
-
-func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
+func TestAFailedPublishOfAnUnconfirmedTaskDoesNotCarryTheDelivery(t *testing.T) {
 	t.Parallel()
 	h := readyHarness(t)
-	h.conn.FailPrompt(promptRefusal(agentRefusal))
+	failPublishes(h, notify.ErrNoHolder)
 	const task = "the task"
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)
@@ -194,35 +144,17 @@ func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	wantSuspensionWritesTheClaimAlone(h, task)
 }
 
-func TestALateRefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	const task = "the task"
-	h.must(RequestDeliver{Claim: h.token, Task: task})
-	refused := h.wantPrompts(1)[0].DeliveryID
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending = %+v, want the acknowledged task unconfirmed", p)
-	}
-
-	h.store.fail("PutDelivery", errBoom)
-	if err := h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: refused, Error: "No API key found for anthropic"}); !errors.Is(err, errBoom) {
-		t.Fatalf("late refusal returned %v, want its take-back's write to fail with %v", err, errBoom)
-	}
-	wantTakeBackPending(h, task)
-	wantSuspensionWritesTheClaimAlone(h, task)
-}
-
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	t.Helper()
 	h := workingClaim(t)
 	h.observe(runtime.Gone)
 	h.relaunched()
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.wantBudgets(Budgets{Deaths: 1})
 	before := h.store.load(h.token)
 	if before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() || before.Budgets.Deaths != 1 {
-		t.Fatalf("before the take-back, store has state %s, pending %+v and deaths %d, want working with a confirmed task and one death",
+		t.Fatalf("before the take-back, store has state %s, pending %+v and deaths %d, want working with a taken task and one death",
 			before.State, before.Pending, before.Budgets.Deaths)
 	}
 	return h, before
@@ -231,13 +163,25 @@ func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 func failProviderTakeBack(h *harness) {
 	h.t.Helper()
 	h.store.fail("PutDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{
-		Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529,
-	}); !errors.Is(err, errBoom) {
-		h.t.Fatalf("provider-error result returned %v, want %v", err, errBoom)
+	h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: stopReasonError, Generation: h.generation()})
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
+		h.t.Fatalf("turn end returned %v, want its take-back's write to fail with %v", err, errBoom)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil && !errors.Is(err, errBoom) {
-		h.t.Fatalf("turn end returned %v, want nil or %v", err, errBoom)
+}
+
+func wantPublishedAgainOfItsOwn(h *harness, sent int, task *Delivery) {
+	h.t.Helper()
+	published := h.tasks.all()
+	if len(published) != sent+1 {
+		h.t.Fatalf("published %+v, want the task once more after the first %d", published, sent)
+	}
+	again, taken := published[sent], published[sent-1]
+	if again.Payload["delivery_id"] != task.ID || !strings.HasSuffix(again.Message, task.Task) {
+		h.t.Fatalf("published %+v, want the task %s (%q) again", again, task.ID, task.Task)
+	}
+	if again.DedupeKey == taken.DedupeKey || again.EventID == "" {
+		h.t.Fatalf("published %+v under key %q after the taken message's %q, want a key of its own that stored a message",
+			again, again.DedupeKey, taken.DedupeKey)
 	}
 }
 

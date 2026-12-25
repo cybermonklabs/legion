@@ -30,41 +30,37 @@ func nextChangeTask() RequestDeliver {
 
 func opensWith(sent, line string) bool { return strings.HasPrefix(sent, line) }
 
-// The implementer receives the next-change preparation command on every send. A reader's
-// carried delivery can still hold the old metadata, but that does not assign branch writes.
 func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
 	implementer, tester := twoClaimsOfOneIssue(t)
 
-	implementer.conn.SetStreaming(true)
-	implementer.conn.FailPrompt(busyRefusal())
+	failPublishes(implementer, errBoom)
 	implementer.must(nextChangeTask())
-	implementer.conn.FailPrompt(nil)
-	implementer.conn.SetStreaming(false)
-	implementer.mustQuiet(StreamTurnEnd{Claim: testToken})
+	implementer.tasks.answerWith(nil)
+	implementer.advance(testRPC)
 	sends := implementer.wantPrompts(2)
-	implementer.must(StreamTurnStart{Claim: testToken})
-	implementer.must(StreamPromptResult{Claim: testToken, DeliveryID: sends[1].DeliveryID, AgentInvoked: true, Status: "completed"})
+	implementer.take()
+	implementer.must(StreamTurnEnd{Claim: testToken})
 
 	tester.must(RequestDeliver{Claim: testerToken, Task: "test the next change", Phase: phase.Testing, Generation: 6, StartAt: nextChangeAt})
 	if sent := tester.wantPrompts(1)[0].Message; sent != "test the next change" {
 		t.Errorf("the tester was sent %q, want its task without a branch preparation command", sent)
 	}
 	planner := Delivery{Phase: phase.Planning, Task: "plan the next change", StartAt: nextChangeAt}
-	if sent, _ := planner.message(Claim{Role: claim.RolePlanner}); sent != planner.Task {
-		t.Errorf("the planner was sent %q, want its task without a branch preparation command", sent)
+	if prefix, body, _ := planner.message(Claim{Role: claim.RolePlanner}); prefix != "" || body != planner.Task {
+		t.Errorf("the planner was sent %q, want its task without a branch preparation command", prefix+body)
 	}
 	custom := Delivery{Phase: phase.Step, Task: "implement the next change", StartAt: nextChangeAt}
-	if sent, _ := custom.message(Claim{Role: "coder"}); sent != custom.Task {
-		t.Errorf("the custom role was sent %q without a stored implementation mark", sent)
+	if prefix, body, _ := custom.message(Claim{Role: "coder"}); prefix != "" || body != custom.Task {
+		t.Errorf("the custom role was sent %q without a stored implementation mark", prefix+body)
 	}
 	custom.StartAt.ImplementationRole = true
-	if sent, _ := custom.message(Claim{Role: "coder"}); !opensWith(sent, startLine) {
-		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", sent)
+	if prefix, body, _ := custom.message(Claim{Role: "coder"}); !opensWith(prefix+body, startLine) {
+		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", prefix+body)
 	}
 
 	for name, sent := range map[string]string{
-		"the implementer's first send":                     sends[0].Message,
-		"the implementer's send again after a busy answer": sends[1].Message,
+		"the implementer's first publish": sends[0].Message,
+		"the implementer's retry":         sends[1].Message,
 	} {
 		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy --branch") != 1 {
 			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and one branch preparation command", name, sent, startLine)
@@ -116,6 +112,7 @@ func restoredStartTask(t *testing.T) *harness {
 	restored.Pending = &Delivery{ID: "outbox:47", Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
 		QueuedAt: epoch, StartAt: nextChangeAt}
 	h := newBareHarness(t)
+	restored.PluginContract = h.deps.PluginContract
 	if err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
@@ -123,47 +120,26 @@ func restoredStartTask(t *testing.T) *harness {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
 	h.conns.Register(testToken, h.conn)
-	h.conn.SetStreaming(true)
-	h.conn.FailPrompt(busyRefusal())
 	h.start(restored)
 	return h
 }
 
-func TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		first Event
-	}{
-		{name: "the ready's send finds the agent in a turn of its own", first: RequestReady{Claim: testToken, Generation: 3, Session: session}},
-		{name: "a turn of the agent's own starts before anything is sent", first: StreamTurnStart{Claim: testToken}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := restoredStartTask(t)
-
-			h.must(tc.first)
-
-			if stored, ok := h.store.delivery(testToken); !ok || !stored.ConfirmedAt.IsZero() {
-				t.Fatalf("stored delivery after %s = %+v (held %t), want outbox:47 unconfirmed: no prompt of it was acknowledged", tc.name, stored, ok)
-			}
-			h.wantState(StateWorking)
-
-			h.conn.FailPrompt(nil)
-			h.conn.SetStreaming(false)
-			h.mustQuiet(StreamTurnEnd{Claim: testToken})
-
-			prompts := h.prompts()
-			if len(prompts) == 0 {
-				t.Fatal("the end of the agent's own turn sent nothing, want the task")
-			}
-			sent := prompts[len(prompts)-1]
-			if sent.DeliveryID != h.pending().ID || !strings.HasPrefix(sent.Message, startLine) || !strings.HasSuffix(sent.Message, "\n\nimplement the next change") {
-				t.Fatalf("the send at the end of the agent's own turn = %+v, want the task behind its start line under its pending id", sent)
-			}
-			h.must(StreamTurnStart{Claim: testToken})
-			if stored, ok := h.store.delivery(testToken); !ok || stored.ConfirmedAt.IsZero() {
-				t.Fatalf("stored delivery after the turn its send started = %+v (held %t), want it confirmed", stored, ok)
-			}
-		})
+func TestARestartTakesTheNextChangesTaskOnlyByItsCard(t *testing.T) {
+	h := restoredStartTask(t)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.observe(runtime.Alive)
+	sent := h.wantPrompts(1)[0]
+	if sent.DeliveryID != "outbox:47" || !strings.HasPrefix(sent.Message, startLine) || !strings.HasSuffix(sent.Message, "\n\nimplement the next change") {
+		t.Fatalf("published %+v, want the original task prefixed by its command", sent)
+	}
+	h.must(StreamTurnEnd{Claim: testToken})
+	if stored, ok := h.store.delivery(testToken); !ok || !stored.ConfirmedAt.IsZero() {
+		t.Fatalf("after an unrelated turn the stored task is %+v (held %t), want it untaken", stored, ok)
+	}
+	h.wantPrompts(1)
+	h.take()
+	if stored, ok := h.store.delivery(testToken); !ok || stored.ConfirmedAt.IsZero() {
+		t.Fatalf("after its card the stored task is %+v (held %t), want it taken", stored, ok)
 	}
 }
 

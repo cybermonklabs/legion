@@ -36,7 +36,7 @@ import {
   workBounds,
 } from "./background-tasks"
 import { configuredValue } from "./claude-session"
-import type { BridgeStopOutcome } from "./legion-inbox"
+import { type BridgeStopOutcome, InboxDeliveryRefused } from "./legion-inbox"
 import { clearUpdateAnswered } from "./update-answered-marker"
 
 export const PHASE_HOOK_TOOL_NAME = "legion_phase_hook"
@@ -95,7 +95,6 @@ export interface PhaseHookDeps {
   readonly stateFile: string
   readonly claim: () => ClaimCapability | undefined
   readonly booted: Promise<void>
-  readonly firstTurnStarted: () => void
   readonly sessionStateDirectory: () => string
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
   readonly readTask: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>
@@ -309,13 +308,21 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     await inbox(text, carried)
   }
 
-  const sendReminder = (
+  const sendReminder = async (
     text: string,
-    _failed: (error: unknown) => void,
+    failed: (error: unknown) => void,
     deliveryId: string | undefined,
   ): Promise<void> => {
     lastReminder = text
-    return writeToSession(text, "a phase reminder", deliveryId)
+    if (deliveryId !== undefined && deps.inbox === undefined) {
+      throw new InboxDeliveryRefused(deliveryId, "this session has no inbox")
+    }
+    try {
+      await writeToSession(text, "a phase reminder", deliveryId)
+    } catch (error) {
+      if (deliveryId === undefined || error instanceof InboxDeliveryRefused) throw error
+      failed(error)
+    }
   }
 
   const readingOf = (claim: ClaimCapability): Omit<BackgroundReading, "generation"> =>
@@ -486,7 +493,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       if (!parsed.success) return { error: PHASE_HOOK_REFUSAL }
       const event = parsed.data
       if (event.event === "UserPromptSubmit") {
-        deps.firstTurnStarted()
         try {
           clearUpdateAnswered(deps.sessionStateDirectory())
         } catch (error) {

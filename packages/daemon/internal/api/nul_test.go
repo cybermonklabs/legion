@@ -240,7 +240,7 @@ func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	registered := h.registered(boot, "ses_tester")
-	conn := connected(h, token)
+	hasConnection(h, token)
 	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_tester", Secret: registered.Secret, Generation: registered.Generation,
 	}, nil); recorder.Code != http.StatusNoContent {
@@ -271,8 +271,8 @@ func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
 	if listed := listedClaim(t, h, token); listed.Pending == nil || listed.Pending.Task != want {
 		t.Errorf("the operator's listing answers the pending task %+v, want %q, the task as stored", listed.Pending, want)
 	}
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].Message != want {
-		t.Errorf("the agent was sent %q, want one prompt of %q, the task as stored", prompts, want)
+	if published := h.tasks.to(token); len(published) != 1 || published[0].Message != want {
+		t.Errorf("the agent was published %+v, want one message of %q, the task as stored", published, want)
 	}
 }
 

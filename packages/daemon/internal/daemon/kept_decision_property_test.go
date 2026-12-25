@@ -30,9 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
@@ -61,7 +59,7 @@ const (
 
 type keptTelling struct {
 	ref              string
-	prompt           bool
+	task             bool
 	hears            bool
 	retold           bool
 	afterFailedWrite bool
@@ -340,99 +338,28 @@ func (r *keptRuntime) refused() int {
 	return r.refusals
 }
 
-type keptConn struct {
-	*fake.Conn
-	mu   sync.Mutex
-	gate *keptGate
-}
-
-var _ runtime.Conn = (*keptConn)(nil)
-
-type keptGate struct {
-	arrived chan struct{}
-	release chan struct{}
-	refusal *keptRefusal
-}
-
-const keptBusyRefusal = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
-
-var keptBusy = &keptRefusal{reason: keptBusyRefusal, code: shimwire.CodeSessionBusy}
-
-const keptSendBound = 5 * time.Second
-
-func newKeptConn() *keptConn { return &keptConn{Conn: fake.NewConn()} }
-
-func (c *keptConn) hold(refusal *keptRefusal) *keptGate {
-	gate := &keptGate{arrived: make(chan struct{}), release: make(chan struct{}), refusal: refusal}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.gate = gate
-	return gate
-}
-
-func (c *keptConn) standDown(gate *keptGate) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.gate != gate {
-		return false
-	}
-	c.gate = nil
-	return true
-}
-
-func (c *keptConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	c.mu.Lock()
-	gate := c.gate
-	c.gate = nil
-	c.mu.Unlock()
-	if gate == nil {
-		return c.Conn.Prompt(ctx, send, message)
-	}
-	close(gate.arrived)
-	select {
-	case <-gate.release:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	if gate.refusal != nil {
-		return *gate.refusal
-	}
-	return c.Conn.Prompt(ctx, send, message)
-}
-
-type keptRefusal struct{ reason, code string }
-
-func (r keptRefusal) Error() string         { return r.reason + ": " + runtime.ErrPromptRefused.Error() }
-func (r keptRefusal) Is(target error) bool  { return target == runtime.ErrPromptRefused }
-func (r keptRefusal) RefusalReason() string { return r.reason }
-func (r keptRefusal) RefusalOutcome() runtime.Outcome {
-	return stream.PromptRefusalOutcome(r.code)
-}
-
 type keptCounts struct {
-	refusedLaunches      int
-	failedClaim          int
-	retriedFailed        int
-	endedCatchUps        int
-	endedByFailure       int
-	raced                int
-	together             int
-	handovers            int
-	handoversWithoutRun  int
-	orphans              int
-	adoptions            int
-	closes               int
-	streamed             int
-	foreign              int
-	mergeReadyParks      int
-	mergeReadyHandOvers  int
-	handedInPublish      int
-	handedBeforeConfirm  int
-	supersededTimeouts   int
-	refusedConfirmations int
-	lateRefusals         int
-	interruptedTasks     int
-	publishes            [keptModes]int
+	refusedLaunches     int
+	failedClaim         int
+	retriedFailed       int
+	endedCatchUps       int
+	endedByFailure      int
+	raced               int
+	together            int
+	handovers           int
+	handoversWithoutRun int
+	orphans             int
+	adoptions           int
+	closes              int
+	streamed            int
+	foreign             int
+	mergeReadyParks     int
+	mergeReadyHandOvers int
+	handedInPublish     int
+	handedBeforeConfirm int
+	supersededTimeouts  int
+	interruptedTasks    int
+	publishes           [keptModes]int
 }
 
 func (c *keptCounts) add(other keptCounts) {
@@ -455,8 +382,6 @@ func (c *keptCounts) add(other keptCounts) {
 	c.handedInPublish += other.handedInPublish
 	c.handedBeforeConfirm += other.handedBeforeConfirm
 	c.supersededTimeouts += other.supersededTimeouts
-	c.refusedConfirmations += other.refusedConfirmations
-	c.lateRefusals += other.lateRefusals
 	c.interruptedTasks += other.interruptedTasks
 	for mode := range c.publishes {
 		c.publishes[mode] += other.publishes[mode]
@@ -471,26 +396,25 @@ func (c keptCounts) String() string {
 		"%d parks left a merge-ready child behind a lingering root that is not done, of which %d members such a close handed over, "+
 		"%d restarts met a streaming agent, %d foreign turns, %d receipt timeouts the re-hold queued no copy for, "+
 		"%d hand-overs inside a catch-up's publish, %d hand-overs between a held task and its confirmation; "+
-		"%d sends refused busy after a turn of the agent's own confirmed them, %d replayed refusals took a confirmation back, "+
 		"%d processes died in a task's turn; "+
 		"catch-up publishes answered: %d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed",
 		c.refusedLaunches, c.failedClaim, c.retriedFailed, c.endedCatchUps, c.endedByFailure,
 		c.raced, c.together, c.handovers, c.handoversWithoutRun, c.orphans, c.adoptions, c.closes,
 		c.mergeReadyParks, c.mergeReadyHandOvers,
 		c.streamed, c.foreign, c.supersededTimeouts, c.handedInPublish, c.handedBeforeConfirm,
-		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks,
+		c.interruptedTasks,
 		c.publishes[keptDelivers], c.publishes[keptNoHolder], c.publishes[keptRefuses],
 		c.publishes[keptReceiptTimeout], c.publishes[keptDenied], c.publishes[keptDeliveryFailed])
 }
 
 type keptTree struct {
-	key     string
-	issue   record.Issue
-	token   claim.Token
-	conn    *keptConn
-	topic   string
-	prompts int
-	handed  bool
+	key       string
+	issue     record.Issue
+	token     claim.Token
+	conn      *fake.Conn
+	topic     string
+	published int
+	handed    bool
 }
 
 type keptDeparture struct {
@@ -662,25 +586,25 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	records.run = run
 	run.publisher.atPublish = run.rootGeneration
 	parent, childKey := keptRoot, keptChild
-	run.root = &keptTree{key: keptRoot, token: mustClaimToken(t, keptRoot, claim.RoleArchitect), conn: newKeptConn(),
+	run.root = &keptTree{key: keptRoot, token: mustClaimToken(t, keptRoot, claim.RoleArchitect), conn: fake.NewConn(),
 		topic: architectTopic(t, keptRoot),
 		issue: record.Issue{Key: keptRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			Rank: "A", LastDispatchSeq: 1},
 	}
-	run.child = &keptTree{key: keptChild, token: mustClaimToken(t, keptChild, claim.RoleArchitect), conn: newKeptConn(),
+	run.child = &keptTree{key: keptChild, token: mustClaimToken(t, keptChild, claim.RoleArchitect), conn: fake.NewConn(),
 		topic: architectTopic(t, keptChild),
 		issue: record.Issue{Key: keptChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptRoot, Parent: &parent, Title: "Child", Phase: phase.Planning, Generation: 1,
 			Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
 	}
-	run.grandchild = &keptTree{key: keptGrandchild, token: mustClaimToken(t, keptGrandchild, claim.RoleArchitect), conn: newKeptConn(),
+	run.grandchild = &keptTree{key: keptGrandchild, token: mustClaimToken(t, keptGrandchild, claim.RoleArchitect), conn: fake.NewConn(),
 		topic: architectTopic(t, keptGrandchild),
 		issue: record.Issue{Key: keptGrandchild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptRoot, Parent: &childKey, Title: "Grandchild", Phase: phase.Implementing,
 			Generation: 1, Status: "in_progress", Rank: "C", LastDispatchSeq: 1},
 	}
-	run.queued = &keptTree{key: keptQueued, token: mustClaimToken(t, keptQueued, claim.RoleArchitect), conn: newKeptConn(),
+	run.queued = &keptTree{key: keptQueued, token: mustClaimToken(t, keptQueued, claim.RoleArchitect), conn: fake.NewConn(),
 		topic: architectTopic(t, keptQueued),
 		issue: record.Issue{Key: keptQueued, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptQueued, Title: "Queued", Phase: phase.Admitted, Generation: 1,
@@ -730,11 +654,17 @@ func (r *keptRun) restart() {
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
+	tasks := supervisorTasks(sup)
+	if !first {
+		tasks = tasksOf(r.sup)
+		tasks.heldThrough(sup)
+	}
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
+		Tasks:          tasks,
 		RootHears:      answers.rootHears,
 		RootTask:       answers.rootTask,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
 		RefreshGate:    supervise.NewRefreshGate(0),
@@ -867,12 +797,6 @@ func (r *keptRun) enabled() []func() {
 		}
 		if r.heldTask(tree) {
 			ops = append(ops, func() { r.foreignTurn(tree) }, func() { r.restartStreaming(tree) })
-		}
-		if r.busyRefusalEnabled(tree) {
-			ops = append(ops, func() { r.busyRefusalAfterAConfirmation(tree) })
-		}
-		if r.lateRefusalEnabled(tree) {
-			ops = append(ops, func() { r.lateRefusalAfterAConfirmation(tree) })
 		}
 		if r.deathEnabled(tree) && !r.spentHoldOn(tree) {
 			ops = append(ops, func() { r.deathInTheTasksTurn(tree) })
@@ -2122,10 +2046,14 @@ func (r *keptRun) turn(tree *keptTree) {
 	if !found {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
-	if machine.Claim().State != supervise.StateWorking {
-		r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
-		r.waitMachines()
+	held := machine.Claim()
+	if p := held.Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+		r.handle(machine, supervise.StreamCardTaken{Claim: tree.token, EventID: tasksOf(r.sup).eventOf(p.ID)})
 	}
+	if held.State != supervise.StateWorking {
+		r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
+	}
+	r.waitMachines()
 	tree.conn.SetStreaming(false)
 	r.endTurn(tree, machine)
 	r.waitMachines()
@@ -2133,11 +2061,11 @@ func (r *keptRun) turn(tree *keptTree) {
 }
 
 func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) {
-	pending := machine.Claim().Pending
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	if pending != nil && !pending.ConfirmedAt.IsZero() {
-		r.handle(machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	held := machine.Claim()
+	if held.Pending != nil && !held.Pending.ConfirmedAt.IsZero() {
+		r.handle(machine, workedAnswered(tree.token, held.Generation))
 	}
+	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 }
 
 func (r *keptRun) awaitingConfirmation(tree *keptTree) bool {
@@ -2230,50 +2158,6 @@ func (r *keptRun) restartStreaming(tree *keptTree) {
 		tree.key, r.sup.count(), keptClaimState(r.claimState(tree)))
 }
 
-func (r *keptRun) busyRefusalEnabled(tree *keptTree) bool {
-	if !r.heldTask(tree) || !r.connected(tree) {
-		return false
-	}
-	if !r.architectToHear(tree.key) && !(tree.key == keptRoot && r.parkedOrWaiting()) {
-		return false
-	}
-	return r.heldForItsTree(tree) > 0
-}
-
-func (r *keptRun) busyRefusalAfterAConfirmation(tree *keptTree) {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		r.fatalf("the architect claim of %s is gone", tree.key)
-	}
-	if !r.architectToHear(tree.key) {
-		r.readmit()
-	}
-	gate := tree.conn.hold(keptBusy)
-	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	if !keptArrived(gate) {
-		if tree.conn.standDown(gate) {
-			r.waitMachines()
-			r.tracef("busy-refusal tree=%s: nothing was sent, so no prompt met the gate; pending=%s state=%s",
-				tree.key, keptPendingID(machine.Claim()), machine.Claim().State)
-			return
-		}
-		<-gate.arrived
-	}
-	sent := keptPendingID(machine.Claim())
-	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
-	confirmed := machine.Claim().Pending != nil && !machine.Claim().Pending.ConfirmedAt.IsZero()
-	close(gate.release)
-	r.waitMachines()
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	r.waitMachines()
-	if confirmed {
-		r.counts.refusedConfirmations++
-	}
-	r.tracef("busy-refusal tree=%s delivery=%s confirmed-in-flight=%t pending=%s state=%s", tree.key, sent,
-		confirmed, keptPendingID(machine.Claim()), machine.Claim().State)
-}
-
 func (r *keptRun) awaitingItsTurn(tree *keptTree) bool {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -2300,34 +2184,6 @@ func (r *keptRun) takenBackOnce(tree *keptTree) bool {
 	return minted
 }
 
-func (r *keptRun) lateRefusalEnabled(tree *keptTree) bool {
-	return r.awaitingItsTurn(tree) && r.connected(tree) && !r.takenBackOnce(tree)
-}
-
-func (r *keptRun) lateRefusalAfterAConfirmation(tree *keptTree) {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		r.fatalf("the architect claim of %s is gone", tree.key)
-	}
-	sent := keptPendingID(machine.Claim())
-	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
-	r.waitMachines()
-	if !r.confirmedPending(tree) {
-		r.endTurnUnconfirmed(tree, machine, "late-refusal", sent)
-		return
-	}
-	r.sup.deps.Conns.(*fake.Conns).Register(tree.token, tree.conn)
-	r.handle(machine, supervise.StreamLateRefusal{Claim: tree.token, DeliveryID: sent, Error: keptBusy.reason,
-		Outcome: keptBusy.RefusalOutcome(), Replayed: true, ConnSequence: tree.conn.Sequence()})
-	r.waitMachines()
-	r.noteTakeBack(tree, sent)
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	r.waitMachines()
-	r.counts.lateRefusals++
-	r.tracef("late-refusal tree=%s delivery=%s pending=%s state=%s", tree.key, sent,
-		keptPendingID(machine.Claim()), machine.Claim().State)
-}
-
 func (r *keptRun) deathEnabled(tree *keptTree) bool {
 	machine, found := r.sup.Machine(tree.token)
 	if !found || r.rt.refusing() || !r.awaitingItsTurn(tree) || r.takenBackOnce(tree) {
@@ -2343,6 +2199,7 @@ func (r *keptRun) deathInTheTasksTurn(tree *keptTree) {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
 	sent := keptPendingID(machine.Claim())
+	r.handle(machine, supervise.StreamCardTaken{Claim: tree.token, EventID: tasksOf(r.sup).eventOf(sent)})
 	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
 	r.waitMachines()
 	if !r.confirmedPending(tree) {
@@ -2399,15 +2256,6 @@ func (r *keptRun) noteTakeBack(tree *keptTree, before string) {
 	r.resent[before] = row
 	delete(r.sent, before)
 	r.tracef("take-back tree=%s delivery=%s: the task of row %d, to be sent again", tree.key, before, row)
-}
-
-func keptArrived(gate *keptGate) bool {
-	select {
-	case <-gate.arrived:
-		return true
-	case <-time.After(keptSendBound):
-		return false
-	}
 }
 
 func (r *keptRun) connected(tree *keptTree) bool {
@@ -2707,38 +2555,38 @@ func keptRefs(decisions []record.ParkedDecision) string {
 
 func (r *keptRun) observe() {
 	for _, tree := range r.roots {
-		prompts := tree.conn.Prompts()
-		if tree.prompts == len(prompts) {
+		tasks := tasksOf(r.sup).to(tree.token)
+		if tree.published == len(tasks) {
 			continue
 		}
 		generation := r.storedGeneration(tree.key)
-		for ; tree.prompts < len(prompts); tree.prompts++ {
-			prompt := prompts[tree.prompts]
-			if r.sent[prompt.DeliveryID] {
+		for ; tree.published < len(tasks); tree.published++ {
+			task := tasks[tree.published]
+			if task.EventID == "" || r.sent[task.DeliveryID] {
 				continue
 			}
-			r.sent[prompt.DeliveryID] = true
-			if strings.HasPrefix(prompt.DeliveryID, relaunchDeliveryPrefix) {
-				if refs := r.refsIn(prompt.Message); len(refs) != 0 {
+			r.sent[task.DeliveryID] = true
+			if strings.HasPrefix(task.DeliveryID, relaunchDeliveryPrefix) {
+				if refs := r.refsIn(task.Message); len(refs) != 0 {
 					r.fatalf("the architect of %s was told %v by the daemon's own delivery %q of a relaunch's sentence, which names no decision",
-						tree.key, refs, prompt.DeliveryID)
+						tree.key, refs, task.DeliveryID)
 				}
 				continue
 			}
-			row, retold := keptRowOfDelivery(prompt.DeliveryID), false
-			if origin, minted := r.resent[prompt.DeliveryID]; minted {
+			row, retold := keptRowOfDelivery(task.DeliveryID), false
+			if origin, minted := r.resent[task.DeliveryID]; minted {
 				row, retold = origin, true
 			}
 			named, known := r.rowGen[row]
 			if !known {
-				r.fatalf("the architect of %s was prompted by delivery %q, whose outbox row %d the run never saw", tree.key, prompt.DeliveryID, row)
+				r.fatalf("the architect of %s was published delivery %q, whose outbox row %d the run never saw", tree.key, task.DeliveryID, row)
 			}
-			how := fmt.Sprintf("the start task of row %d, prompt %s", row, prompt.DeliveryID)
+			how := fmt.Sprintf("the start task of row %d, delivery %s", row, task.DeliveryID)
 			if retold {
-				how = fmt.Sprintf("the start task of row %d sent again after the machine took it back, prompt %s", row, prompt.DeliveryID)
+				how = fmt.Sprintf("the start task of row %d published again after the machine took it back, delivery %s", row, task.DeliveryID)
 			}
-			for _, ref := range r.refsIn(prompt.Message) {
-				r.tell(keptTelling{ref: ref, prompt: true, retold: retold, hears: r.architectToHear(tree.key), named: named,
+			for _, ref := range r.refsIn(task.Message) {
+				r.tell(keptTelling{ref: ref, task: true, retold: retold, hears: r.architectToHear(tree.key), named: named,
 					root: generation, row: row, tree: tree.key, issueTree: r.treeOf(r.refIssue[ref]), step: r.step, how: how})
 			}
 		}
@@ -2797,7 +2645,7 @@ func (r *keptRun) tell(telling keptTelling) {
 			first = before
 		}
 		earlier++
-		if !before.prompt && r.records.tellingFailed(before.row) {
+		if !before.task && r.records.tellingFailed(before.row) {
 			excused++
 		}
 	}
@@ -2816,10 +2664,10 @@ func (r *keptRun) tell(telling keptTelling) {
 			telling.ref, earlier+1, telling.tree, first.step, first.how, telling.how)
 	}
 	switch {
-	case telling.prompt && !telling.hears:
+	case telling.task && !telling.hears:
 		r.fatalf("%s was told by %s while %s has no architect to hear it (parked, lingering, or waiting for its slot): a start task reaches an architect of the root's current run",
 			telling.ref, telling.how, telling.tree)
-	case !telling.prompt && telling.named != telling.root:
+	case !telling.task && telling.named != telling.root:
 		r.fatalf("%s was told by %s, which names generation %d, while %s stood at generation %d when the daemon decided to send it: "+
 			"every catch-up names the generation of its own issue when it is sent",
 			telling.ref, telling.how, telling.named, telling.tree, telling.root)

@@ -1456,6 +1456,13 @@ type ClaimReady struct {
 	Paced bool
 
 	Relaunch string
+	Reoffer  *CompletedTaskRefusal
+}
+
+type CompletedTaskRefusal struct {
+	Key       string
+	Session   string
+	Operation string
 }
 
 func (f ClaimReady) namedIssue() (string, bool) { return f.Issue, true }
@@ -1586,6 +1593,7 @@ type ListenerWake struct {
 	Kind    string
 	Role    string
 	Session string
+	Epoch   uint64
 	Topic   string
 	At      time.Time
 	Kept    bool
@@ -1596,10 +1604,11 @@ type ListenerWake struct {
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
 const (
-	ListenerWakeRole     = "role_message"
-	ListenerWakeAgent    = "agent_message"
-	ListenerWakeFollowed = "followed_topic"
-	ListenerWakeReady    = "listener_ready"
+	ListenerWakeRole      = "role_message"
+	ListenerWakeRoleGrant = "role_granted"
+	ListenerWakeAgent     = "agent_message"
+	ListenerWakeFollowed  = "followed_topic"
+	ListenerWakeReady     = "listener_ready"
 )
 
 type PodBackstopDue struct {

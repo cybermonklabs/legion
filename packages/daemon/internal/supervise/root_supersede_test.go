@@ -24,7 +24,11 @@ func wakeTask(row int64, generation uint64) RequestDeliver {
 
 func takeTurn(h *harness, delivery string) {
 	h.t.Helper()
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: delivery})
+	if p := h.pending(); p.ID != delivery {
+		h.t.Fatalf("the claim holds %+v, want %s to take", p, delivery)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.must(StreamTurnEnd{Claim: h.token})
 	if p := h.claim().Pending; p != nil {
 		h.t.Fatalf("the claim holds %+v after the turn of %s, want that task retired", p, delivery)
@@ -42,13 +46,12 @@ var holdings = []holding{
 		h.launch()
 		h.must(task)
 	}},
-	{"sent and acknowledged, then suspended before any turn", func(h *harness, task RequestDeliver) {
+	{"published, then suspended before any take", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)
 		h.must(task)
-		if p := h.pending(); !p.Prompted || p.DeliveredAt.IsZero() || len(h.outstanding()) != 1 {
-			h.t.Fatalf("the task after its send = %+v with prompts %v awaiting a result, want it sent and acknowledged",
-				p, h.outstanding())
+		if p := h.pending(); !p.Prompted || p.DeliveredAt.IsZero() || p.EventID == "" || !pendingPublicationStands(h) {
+			h.t.Fatalf("the task after its send = %+v (publication standing %t), want it published and standing", p, pendingPublicationStands(h))
 		}
 		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
@@ -65,10 +68,17 @@ func bringUp(h *harness) {
 
 func heldUnconfirmed(h *harness, task RequestDeliver) {
 	h.t.Helper()
-	if p := h.pending(); p.ID != task.ID || !p.ConfirmedAt.IsZero() || len(h.outstanding()) != 0 {
-		h.t.Fatalf("the claim holds %+v with prompts %v awaiting a result, want %s unconfirmed with none",
-			p, h.outstanding(), task.ID)
+	if p := h.pending(); p.ID != task.ID || !p.ConfirmedAt.IsZero() || pendingPublicationStands(h) {
+		h.t.Fatalf("the claim holds %+v (publication standing %t), want %s unconfirmed with no publication standing",
+			p, pendingPublicationStands(h), task.ID)
 	}
+}
+
+func pendingPublicationStands(h *harness) bool {
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	p := h.m.claim.Pending
+	return p != nil && h.m.publicationStands(p)
 }
 
 func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) {
@@ -117,21 +127,21 @@ func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) 
 
 				prompts := h.prompts()[sent:]
 				if len(prompts) != 1 || prompts[0].DeliveryID != c.newer.ID || prompts[0].Message != c.newer.Task {
-					t.Fatalf("prompts once the agent came up = %+v, want the newer entry's task alone", prompts)
+					t.Fatalf("published once the agent came up = %+v, want the newer entry's task alone", prompts)
 				}
 			})
 		}
 	}
 }
 
-func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *testing.T) {
+func TestARootArchitectsTaskWhosePublicationStandsIsNotSuperseded(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateReady)
 	old, newer := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2)
 	h.must(old)
-	if waits := h.outstanding(); !slices.Equal(waits, []string{old.ID}) {
-		t.Fatalf("prompts awaiting a result = %v, want the one prompt of %s", waits, old.ID)
+	if p := h.pending(); p.ID != old.ID || p.EventID == "" || !pendingPublicationStands(h) {
+		t.Fatalf("the claim holds %+v (publication standing %t), want the publication of %s standing", p, pendingPublicationStands(h), old.ID)
 	}
 	sent := len(h.prompts())
 
@@ -183,7 +193,7 @@ func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T)
 
 				prompts := h.prompts()[sent:]
 				if len(prompts) == 0 || prompts[0].DeliveryID != c.old.ID {
-					t.Fatalf("prompts once the agent came up = %+v, want the older task first", prompts)
+					t.Fatalf("published once the agent came up = %+v, want the older task first", prompts)
 				}
 			})
 		}
@@ -234,7 +244,7 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 
 			prompts := h.prompts()
 			if len(prompts) != 1 || prompts[0].DeliveryID != c.first {
-				t.Fatalf("prompts after the start = %+v, want %s alone", prompts, c.first)
+				t.Fatalf("published after the start = %+v, want %s alone", prompts, c.first)
 			}
 			if c.first == newer.ID {
 				if log := h.store.deliveryLog(); !slices.Contains(log, "retire "+held.ID) {
@@ -262,7 +272,7 @@ func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testin
 			bringUp(h)
 			if prompts := h.prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != wake.ID ||
 				!strings.Contains(prompts[0].Message, wake.Task) {
-				t.Fatalf("prompts once the agent came up = %+v, want the wake's task alone", prompts)
+				t.Fatalf("published once the agent came up = %+v, want the wake's task alone", prompts)
 			}
 
 			takeTurn(h, wake.ID)
@@ -270,7 +280,7 @@ func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testin
 
 			prompts := h.prompts()[sent:]
 			if len(prompts) != 2 || prompts[1].DeliveryID != entry.ID || prompts[1].Message != entry.Task {
-				t.Fatalf("prompts once the wake's turn ended and the entry's row was retried = %+v, want the entry's task after the wake's", prompts)
+				t.Fatalf("published once the wake's turn ended and the entry's row was retried = %+v, want the entry's task after the wake's", prompts)
 			}
 		})
 	}
@@ -293,7 +303,7 @@ func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if prompts := h.prompts(); len(prompts) != 1 || prompts[0].DeliveryID != wake.ID {
-				t.Fatalf("prompts after the start = %+v, want the held wake's task alone", prompts)
+				t.Fatalf("published after the start = %+v, want the held wake's task alone", prompts)
 			}
 			if lines := h.logs.lines("the start's own task supersedes the held task"); len(lines) != 0 {
 				t.Fatalf("logged %v, want no held task passed over for a wake's", lines)
@@ -306,7 +316,7 @@ func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 			h.must(c.task)
 			prompts := h.prompts()
 			if len(prompts) != 2 || prompts[1].DeliveryID != c.task.ID {
-				t.Fatalf("prompts once the wake's turn ended and the start's row was retried = %+v, want the start's task after the wake's", prompts)
+				t.Fatalf("published once the wake's turn ended and the start's row was retried = %+v, want the start's task after the wake's", prompts)
 			}
 		})
 	}

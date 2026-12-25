@@ -2042,12 +2042,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	lingers := tree.root.Lingers()
 	stopped := stoppedWithTree(lingers, held)
 	if lingers && !stopped && held.ProjectReleased() {
-		until, starts, err := r.bootStartComing(ctx, held)
+		starts, err := r.bootStartComing(ctx, held)
 		if err != nil {
 			return err
 		}
 		if starts {
-			return fmt.Errorf("%w: %w", errNoticeWaits, bootStartWait("a notice of "+row.Issue, held, until))
+			return fmt.Errorf("%w: %w", errNoticeWaits, bootStartWait("a notice of "+row.Issue, held))
 		}
 		stopped = true
 	}

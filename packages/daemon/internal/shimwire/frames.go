@@ -31,7 +31,6 @@ const (
 	TypeAgentEnd                     = "agent_end"
 	TypeToolExecutionStart           = "tool_execution_start"
 	TypeToolExecutionEnd             = "tool_execution_end"
-	TypePromptResult                 = "prompt_result"
 	TypeShutdown                     = "shutdown"
 	TypeRPCChunk                     = "rpc_chunk"
 	TypeHello2                       = "hello2"
@@ -381,9 +380,8 @@ type NegotiateProtocol struct {
 }
 
 type Prompt struct {
-	ID         string `json:"id"`
-	DeliveryID string `json:"deliveryId"`
-	Message    string `json:"message"`
+	ID      string `json:"id"`
+	Message string `json:"message"`
 }
 
 type Response struct {
@@ -394,8 +392,6 @@ type Response struct {
 	Code    string          `json:"code,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
 }
-
-const CodeSessionBusy = "session_busy"
 
 type StateData struct {
 	IsStreaming *bool `json:"isStreaming"`
@@ -410,36 +406,15 @@ type Handoff struct {
 	CustomInstructions string `json:"customInstructions"`
 }
 
-type AgentStart struct {
-	DeliveryID string `json:"deliveryId,omitempty"`
+type AgentStart struct{}
+
+type AgentEnd struct {
+	IsTerminal        *bool `json:"isTerminal,omitempty"`
+	AwaitingAsyncWork *bool `json:"awaitingAsyncWork,omitempty"`
 }
 
-type AgentEnd struct{}
-
-const PromptStatusCompleted = "completed"
-
-type PromptResult struct {
-	ID           string       `json:"id"`
-	AgentInvoked bool         `json:"agentInvoked"`
-	Status       string       `json:"status,omitempty"`
-	Error        *PromptError `json:"error,omitempty"`
-	TurnSequence uint64       `json:"turnSequence,omitempty"`
-}
-
-type PromptError struct {
-	Message    string `json:"message"`
-	Provider   string `json:"provider,omitempty"`
-	Model      string `json:"model,omitempty"`
-	HTTPStatus int    `json:"httpStatus,omitempty"`
-	Retryable  bool   `json:"retryable"`
-	Code       string `json:"code,omitempty"`
-}
-
-func (f PromptResult) Reason() string {
-	if f.Error == nil {
-		return ""
-	}
-	return f.Error.Message
+func (f AgentEnd) Terminal() bool {
+	return f.IsTerminal == nil || *f.IsTerminal || (f.AwaitingAsyncWork != nil && *f.AwaitingAsyncWork)
 }
 
 type ToolExecutionStart struct {
@@ -548,7 +523,6 @@ func (AgentStart) FrameType() string                   { return TypeAgentStart }
 func (AgentEnd) FrameType() string                     { return TypeAgentEnd }
 func (ToolExecutionStart) FrameType() string           { return TypeToolExecutionStart }
 func (ToolExecutionEnd) FrameType() string             { return TypeToolExecutionEnd }
-func (PromptResult) FrameType() string                 { return TypePromptResult }
 func (Shutdown) FrameType() string                     { return TypeShutdown }
 func (RPCChunk) FrameType() string                     { return TypeRPCChunk }
 func (r Raw) FrameType() string                        { return r.Type }
@@ -612,12 +586,12 @@ func (f Handoff) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeHandoff, plain(f))
 }
 
-func (f AgentStart) MarshalJSON() ([]byte, error) {
-	type plain AgentStart
-	return marshalFrame(TypeAgentStart, plain(f))
-}
+func (AgentStart) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentStart, struct{}{}) }
 
-func (AgentEnd) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentEnd, struct{}{}) }
+func (f AgentEnd) MarshalJSON() ([]byte, error) {
+	type plain AgentEnd
+	return marshalFrame(TypeAgentEnd, plain(f))
+}
 
 func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionStart
@@ -627,11 +601,6 @@ func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 func (f ToolExecutionEnd) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionEnd
 	return marshalFrame(TypeToolExecutionEnd, plain(f))
-}
-
-func (f PromptResult) MarshalJSON() ([]byte, error) {
-	type plain PromptResult
-	return marshalFrame(TypePromptResult, plain(f))
 }
 
 func (Shutdown) MarshalJSON() ([]byte, error) { return marshalFrame(TypeShutdown, struct{}{}) }
@@ -1187,7 +1156,9 @@ func Decode(line []byte) (Frame, error) {
 		return nil, fmt.Errorf("%w: %q", ErrNotAFrame, redact.Runes(string(line), 80))
 	}
 	var head struct {
-		Type string `json:"type"`
+		Type              string          `json:"type"`
+		IsTerminal        json.RawMessage `json:"isTerminal"`
+		AwaitingAsyncWork json.RawMessage `json:"awaitingAsyncWork"`
 	}
 	if err := json.Unmarshal(trimmed, &head); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotAFrame, err)
@@ -1208,15 +1179,24 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHandoff:
 		return decodeInto[Handoff](trimmed)
 	case TypeAgentStart:
-		return decodeInto[AgentStart](trimmed)
+		return AgentStart{}, nil
 	case TypeAgentEnd:
-		return AgentEnd{}, nil
+		var end AgentEnd
+		if len(head.IsTerminal) > 0 {
+			if err := json.Unmarshal(head.IsTerminal, &end.IsTerminal); err != nil {
+				return nil, fmt.Errorf("%w: agent_end's isTerminal: %w", ErrMalformedFrame, err)
+			}
+		}
+		if len(head.AwaitingAsyncWork) > 0 {
+			if err := json.Unmarshal(head.AwaitingAsyncWork, &end.AwaitingAsyncWork); err != nil {
+				return nil, fmt.Errorf("%w: agent_end's awaitingAsyncWork: %w", ErrMalformedFrame, err)
+			}
+		}
+		return end, nil
 	case TypeToolExecutionStart:
 		return decodeInto[ToolExecutionStart](trimmed)
 	case TypeToolExecutionEnd:
 		return decodeInto[ToolExecutionEnd](trimmed)
-	case TypePromptResult:
-		return decodeInto[PromptResult](trimmed)
 	case TypeShutdown:
 		return Shutdown{}, nil
 	case TypeRPCChunk:

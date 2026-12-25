@@ -335,17 +335,16 @@ func TestAProcessThatDiesWhileItsSuspensionWaitsIsSuspendedNotRelaunched(t *test
 	h.wantCalls("Suspend", 1)
 }
 
-func TestAPromptRetirementWhileASuspensionIsHeldRunsTheHeldStop(t *testing.T) {
+func TestAFailedPublishLeavesAWorkingClaimsHeldSuspensionInPlace(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	h.deps.Limits = Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1}
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
 	h.reach(StateReady)
-	gated := gateConn(h)
-	gated.FailPrompt(outcomeRefusal(unknownOutcome))
+	gated := h.tasks.holdPublishes()
+	failPublishes(h, errBoom)
 	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing}); err != nil {
 		t.Fatal(err)
 	}
@@ -356,20 +355,17 @@ func TestAPromptRetirementWhileASuspensionIsHeldRunsTheHeldStop(t *testing.T) {
 	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
-	h.rt.FailSuspend(errBoom)
-
 	gated.release <- struct{}{}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	h.wantState(StateWorking)
 	if c := h.claim(); !c.SuspensionHeld || c.Locator == nil {
-		t.Fatalf("after the refused stop the claim is %+v, want its process kept and the suspension still held", c)
+		t.Fatalf("after the failed publish the claim is %+v, want its process and held suspension", c)
 	}
-	h.wantCalls("Suspend", 1)
-	h.rt.FailSuspend(nil)
-	h.advance(testProbe)
+	h.wantCalls("Suspend", 0)
+	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantState(StateSuspended)
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Suspend", 1)
 	h.wantCalls("Resume", 0)
 	h.wantBudgets(Budgets{})
 }

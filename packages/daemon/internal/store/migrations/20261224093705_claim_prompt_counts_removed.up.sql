@@ -1,0 +1,21 @@
+-- 20261224093705_claim_prompt_counts_removed.up.sql — the claim's prompt counters go: the columns
+-- claims.prompt_failures and claims.prompt_retires, which 0002_claims.up.sql added. The daemon no
+-- longer charges a worker for a task it left untaken, nor retires and relaunches a worker for such
+-- tasks, so no write of this release sets either column and no read of this release reads one. A
+-- count a claim held before the upgrade goes with its column; every row keeps all its other columns.
+--
+-- The release before names both columns in its claim read and in its claim write, so pinning it
+-- after this migration fails every claim read and every claim write until the columns are back.
+-- The way back puts both columns back as 0002 made them, each row holding 0, and lets a roll
+-- forward run this file again. This table holds the claims of every project that shares the
+-- database, so stop every daemon of the database before the way back.
+--
+-- begin;
+-- alter table claims add column if not exists prompt_failures integer not null default 0
+--   constraint claims_prompt_failures_check check (prompt_failures >= 0);
+-- alter table claims add column if not exists prompt_retires integer not null default 0
+--   constraint claims_prompt_retires_check check (prompt_retires >= 0);
+-- alter table claims alter column prompt_failures drop default, alter column prompt_retires drop default;
+-- delete from schema_version where version = 20261224093705;
+-- commit;
+alter table claims drop column prompt_failures, drop column prompt_retires;

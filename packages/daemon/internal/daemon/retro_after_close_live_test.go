@@ -660,9 +660,9 @@ func (r *retroLive) wokenArchitect(root string, token claim.Token, file, boot, f
 	envoy := r.joinEnvoy(resumed)
 	r.until("the kept finding delivered to the resumed architect's session", retroWait, func() bool { return envoy.got(finding) == 1 })
 	wake := resumed.next()
-	if prompts := resumed.promptsFrom(0); len(prompts) != 1 || !strings.Contains(wake.Message, retroArchitectWakeOpening) {
+	if tasks := resumed.tasksFrom(0); len(tasks) != 1 || !strings.Contains(wake.Message, retroArchitectWakeOpening) {
 		r.fail("the resumed architect %s got %d tasks (first %q), want one retro wake task holding %q",
-			token, len(prompts), wake.Message, retroArchitectWakeOpening)
+			token, len(tasks), wake.Message, retroArchitectWakeOpening)
 	}
 	r.note("read back: the daemon resumed %s from its kept session file %s on the listener's wake; the session took the role, was delivered the finding once and received the daemon's retro wake task once", token, file)
 	return resumed
@@ -912,7 +912,7 @@ type retroAgent struct {
 	n          int
 	writing    sync.Mutex
 	mu         sync.Mutex
-	prompts    []shimwire.Prompt
+	tasks      []rigTask
 	open       []string
 	openSince  time.Time
 	inTurn     bool
@@ -978,6 +978,7 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 	}
 	a.secret = registered.Secret
 	a.sh.serve(a.serve)
+	a.listen()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: a.secret, Generation: spec.Generation,
 	}, false); status != http.StatusNoContent {
@@ -1014,45 +1015,68 @@ func (a *retroAgent) serve() {
 			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}) {
 				return
 			}
-		case shimwire.Prompt:
-			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}) {
-				return
-			}
-			a.mu.Lock()
-			a.prompts = append(a.prompts, f)
-			if a.role == claim.RoleArchitect && !a.inTurn {
-				a.aloneTurns.queue(a.sh, &a.mu, func(beforeEnd func()) {
-					a.turnAlone(f, beforeEnd)
-				})
-				a.mu.Unlock()
-				continue
-			}
-			if len(a.open) == 0 {
-				a.openSince = time.Now()
-			}
-			a.open = append(a.open, f.ID)
-			a.mu.Unlock()
-			a.answer()
-			if !a.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
-				return
-			}
 		}
 	}
 }
 
-func (a *retroAgent) turnAlone(prompt shimwire.Prompt, beforeEnd func()) {
-	if a.connectionEnded() {
+func (a *retroAgent) listen() {
+	queue := a.r.notices.takeTasks(a.token, a.session)
+	a.sh.serving.Add(1)
+	go func() {
+		defer a.sh.serving.Done()
+		for {
+			select {
+			case task, held := <-queue:
+				if !held {
+					return
+				}
+				a.arrived(task)
+			case <-a.sh.stopping:
+				return
+			}
+		}
+	}()
+}
+
+func (a *retroAgent) arrived(task rigTask) {
+	a.mu.Lock()
+	a.tasks = append(a.tasks, task)
+	if a.role == claim.RoleArchitect && !a.inTurn {
+		a.aloneTurns.queue(a.sh, &a.mu, func(beforeEnd func()) {
+			a.turnAlone(task, beforeEnd)
+		})
+		a.mu.Unlock()
+		return
+	}
+	joins := a.inTurn || len(a.open) > 0
+	if !a.inTurn {
+		if len(a.open) == 0 {
+			a.openSince = time.Now()
+		}
+		a.open = append(a.open, task.EventID)
+	}
+	a.mu.Unlock()
+	if !a.send(envoyCard(task.EventID)) {
+		return
+	}
+	if !joins && !a.send(shimwire.AgentStart{}) {
 		return
 	}
 	a.answer()
-	since := time.Now()
-	if !a.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID}) || !a.awaitTurnStart(since) {
+}
+
+func (a *retroAgent) turnAlone(task rigTask, beforeEnd func()) {
+	if a.connectionEnded() {
 		return
 	}
+	since := time.Now()
+	if !a.send(envoyCard(task.EventID)) || !a.send(shimwire.AgentStart{}) || !a.awaitTurnStart(since) {
+		return
+	}
+	a.answer()
 	a.reportActivity()
 	beforeEnd()
 	a.send(shimwire.AgentEnd{})
-	a.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
 func (a *retroAgent) awaitTurnStart(since time.Time) bool {
@@ -1110,13 +1134,9 @@ func (a *retroAgent) endTurn() {
 	}
 	a.reportActivity()
 	a.mu.Lock()
-	open := a.open
 	a.open = nil
 	a.mu.Unlock()
 	a.send(shimwire.AgentEnd{})
-	for _, id := range open {
-		a.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
-	}
 }
 
 func (a *retroAgent) end() {
@@ -1126,29 +1146,29 @@ func (a *retroAgent) end() {
 	_ = a.sh.conn.Close()
 }
 
-func (a *retroAgent) next() shimwire.Prompt {
+func (a *retroAgent) next() rigTask {
 	a.r.t.Helper()
-	var prompt shimwire.Prompt
+	var task rigTask
 	a.r.until("a task for "+string(a.token), retroWait, func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if len(a.prompts) <= a.taken {
+		if len(a.tasks) <= a.taken {
 			return false
 		}
-		prompt = a.prompts[a.taken]
+		task = a.tasks[a.taken]
 		a.taken++
 		return true
 	})
-	return prompt
+	return task
 }
 
-func (a *retroAgent) promptsFrom(n int) []shimwire.Prompt {
+func (a *retroAgent) tasksFrom(n int) []rigTask {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if n >= len(a.prompts) {
+	if n >= len(a.tasks) {
 		return nil
 	}
-	return slices.Clone(a.prompts[n:])
+	return slices.Clone(a.tasks[n:])
 }
 
 func (a *retroAgent) grant() string {
@@ -1195,7 +1215,7 @@ func (a *retroAgent) ownTurn() {
 
 func (a *retroAgent) beginOwnTurn() {
 	a.r.t.Helper()
-	a.r.until("no prompt turn running on "+string(a.token), retroWait, func() bool {
+	a.r.until("no turn on a task running on "+string(a.token), retroWait, func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.aloneTurns.open() != nil {
@@ -1577,7 +1597,7 @@ func (r *retroLive) mergeOf(key string) {
 
 type taskMark struct {
 	agent         *retroAgent
-	prompts       int
+	tasks         int
 	launches      int
 	registrations int
 	writes        int
@@ -1593,7 +1613,7 @@ func (r *retroLive) markOf(issue string, role claim.Role) taskMark {
 	mark := taskMark{agent: r.agents[token], launches: len(launchesSince(r.rt, token, 0)), registrations: r.registrations, writes: len(r.board.writes()),
 		retros: retros}
 	if mark.agent != nil {
-		mark.prompts = len(mark.agent.promptsFrom(0))
+		mark.tasks = len(mark.agent.tasksFrom(0))
 	}
 	return mark
 }
@@ -1632,11 +1652,11 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 		from := 0
 		switch {
 		case a == mark.agent:
-			from = mark.prompts
+			from = mark.tasks
 		case a.n <= mark.registrations && mark.registrations > 0:
 			continue
 		}
-		for _, p := range a.promptsFrom(from) {
+		for _, p := range a.tasksFrom(from) {
 			if retroTaskText(p.Message, closed) {
 				count++
 			}
@@ -1645,11 +1665,11 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 	return count
 }
 
-func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, shimwire.Prompt) {
+func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, rigTask) {
 	r.t.Helper()
 	token := r.token(issue, claim.RoleImplementer)
 	var found *retroAgent
-	var task shimwire.Prompt
+	var task rigTask
 	if !testwait.Holds(retroWait, retroPoll, func() bool {
 		if launches := launchesSince(r.rt, token, 0); len(launches) > mark.launches {
 			r.mu.Lock()
@@ -1671,9 +1691,9 @@ func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, s
 		}
 		from := 0
 		if a == mark.agent {
-			from = mark.prompts
+			from = mark.tasks
 		}
-		for _, p := range a.promptsFrom(from) {
+		for _, p := range a.tasksFrom(from) {
 			if retroTaskText(p.Message, true) {
 				found, task = a, p
 				return true

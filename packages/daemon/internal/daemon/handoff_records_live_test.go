@@ -311,6 +311,7 @@ func (r *handoffRecordsLive) a3Accepted() {
 func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	t := r.t
 	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_tester")
+	tester.awaitTask()
 	report := string(r.smallBody(r.a7, "test", "every criterion holds"))
 	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", Report: report})
 	if status != http.StatusOK {
@@ -323,11 +324,11 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	r.note("read back: %s is in %s", r.a7, got.Phase)
 
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
-	task := reviewer.awaitPrompt(handoffLine(r.a7, "test", written.Version))
+	task := reviewer.awaitTask(handoffLine(r.a7, "test", written.Version))
 	if !strings.Contains(task.Message, tester.session) || !strings.Contains(task.Message, strings.TrimSpace(report)) {
-		t.Fatalf("the reviewer was prompted %q, want it to name the tester's session %s and carry the report %q", task.Message, tester.session, report)
+		t.Fatalf("the reviewer's task is %q, want it to name the tester's session %s and carry the report %q", task.Message, tester.session, report)
 	}
-	r.note("the reviewer's shim was prompted: %q", task.Message)
+	r.note("the reviewer took its task: %q", task.Message)
 	meta, body := r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(written.Version))
 	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", written.Version, written.ID)) || !strings.Contains(meta, tester.session) || string(body) != report {
 		t.Fatalf("the reviewer's handoff-read printed %q and a body of %d bytes, want version %d (id %s) by %s and the report byte for byte",
@@ -339,8 +340,8 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 func (r *handoffRecordsLive) rounds() {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
-	task := implementer.awaitPrompt()
-	r.note("the implementer's shim was prompted: %q", task.Message)
+	task := implementer.awaitTask()
+	r.note("the implementer took its task: %q", task.Message)
 	first := string(r.smallBody(r.renew, "implement", "round 1"))
 	r.renewHead.pushed("round-1-" + r.renew)
 	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, Report: first})
@@ -354,8 +355,8 @@ func (r *handoffRecordsLive) rounds() {
 	r.note("read back: %s is in testing", r.renew)
 
 	tester := r.claimant(claim.RoleTester, r.renew, "ses_renew_tester")
-	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 1), strings.TrimSpace(first))
-	r.note("the tester's shim was prompted: %q", task.Message)
+	task = tester.awaitTask(handoffLine(r.renew, "implement", 1), strings.TrimSpace(first))
+	r.note("the tester took its task: %q", task.Message)
 	failed := string(r.smallBody(r.renew, "test", "round 1 fails"))
 	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", Report: failed})
 	if status != http.StatusOK {
@@ -366,8 +367,8 @@ func (r *handoffRecordsLive) rounds() {
 	tester.endTurn()
 	r.waitPhase(r.renew, phase.Implementing)
 	r.note("read back: %s is back in implementing", r.renew)
-	task = implementer.awaitPrompt()
-	r.note("the implementer's shim was prompted: %q", task.Message)
+	task = implementer.awaitTask()
+	r.note("the implementer took its task: %q", task.Message)
 
 	second := string(r.smallBody(r.renew, "implement", "round 2"))
 	r.renewHead.pushed("round-2-" + r.renew)
@@ -379,8 +380,8 @@ func (r *handoffRecordsLive) rounds() {
 	r.recorded(r.renew, "implement", 2, implementer.session, second)
 	implementer.endTurn()
 	r.waitPhase(r.renew, phase.Testing)
-	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 2), strings.TrimSpace(second))
-	r.note("read back: %s is in testing again; the tester's shim was prompted: %q", r.renew, task.Message)
+	task = tester.awaitTask(handoffLine(r.renew, "implement", 2), strings.TrimSpace(second))
+	r.note("read back: %s is in testing again; the tester took its task: %q", r.renew, task.Message)
 }
 
 func (r *handoffRecordsLive) completionHead() {
@@ -801,7 +802,7 @@ type handoffClaimant struct {
 	mu         sync.Mutex
 	turnSince  time.Time
 	replaced   bool
-	prompts    chan shimwire.Prompt
+	tasks      chan rigTask
 }
 
 func (r *handoffRecordsLive) claimant(role claim.Role, issue, session string) *handoffClaimant {
@@ -854,7 +855,7 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	r.built.mu.Unlock()
 	c := &handoffClaimant{
 		r: r, token: token, issue: launch.Issue, session: session, generation: launch.Generation,
-		sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8),
+		sh: dialShim(t, address, launch.BootToken), tasks: make(chan rigTask, 8),
 	}
 	testwait.Eventually(t, "the shim of "+string(token)+" connected", func() bool {
 		return r.d.claim(token).State == string(supervise.StateShimConnected)
@@ -872,6 +873,7 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	}
 	c.secret = registered.Secret
 	c.sh.serve(c.serve)
+	c.listen()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -906,19 +908,39 @@ func (c *handoffClaimant) serve() {
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			c.mu.Lock()
-			c.turnSince = time.Now()
-			c.mu.Unlock()
-			c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
+		}
+	}
+}
+
+func (c *handoffClaimant) listen() {
+	queue := c.r.notices.takeTasks(c.token, c.session)
+	c.sh.serve(func() {
+		for {
 			select {
-			case c.prompts <- f:
+			case task, held := <-queue:
+				if !held {
+					return
+				}
+				c.take(task)
+				select {
+				case c.tasks <- task:
+				case <-c.sh.stopping:
+					return
+				}
 			case <-c.sh.stopping:
 				return
 			}
 		}
-	}
+	})
+}
+
+func (c *handoffClaimant) take(task rigTask) {
+	c.mu.Lock()
+	c.turnSince = time.Now()
+	c.mu.Unlock()
+	c.send(envoyCard(task.EventID))
+	c.send(shimwire.AgentStart{})
+	c.send(workedAnswer())
 }
 
 func (c *handoffClaimant) send(frame shimwire.Frame) {
@@ -953,20 +975,20 @@ func (c *handoffClaimant) endTurn() {
 	c.send(shimwire.AgentEnd{})
 }
 
-func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
+func (c *handoffClaimant) awaitTask(want ...string) rigTask {
 	c.r.t.Helper()
 	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
 	deadline := time.After(bound)
 	for {
 		select {
-		case prompt := <-c.prompts:
-			if holdsAll(prompt.Message, want) {
-				return prompt
+		case task := <-c.tasks:
+			if holdsAll(task.Message, want) {
+				return task
 			}
-			c.r.note("%s was first prompted with another task: %q", c.token, prompt.Message)
+			c.r.note("%s first took another task: %q", c.token, task.Message)
 		case <-deadline:
-			c.r.t.Fatalf("%s was prompted with no task holding %q within %s", c.token, want, bound)
-			return shimwire.Prompt{}
+			c.r.t.Fatalf("%s took no task holding %q within %s", c.token, want, bound)
+			return rigTask{}
 		}
 	}
 }

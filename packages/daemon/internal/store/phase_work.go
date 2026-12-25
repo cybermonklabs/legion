@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
@@ -95,6 +96,43 @@ func writePhaseCompletion(ctx context.Context, tx pgx.Tx, c supervise.Claim) err
 		completion.Session, int64(completion.Generation), string(completion.Phase), completion.PlanTask, completion.Entry)
 	if err != nil {
 		return fmt.Errorf("write phase completion of %s: %w", c.Token, err)
+	}
+	return nil
+}
+
+func ReadClaimForUpdate(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, error) {
+	return scanClaim(tx.QueryRow(ctx, claimSelect+` where c.token=$1 for update of c`, string(token)))
+}
+
+func restoreRetiredCompletion(ctx context.Context, tx pgx.Tx, c supervise.Claim, deliveryID string) error {
+	restore := c.RetirementRestore
+	landed, err := ReadClaimForUpdate(ctx, tx, c.Token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return supervise.ErrRetirementMoved
+	}
+	if err != nil {
+		return fmt.Errorf("read the retired claim %s: %w", c.Token, err)
+	}
+	if landed.Session != c.Session || landed.Generation != c.Generation ||
+		landed.WorkRevision != c.WorkRevision || landed.WorkRevisionOp != c.WorkRevisionOp {
+		return supervise.ErrRetirementMoved
+	}
+	if landed.Pending != nil && (!restore.Owed || landed.Pending.ID != deliveryID) {
+		return supervise.ErrRetirementMoved
+	}
+	if landed.CompletedPhase != restore.After && !(restore.Owed && landed.CompletedPhase == restore.Before) {
+		return supervise.ErrRetirementMoved
+	}
+	if landed.CompletedPhase == restore.Before {
+		return nil
+	}
+	before := restore.Before
+	_, err = tx.Exec(ctx, `update claims set completed_phase_session=$2, completed_phase_generation=$3,
+		completed_phase_name=$4, completed_phase_task=$5, completed_phase_entry=$6, completed_phase_revision=$7
+		where token=$1`, string(c.Token), before.Session, int64(before.Generation),
+		string(before.Phase), before.PlanTask, before.Entry, int64(before.Revision))
+	if err != nil {
+		return fmt.Errorf("restore the prior completion of %s: %w", c.Token, err)
 	}
 	return nil
 }

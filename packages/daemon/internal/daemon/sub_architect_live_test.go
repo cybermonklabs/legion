@@ -294,7 +294,7 @@ func (r *subArchitectLive) failureStep() {
 	t := r.t
 	c := r.child
 	planner := r.register(c, claim.RolePlanner, "ses_c_planner", 0)
-	task := planner.awaitPrompt(1)
+	task := planner.awaitTask(1)
 	r.note("registered and readied %s's planner as session %s; it took its task: %q", c, planner.session, firstLine(task.Message))
 
 	architect := r.token(c, claim.RoleArchitect)
@@ -353,7 +353,7 @@ func (r *subArchitectLive) failureStep() {
 	r.note("read back: no launch of %s since its failure, and it is still failed", architect)
 
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
-	task = planner.awaitPrompt(1)
+	task = planner.awaitTask(1)
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
@@ -724,6 +724,7 @@ func (r *subArchitectLive) register(issue string, role claim.Role, session strin
 	}
 	c.secret = registered.Secret
 	c.sh.serve(c.serve)
+	c.listen()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -743,7 +744,7 @@ type subArchitectSession struct {
 	writing sync.Mutex
 	mu      sync.Mutex
 	turn    bool
-	prompts []shimwire.Prompt
+	tasks   []rigTask
 }
 
 func (c *subArchitectSession) serve() {
@@ -770,19 +771,37 @@ func (c *subArchitectSession) serve() {
 			if !c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}) {
 				return
 			}
-		case shimwire.Prompt:
-			if !c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}) {
-				return
-			}
-			c.mu.Lock()
-			c.turn = true
-			c.prompts = append(c.prompts, f)
-			c.mu.Unlock()
-			if !c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
+		}
+	}
+}
+
+func (c *subArchitectSession) listen() {
+	queue := c.r.notices.takeTasks(c.token, c.session)
+	c.sh.serve(func() {
+		for {
+			select {
+			case task, held := <-queue:
+				if !held || !c.take(task) {
+					return
+				}
+			case <-c.sh.stopping:
 				return
 			}
 		}
+	})
+}
+
+func (c *subArchitectSession) take(task rigTask) bool {
+	c.mu.Lock()
+	c.turn = true
+	c.mu.Unlock()
+	if !c.send(envoyCard(task.EventID)) {
+		return false
 	}
+	c.mu.Lock()
+	c.tasks = append(c.tasks, task)
+	c.mu.Unlock()
+	return c.send(shimwire.AgentStart{}) && c.send(workedAnswer())
 }
 
 func (c *subArchitectSession) end() {
@@ -795,19 +814,19 @@ func (c *subArchitectSession) send(frame shimwire.Frame) bool {
 	return c.sh.writer.WriteFrame(frame) == nil
 }
 
-func (c *subArchitectSession) awaitPrompt(n int) shimwire.Prompt {
+func (c *subArchitectSession) awaitTask(n int) rigTask {
 	c.r.t.Helper()
-	var prompt shimwire.Prompt
-	testwait.Eventually(c.r.t, fmt.Sprintf("prompt %d of %s", n, c.token), func() bool {
+	var task rigTask
+	testwait.Eventually(c.r.t, fmt.Sprintf("task %d of %s", n, c.token), func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if len(c.prompts) < n {
+		if len(c.tasks) < n {
 			return false
 		}
-		prompt = c.prompts[n-1]
+		task = c.tasks[n-1]
 		return true
 	})
-	return prompt
+	return task
 }
 
 func (c *subArchitectSession) grant() string {

@@ -170,12 +170,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	var sessionStops sessionStopsInFlight
-	conns, specs := stagedSupervision(listener,
+	tasks, specs := stagedSupervision(taskPublisher(cfg.EnvoyURL, p.listener),
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
-		Conns:                   conns,
+		Conns:                   listener,
 		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   specs,
 		WorkerEvent:             p.workerEvent,
@@ -209,17 +209,19 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		ProviderErrorRunReached: p.providerErrorRunReached,
 		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
 		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.listener),
-		Clock:                   p.clock,
-		Log:                     log,
-		ClaimWriteRefused:       p.claimWriteRefused,
-		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-		BoundWrite:              pg.BoundAfterAcquire,
-		Limits: supervise.Limits{
-			LaunchFailures: cfg.LaunchFailureLimit,
-			PromptFailures: cfg.PromptFailureLimit,
-			PromptRetires:  cfg.PromptRetireLimit,
+		CurrentRoleGrant:        roleGrantLookup(cfg.EnvoyURL, p.listener),
+		ReofferCompletedTask:    p.reofferCompletedTask,
+		CommitTurnOutcome: func(ctx context.Context, reoffer bool, write func(context.Context) error) error {
+			return commitTurnOutcome(ctx, st.Pool(), reoffer, write)
 		},
-		ControllerSessionMaxAge: cfg.ControllerSessionMaxAge,
+		ReadTurnOutcomeAfterWrite: st.ReadTurnOutcomeAfterWrite,
+		Clock:                     p.clock,
+		Log:                       log,
+		ClaimWriteRefused:         p.claimWriteRefused,
+		Worker:                    func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		BoundWrite:                pg.BoundAfterAcquire,
+		Limits:                    supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit},
+		ControllerSessionMaxAge:   cfg.ControllerSessionMaxAge,
 		Timeouts: supervise.Timeouts{
 			Boot:                  cfg.WorkerBootTimeout,
 			RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
@@ -237,6 +239,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RefreshGate:         refreshGate,
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
+		TaskPluginFloor:     api.TaskPluginFloor(),
+		Tasks:               tasks,
 		PluginRelaunchable:  p.pluginRelaunchable,
 		NoPluginInstall:     noPluginInstall(cfg),
 		ProjectReleaseHolds: p.release.held,
@@ -263,9 +267,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
-	if releaseStopped != nil {
-		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
-	}
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.planRole, supervisionOf.recorder, supervisionOf.restoreRegistry = planRole, recorder, restoreRegistry

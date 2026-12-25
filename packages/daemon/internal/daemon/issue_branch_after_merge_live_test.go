@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -307,7 +306,7 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	}
 }
 
-func (l *issueBranchAfterMergeLive) startTask() (*stepClaimant, shimwire.Prompt) {
+func (l *issueBranchAfterMergeLive) startTask() (*stepClaimant, rigTask) {
 	l.t.Helper()
 	l.givePlan(afterMergePlan...)
 	l.openGate(phase.Implementing)

@@ -32,7 +32,6 @@ type claimWake struct {
 	issue     record.Issue
 	parked    bool
 	bootStart bool
-	bootUntil time.Time
 }
 
 func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake, error) {
@@ -45,7 +44,7 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 	}
 	wake := claimWake{machine: machine, view: machine.View()}
 	var err error
-	if wake.bootUntil, wake.bootStart, err = r.bootStartComing(ctx, wake.view); err != nil {
+	if wake.bootStart, err = r.bootStartComing(ctx, wake.view); err != nil {
 		return claimWake{}, err
 	}
 	if !wake.view.Released() && !wake.view.ExitSuspended() {
@@ -76,7 +75,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 		return r.launchParked(wake.view, detail)
 	}
 	if wake.bootStart {
-		return bootStartWait(detail, wake.view, wake.bootUntil)
+		return bootStartWait(detail, wake.view)
 	}
 	if !wake.resume {
 		return nil

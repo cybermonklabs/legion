@@ -124,7 +124,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	}
 
 	r.arch.silent(liveSettle)
-	r.note("read back over %s: the daemon sent the architect's connection nothing at all", liveSettle)
+	r.note("read back over %s: the daemon sent the architect's connection nothing at all, and published its role no task", liveSettle)
 	r.published(r.key)
 	r.heard[claim.RoleArchitect]++
 	if heard := r.heardOn(r.key); !maps.Equal(heard, r.heard) {
@@ -144,7 +144,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 
 func (r *conflictMergerLive) startMergerOnConflict() {
 	t := r.t
-	r.arch.startTurn("")
+	r.arch.startTurn()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", r.key, status, body)
@@ -155,8 +155,8 @@ func (r *conflictMergerLive) startMergerOnConflict() {
 	r.note("read back: %s is in %s, status %s", r.key, retro.Phase, retro.Status)
 
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	prompt := r.imp.takeTask("Phase: retro")
-	r.note("read back: the implementer was launched, registered and prompted its retro task (%s)", firstLine(prompt.Message))
+	task := r.imp.takeTask("Phase: retro")
+	r.note("read back: the implementer was launched, registered and took its retro task (%s)", firstLine(task.Message))
 	r.published(r.key)
 	if pr := r.pullRequestOf(r.key); pr.ConflictingHead != mergerAcceptedHead {
 		t.Fatalf("retro lost the conflict: %q, want %q", pr.ConflictingHead, mergerAcceptedHead)
@@ -187,7 +187,7 @@ func (r *conflictMergerLive) startMergerOnConflict() {
 		t.Fatalf("the merger started with conflict %q, want %q", pr.ConflictingHead, mergerAcceptedHead)
 	}
 	r.merger = r.claimant(claim.RoleMerger, "ses_merger")
-	task := r.merger.takeTask("Phase: merging")
+	task = r.merger.takeTask("Phase: merging")
 	r.note("read back: the merger took its merging task — %s", task.Message)
 	r.published(r.key)
 	notices := r.architectNoticesSince()

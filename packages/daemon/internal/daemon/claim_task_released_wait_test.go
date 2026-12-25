@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -22,6 +21,11 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("a", "b")
 	waiter, asker := starts["a"].agent, starts["b"].agent
+	card := starts["b"].prompt
+	if held := r.d.claim(asker.token); card.EventID == "" || card.Claim != asker.token ||
+		held.Pending == nil || held.Pending.ID != card.DeliveryID || held.Pending.ConfirmedAt == nil {
+		t.Fatalf("b's first card %+v left its claim holding %+v, want b's delivery confirmed by its own Envoy card", card, held.Pending)
+	}
 
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
 		ClaimToken: waiter.token, SessionID: waiter.session, Secret: waiter.secret, WaitingOn: "a check that runs for two hours",
@@ -68,7 +72,7 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 		t.Fatalf("the ask of b's agent, idle with its step open and no task, while a's wait gave %s's slot back, was answered %+v: "+
 			"want the resume task of b's step and no delivery id", r.key, answer)
 	}
-	if step, ok := taskStepOf(shimwire.Prompt{Message: answer.Task}); !ok || step.task != "b" || step.place != 1 || step.phase != string(phase.Implementing) {
+	if step, ok := taskStepOf(rigTask{Message: answer.Task}); !ok || step.task != "b" || step.place != 1 || step.phase != string(phase.Implementing) {
 		t.Fatalf("the ask of b's agent was answered %q (read as %+v, %t), want the task of b's first step, implementing", answer.Task, step, ok)
 	}
 	if waited := ask(waiter); waited.Task != "" || waited.DeliveryID != "" {

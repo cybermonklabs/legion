@@ -60,6 +60,7 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
+	tasks := taskListenerFor(t, &cfg)
 	rt := fake.NewRuntime()
 	var record built
 	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
@@ -110,19 +111,20 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 		t.Fatalf("the controller's grant = %d; body %s", status, body)
 	}
 
+	queue := tasks.takeTasks(token, "ses_controller")
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_controller", Secret: registration.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
-	prompt := sh.prompt()
-	if prompt.Message != ControllerStartMessage {
-		t.Fatalf("the controller was prompted %q, want the start message %q", prompt.Message, ControllerStartMessage)
+	task := sh.task(queue)
+	if task.Message != ControllerStartMessage {
+		t.Fatalf("the controller was published %q, want the start message %q", task.Message, ControllerStartMessage)
 	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	sh.send(envoyCard(task.EventID))
 	sh.send(shimwire.AgentStart{})
+	sh.send(workedAnswer())
 	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)
 		return c.State == string(supervise.StateIdle) && c.Pending == nil

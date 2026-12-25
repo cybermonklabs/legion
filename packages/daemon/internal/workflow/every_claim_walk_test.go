@@ -336,8 +336,8 @@ func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	second := walkSecondAgent(t, issue.Key, claim.RoleImplementer)
 	for _, token := range []claim.Token{own, second} {
 		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0, 0, 0)`,
+			state, launch_failures, uncertain_streak)
+			values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0)`,
 			string(token), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
 			t.Fatalf("seed the claim %s: %v", token, err)
 		}
@@ -531,8 +531,8 @@ func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'released')`,
+		state, launch_failures, uncertain_streak, suspended_by)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 'released')`,
 		string(token), key, string(role)); err != nil {
 		t.Fatalf("seed the released claim of %s on %s: %v", agent, key, err)
 	}
@@ -558,8 +558,8 @@ func settlementWakeReachesSecondClaim(t *testing.T) {
 			record.RunEntry{Entry: 1}, stepClock, true)
 	}
 	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
-		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'implementer', 1, 'session-implementer-2', '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
+		session, session_file, state, suspended_by, serving_generation, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $3, 'implementer', 1, 'session-implementer-2', '', 'suspended', 'released', $4, 0, 0)`,
 		string(second), wakeProjectToken(t), key, wakeIssueGeneration); err != nil {
 		t.Fatalf("seed the released claim %s: %v", second, err)
 	}
@@ -595,8 +595,8 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 		t.Fatalf("write the issue: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0)`,
 		string(own), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
 		t.Fatalf("seed the own claim %s: %v", own, err)
 	}

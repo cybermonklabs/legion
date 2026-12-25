@@ -21,7 +21,7 @@ func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
 		d.ProviderErrorRunReached = func(Claim, string) { *notices++ }
 	}}, set...)...)
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.errorTurn(RequestTurnOutcome{Message: "overloaded_error", HTTPStatus: 529})
 		if turn+1 < providerErrorRunTold {
 			h.climbs(turn+1, promptRetryDelay(turn+1))
 		}
@@ -64,9 +64,10 @@ func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t
 	}
 	h.wantPrompts(sent + 1)
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.errorTurn(RequestTurnOutcome{Message: "overloaded_error", HTTPStatus: 529})
 		if turn+1 < providerErrorRunTold {
 			h.climbs(sent+1+turn, promptRetryMax)
 		}
@@ -107,7 +108,7 @@ func runtimeRefusalReason(err error) string {
 	return ""
 }
 
-func TestAClaimBeingCompactedIsBusyUntilTheCompactionEnds(t *testing.T) {
+func TestAClaimBeingCompactedIsPublishedNothingUntilTheCompactionEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
@@ -182,7 +183,7 @@ func TestATurnThatEndsDuringACompactionLeavesTheClaimWorking(t *testing.T) {
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	if got := h.state(); got != StateWorking {
 		t.Fatalf("the claim is %s after a turn ended under the compaction, want it still working", got)
@@ -236,7 +237,7 @@ func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *test
 	}
 	h.wantPrompts(ladderSends)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	if got := h.state(); got != StateIdle {
 		t.Fatalf("the claim is %s after that turn ended, want idle", got)
@@ -770,7 +771,7 @@ func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNo
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 
 	h.observe(runtime.Alive)
@@ -1096,7 +1097,7 @@ func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBa
 		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateSuspended)
 	h.wantPrompts(ladderSends)
@@ -1169,7 +1170,7 @@ func restartedMidCompaction(t *testing.T) *harness {
 	return h
 }
 
-func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn(t *testing.T) {
+func TestARestartWhileASessionIsBeingCompactedPublishesTheOwedTaskIntoTheTurnItsAgentIsIn(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
@@ -1178,22 +1179,24 @@ func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn
 	h.connect()
 
 	h.wantState(StateWorking)
-	h.wantPrompts(ladderSends)
+	wantOwedSentNext(t, h, owed)
 	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
+		t.Fatalf("the claim holds %+v, want the task %s published and not yet taken", got, owed)
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.take()
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
-	wantOwedSentNext(t, h, owed)
+	wantTaskSettled(h, owed, "the end of the turn that took the card published at the hello")
+	h.wantPrompts(ladderSends + 1)
 }
 
 func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 	t.Helper()
 	prompts := h.wantPrompts(ladderSends + 1)
 	if prompts[ladderSends].DeliveryID != owed {
-		t.Fatalf("the send after the restart carried %q, want the task the claim owed, %q", prompts[ladderSends].DeliveryID, owed)
+		t.Fatalf("the publish after the restart carried %q, want the task the claim owed, %q", prompts[ladderSends].DeliveryID, owed)
 	}
 }
 
@@ -1208,11 +1211,11 @@ func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNo
 	h.wantState(StateIdle)
 	wantOwedSentNext(t, h, owed)
 	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v, want the task %s kept unconfirmed until a turn of it starts", got, owed)
+		t.Fatalf("the claim holds %+v, want the task %s kept unconfirmed until the agent takes it", got, owed)
 	}
 }
 
-func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNamesNoDelivery(t *testing.T) {
+func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatTakesNoCardOfIt(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
@@ -1220,32 +1223,16 @@ func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNa
 
 	h.connect()
 	h.wantState(StateWorking)
-	h.wantPrompts(ladderSends)
+	wantOwedSentNext(t, h, owed)
 
 	h.must(StreamTurnStart{Claim: h.token})
 	if got := h.claim().Pending; got == nil || got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("after a start that names no delivery the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
+		t.Fatalf("after a turn's start the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
-	if got := h.claim().Pending; got == nil || got.ID != owed {
-		t.Fatalf("after that turn's end the claim holds %+v, want the task %s still owed", got, owed)
+	if got := h.claim().Pending; got == nil || got.ID != owed || !got.ConfirmedAt.IsZero() {
+		t.Fatalf("after that turn's end the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
-	wantOwedSentNext(t, h, owed)
-}
-
-func TestARestartWhileASessionIsBeingCompactedConfirmsTheOwedTaskAtAStartThatNamesIt(t *testing.T) {
-	t.Parallel()
-	h := restartedMidCompaction(t)
-	owed := h.pending().ID
-	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
-
-	h.connect()
-	h.wantState(StateWorking)
-
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: owed})
-	if got := h.claim().Pending; got == nil || got.ID != owed || got.ConfirmedAt.IsZero() {
-		t.Fatalf("after a start that names the owed task the claim holds %+v, want the task %s confirmed", got, owed)
-	}
-	h.wantPrompts(ladderSends)
+	h.wantPrompts(ladderSends + 1)
 }

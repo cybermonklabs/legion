@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
@@ -25,8 +24,11 @@ func (h *harness) registerFresh() {
 		CapabilityHash: []byte("capability"),
 		PluginContract: h.deps.PluginContract,
 	})
+	h.tasks.answerWith(freshSessionHolder)
 	h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: replacingSession})
 }
+
+func freshSessionHolder(taskPublish) (string, error) { return replacingSession, nil }
 
 func (h *harness) wantAbandonedToldBy(by, when string) {
 	h.t.Helper()
@@ -80,6 +82,7 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 	}
 
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
@@ -120,47 +123,48 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 	}
 }
 
-func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
+func TestARefusedPublishLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	refusal := h.abandonSession()
 	h.registerFresh()
 	base := len(h.prompts())
-	h.conn.RefusePrompt("the agent will not take it")
+	h.tasks.answerWith(func(taskPublish) (string, error) { return "another-session", nil })
 
 	h.must(RequestDeliver{Claim: h.token, Task: "Continue Workflow. Issue: LEGION-209. Phase: implementing."})
 
 	if first := h.wantPrompts(base + 1)[base].Message; !strings.Contains(first, session) {
-		t.Fatalf("the refused prompt is %q, want it to name the abandoned session %q", first, session)
+		t.Fatalf("the refused publish is %q, want it to name the abandoned session %q", first, session)
 	}
 	if told, stored := h.claim().Abandoned.Told, h.store.load(h.token).Abandoned.Told; told || stored {
-		t.Fatalf("after the refusal the claim records the abandonment told = %v and the store %v, want it untold in both: the agent the prompt was refused by never read it", told, stored)
+		t.Fatalf("after the refusal the claim records the abandonment told = %v and the store %v, want it untold in both: the publish reached no session of the claim's", told, stored)
 	}
 
-	h.conn.FailPrompt(nil)
+	h.tasks.answerWith(freshSessionHolder)
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 
-	acknowledged := h.wantPrompts(base + 2)[base+1]
+	published := h.wantPrompts(base + 2)[base+1]
 	for _, want := range []string{session, "abandoned", refusal, "legion/LEGION-209",
 		"dispatch handoff-read --issue LEGION-209 --phase", handoffWordsClause()} {
-		if !strings.Contains(acknowledged.Message, want) {
-			t.Errorf("the task the agent acknowledged does not name %q:\n%s", want, acknowledged.Message)
+		if !strings.Contains(published.Message, want) {
+			t.Errorf("the task the listener stored does not name %q:\n%s", want, published.Message)
 		}
 	}
-	h.wantAbandonedToldBy("", "at the acknowledgement")
+	h.wantAbandonedToldBy("", "at the publish")
 
 	h.must(StreamTurnStart{Claim: h.token})
-	h.wantAbandonedToldBy(acknowledged.DeliveryID, "once the task's turn began")
+	h.take()
+	h.wantAbandonedToldBy(published.DeliveryID, "once the agent took the task")
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 
 	if next := h.wantPrompts(base + 3)[base+2].Message; next != "the next task" {
-		t.Errorf("the task after the one the agent acknowledged is %q, want the task alone", next)
+		t.Errorf("the task after the one the agent took is %q, want the task alone", next)
 	}
 }
 
-func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
+func TestAnAbandonedSessionsSentenceIsToldAtTheTake(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	refusal := h.abandonSession()
@@ -171,33 +175,35 @@ func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: "Continue Workflow. Issue: LEGION-209. Phase: implementing."})
 	first := h.wantPrompts(base + 1)[base]
 	wantSays(t, first.Message, says...)
-	h.wantAbandonedToldBy("", "at the acknowledgement")
+	h.wantAbandonedToldBy("", "at the publish")
 
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-	h.wantAbandonedToldBy("", "after the busy answer")
-
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	second := h.wantPrompts(base + 2)[base+1]
-	wantSays(t, second.Message, says...)
 	h.must(StreamTurnStart{Claim: h.token})
-	h.wantAbandonedToldBy(second.DeliveryID, "once the task's turn began")
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantAbandonedToldBy("", "after a turn that took no card of the task")
+	h.wantPrompts(base + 1)
 
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: second.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
+	h.wantAbandonedToldBy(first.DeliveryID, "once the agent took the task")
+
+	h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+	h.must(StreamTurnEnd{Claim: h.token})
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the late busy answer = %+v, want the confirmation taken back", p)
+		t.Fatalf("pending after the turn the provider failed = %+v, want the confirmation taken back", p)
 	}
 	h.wantAbandonedToldBy("", "after the confirmation that told it was taken back")
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	third := h.wantPrompts(base + 3)[base+2]
-	wantSays(t, third.Message, says...)
+	h.advance(promptRetryDelay(1))
+	second := h.wantPrompts(base + 2)[base+1]
+	wantSays(t, second.Message, says...)
 	h.must(StreamTurnStart{Claim: h.token})
-	h.wantAbandonedToldBy(third.DeliveryID, "once the task's own turn began")
+	h.take()
+	h.wantAbandonedToldBy(second.DeliveryID, "once the agent took the task again")
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
-	if next := h.wantPrompts(base + 4)[base+3].Message; next != "the next task" {
-		t.Errorf("the task after the one whose turn told the abandonment is %q, want the task alone", next)
+	if next := h.wantPrompts(base + 3)[base+2].Message; next != "the next task" {
+		t.Errorf("the task after the one whose take told the abandonment is %q, want the task alone", next)
 	}
 }
 

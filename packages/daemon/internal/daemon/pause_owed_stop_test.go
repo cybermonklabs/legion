@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -112,7 +113,10 @@ func (r *podUpdateRig) standingHolds() (int, error) {
 
 func (r *podUpdateRig) repairOwed(role claim.Role) {
 	r.t.Helper()
-	_ = r.machineOf(role).Handle(r.ctx, supervise.StreamPromptResult{Claim: r.tokens[role], DeliveryID: "no delivery of this claim", AgentInvoked: true})
+	_ = r.machineOf(role).Handle(r.ctx, supervise.StreamAnswered{
+		Claim: r.tokens[role], Model: workedProvider + "/" + workedModel, StopReason: "stop",
+		Generation: math.MaxUint64,
+	})
 }
 
 func (r *podUpdateRig) parkLaunch(role claim.Role) {

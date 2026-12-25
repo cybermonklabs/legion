@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -157,49 +156,13 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgain
 		t.Fatalf("the aborted refresh logged %v, want one line saying why it relaunched nothing", lines)
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 
 	h.mustRefreshPass(gate, "sweep")
 
 	h.wantWaitingWake(WakePluginRefresh)
 	gate.wantAsks(t, "the sweep after the turn ended", refreshAsks{asked: 2, granted: 2, released: 1})
-}
-
-func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *testing.T) {
-	t.Parallel()
-	h, gate := gatedHarness(t, wakeRate)
-	h.reach(StateReady)
-	h.m.deps.PluginContract = refreshContract
-	kept := h.locator()
-
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-	acked := h.wantPrompts(1)[0].DeliveryID
-
-	h.mustRefreshPass(gate, "sweep")
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
-		t.Fatal("the park left the turn bound of the process the refresh replaces armed, want it disarmed")
-	}
-
-	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: refreshContract})
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 1)
-	h.wantCalls("Resume", 0)
-	if got := h.claim(); got.Locator == nil || *got.Locator != kept || got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim whose refresh found it current records %+v marked for %d, want the process it still runs, %+v, marked for 0",
-			got.Locator, got.PluginRelaunchFor, kept)
-	}
-	if p := h.pending(); p.ID != acked {
-		t.Fatalf("the claim holds %+v, want the task %s it was already working", p, acked)
-	}
-	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the acknowledged prompt the aborted refresh kept waits for its turn on nothing, want the bound armed again")
-	}
-	gate.wantAsks(t, "the refresh that found its claim current", refreshAsks{asked: 1, granted: 1, released: 1})
 }
 
 func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
@@ -456,83 +419,7 @@ func (h *harness) taskTheAgentTook() string {
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})
 	p := h.pending()
 	if p.DeliveredAt.IsZero() {
-		h.t.Fatalf("the task is %+v, want it prompted and acknowledged: a task the daemon held back is settled by the turn that ends", p)
+		h.t.Fatalf("the task is %+v, want it published to the claim's role", p)
 	}
 	return p.ID
-}
-
-func (h *harness) turnEndsWithItsResultToCome(sent string) {
-	h.t.Helper()
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
-	h.wantState(StateWorking)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateIdle)
-	if p := h.pending(); p.ID != sent || p.ConfirmedAt.IsZero() {
-		h.t.Fatalf("the task after the turn ended is %+v, want %s still confirmed: the prompt's result decides whose turn that was", p, sent)
-	}
-}
-
-func (h *harness) wantTakeBackRefused(gate *fakeAdmitter, kept runtime.Locator, why string) {
-	h.t.Helper()
-	h.wantState(StateIdle)
-	h.wantStarts(h.token, 1)
-	h.wantCalls("Resume", 0)
-	if got := h.claim(); got.Locator == nil || *got.Locator != kept {
-		h.t.Fatalf("%s: the claim records %+v, want the process it still runs, %+v", why, got.Locator, kept)
-	}
-	if p := h.pending(); p.ConfirmedAt.IsZero() {
-		h.t.Fatalf("%s: the claim holds %+v, want the task still confirmed: the take-back's write did not land", why, p)
-	}
-	if held := h.m.View().WakeWaiting; held != nil {
-		h.t.Fatalf("%s: the claim names wake %+v, want none", why, held)
-	}
-	gate.wantAsks(h.t, why, refreshAsks{asked: 1, granted: 1, released: 1})
-
-	h.store.fail("PutDelivery", nil)
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-
-	h.wantWaitingWake(WakePluginRefresh)
-	gate.wantAsks(h.t, "the uncredited post after "+why, refreshAsks{asked: 2, granted: 2, released: 1})
-}
-
-func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.T) {
-	t.Parallel()
-	h, gate := gatedHarness(t, wakeRate)
-	h.reach(StateIdle)
-	kept := h.locator()
-	sent := h.taskTheAgentTook()
-
-	h.m.deps.PluginContract = refreshContract
-	h.mustRefreshPass(gate, "sweep")
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	h.turnEndsWithItsResultToCome(sent)
-
-	h.store.fail("PutDelivery", errBoom)
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantTakeBackRefused(gate, kept, "the take-back the store refused at the refresh's turn")
-}
-
-func TestATakeBackTheStoreRefusesAtTheRelaunchsOwnDecisionGivesTheCreditBack(t *testing.T) {
-	t.Parallel()
-	h, gate := gatedHarness(t, wakeRate)
-	h.reach(StateIdle)
-	kept := h.locator()
-	sent := h.taskTheAgentTook()
-	h.turnEndsWithItsResultToCome(sent)
-	h.m.deps.PluginContract = refreshContract
-
-	h.store.fail("PutDelivery", errBoom)
-	credit2 := gate.Admit()
-	if credit2 == nil {
-		t.Fatal("the sweep pass was refused its credit, want it granted")
-	}
-	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep", Credit: credit2}); !errors.Is(err, errBoom) {
-		t.Fatalf("the relaunch whose take-back the store refused = %v, want the store's refusal", err)
-	}
-
-	if got := h.claim(); got.PluginRelaunchFor != 0 {
-		t.Fatalf("PluginRelaunchFor after the refused take-back = %d, want 0: only a launch that starts a process writes the mark", got.PluginRelaunchFor)
-	}
-	h.wantTakeBackRefused(gate, kept, "the take-back the store refused at the relaunch's own decision")
 }
