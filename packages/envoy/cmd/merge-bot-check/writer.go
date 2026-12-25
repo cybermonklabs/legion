@@ -4,10 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -28,7 +26,7 @@ func writerCommand() subcommand {
 		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "git ref of main in the checkout, fetched after the interval's end")
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
-		_, _, err := writerSpan(o)
+		_, _, err := writerSpan(*o)
 		return err
 	}
 	return command
@@ -50,8 +48,9 @@ type writerRecord struct {
 	ForceBases     map[string]string           `json:"force_merge_bases"`
 	OpenPulls      []writerPull                `json:"open_pulls"`
 	ClosedPulls    []writerPull                `json:"closed_pulls"`
+	PullHistory    map[int]writerPullHistory   `json:"pull_history,omitempty"`
 	Checks         map[string][]writerCheckRun `json:"checks"`
-	RulesetHistory []rulesetVersion            `json:"ruleset_history"`
+	RulesetHistory []writerRulesetVersion      `json:"ruleset_history"`
 	Permissions    map[string]string           `json:"permissions"`
 	Ruleset        ruleset                     `json:"ruleset"`
 }
@@ -89,17 +88,18 @@ func (row writerJournalRow) gaveUp() *time.Time {
 type writerPull struct {
 	Number int `json:"number"`
 	Head   struct {
-		SHA string `json:"sha"`
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref,omitempty"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo,omitempty"`
 	} `json:"head"`
 	MergedAt       *time.Time `json:"merged_at,omitempty"`
 	MergeCommitSHA string     `json:"merge_commit_sha,omitempty"`
 	MergedBy       *runActor  `json:"merged_by,omitempty"`
 	CreatedAt      *time.Time `json:"created_at,omitempty"`
 	ClosedAt       *time.Time `json:"closed_at,omitempty"`
-}
-
-func (p writerPull) openAt(end time.Time) bool {
-	return p.CreatedAt.Before(end) && !p.ClosedAt.Before(end)
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
 }
 
 type writerCheckRun struct {
@@ -191,9 +191,7 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 			}
 		}
 	}
-	for _, pull := range slices.Concat(open, r.ClosedPulls) {
-		heads = append(heads, pull.Head.SHA)
-	}
+	heads = append(heads, c.collectWriterPullHeads(ctx, r)...)
 	merged, logins := intervalMerges(r, from, until, phases)
 	heads = append(heads, merged...)
 	r.Checks = map[string][]writerCheckRun{}
@@ -213,56 +211,49 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 
 func (c *apiClient) mergeBotRuns(ctx context.Context, repo, head string) ([]writerCheckRun, error) {
 	path := "/repos/" + repo + "/commits/" + url.PathEscape(head) + "/check-runs"
-	query := url.Values{"check_name": {checknames.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}, "per_page": {"100"}}
-	runs := []writerCheckRun{}
-	for page := 1; ; page++ {
-		query.Set("page", strconv.Itoa(page))
-		b, headers, err := c.request(ctx, http.MethodGet, path+"?"+query.Encode(), nil)
-		if err != nil {
-			return nil, err
-		}
-		var list struct {
-			Total *int             `json:"total_count"`
-			Runs  []writerCheckRun `json:"check_runs"`
-		}
-		if err := json.Unmarshal(b, &list); err != nil || list.Total == nil || list.Runs == nil {
-			return nil, fmt.Errorf("GitHub %s: invalid page", path)
-		}
-		runs = append(runs, list.Runs...)
-		if strings.Contains(headers.Get("Link"), `rel="next"`) && len(list.Runs) > 0 {
-			continue
-		}
-		if *list.Total > len(runs) {
-			return nil, fmt.Errorf("GitHub counts %d merge-bot check runs of App %d at %s, but its list holds %d", *list.Total, legionAppID, head, len(runs))
-		}
-		return runs, nil
+	query := url.Values{"check_name": {checknames.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}}
+	read, err := c.readListPages(ctx, listRead{key: "check_runs", limit: githubResultLimit}, path+"?"+query.Encode())
+	if err != nil {
+		return nil, err
 	}
+	if g := read.complete(); len(g) > 0 {
+		if read.Total != nil && *read.Total > len(read.Rows) && *read.Total < githubResultLimit {
+			return nil, fmt.Errorf("GitHub counts %d merge-bot check runs of App %d at %s, but its list holds %d", *read.Total, legionAppID, head, len(read.Rows))
+		}
+		return nil, fmt.Errorf("GitHub check runs at %s: %s %s", head, g[0].path, g[0].reason)
+	}
+	return listDecode[writerCheckRun](read)
 }
 
-var errReadToEnd = errors.New("read back to the interval's end")
-
 func (c *apiClient) closedSince(ctx context.Context, repo string, end time.Time) ([]writerPull, error) {
-	pulls := []writerPull{}
-	err := c.pages(ctx, "/repos/"+repo+"/pulls?state=closed&sort=updated&direction=desc", "", func(raw json.RawMessage) error {
-		var pull struct {
-			writerPull
-			UpdatedAt *time.Time `json:"updated_at"`
+	path := "/repos/" + repo + "/pulls?state=closed&sort=updated&direction=desc"
+	read, err := c.readListPages(ctx, listRead{stopAfterPage: func(page []json.RawMessage) bool {
+		if len(page) == 0 {
+			return false
 		}
-		if err := json.Unmarshal(raw, &pull); err != nil {
-			return err
-		}
-		switch {
-		case pull.UpdatedAt == nil || pull.CreatedAt == nil || pull.ClosedAt == nil:
-			return fmt.Errorf("GitHub's closed pull request #%d names no created_at, closed_at or updated_at", pull.Number)
-		case pull.UpdatedAt.Before(end):
-			return errReadToEnd
-		case pull.openAt(end):
-			pulls = append(pulls, pull.writerPull)
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, errReadToEnd) {
+		var last writerPull
+		return json.Unmarshal(page[len(page)-1], &last) == nil && last.UpdatedAt != nil && last.UpdatedAt.Before(end)
+	}}, path)
+	if err != nil {
 		return nil, err
+	}
+	closed, err := listDecode[writerPull](read)
+	if err != nil {
+		return nil, err
+	}
+	pulls := []writerPull{}
+	var newer time.Time
+	for _, pull := range closed {
+		if pull.UpdatedAt == nil || pull.CreatedAt == nil || pull.ClosedAt == nil {
+			return nil, fmt.Errorf("GitHub's closed pull request #%d names no created_at, closed_at or updated_at", pull.Number)
+		}
+		if !newer.IsZero() && pull.UpdatedAt.After(newer) {
+			return nil, fmt.Errorf("GitHub's closed pull requests are out of order at #%d", pull.Number)
+		}
+		newer = *pull.UpdatedAt
+		if !pull.UpdatedAt.Before(end) {
+			pulls = append(pulls, pull)
+		}
 	}
 	return pulls, nil
 }
@@ -271,10 +262,18 @@ func (c *apiClient) writerJournal(ctx context.Context, repo string, from, until 
 	rows := []writerJournalRow{}
 	at := map[int64]int{}
 	for day := from.Truncate(24 * time.Hour); day.Before(until); day = day.AddDate(0, 0, 1) {
+		source := "merge-bot journal on " + day.Format(time.DateOnly)
+		var raw json.RawMessage
+		if err := c.dispatchGet(ctx, "journal", repo, day.Format(time.DateOnly), &raw); err != nil {
+			return nil, err
+		}
+		if _, g := readDispatchJournal(source, raw); len(g) > 0 {
+			return nil, fmt.Errorf("%s: %s %s", source, g[0].path, g[0].reason)
+		}
 		var journal struct {
 			Entries []writerJournalRow `json:"entries"`
 		}
-		if err := c.dispatchGet(ctx, "journal", repo, day.Format(time.DateOnly), &journal); err != nil {
+		if err := json.Unmarshal(raw, &journal); err != nil {
 			return nil, err
 		}
 		for _, row := range journal.Entries {
@@ -764,13 +763,23 @@ func (d *writerDay) ownRuns(head string) ([]writerCheckRun, bool) {
 		return nil, false
 	}
 	var own []writerCheckRun
+	seen := map[int64]bool{}
 	for _, run := range runs {
+		if run.Name == "" || run.App.ID <= 0 {
+			return nil, false
+		}
 		if run.App.ID != legionAppID || run.Name != checknames.MergeBotCheck {
 			continue
 		}
-		if run.StartedAt.IsZero() {
+		switch run.Status {
+		case "completed", "queued", "in_progress", "requested", "waiting", "pending":
+		default:
 			return nil, false
 		}
+		if run.ID <= 0 || seen[run.ID] || run.StartedAt.IsZero() || run.HeadSHA != "" && run.HeadSHA != head {
+			return nil, false
+		}
+		seen[run.ID] = true
 		own = append(own, run)
 	}
 	slices.SortFunc(own, func(a, b writerCheckRun) int { return cmp.Compare(b.ID, a.ID) })
@@ -818,15 +827,13 @@ func (d *writerDay) checkStanding(out *result) {
 		sha    string
 	}
 	var heads []head
-	for _, pull := range r.OpenPulls {
-		heads = append(heads, head{pull.Number, pull.Head.SHA})
-	}
-	for _, pull := range r.ClosedPulls {
+	for pull, closed := range r.endpointPulls {
+		sha, err := r.PullHistory[pull.Number].headAt(pull, d.end, closed)
 		switch {
-		case pull.CreatedAt == nil || pull.ClosedAt == nil:
-			out.unread("when #%d, closed since the interval's end, was opened and closed was not read", pull.Number)
-		case pull.openAt(d.end):
-			heads = append(heads, head{pull.Number, pull.Head.SHA})
+		case err != nil:
+			out.unread("pull request #%d at the interval's end: %v", pull.Number, err)
+		case sha != "":
+			heads = append(heads, head{pull.Number, sha})
 		}
 	}
 	for _, row := range d.rows {

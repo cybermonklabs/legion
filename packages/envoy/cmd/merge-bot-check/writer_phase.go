@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -14,11 +15,11 @@ import (
 )
 
 const writerDescription = "Checks who merged into main over an interval, by the phase of the cutover, against the merge bot's journal.\n" +
-	"The interval is --from until --until (RFC 3339), or the UTC day --day. A commit lands on main when the update of main that brought it happened, as main's activity log records it (a force push brings the commits above the merge base of its before and after, from GitHub's compare); never by its committer date or its pull request's merged_at, which GitHub stamps up to a second later. Each commit on main's first-parent history that landed in the interval takes its phase from ruleset 12331919's version history at its landing: from the cutover's write while the version then in force applies to main, is active and requires merge-bot from App 5341240, after a rollback of the cutover once a later version does not, and before the cutover's write while none has. A rollback before the cutover's write writes nothing, so its interval reads as before the write. GitHub stamps whole seconds, so a commit that landed in the second of a version's write is judged from the cutover's write where the version in force before that second or a version written in it is the cutover's. A history with no version from before a commit's landing, or a version whose state was not read or holds no rules, is UNKNOWN.\n" +
-	"From the cutover's write, each commit is a bot merge or a merge found done (a layer of a row of the journal, judged by the journal's rules below whoever merged it), an admin's merge or push through the bypass, or a merge within the known limit. A commit no row names passes as an admin's where its actor holds admin permission on the repository (an App's bot user never does), and as within the known limit where legion-implementer[bot] merged it and the newest merge-bot run of App 5341240 at its head that completed no later than the update of main that brought the commit is a success (a run that completed after that update does not count); any other commit fails. Before the cutover's write and after a rollback, a commit a row names is a merge by the bot and fails, and every other commit passes.\n" +
-	"The journal's rules: the journal lists each row the bot wrote, posted or confirmed on a UTC day of the interval, each row a layer of which landed on such a day, and each unit row open at such a day's start; a row written at or after the interval's end is left out. A row's layer is merged by legion-implementer[bot] at the head its group tested; a row's first layer is one commit on the commit the row read on main, which main held at the row's write, and each later layer one commit on the layer below; the next row read the commit the last merge made, unless the journal shows a stop (a row that confirmed no merge, or a drain) between them. A row's merged layers are a run from its lowest layer: a confirmed row's, and the run of a row whose failure the bot posted or whose merge GitHub refused, which count as the bot's merges unless its refused_kind says the merge was outside its landing. The newest merge-bot check run of App 5341240 posted at each merged head before its merge is a success posted no earlier than the row's write, and it still stands. At the interval's end no merge-bot run of App 5341240 that GitHub lets through (success, neutral, skipped) stands on the head of a pull request open then (open now, or opened before the end and closed since), or a head the journal names, that the bot was not merging; the bot stops merging a head when it records its refusal (refused_at) or its failure post (failure_posted_at). A merge or a standing success that only a journal row not yet settled explains, one on a row whose give-up time the journal does not hold and whose success was replaced after the interval's end, or a refusal with no refused_kind or an unknown one, is UNKNOWN. The ruleset's bypass list passes required-set's rule: exactly one entry, RepositoryRole 5 in mode always.\n" +
+	"The interval is --from until --until (RFC 3339), or the UTC day --day. A commit lands on main when the update of main that brought it happened, as main's activity log records it (a force push brings the commits above the merge base of its before and after, from GitHub's compare); never by its committer date or its pull request's merged_at, which GitHub stamps up to a second later. Each commit on main's first-parent history that landed in the interval takes its phase from ruleset 12331919's version history at its landing: from the cutover's write while the version then in force applies to main, is active and requires merge-bot from App 5341240, after a rollback of the cutover once a later version does not, and before the cutover's write while none has. A rollback before the cutover's write writes nothing, so its interval reads as before the write. GitHub stamps whole seconds, so a commit that landed in the second of a version's write is judged from the cutover's write where the version in force before that second or a version written in it is the cutover's. A history with no version from before a commit's landing, or a version missing its rules, conditions, enforcement or required-check parameters, is UNKNOWN.\n" +
+	"From the cutover's write, each commit is a bot merge or a merge found done (a layer of a row of the journal, judged by the journal's rules below whoever merged it), an admin's merge or push through the bypass, or a merge within the known limit. A commit no row names passes as an admin's where its actor holds admin permission on the repository (an App's bot user never does), and as within the known limit where legion-implementer[bot] merged it and the newest merge-bot run of App 5341240 started by the update of main completed successfully by that update. A pending replacement fails the check and unreadable timing gives UNKNOWN. Before the cutover's write and after a rollback, a commit a row names is a merge by the bot and fails, and every other commit passes.\n" +
+	"The journal's rules: the journal lists each row the bot wrote, posted or confirmed on a UTC day of the interval, each row a layer of which landed on such a day, and each unit row open at such a day's start; a row written at or after the interval's end is left out. A row's layer is merged by legion-implementer[bot] at the head its group tested; a row's first layer is one commit on the commit the row read on main, which main held at the row's write, and each later layer one commit on the layer below; the next row read the commit the last merge made, unless the journal shows a stop (a row that confirmed no merge, or a drain) between them. A row's merged layers are a run from its lowest layer: a confirmed row's, and the run of a row whose failure the bot posted or whose merge GitHub refused, which count as the bot's merges unless its refused_kind says the merge was outside its landing. The newest merge-bot check run of App 5341240 posted at each merged head before its merge is a success posted no earlier than the row's write, and it still stands. At the interval's end no merge-bot run of App 5341240 that GitHub lets through (success, neutral, skipped) stands on the head of a pull request open then, or a head the journal names, that the bot was not merging; the bot stops merging a head when it records its refusal (refused_at) or its failure post (failure_posted_at). A merge or a standing success that only a journal row not yet settled explains, one on a row whose give-up time the journal does not hold and whose success was replaced after the interval's end, or a refusal with no refused_kind or an unknown one, is UNKNOWN. The ruleset's bypass list passes required-set's rule: exactly one entry, RepositoryRole 5 in mode always.\n" +
 	"The report lists each merge found done with its head, its parent and the time from its success to the merge, and, with its actor and phase, each admin's merge or push, each merge within the known limit, and each other merge or push before the cutover's write or after a rollback.\n" +
-	"Evidence: the journal of each UTC day the interval touches; --main-ref's first-parent history in the checkout, fetched past the interval's end, with GitHub's main after it and, where they differ, GitHub's compare of the two; down that history, each commit's merged pull request with its merged_by, main's activity log and GitHub's compare of each force push in it, to the first commit that landed before the interval and every row's write, or to the first the log read to its end cannot date; every open pull request, and the closed ones, newest update first, back to the first updated before the interval's end; the merge-bot check runs of App 5341240 at each judged head and at the head of each pull request legion-implementer[bot] merged in the interval, a list that holds fewer runs than its total_count being UNKNOWN; ruleset 12331919's version history (GET /repos/{repo}/rulesets/12331919/history) and each version written before the interval's end; the repository permission (GET /repos/{repo}/collaborators/{login}/permission) of each actor of a commit in the interval that is not an App's bot user and did not land before the cutover's write or after a rollback, where a permission cannot change the verdict; and ruleset 12331919, read last."
+	"Evidence: the journal of each UTC day the interval touches; --main-ref's first-parent history in the checkout, fetched past the interval's end, with GitHub's main after it and, where they differ, GitHub's compare of the two; down that history, each commit's merged pull request with its merged_by, main's activity log and GitHub's compare of each force push in it, to the first commit that landed before the interval and every row's write, or to the first the log read to its end cannot date; every open pull request, and the closed ones, newest update first, back to the first updated before the interval's end. The timeline of a pull request updated since the endpoint establishes whether it was open then. An open pull request whose head could have changed needs head ref activity establishing its earlier head, or the result is UNKNOWN. The checker also reads the merge-bot check runs of App 5341240 at each judged head and at the head of each pull request legion-implementer[bot] merged in the interval, a list whose length differs from its total_count being UNKNOWN; ruleset 12331919's version history (GET /repos/{repo}/rulesets/12331919/history) and each version written before the interval's end; the repository permission (GET /repos/{repo}/collaborators/{login}/permission) of each actor of a commit in the interval that is not an App's bot user and did not land before the cutover's write or after a rollback, where a permission cannot change the verdict; and ruleset 12331919, read last."
 
 type writerPhase int
 
@@ -123,22 +124,32 @@ func intervalMerges(r *writerRecord, from, until time.Time, phases []phaseChange
 	return heads, logins
 }
 
-func (c *apiClient) rulesetHistory(ctx context.Context, repo string, until time.Time) ([]rulesetVersion, error) {
+type writerRulesetVersion struct {
+	VersionID int64           `json:"version_id"`
+	UpdatedAt time.Time       `json:"updated_at"`
+	State     json.RawMessage `json:"state,omitempty"`
+}
+
+func (c *apiClient) rulesetHistory(ctx context.Context, repo string, until time.Time) ([]writerRulesetVersion, error) {
 	path := fmt.Sprintf("/repos/%s/rulesets/%d/history", repo, cutoverRulesetID)
-	versions, err := pageList[rulesetVersion](ctx, c, path, "")
+	list, err := c.readListPages(ctx, listRead{}, path)
 	if err != nil {
 		return nil, err
 	}
-	if versions == nil {
-		versions = []rulesetVersion{}
+	versions, g := listRows[writerRulesetVersion](list, false)
+	if len(g) > 0 {
+		return nil, fmt.Errorf("GitHub %s: %s %s", path, g[0].path, g[0].reason)
 	}
 	for i, version := range versions {
 		if !version.UpdatedAt.Before(until) {
 			continue
 		}
-		var read rulesetVersion
+		var read writerRulesetVersion
 		if err := c.get(ctx, fmt.Sprintf("%s/%d", path, version.VersionID), &read); err != nil {
 			return nil, err
+		}
+		if read.VersionID != version.VersionID || !read.UpdatedAt.Equal(version.UpdatedAt) {
+			return nil, fmt.Errorf("version %d of ruleset %d: detail does not match its history entry", version.VersionID, cutoverRulesetID)
 		}
 		versions[i].State = read.State
 	}
@@ -159,25 +170,71 @@ func (c *apiClient) permissions(ctx context.Context, repo string, logins []strin
 	return permissions, nil
 }
 
-func requiresMergeBot(state *rulesetState, repo string) (bool, error) {
-	switch {
-	case state == nil:
-		return false, errors.New("its state was not read")
-	case state.Rules == nil:
-		return false, errors.New("its state holds no rules")
-	}
-	on, err := state.onMain(repo)
-	if err != nil || !on {
+func requiresMergeBot(version writerRulesetVersion, repo string) (bool, error) {
+	raw, err := json.Marshal(version)
+	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(requiredChecks(state.Rules), func(check requiredCheck) bool {
-		return check.Context == checknames.MergeBotCheck && check.IntegrationID != nil && *check.IntegrationID == legionAppID
-	}), nil
+	read, g := decodeStrict[rulesetVersionRow]("ruleset history", raw, false)
+	switch {
+	case read.State == nil:
+		return false, errors.New("its state was not read")
+	case read.State.Rules == nil:
+		return false, errors.New("its state holds no rules")
+	case len(g) > 0:
+		return false, fmt.Errorf("%s %s", g[0].path, g[0].reason)
+	}
+	if read.State.Target == "" {
+		return false, errors.New("its state names no target")
+	}
+	conditions, g := decodeStrict[rulesetConditions]("ruleset conditions", read.State.Conditions, false)
+	if len(g) > 0 {
+		return false, fmt.Errorf("state.conditions: %s %s", g[0].path, g[0].reason)
+	}
+	state := rulesetState{Target: read.State.Target, Enforcement: read.State.Enforcement, Conditions: conditions}
+	on, err := state.onMain(repo)
+	if err != nil {
+		return false, err
+	}
+	required := false
+	for _, raw := range read.State.Rules {
+		rule, g := decodeStrict[struct {
+			Type string `json:"type"`
+		}]("ruleset rule", raw, false)
+		if len(g) > 0 || rule.Type == "" {
+			return false, errors.New("its state holds a rule with unreadable type")
+		}
+		if rule.Type != "required_status_checks" {
+			continue
+		}
+		status, g := decodeStrict[struct {
+			Parameters struct {
+				Checks []requiredCheck `json:"required_status_checks"`
+			} `json:"parameters"`
+		}]("required_status_checks rule", raw, false)
+		if len(g) > 0 {
+			return false, fmt.Errorf("required_status_checks rule: %s %s", g[0].path, g[0].reason)
+		}
+		for _, check := range status.Parameters.Checks {
+			if check.Context == "" {
+				return false, errors.New("required_status_checks rule names no context for a check")
+			}
+			required = required || check.Context == checknames.MergeBotCheck && check.IntegrationID != nil && *check.IntegrationID == legionAppID
+		}
+	}
+	return on && required, nil
 }
 
-func phasesOf(history []rulesetVersion, repo string, end time.Time) ([]phaseChange, error) {
+func phasesOf(history []writerRulesetVersion, repo string, end time.Time) ([]phaseChange, error) {
 	versions := slices.Clone(history)
-	slices.SortStableFunc(versions, func(a, b rulesetVersion) int {
+	seen := map[int64]bool{}
+	for _, version := range versions {
+		if version.VersionID <= 0 || version.UpdatedAt.IsZero() || seen[version.VersionID] {
+			return nil, fmt.Errorf("ruleset %d's history has an unreadable or repeated version %d", cutoverRulesetID, version.VersionID)
+		}
+		seen[version.VersionID] = true
+	}
+	slices.SortStableFunc(versions, func(a, b writerRulesetVersion) int {
 		return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.VersionID, b.VersionID))
 	})
 	var phases []phaseChange
@@ -186,7 +243,7 @@ func phasesOf(history []rulesetVersion, repo string, end time.Time) ([]phaseChan
 		if !version.UpdatedAt.Before(end) {
 			break
 		}
-		required, err := requiresMergeBot(version.State, repo)
+		required, err := requiresMergeBot(version, repo)
 		if err != nil {
 			return nil, fmt.Errorf("version %d of ruleset %d: %w", version.VersionID, cutoverRulesetID, err)
 		}
@@ -293,12 +350,26 @@ func (d *writerDay) checkKnownLimit(out *result, commit string, pull writerPull,
 		return
 	}
 	took, _ := landing(d.ix.arrival, commit)
-	i := slices.IndexFunc(runs, func(run writerCheckRun) bool { return run.CompletedAt != nil && !run.CompletedAt.After(took) })
-	if i < 0 || !runs[i].passed() {
-		out.fail("commit %s on main (%s) has no journal row, and no merge-bot success of App 5341240 stood on #%d's head %s when it merged: main took it at %s",
-			commit, what, pull.Number, pull.Head.SHA, took.Format(time.RFC3339))
-		return
+	started := make([]judgedRun, 0, len(runs))
+	for _, run := range runs {
+		if !run.StartedAt.After(took) {
+			started = append(started, judgedRun{ID: run.ID, Conclusion: run.Conclusion, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt})
+		}
 	}
-	out.summary = append(out.summary, fmt.Sprintf("within the known limit, %s: commit %s (%s), under merge-bot success (check run %d, posted %s)",
-		phaseFromWrite, commit, what, runs[i].ID, runs[i].StartedAt.UTC().Format(time.RFC3339)))
+	if len(started) > 0 {
+		newest, stood, g := standingRun("checks", pull.Head.SHA, started, took)
+		i := slices.IndexFunc(runs, func(run writerCheckRun) bool { return run.ID == newest.ID })
+		run := runs[i]
+		switch {
+		case len(g) > 0 || run.Status == "completed" && (run.Conclusion == "" || run.CompletedAt == nil || run.CompletedAt.Before(run.StartedAt)):
+			out.unread("merge-bot check run %d on #%d's merged head %s has unreadable completion evidence", run.ID, pull.Number, pull.Head.SHA)
+			return
+		case stood && run.Status == "completed":
+			out.summary = append(out.summary, fmt.Sprintf("within the known limit, %s: commit %s (%s), under merge-bot success (check run %d, posted %s)",
+				phaseFromWrite, commit, what, run.ID, run.StartedAt.UTC().Format(time.RFC3339)))
+			return
+		}
+	}
+	out.fail("commit %s on main (%s) has no journal row, and no merge-bot success of App 5341240 stood on #%d's head %s when it merged: main took it at %s",
+		commit, what, pull.Number, pull.Head.SHA, took.Format(time.RFC3339))
 }

@@ -139,12 +139,12 @@ func stackPartial(r *writerRecord) {
 	r.Journal[1].MainBefore = sha("c102")
 	removeCommit(r, sha("c103"))
 	r.Checks[sha("a103")] = append(r.Checks[sha("a103")], botRun(9113, "failure", "2026-12-22T02:00:12Z"))
-	open := writerPull{Number: 103}
+	open := writerPull{Number: 103, CreatedAt: atp("2026-12-21T22:00:00Z"), UpdatedAt: atp("2026-12-22T02:00:00Z")}
 	open.Head.SHA = sha("a103")
 	r.OpenPulls = append(r.OpenPulls, open)
 }
 
-func runWriter(t *testing.T, r writerRecord) (int, string) {
+func runWriter(t *testing.T, r any) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
 	if err != nil {

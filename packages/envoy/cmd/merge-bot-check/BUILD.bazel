@@ -43,6 +43,7 @@ go_library(
         "verdict_time_rules.go",
         "writer.go",
         "writer_phase.go",
+        "writer_pulls.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/merge-bot-check",
     visibility = ["//visibility:private"],

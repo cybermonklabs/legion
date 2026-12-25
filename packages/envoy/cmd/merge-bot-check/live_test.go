@@ -449,9 +449,9 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 					_ = json.NewEncoder(w).Encode([]any{})
 				case path == "/repos/acme/widgets/pulls" && page == "1":
 					next()
-					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 8, "head": map[string]any{"sha": head8}}})
+					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 8, "head": map[string]any{"sha": head8}, "created_at": "2026-12-08T23:00:00Z", "updated_at": "2026-12-09T03:00:00Z"}})
 				case path == "/repos/acme/widgets/pulls" && page == "2":
-					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "head": map[string]any{"sha": head10}}})
+					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "head": map[string]any{"sha": head10}, "created_at": "2026-12-09T01:00:00Z", "updated_at": "2026-12-09T01:00:00Z"}})
 				case path == "/repos/acme/widgets/commits/"+head6+"/check-runs":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
 				case path == "/repos/acme/widgets/commits/"+head7+"/check-runs":

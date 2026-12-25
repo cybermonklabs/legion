@@ -21,9 +21,10 @@ const githubResultLimit = 1000
 // A listRead names one GitHub list: key is the envelope's list key, empty for a bare array; limit
 // is the API's result cap, 0 for none.
 type listRead struct {
-	source, key string
-	limit       int
-	maxPages    int
+	source, key   string
+	limit         int
+	maxPages      int
+	stopAfterPage func([]json.RawMessage) bool
 }
 
 // listPages is a list read as GitHub gave it. The rows stay raw, so a record holds what the read
@@ -79,6 +80,9 @@ func (c *apiClient) readListPages(ctx context.Context, spec listRead, path strin
 		}
 		out.Rows = append(out.Rows, rows...)
 		out.Pages = page
+		if spec.stopAfterPage != nil && spec.stopAfterPage(rows) {
+			return out, nil
+		}
 		next, err = nextLink(strings.Join(headers.Values("Link"), ","), c.github)
 		if err != nil || next == "" {
 			return out, err

@@ -35,7 +35,7 @@ func beforeWrite(r *writerRecord) { r.RulesetHistory = r.RulesetHistory[1:] }
 func rolledBackAt(cutover, rollback string) func(*writerRecord) {
 	return func(r *writerRecord) {
 		r.RulesetHistory[0].UpdatedAt = at(cutover)
-		back := rulesetVersion{VersionID: 3, UpdatedAt: at(rollback), State: r.RulesetHistory[1].State}
+		back := writerRulesetVersion{VersionID: 3, UpdatedAt: at(rollback), State: r.RulesetHistory[1].State}
 		r.RulesetHistory = slices.Insert(r.RulesetHistory, 0, back)
 	}
 }
@@ -68,6 +68,10 @@ func writerIntervalCases() []writerIntervalCase {
 		{"app-merge-no-row-success-replaced", func(r *writerRecord) {
 			r.Checks[sha("a107")] = append(r.Checks[sha("a107")], botRun(9208, "failure", "2026-12-23T00:04:59Z"))
 		}, 1, "commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-23T00:05:00Z) has no journal row, and no merge-bot success of App 5341240 stood on #107's head " + sha("a107") + " when it merged"},
+		{"known-limit-replacement-started-after-main-update", func(r *writerRecord) {
+			run := botRun(9208, "failure", "2026-12-23T00:05:01Z")
+			r.Checks[sha("a107")] = append(r.Checks[sha("a107")], run)
+		}, 0, "under merge-bot success (check run 9207"},
 		{"success-before-read", func(r *writerRecord) { r.Checks[sha("a102")][0].StartedAt = at("2026-12-22T01:59:00Z") }, 1,
 			"#102's merge-bot success (check run 9102) was posted at 2026-12-22T01:59:00Z, before its row read main at 2026-12-22T02:00:00.25Z"},
 		{"read-main-not-held", func(r *writerRecord) {
@@ -126,7 +130,7 @@ func writerIntervalCases() []writerIntervalCase {
 func writerIntervalSoleFaults() []writerIntervalCase {
 	return []writerIntervalCase{
 		{"ruleset-version-empty-state", func(r *writerRecord) {
-			r.RulesetHistory[0].State = &rulesetState{}
+			r.RulesetHistory[0].State = json.RawMessage(`{}`)
 			ordinaryMergesOnly(r)
 		}, 3, "version 2 of ruleset 12331919: its state holds no rules"},
 		{"known-limit-success-after-main-update", func(r *writerRecord) {
@@ -137,10 +141,30 @@ func writerIntervalSoleFaults() []writerIntervalCase {
 		{"known-limit-success-completed-after-main-update", func(r *writerRecord) {
 			r.Checks[sha("a107")][0].CompletedAt = atp("2026-12-23T00:05:01Z")
 		}, 1, "commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-23T00:05:00Z) has no journal row, and no merge-bot success of App 5341240 stood on #107's head " + sha("a107") + " when it merged: main took it at 2026-12-23T00:05:00Z"},
+		{"known-limit-replacement-completion-unreadable", func(r *writerRecord) {
+			run := botRun(9208, "failure", "2026-12-23T00:04:59Z")
+			run.CompletedAt = nil
+			r.Checks[sha("a107")] = append(r.Checks[sha("a107")], run)
+		}, 3, ""},
+		{"known-limit-replacement-completed-after-main-update", func(r *writerRecord) {
+			run := botRun(9208, "failure", "2026-12-23T00:04:59Z")
+			run.CompletedAt = atp("2026-12-23T00:05:10Z")
+			r.Checks[sha("a107")] = append(r.Checks[sha("a107")], run)
+		}, 1, "no merge-bot success of App 5341240 stood on #107's head"},
+		{"known-limit-replacement-still-in-progress", func(r *writerRecord) {
+			run := botRun(9208, "", "2026-12-23T00:04:59Z")
+			run.Status, run.CompletedAt = "in_progress", nil
+			r.Checks[sha("a107")] = append(r.Checks[sha("a107")], run)
+		}, 1, "no merge-bot success of App 5341240 stood on #107's head"},
 		{"open-at-end-merged-after-success-stands", func(r *writerRecord) {
 			r.Until = at("2026-12-23T00:04:59Z")
 			pull := r.Merges[sha("c107")][0]
 			pull.CreatedAt, pull.ClosedAt = atp("2026-12-22T23:00:00Z"), atp("2026-12-23T00:05:00Z")
+			pull.UpdatedAt, pull.Head.Ref = pull.ClosedAt, "topic"
+			r.PullHistory = map[int]writerPullHistory{107: {
+				Timeline: []writerPullEvent{{ID: 1071, Event: "merged", CreatedAt: *pull.ClosedAt}},
+				Activity: []repoActivity{{ID: 1072, Before: createdFrom, After: sha("a107"), Ref: "refs/heads/topic", Timestamp: *pull.CreatedAt, ActivityType: "branch_creation"}},
+			}}
 			r.ClosedPulls = append(r.ClosedPulls, pull)
 		}, 1, "a merge-bot success from App 5341240 (check run 9207, posted 2026-12-23T00:04:58Z) stands at the interval's end on #107's head " + sha("a107") + ", which the bot is not merging"},
 		{"cutover-second-merge-judged-from-write", func(r *writerRecord) {
@@ -184,6 +208,44 @@ func TestWriterIntervalFromFile(t *testing.T) {
 			t.Parallel()
 			if text := runIntervalCase(t, tc); findings(text) != 1 {
 				t.Errorf("%d findings, want only %q: %s", findings(text), tc.fault, text)
+			}
+		})
+	}
+}
+
+func TestWriterIntervalCutoverEvidenceFromFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, omit, fault string
+		code              int
+	}{
+		{name: "complete-state", code: 1, fault: "#107, merged by " + otherBot.Login},
+		{name: "missing-conditions", omit: "conditions", code: 3},
+		{name: "missing-enforcement", omit: "enforcement", code: 3},
+		{name: "missing-required-check-parameters", omit: "parameters", code: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[map[string]any](t, "writer", "interval-pass")
+			r["journal"] = []any{}
+			merge := r["merges"].(map[string]any)[sha("c107")].([]any)[0].(map[string]any)
+			merge["merged_by"] = otherBot
+			update := r["main_activity"].([]any)[0].(map[string]any)
+			update["actor"] = otherBot
+			version := r["ruleset_history"].([]any)[0].(map[string]any)
+			version["updated_at"] = "2026-12-22T08:00:00Z"
+			state := version["state"].(map[string]any)
+			switch tc.omit {
+			case "":
+			case "parameters":
+				delete(state["rules"].([]any)[0].(map[string]any), tc.omit)
+			default:
+				delete(state, tc.omit)
+			}
+			code, text := runWriter(t, r)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			if n := findings(text); n != 1 {
+				t.Errorf("writer reports %d findings, want one: %s", n, text)
 			}
 		})
 	}
@@ -248,6 +310,68 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 		return map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": id, "name": "merge-bot", "status": "completed", "conclusion": "success", "started_at": at, "completed_at": at, "app": map[string]any{"id": 5341240}}}}
 	}
 	encode := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
+	const pullsPath = "/repos/acme/widgets/pulls"
+	const timelinePath = "/repos/acme/widgets/issues/14/timeline"
+	const commitsPath = "/repos/acme/widgets/commits/"
+	endpointHead, laterHead := sha("a014"), sha("a114")
+	endpointSuccess := "a merge-bot success from App 5341240 (check run 140, posted 2026-12-10T03:00:00Z) stands at the interval's end on #14's head " + endpointHead + ", which the bot is not merging"
+	timelineEvent := func(id int, event, created string) map[string]any {
+		return map[string]any{"id": id, "event": event, "created_at": created}
+	}
+	refActivity := func(id int, before, after, timestamp, kind string) map[string]any {
+		return map[string]any{"id": id, "ref": "refs/heads/topic", "before": before, "after": after, "timestamp": timestamp, "activity_type": kind}
+	}
+	serveEndpoint := func(head, created, updated, closed string, activity []any, events ...map[string]any) func(http.ResponseWriter, *http.Request) bool {
+		state := "open"
+		var closedAt any
+		if closed != "" {
+			state = "closed"
+			closedAt = closed
+		}
+		pull := map[string]any{
+			"number": 14, "state": state, "created_at": created, "updated_at": updated, "closed_at": closedAt, "merged_at": nil,
+			"head": map[string]any{"sha": head, "ref": "topic", "repo": map[string]any{"full_name": "acme/widgets"}},
+		}
+		return func(w http.ResponseWriter, r *http.Request) bool {
+			switch path, q := r.URL.Path, r.URL.Query(); {
+			case path == pullsPath && q.Get("state") == state:
+				list := []any{pull}
+				if state == "closed" {
+					if q.Get("sort") != "updated" || q.Get("direction") != "desc" {
+						t.Errorf("closed pull requests read as %s, not newest update first", r.URL.RawQuery)
+					}
+					list = append(list, map[string]any{
+						"number": 15, "state": "closed", "head": map[string]any{"sha": sha("a015")},
+						"created_at": "2026-12-09T10:00:00Z", "closed_at": "2026-12-10T04:00:00Z", "updated_at": "2026-12-10T04:30:00Z", "merged_at": nil,
+					})
+				}
+				encode(w, list)
+			case path == pullsPath+"/14":
+				encode(w, pull)
+			case path == timelinePath:
+				encode(w, append([]map[string]any{}, events...))
+			case path == "/repos/acme/widgets/activity" && q.Get("ref") == "refs/heads/topic":
+				encode(w, orEmpty(activity))
+			case path == commitsPath+endpointHead+"/check-runs":
+				encode(w, success(140, "2026-12-10T03:00:00Z"))
+			case path == commitsPath+laterHead+"/check-runs":
+				encode(w, map[string]any{"total_count": 0, "check_runs": []any{}})
+			default:
+				return false
+			}
+			return true
+		}
+	}
+	const (
+		opened      = "2026-12-10T02:00:00Z"
+		beforeEnd   = "2026-12-10T04:45:00Z"
+		afterEnd    = "2026-12-10T05:05:00Z"
+		closedAtSix = "2026-12-10T06:00:00Z"
+	)
+	firstClose := timelineEvent(1401, "closed", beforeEnd)
+	finalClose := timelineEvent(1403, "closed", closedAtSix)
+	unmoved := []any{refActivity(1404, createdFrom, endpointHead, opened, "branch_creation")}
+	moved := append([]any{refActivity(1405, endpointHead, laterHead, afterEnd, "push")}, unmoved...)
 	cutover := []any{version(3, "2026-12-10T05:00:00Z"), version(2, "2026-12-09T05:00:00Z"), version(1, "2026-11-01T00:00:00Z")}
 	for _, tc := range []struct {
 		name, broken, message string
@@ -293,27 +417,24 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 				encode(w, runs)
 				return true
 			}},
-		{name: "closed-after-end-success-stands", message: "a merge-bot success from App 5341240 (check run 140, posted 2026-12-10T03:00:00Z) stands at the interval's end on #14's head " + sha("a014") + ", which the bot is not merging", code: 1, versions: cutover,
-			serve: func(w http.ResponseWriter, r *http.Request) bool {
-				closed := func(number int, head, created, closedAt, updated string) map[string]any {
-					return map[string]any{"number": number, "head": map[string]any{"sha": head}, "created_at": created, "closed_at": closedAt, "updated_at": updated, "merged_at": nil}
-				}
-				switch q := r.URL.Query(); {
-				case r.URL.Path == "/repos/acme/widgets/pulls" && q.Get("state") == "closed":
-					if q.Get("sort") != "updated" || q.Get("direction") != "desc" {
-						t.Errorf("closed pull requests read as %s, not newest update first", r.URL.RawQuery)
-					}
-					encode(w, []any{
-						closed(14, sha("a014"), "2026-12-10T02:00:00Z", "2026-12-10T06:00:00Z", "2026-12-10T06:00:00Z"),
-						closed(15, sha("a015"), "2026-12-09T10:00:00Z", "2026-12-10T04:00:00Z", "2026-12-10T04:30:00Z"),
-					})
-				case r.URL.Path == "/repos/acme/widgets/commits/"+sha("a014")+"/check-runs":
-					encode(w, success(140, "2026-12-10T03:00:00Z"))
-				default:
-					return false
-				}
-				return true
-			}},
+		{name: "open-at-end-success-stands", message: endpointSuccess, code: 1, versions: cutover,
+			serve: serveEndpoint(endpointHead, opened, beforeEnd, "", nil)},
+		{name: "open-head-updated-after-end-without-head-history", message: "its head ref activity does not establish a head", code: 3, versions: cutover,
+			serve: serveEndpoint(laterHead, opened, afterEnd, "", nil)},
+		{name: "open-head-updated-after-end-with-proven-head-history", message: endpointSuccess, code: 1, versions: cutover,
+			serve: serveEndpoint(laterHead, opened, afterEnd, "", moved)},
+		{name: "open-created-after-end-reuses-successful-head", message: "PASS", versions: cutover,
+			serve: serveEndpoint(endpointHead, afterEnd, afterEnd, "", nil)},
+		{name: "closed-before-end-with-standing-success", message: "PASS", versions: cutover,
+			serve: serveEndpoint(endpointHead, opened, beforeEnd, beforeEnd, nil, firstClose)},
+		{name: "closed-after-end-success-stands", message: endpointSuccess, code: 1, versions: cutover,
+			serve: serveEndpoint(endpointHead, opened, closedAtSix, closedAtSix, unmoved, finalClose)},
+		{name: "closed-at-end-reopened-and-closed-after-end", message: "PASS", versions: cutover,
+			serve: serveEndpoint(endpointHead, opened, closedAtSix, closedAtSix, nil,
+				firstClose, timelineEvent(1402, "reopened", afterEnd), finalClose)},
+		{name: "reopened-before-end-success-stands", message: endpointSuccess, code: 1, versions: cutover,
+			serve: serveEndpoint(endpointHead, opened, closedAtSix, closedAtSix, unmoved,
+				firstClose, timelineEvent(1402, "reopened", "2026-12-10T04:50:00Z"), finalClose)},
 		{name: "stage-permission-unreadable", broken: "/repos/acme/widgets/collaborators/acme-admin/permission", message: "push that main's rules allowed, before the cutover's write: commit " + push,
 			versions: []any{version(3, "2026-12-10T05:00:00Z"), version(2, "2026-12-09T07:00:00Z"), version(1, "2026-11-01T00:00:00Z")}},
 	} {
@@ -382,7 +503,15 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 					reply(tc.versions)
 				case strings.HasPrefix(path, rulesetPath+"/history/") && states[strings.TrimPrefix(path, rulesetPath+"/history/")] != nil:
 					id := strings.TrimPrefix(path, rulesetPath+"/history/")
-					read := version(map[string]int{"1": 1, "2": 2}[id], map[string]string{"1": "2026-11-01T00:00:00Z", "2": "2026-12-09T05:00:00Z"}[id])
+					index := slices.IndexFunc(tc.versions, func(v any) bool {
+						return fmt.Sprint(v.(map[string]any)["version_id"]) == id
+					})
+					if index < 0 {
+						t.Errorf("unexpected detail request for ruleset version %s", id)
+						http.NotFound(w, r)
+						return
+					}
+					read := maps.Clone(tc.versions[index].(map[string]any))
 					read["state"] = states[id]
 					reply(read)
 				case path == "/repos/acme/widgets/collaborators/acme-admin/permission":
@@ -405,6 +534,11 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 			}
 			if n := findings(output); tc.code != 0 && n != 1 {
 				t.Errorf("live writer names %d findings, want only %q: %s", n, tc.message, output)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if replay := run(t.Context(), []string{"writer", "--from-file", record}, &stdout, &stderr); replay != code {
+				t.Fatalf("replay exit=%d, live %d: %s%s", replay, code, &stdout, &stderr)
 			}
 			if tc.broken != "" || tc.stops {
 				return
@@ -439,11 +573,6 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 			}
 			if tc.code == 0 && !strings.Contains(output, "within the known limit, from the cutover's write: commit "+agent) {
 				t.Errorf("the agent's merge under a standing success is not listed: %s", output)
-			}
-			stdout.Reset()
-			stderr.Reset()
-			if replay := run(t.Context(), []string{"writer", "--from-file", record}, &stdout, &stderr); replay != code {
-				t.Fatalf("replay exit=%d, live %d: %s%s", replay, code, &stdout, &stderr)
 			}
 		})
 	}
