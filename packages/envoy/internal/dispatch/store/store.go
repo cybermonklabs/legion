@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -143,6 +144,11 @@ var sessionSettings = map[string]string{"jit": "off", "default_transaction_isola
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
+		for key := range config.RuntimeParams {
+			if strings.EqualFold(key, name) {
+				delete(config.RuntimeParams, key)
+			}
+		}
 		config.RuntimeParams[name] = value
 	}
 }
@@ -737,8 +743,8 @@ const documentBlockPositionMigration = "20261223223505_document_block_position.u
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
-		var err error
-		ran, err = s.applyMigrationOnce(ctx, locking, migrations, migration)
+		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration)
+		ran = ran || recorded
 		return err
 	}
 	if migration.Name == documentBlockPositionMigration {

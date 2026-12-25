@@ -142,6 +142,53 @@ func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t
 	}
 	t.Cleanup(func() { single.Close(context.Background()) })
 	read(t, "a connection from ConnConfig", "read committed", single.QueryRow)
+
+	connected, err := Connect(ctx, url, "session settings test")
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { connected.Close(context.Background()) })
+	read(t, "a connection from Connect", "read committed", connected.QueryRow)
+	var name string
+	if err := connected.QueryRow(ctx, "show application_name").Scan(&name); err != nil || name != "session settings test" {
+		t.Errorf("a connection from Connect names itself %q (%v), want the name its caller gave", name, err)
+	}
+
+	asking, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatalf("parse the database's URL: %v", err)
+	}
+	query := asking.Query()
+	query.Set("default_transaction_isolation", "repeatable read")
+	asking.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+	asked, err := ConnConfig(asking.String())
+	if err != nil {
+		t.Fatalf("ConnConfig of a connection string asking repeatable read: %v", err)
+	}
+	if got := asked.RuntimeParams["default_transaction_isolation"]; got != "read committed" {
+		t.Errorf("a connection string asking repeatable read leaves %q in the startup parameters, want read committed", got)
+	}
+
+	query = asking.Query()
+	query.Del("default_transaction_isolation")
+	query.Set("DEFAULT_TRANSACTION_ISOLATION", "repeatable read")
+	query.Set("JIT", "on")
+	asking.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+	shouting, err := ConnConfig(asking.String())
+	if err != nil {
+		t.Fatalf("ConnConfig of a connection string naming the settings in upper case: %v", err)
+	}
+	for _, name := range []string{"DEFAULT_TRANSACTION_ISOLATION", "JIT"} {
+		if got, ok := shouting.RuntimeParams[name]; ok {
+			t.Errorf("a connection string naming %s in upper case leaves %q under that name in the startup parameters, beside the setting's own", name, got)
+		}
+	}
+	shout, err := pgx.ConnectConfig(ctx, shouting)
+	if err != nil {
+		t.Fatalf("connect from a connection string naming the settings in upper case: %v", err)
+	}
+	t.Cleanup(func() { shout.Close(context.Background()) })
+	read(t, "a connection whose connection string named the isolation in upper case", "read committed", shout.QueryRow)
 }
 
 type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
