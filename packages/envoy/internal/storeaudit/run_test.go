@@ -132,6 +132,7 @@ type result struct {
 	Command     []string          `json:"command"`
 	Settings    map[string]string `json:"settings"`
 	Hub         string            `json:"hub"`
+	Cluster     string            `json:"cluster"`
 	Account     string            `json:"account"`
 	AccountRead []string          `json:"account_read"`
 	Grant       string            `json:"grant"`
@@ -233,7 +234,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		grant = "release"
 	}
 	res := &result{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
-		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes,
+		Cluster: c.name, Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes,
 		written: map[storeVerb]bool{}, startsServe: !r.unread}
 	ran := time.Now()
 	if r.build == storeaudit {

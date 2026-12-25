@@ -191,13 +191,14 @@ const topLevelFile = "toplevel_test.go"
 var update = flag.Bool("update", false, "write "+topLevelFile+", the audit's top-level tests, from the register")
 
 // topLevel is one top-level test of the audit, by its name after Test and its body, the call of its
-// scenario's helper: one run of one scenario in one build, and the run accounts its runs take of the
-// process's cluster; ci is whether the ci job runs its target (targetsFile), and dispatch whether a
-// process of its runs or of its hub's fill is Dispatch's program, which takes a database of
-// storetest's template (dispatchDatabase).
+// scenario's helper: one run of one scenario in one build, and clusters, how many of the process's
+// clusters its runs take a run account of, one each, as it makes that many runs at once; ci is
+// whether the ci job runs its target (targetsFile), and dispatch whether a process of its runs or of
+// its hub's fill is Dispatch's program, which takes a database of storetest's template
+// (dispatchDatabase).
 type topLevel struct {
 	name, call   string
-	accounts     int
+	clusters     int
 	ci, dispatch bool
 }
 
@@ -224,9 +225,9 @@ var buildWords = map[build]string{untagged: "Untagged", storeaudit: "Storeaudit"
 // first hub under the release's grant, which the test compares, and in the storeaudit pass in a
 // test of its own; each serving process's own-hub runs (ownHubRuns) under each grant; and its run of
 // each store missing alone (missingAloneStores). A case cap holds each top-level test to 60 s, so
-// none makes two runs but that first-hub pair, which runs its two one after the other, each on an
-// account of its own. They are in the order toplevel_test.go holds them, which deals them over the
-// targets, one a target (BUILD.bazel).
+// none makes two runs but that first-hub pair, which runs its two at once, each on a cluster of its
+// own. They are in the order toplevel_test.go holds them, which deals them over the targets, one a
+// target (BUILD.bazel).
 func topLevels(t testing.TB, list storesites.List) []topLevel {
 	t.Helper()
 	var tests []topLevel
@@ -234,7 +235,7 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 	// each switched process (fillFirst), Dispatch's program among them.
 	add := func(process string, firstHub bool, name, helper string, args ...string) {
 		dispatch := firstHub || processNamed(t, list, process).Command[0] == "envoy-dispatch"
-		tests = append(tests, topLevel{name: name, call: helper + "(" + strings.Join(append([]string{"t"}, args...), ", ") + ")", accounts: 1, dispatch: dispatch})
+		tests = append(tests, topLevel{name: name, call: helper + "(" + strings.Join(append([]string{"t"}, args...), ", ") + ")", clusters: 1, dispatch: dispatch})
 	}
 	dropping := func(name string) bool { return len(droppedSettings(processNamed(t, list, name))) > 0 }
 	for _, scenario := range []struct{ claim, helper string }{
@@ -250,7 +251,7 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 					add(name, firstHub, scenario.claim+"In"+processWords[name].name+grantWords[grant].name+buildWords[b],
 						scenario.helper, processWords[name].ident, grantWords[grant].ident, string(b))
 					if firstHub && grant == grantRelease && b == untagged && dropping(name) {
-						tests[len(tests)-1].accounts = 2
+						tests[len(tests)-1].clusters = 2
 					}
 					if (firstHub || scenario.helper == "eachSwitchedProcessNamesAStoreOnTheEmptyHub") && grant == grantRelease && b == untagged {
 						tests[len(tests)-1].ci = true
@@ -526,21 +527,15 @@ func TestNoProcessMaySubscribeOnTheTargetsInboxes(t *testing.T) {
 // it needs under production's settings, under grant, in build b: in the untagged pass each start
 // serves and the run requests each such store, and in the storeaudit pass it reaches each open site
 // of each. In the untagged pass under the release's grant, a process that drops an added setting
-// runs with its added settings and then without them, as two subtests each on a first hub of its
-// own, so the first's account and its stores are gone before the second fills, and the second is
-// held to the first (addedSettingsHideNoStore).
+// runs with its added settings and without them at once, as two subtests each on a first hub of its
+// own on a cluster of its own, and the second is held to the first (addedSettingsHideNoStore).
 func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name, grant string, b build) {
 	list, p, c := soleRun(t, name)
 	if b != untagged || grant != grantRelease || len(droppedSettings(p)) == 0 {
 		c.firstHubRun(late{t}, list, p, grant, b)
 		return
 	}
-	var with *result
-	t.Run("with its added settings", func(t *testing.T) { with = c.firstHubRun(late{t}, list, p, grant, b) })
-	if with == nil {
-		t.FailNow()
-	}
-	c.addedSettingsHideNoStore(t, list, p, with)
+	addedSettingsHideNoStore(t, list, p, c, clusterOfShardAt(t, 1))
 }
 
 // firstHubRun runs p on a first hub of its own under grant in build b, judges it as

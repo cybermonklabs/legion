@@ -32,11 +32,12 @@ const (
 	sysAccount  = "$SYS"
 )
 
-// cluster is the process's three-server cluster (processhub), with one JetStream account for each
-// run it holds: each with a static admin of its own, who fills the account and subscribes its audit
-// events and stream requests, and nothing else of any other run.
+// cluster is one three-server cluster of the process (processhub), by its name, with one JetStream
+// account for each run it holds: each with a static admin of its own, who fills the account and
+// subscribes its audit events and stream requests, and nothing else of any other run.
 type cluster struct {
 	*processhub.Hub
+	name     string
 	mu       sync.Mutex
 	accounts []*runAccount
 	sysSeed  string
@@ -55,13 +56,13 @@ type runAccount struct {
 // one such timeout, so that a target with a fresh start still ends within its 60 s.
 const electionBound = 12 * time.Second
 
-// startCluster starts the process's cluster with runs accounts.
-func startCluster(t testing.TB, runs int) *cluster {
+// startCluster starts a cluster of the process, named name, with runs accounts.
+func startCluster(t testing.TB, name string, runs int) *cluster {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	hubSeed, hubKey := testnats.User(t)
 	sysSeed, sysKey := testnats.User(t)
-	c := &cluster{sysSeed: sysSeed}
+	c := &cluster{name: name, sysSeed: sysSeed}
 	statics := []string{keys.ServicePublic, hubKey, sysKey}
 	everything := `permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } }`
 	accounts := []string{
@@ -100,7 +101,7 @@ authorization {
 `, strings.Join(accounts, "\n"), testnats.CalloutAuthTimeout, keys.IssuerPublic, authAccount, strings.Join(quoted, ", "), keys.XKeyPublic)
 	c.Hub = processhub.Start(t, processhub.Config{
 		Binaries:      processhub.FindBinaries(t, moduleRoot),
-		Name:          "storeaudit",
+		Name:          name,
 		Keys:          keys,
 		Authorization: authorization,
 		AdminSeed:     hubSeed,

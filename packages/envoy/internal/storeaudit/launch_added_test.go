@@ -5,25 +5,32 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/storesites"
 )
 
-// addedSettingsHideNoStore runs p without its added settings, but those a run without them keeps,
-// as a subtest on a first hub of its own after with, p's untagged run with them on the first hub
-// under the release's grant, and judges it as every run and on its writes, and against with: it
-// requests no store with does not, so no added setting hides one, and it drives each periodic task
-// and event with drove. A process that drops no setting (droppedSettings) has no run without them:
-// with is that run, as its report line says.
-func (c *cluster) addedSettingsHideNoStore(t *testing.T, list storesites.List, p storesites.Process, with *result) {
+// addedSettingsHideNoStore runs p, a process that drops an added setting (droppedSettings), on the
+// first hub under the release's grant in the untagged pass twice at once, as two subtests: with its
+// added settings on a first hub of withOn, as noSwitchedProcessWritesOnTheFirstHub judges it, and
+// without them, but those a run without them keeps, on a first hub of withoutOn, judged as every run
+// and on its writes. Two runs never share a cluster: each calloutd queue-subscribes in one group, so
+// one run's calloutd could place the other's process. Once both have ended it holds the run without
+// them to the run with them: it requests no store the run with them does not, so no added setting
+// hides one, and it drives each periodic task and event the run with them drove.
+func addedSettingsHideNoStore(t *testing.T, list storesites.List, p storesites.Process, withOn, withoutOn *cluster) {
 	t.Helper()
-	if len(droppedSettings(p)) == 0 {
-		return
-	}
-	var without *result
-	t.Run("without its added settings", func(t *testing.T) { without = c.withoutAddedRun(late{t}, list, p, untagged) })
-	if without == nil {
+	var with, without *result
+	var runs sync.WaitGroup
+	runs.Go(func() {
+		t.Run("with its added settings", func(t *testing.T) { with = withOn.firstHubRun(late{t}, list, p, grantRelease, untagged) })
+	})
+	runs.Go(func() {
+		t.Run("without its added settings", func(t *testing.T) { without = withoutOn.withoutAddedRun(late{t}, list, p, untagged) })
+	})
+	runs.Wait()
+	if with == nil || without == nil {
 		t.FailNow()
 	}
 	for _, problem := range addedSettingsProblems(p.Name, with, without) {
