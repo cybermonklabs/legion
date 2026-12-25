@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -484,10 +485,12 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
 		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
 	}
-	for _, statement := range statements {
+	for step, statement := range statements {
+		started := time.Now()
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, statement.text)
 		}
+		t.Logf("CUT_BULK %s step %d: %s", what, step, time.Since(started))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s: %v", what, err)
@@ -497,11 +500,15 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
 	return []cutBulkStatement{
 		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues`, nil},
+			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
+			disable trigger issues_embeddings_enqueue, disable trigger issues_search_items_queue,
+			disable trigger issues_search_term_queue, disable trigger search_coverage_issues_rows`, nil},
 		insert,
 		{cutBulkOwnerRepairs(keys), nil},
 		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues`, nil},
+			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
+			enable trigger issues_embeddings_enqueue, enable trigger issues_search_items_queue,
+			enable trigger issues_search_term_queue, enable trigger search_coverage_issues_rows`, nil},
 	}
 }
 
@@ -684,9 +691,11 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
+	started := time.Now()
 	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
 		r.t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
 	}
+	r.t.Logf("CUT_BULK vacuum and analyze: %s", time.Since(started))
 }
 
 func (r *boundedRig) toastRows() int64 {
