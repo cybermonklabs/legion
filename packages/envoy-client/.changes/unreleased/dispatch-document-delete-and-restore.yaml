@@ -2,3 +2,5 @@ kind: Changed
 body: |-
   When Dispatch allows deletion for a project, `dispatch artifact-delete` reports a recoverable deletion and gives the `dispatch artifact-restore` command. It still reports permanent removal for an untouched document removed outside the flag.
   A full document ID selects only that ID. If the document no longer exists, the command refuses instead of selecting a matching title or slug.
+  Delete and restore report the document's observed state. The tool result no longer includes `details.changed`, because the reply cannot identify which request changed the document.
+  Project comment reply commands use the exact document ID, or an explicit document reference when the event has no ID.

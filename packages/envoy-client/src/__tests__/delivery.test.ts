@@ -1355,7 +1355,7 @@ describe("renderInbound dispatch events", () => {
     expect(decoded.envoy.re).toBe("dispatch://CORE/artifact/design-notes/ask/ask-1");
     expect(decoded.envoy.reply_with).toEqual({
       command:
-        "dispatch comment --project CORE --artifact design-notes --body ... --reply-to-ask ask-1",
+        "dispatch comment --project CORE --artifact a4cf7999-cab2-4326-939d-cb1e76733cc3 --body ... --reply-to-ask ask-1",
     });
   });
 
@@ -1548,10 +1548,12 @@ describe("renderInbound dispatch events", () => {
       }
     });
 
-    test("a stand-in of a reply on a project document's ask gives its owner, on its own topic, the command that answers the ask, whatever the slug's length", () => {
-      const document = "a4cf7999-cab2-4326-939d-cb1e76733cc3";
-      const slug = Array.from({ length: 11 }, () => "design-notes-for-the-queue").join("-");
-      expect(JSON.stringify(slug).length).toBeGreaterThan(256);
+    test.each([
+      ["long slug", Array.from({ length: 11 }, () => "design-notes-for-the-queue").join("-"), true],
+      ["UUID slug", "c4bf36c3-6bad-4f5c-8099-5bf234bba38c", true],
+      ["UUID slug without a document ID", "c4bf36c3-6bad-4f5c-8099-5bf234bba38c", false],
+    ] as const)("a project ask reply names the exact document (%s)", (_label, slug, hasId) => {
+      const document = hasId ? "a4cf7999-cab2-4326-939d-cb1e76733cc3" : null;
       const { body: _body, ...kept } = askReply;
       const raw = copy(
         {
@@ -1569,7 +1571,9 @@ describe("renderInbound dispatch events", () => {
 
       expect(decoded.envoy.dispatch.relation).toBe("replied on your ask");
       expect(decoded.envoy.reply_with).toEqual({
-        command: `dispatch comment --project CORE --artifact ${slug} --body ... --reply-to-ask ask-1`,
+        command: hasId
+          ? `dispatch comment --project CORE --artifact ${document} --body ... --reply-to-ask ask-1`
+          : `dispatch comment --ref dispatch://CORE/artifact/${slug} --body ... --reply-to-ask ask-1`,
       });
       expect(decoded.envoy.dispatch.waiting_on).toBe("agent");
     });

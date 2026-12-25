@@ -9,6 +9,10 @@ Every issue has one main document, its **spec**, on the Spec tab. An issue can h
 too, listed on its Artifacts tab, and a project can hold documents that belong to no single issue,
 on the project's Documents tab. All of them work the same way.
 
+In `--artifact`, a universally unique identifier (UUID) names only that document.
+The command recognizes a full UUID with or without hyphens, in either letter case, and with braces or a `urn:uuid:` prefix.
+If a title or slug looks like an ID, use the document's own ID or, where the command supports it, a `dispatch://` reference with the slug.
+
 ![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
 
 ## Editing
@@ -96,9 +100,11 @@ the 1 MiB limit without opening it.
 **Delete** is in the document header and on the document's row in the issue's Artifacts tab.
 A document owned directly by a project shows **Delete** in its header only when the project allows recoverable deletion.
 The issue's spec and documents that play a role, such as `plan.md`, show no **Delete**.
-If Dispatch shows a confirmation, it asks `Delete <name>?` and says whether the delete is recoverable.
-Choose **Cancel** instead of confirming to leave without sending a new delete request.
-Closing the dialog cannot take back a delete request that the page already sent.
+When you choose **Delete**, the page checks whether deletion is recoverable.
+If deletion would be permanent, the page refuses a project document or a closed issue's document instead of asking for confirmation.
+If a dialog opens, it asks `Delete <name>?` and says whether the delete is recoverable.
+Choose **Cancel** or close the dialog to stop an unsent request.
+After the page sends the request, closing the dialog cannot stop it or its retries.
 
 Dispatch reads the `document_delete` flag from the file named by `DISPATCH_DOCUMENT_DELETE_FILE`.
 Its values are `off` for no projects (the default), `project:<KEY>` for one project, and `on` for all projects.
@@ -115,11 +121,12 @@ The document must have one empty version and no unsettled edits, comments, asks,
 A permanent removal takes the document out of the Artifacts tab and search, records the removal in the issue's history, and frees its name for a new upload.
 Restore cannot undo a permanent removal.
 
-- `409 ARTIFACT_NOT_UNTOUCHED` refuses removal when a document fails the version or history checks above.
-  In those cases the refusal names `document_delete` and the project.
-  On an open issue, a spec, role document, file or image gets the same code without the flag explanation.
+- `409 ARTIFACT_NOT_UNTOUCHED` refuses a spec, role document, file or image without a flag explanation.
 
-- `400 ARTIFACT_PROJECT_DOCUMENT` refuses permanent removal of an otherwise eligible document owned directly by the project and names the flag and project.
+- `400 ARTIFACT_PROJECT_DOCUMENT` refuses a project document that passes those checks, before Dispatch checks its history.
+  The refusal names the flag and project.
+
+- `409 ARTIFACT_NOT_UNTOUCHED` names the flag and project when an open issue's document fails the version or history checks above.
 
 - `409 ISSUE_CLOSED` requires you to reopen the issue before permanent removal, even if the document would fail another removal check.
 
@@ -135,21 +142,23 @@ Restore does not apply [edits that only the browser kept](#edits-that-could-not-
 The delete and restore routes use a five-second transaction limit.
 After `503 TRANSACTION_TIMEOUT`, the transaction stopped before commit and changed nothing.
 An HTTP client can send the same request again.
-The page can stop a saved delete instead of sending it again.
-If the page asks for fresh confirmation, open the document again.
+Before sending a saved delete or retrying it, the page checks the delete setting and count again.
+After an earlier send, it stops without sending again if the document is gone, is marked deleted or has a higher count.
+It asks for fresh confirmation if the setting or count changed in another way, or if an older saved request with no count meets a nonzero count.
+If the check fails, the page reports that it could not check.
+If it asks for fresh confirmation, open the document again.
 After `503 TRANSACTION_OUTCOME_UNKNOWN`, the change may have committed.
 Before trying again, reload the page or read the exact document with `dispatch api --path /api/v1/artifacts/<full-ID>/text`.
 A `410 ARTIFACT_DELETED` text response means the mark is present.
 A successful text read means the document is live.
 A `404 ARTIFACT_TEXT_NOT_FOUND` can mean permanent removal or that you no longer have access.
-Check your access to the owning issue or project and read the same ID again.
+Check your access with `dispatch read --issue <KEY>` or `dispatch read --project <KEY>`.
+If you can read the owner, read the same document ID again.
 If you cannot verify access, ask someone who can read that issue or project to check.
 Try the action again only if it is still needed.
 A repeat request on a marked delete or a restore makes no second change if no other delete or restore intervened.
 
 An agent with write access to the project can use `dispatch artifact-delete` and `dispatch artifact-restore` where the flag allows them.
-A full document ID matches only that ID, not a title or slug.
-If a title or slug looks like an ID, use the document's own ID.
 A project writer without the `person` scope gets `403 OAUTH_SCOPE_REQUIRED` on permanent removal.
 See the [command reference](/legion/dispatch/reference/tools/#dispatch-artifact-delete).
 

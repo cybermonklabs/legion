@@ -9050,14 +9050,6 @@ describe("executeDispatchTool", () => {
         const target = new URL(String(url));
         const request = `${target.pathname}${target.search}`;
         requests.push(request);
-        if (request === `/api/v1/projects/DSP/artifacts/${id}`) {
-          return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);
-        }
-        if (request === "/api/v1/projects/DSP/artifacts?unlinked=true") {
-          return response([
-            { id: "runbook-1", slug: "runbook-md", name: "runbook.md", kind: "doc" },
-          ]);
-        }
         if (request === `/api/v1/artifacts/${id}`) {
           const answer = response({
             id,
@@ -9102,11 +9094,7 @@ describe("executeDispatchTool", () => {
         });
       } else {
         await expect(run).rejects.toThrow(`document with ID "${id}" not found on this project`);
-        expect(requests).toEqual([
-          `/api/v1/projects/DSP/artifacts/${id}`,
-          "/api/v1/projects/DSP/artifacts?unlinked=true",
-          `/api/v1/artifacts/${id}`,
-        ]);
+        expect(requests).toEqual([`/api/v1/artifacts/${id}`]);
       }
     }
   );
@@ -12655,6 +12643,13 @@ describe("executeDispatchTool", () => {
           ? response({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, 404)
           : response(hit);
       }
+      const byId = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)$/);
+      if (byId?.[1] !== undefined) {
+        const found = documents.find((document) => document.id === byId[1]);
+        return found === undefined
+          ? response({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, 404)
+          : response(found);
+      }
       const text = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/text$/);
       if (text?.[1] !== undefined) return response({ markdown: `# ${text[1]}`, version: 1 });
       if (request.pathname.endsWith("/asks") || request.pathname.endsWith("/comments")) {
@@ -12741,18 +12736,20 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  test("a bare project reference the route answers with the document of that id reads it though the project's list fails", async () => {
+  test("a bare project ID reads its document though the project's list fails", async () => {
     const slugged = "8c1e4b2a-6d3f-4a9b-b7e5-1f0c2d3e4a5b";
     const named = "5d4c3b2a-1f0e-4d9c-8b7a-6e5f4d3c2b1a";
+    const requests: string[] = [];
     const fetchImpl = projectDispatch(
       [projectDocument(slugged, slugged, "notes.md"), projectDocument(named, "brief-md", named)],
-      [],
+      requests,
       { failing: unlinkedList }
     );
     for (const id of [slugged, named]) {
       const result = await readDocument({ project: "GREF", artifact: id }, fetchImpl);
       expect(result.text).toBe(`# ${id}`);
     }
+    expect(requests.filter((request) => request === `GET ${unlinkedList}`)).toEqual([]);
   });
 
   test("a bare project reference that is one document's id and another's slug or filename resolves as the id", async () => {
@@ -12812,7 +12809,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a bare project reference the route does not find is the listed document of that id, or refused with the list", async () => {
+  test("an exact project ID goes to its own route, and a missing slug gets a list of choices", async () => {
     const fetchImpl = projectDispatch([projectDocument(notesId, "notes", "notes.md")], []);
     const result = await readDocument({ project: "GREF", artifact: notesId }, fetchImpl);
     expect(result.text).toBe(`# ${notesId}`);
@@ -12835,7 +12832,6 @@ describe("executeDispatchTool", () => {
     for (const [args, reference, withFailingList] of [
       [{ project: "GREF", artifact: "plan-v2" }, "plan-v2", "# artifact-v2"],
       [{ project: "GREF", artifact: "plan v2" }, "plan v2", `${unlinkedList} failed`],
-      [{ project: "GREF", artifact: shapedSlug }, shapedSlug, `${unlinkedList} failed`],
       [{ project: "GREF", artifact: "artifact-v2" }, "artifact-v2", `${unlinkedList} failed`],
       [{ ref: "dispatch://GREF/artifact/plan-v2" }, "plan-v2", "# artifact-v2"],
       [{ ref: "dispatch://GREF/artifact/artifact-v2" }, "artifact-v2", `${unlinkedList} failed`],
@@ -12844,6 +12840,10 @@ describe("executeDispatchTool", () => {
       expect(await outcome(args, route)).toContain(`${route} failed`);
       expect(await outcome(args, unlinkedList)).toContain(withFailingList);
     }
+    const idRoute = `/api/v1/artifacts/${shapedSlug}`;
+    const exact = { project: "GREF", artifact: shapedSlug };
+    expect(await outcome(exact, idRoute)).toContain(`${idRoute} failed`);
+    expect(await outcome(exact, unlinkedList)).toContain("not found on this project");
   });
 
   test("a bare project reference read at a cut reads the route, and the list it still needs, at that cut", async () => {

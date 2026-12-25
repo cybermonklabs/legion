@@ -37,6 +37,7 @@ let refuseDeletedList = false;
 let artifactReadRefusal: 400 | 404 | undefined;
 let markedDeleteEnabled = false;
 let beforeRestore: ((document: Document) => void) | undefined;
+let marksAtRestore: boolean[] = [];
 let deleteAnswer: (() => Response) | undefined;
 
 beforeEach(() => {
@@ -66,6 +67,7 @@ beforeEach(() => {
   markedDeleteEnabled = false;
   deleteAnswer = undefined;
   beforeRestore = undefined;
+  marksAtRestore = [];
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -143,10 +145,20 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
   const projectRoute = /^\/api\/v1\/projects\/DSP\/artifacts\/([^/]+)$/.exec(pathname);
   if (request.method === "GET" && projectRoute !== null) {
     const reference = decodeURIComponent(projectRoute[1] ?? "");
-    const document = documents.find(
-      (candidate) =>
-        onProject(candidate) && (candidate.slug === reference || candidate.name === reference)
+    const slugged = documents.find(
+      (candidate) => onProject(candidate) && candidate.slug === reference
     );
+    const named =
+      slugged === undefined
+        ? documents.filter((candidate) => onProject(candidate) && candidate.name === reference)
+        : [];
+    if (named.length > 1) {
+      return Response.json(
+        { code: "ARTIFACT_REFERENCE_AMBIGUOUS", error: "Ambiguous filename." },
+        { status: 400 }
+      );
+    }
+    const document = slugged ?? named[0];
     if (document === undefined) return notFound();
     if (document.deleted !== undefined) {
       return deletedAnswer({ ...document, deleted: document.deleted });
@@ -159,26 +171,26 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
   const document = documents.find((candidate) => candidate.id === byId?.[1]);
   if (byId !== null && document === undefined) return notFound();
   if (byId !== null && document !== undefined) {
-    if (request.method === "GET" && byId[2] === undefined) {
-      if (artifactReadRefusal === 404) return notFound();
-      if (artifactReadRefusal === 400) {
-        return Response.json({ code: "BAD_REQUEST", error: "the read failed" }, { status: 400 });
+    if (request.method === "GET" && (byId[2] === undefined || byId[2] === "/text")) {
+      if (byId[2] === undefined) {
+        if (artifactReadRefusal === 404) return notFound();
+        if (artifactReadRefusal === 400) {
+          return Response.json({ code: "BAD_REQUEST", error: "the read failed" }, { status: 400 });
+        }
       }
-      return document.deleted === undefined
+      if (document.deleted !== undefined) {
+        return deletedAnswer({ ...document, deleted: document.deleted });
+      }
+      return byId[2] === undefined
         ? Response.json(served(document))
-        : deletedAnswer({ ...document, deleted: document.deleted });
-    }
-    if (request.method === "GET" && byId[2] === "/text") {
-      return document.deleted === undefined
-        ? Response.json({
+        : Response.json({
             markdown: document.markdown ?? "",
             token: `text-of-${document.id}`,
             version: 1,
             unsettled: false,
             delete_count: document.deleteCount ?? 0,
             document_delete: markedDeleteEnabled,
-          })
-        : deletedAnswer({ ...document, deleted: document.deleted });
+          });
     }
     if (request.method === "GET" && (byId[2] === "/asks" || byId[2] === "/comments")) {
       return Response.json([]);
@@ -210,6 +222,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
     if (request.method === "POST" && byId[2] === "/restores") {
       if (markedDeleteEnabled) {
         beforeRestore?.(document);
+        marksAtRestore.push(document.deleted !== undefined);
         delete document.deleted;
         return Response.json({
           ...served(document),
@@ -343,21 +356,37 @@ describe("a command that names a deleted document", () => {
   });
 });
 
-test.each([
-  ["--issue", "DSP-1", "DSP-1"],
-  ["--project", "DSP", null],
-] as const)(
-  "restore by ID ignores a live title matching that ID (%s)",
-  async (flag, owner, issue) => {
+const collisionId = "ca24f538-8c7e-4185-9936-a92b52c92959";
+const idSpellings = [
+  collisionId,
+  collisionId.toUpperCase(),
+  collisionId.replaceAll("-", ""),
+  `urn:uuid:${collisionId}`,
+  `URN:UUID:${collisionId.replaceAll("-", "").toUpperCase()}`,
+  `{${collisionId}}`,
+  `{${collisionId.toUpperCase()}}`,
+];
+const idCases = (
+  [
+    ["--issue", "DSP-1", "DSP-1"],
+    ["--project", "DSP", null],
+  ] as const
+).flatMap(([flag, owner, issue]) =>
+  idSpellings.map((reference) => [flag, owner, issue, reference] as const)
+);
+
+test.each(idCases)(
+  "restore by ID ignores a live title matching the ID (%s %s, issue %s, spelling %s)",
+  async (flag, owner, issue, reference) => {
     markedDeleteEnabled = true;
-    const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
+    const id = collisionId;
     documents.push(
       { id, slug: "witness-md", name: "Witness.md", kind: "doc", primary: false, issue },
-      { id: "alias-7", slug: "alias-md", name: id, kind: "doc", primary: false, issue }
+      { id: "alias-7", slug: "alias-md", name: reference, kind: "doc", primary: false, issue }
     );
     deletedBefore(id);
 
-    const restored = await run(["artifact-restore", flag, owner, "--artifact", id]);
+    const restored = await run(["artifact-restore", flag, owner, "--artifact", reference]);
 
     expect(restored.code, restored.stdout).toBe(0);
     expect(stored(id).deleted).toBeUndefined();
@@ -366,6 +395,49 @@ test.each([
     ]);
   }
 );
+
+test("project read by ID ignores a deleted document whose slug matches the ID", async () => {
+  const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
+  const markdown = "# The live project document";
+  documents.push(
+    {
+      id,
+      slug: "witness-md",
+      name: "Witness.md",
+      kind: "doc",
+      primary: false,
+      issue: null,
+      markdown,
+    },
+    { id: "alias-7", slug: id, name: id, kind: "doc", primary: false, issue: null }
+  );
+  deletedBefore("alias-7");
+
+  const result = await run(["doc-read", "--project", "DSP", "--artifact", id]);
+
+  expect(result.code, result.stdout).toBe(0);
+  expect(result.stdout).toContain(markdown);
+  expect(requests).not.toContain(`GET /api/v1/projects/DSP/artifacts/${id}`);
+  expect(requests).toContain(`GET /api/v1/artifacts/${id}/text`);
+  expect(stored("alias-7").deleted).toBeDefined();
+});
+
+test("project read of a full ID does not use the ambiguous filename route", async () => {
+  const id = collisionId;
+  const markdown = "# The exact ID";
+  documents.push(
+    { id, slug: "exact", name: "Exact.md", kind: "doc", primary: false, issue: null, markdown },
+    { id: "alias-7", slug: `${id}-1`, name: id, kind: "doc", primary: false, issue: null },
+    { id: "alias-8", slug: `${id}-2`, name: id, kind: "doc", primary: false, issue: null }
+  );
+
+  const result = await run(["doc-read", "--project", "DSP", "--artifact", id]);
+
+  expect(result.code, result.stdout).toBe(0);
+  expect(result.stdout).toContain(markdown);
+  expect(requests).not.toContain(`GET /api/v1/projects/DSP/artifacts/${id}`);
+  expect(requests).toContain(`GET /api/v1/artifacts/${id}/text`);
+});
 
 test("rename by marked ID refuses instead of mutating a live title alias", async () => {
   const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
@@ -390,27 +462,26 @@ test("rename by marked ID refuses instead of mutating a live title alias", async
   expect(requests.some((request) => request.startsWith("PATCH "))).toBe(false);
 });
 
-test.each([
-  ["--issue", "DSP-1", "DSP-1"],
-  ["--project", "DSP", null],
-] as const)("a missing full ID cannot delete another document (%s)", async (flag, owner, issue) => {
-  markedDeleteEnabled = true;
-  const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
-  documents.push({
-    id: "alias-7",
-    slug: id,
-    name: id,
-    kind: "doc",
-    primary: false,
-    issue,
-  });
+test.each(idCases)(
+  "a missing full ID cannot delete a namesake (%s %s, issue %s, spelling %s)",
+  async (flag, owner, issue, reference) => {
+    markedDeleteEnabled = true;
+    documents.push({
+      id: "alias-7",
+      slug: collisionId,
+      name: reference,
+      kind: "doc",
+      primary: false,
+      issue,
+    });
 
-  const removed = await run(["artifact-delete", flag, owner, "--artifact", id]);
+    const removed = await run(["artifact-delete", flag, owner, "--artifact", reference]);
 
-  expect(removed.code, removed.stdout).toBe(1);
-  expect(requests.some((request) => request.startsWith("DELETE "))).toBe(false);
-  expect(stored("alias-7").deleted).toBeUndefined();
-});
+    expect(removed.code, removed.stdout).toBe(1);
+    expect(requests.some((request) => request.startsWith("DELETE "))).toBe(false);
+    expect(stored("alias-7").deleted).toBeUndefined();
+  }
+);
 
 test("a bare missing full ID cannot read a matching slug, but a canonical reference can", async () => {
   const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
@@ -749,6 +820,7 @@ describe("dispatch artifact-restore", () => {
       expect(result.code, result.stdout).toBe(0);
       expect(result.stdout).toContain("design.md (design-md) of DSP-1 is live.");
       expect(lastOutcome()?.details).not.toHaveProperty("changed");
+      expect(marksAtRestore).toEqual([competingWrite === "deleted"]);
       expect(stored("design-2").deleted).toBeUndefined();
       expect(stored("design-2").deleteCount).toBe(1);
     }

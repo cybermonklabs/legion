@@ -18,6 +18,12 @@ import { DocumentNotFoundError, dispatchAnswered } from "./failures";
 import { normalizeUUID } from "./refs";
 import { newestVersion } from "./uploaded-file";
 
+function documentIdNotFound(reference: string, owner: Owner): DocumentNotFoundError {
+  return new DocumentNotFoundError(
+    `document with ID "${reference}" not found on this ${owner.kind}`
+  );
+}
+
 function artifactByReference(
   artifacts: readonly Artifact[],
   artifactReference: string,
@@ -29,9 +35,7 @@ function artifactByReference(
   const byId = artifacts.find((candidate) => candidate.id === artifactReference);
   if (byId !== undefined) return byId;
   if (!canonical && normalizeUUID(artifactReference) === artifactReference) {
-    throw new DocumentNotFoundError(
-      `document with ID "${artifactReference}" not found on this ${owner.kind}`
-    );
+    throw documentIdNotFound(artifactReference, owner);
   }
   if (bySlug !== undefined) return bySlug;
   const byName = artifacts.filter((candidate) => candidate.name === artifactReference);
@@ -208,7 +212,7 @@ function routeSettlesBareReference(routed: Artifact, reference: string): boolean
 export async function resolveArtifact(
   client: DispatchClient,
   owner: Owner,
-  artifactReference: string | undefined,
+  reference: string | undefined,
   {
     canonical = false,
     read = {},
@@ -221,23 +225,35 @@ export async function resolveArtifact(
     readonly retired?: boolean;
   } = {}
 ): Promise<ResolvedArtifact> {
+  const bareId = canonical || reference === undefined ? undefined : normalizeUUID(reference);
+  const artifactReference = bareId ?? reference;
   if (owner.kind === "project") {
     if (artifactReference === undefined) {
       throw new Error("artifact is required for a project document");
     }
+    if (bareId !== undefined) {
+      const found = await documentByWholeId(
+        client,
+        bareId,
+        read,
+        (artifact) => (artifact.issue_key ?? null) === null && artifact.project === owner.project
+      ).catch(async (error: unknown) => {
+        if (!dispatchAnswered(error, 410)) throw error;
+        const listed = await listWithDeleted(client, owner, read);
+        const exact = artifactByReference(listed, bareId, owner, false);
+        if (!deleted && exact.deleted_at !== undefined) throw error;
+        return listedDocument(exact);
+      });
+      if (found === undefined || (found.retired && !retired)) {
+        throw documentIdNotFound(bareId, owner);
+      }
+      return resolvedDocument(owner, found);
+    }
     const routed = await readOneDocument(
       (documentRead) => client.getProjectArtifact(owner.project, artifactReference, documentRead),
       read
-    ).catch(async (error: unknown) => {
-      if (!dispatchAnswered(error, 410)) throw error;
-      if (deleted) return undefined;
-      if (!canonical && normalizeUUID(artifactReference) === artifactReference) {
-        const listed = await listWithDeleted(client, owner, read);
-        const exact = artifactByReference(listed, artifactReference, owner, false);
-        return exact.deleted_at === undefined
-          ? listedDocument(exact)
-          : readOneDocument((documentRead) => client.getArtifact(exact.id, documentRead), read);
-      }
+    ).catch((error: unknown) => {
+      if (deleted && dispatchAnswered(error, 410)) return undefined;
       throw error;
     });
     if (
