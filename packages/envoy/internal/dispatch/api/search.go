@@ -397,14 +397,19 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		snippetColumns = "r.position, indexed.rerank_text, "
 		payload, payloadInner = ", p.rerank_text, p.passage_id", ", x.rerank_text"
 		passagePage = " and false"
-		lookup = fmt.Sprintf(`  -- search_items holds the text the worker last indexed, which a write of the item leaves
-    -- behind until the worker rewrites that row (store.DrainSearchItemsQueue), so an item whose
-    -- row is older than the item must not reach the reranker from it: an issue takes its own
-    -- title, and every other kind the text the answer's snippet is cut from.
+		lookup = fmt.Sprintf(`  -- search_items holds the text the worker last indexed. A write of an item queues it
+    -- (20261201082432's triggers) and the worker deletes that row in the same transaction that
+    -- rewrites the item's text (store.DrainSearchItemsQueue), so a queued item's indexed text can
+    -- be older than the item and must not reach the reranker: an issue then takes its own title,
+    -- and every other kind takes the text the answer's snippet is cut from, whatever the queue
+    -- holds. search_items.written_at answers nothing here: for an issue it is the issue's creation
+    -- time, which no write of the issue moves.
   left join lateral (
     select regexp_replace(left(case r.kind
       when 'issue' then coalesce((select si.text from search_items si
-                                   where si.kind = 'issue' and si.id = r.id and si.written_at >= r.updated_at
+                                   where si.kind = 'issue' and si.id = r.id
+                                     and not exists (select from stale_items s
+                                                      where s.kind = 'issue' and s.item_id = r.id)
                                    limit 1), search_text(txt.text))
       else search_text(txt.text)
     end, %d), '\s+', ' ', 'g') as rerank_text
@@ -412,7 +417,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
   ) indexed on true
 `, searchRerankCharacters, searchRerankDepth)
 	}
-	return fmt.Sprintf(`page as (
+	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
                    from legs_unique l join fused f using (kind, id)) h
    order by %[1]s
@@ -463,6 +468,10 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
  order by %[2]s
 `, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen), searchPartsSelectSQL,
 		pageStart, pageEnd, snippetColumns, lookup, payload, payloadInner, passagePage)
+	if rerank {
+		statement = "stale_items as materialized (select distinct kind, item_id from search_items_queue),\n" + statement
+	}
+	return statement
 }
 
 func searchPresentOrder(a string) string {
