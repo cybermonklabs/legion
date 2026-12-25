@@ -172,6 +172,26 @@ func wantCause(t *testing.T, lines []map[string]any, logID string, want causeWan
 		logID, want.dependency, want.fields, want.errorPart, strings.Join(written, "\n"))
 }
 
+func wantCauseOnceFor(t *testing.T, lines []map[string]any, logID string, want causeWant, checks ...string) {
+	t.Helper()
+	found := causeLines(lines, logID, want)
+	if len(found) != 1 {
+		t.Errorf("%d lines at Info or above name log_id %s, the dependency %q, %v and an error holding %q, want one; they are:\n%v",
+			len(found), logID, want.dependency, want.fields, want.errorPart, found)
+		return
+	}
+	listed, _ := found[0]["checks"].([]any)
+	named := make([]string, len(listed))
+	for index, check := range listed {
+		named[index] = fmt.Sprint(check)
+	}
+	slices.Sort(named)
+	slices.Sort(checks)
+	if !slices.Equal(named, checks) {
+		t.Errorf("the line of the dependency %q whose error holds %q names the checks %q, want %q", want.dependency, want.errorPart, named, checks)
+	}
+}
+
 func wantNotKnown(t *testing.T, read issueResults, check string) {
 	t.Helper()
 	answered := checkOf(t, read, check)

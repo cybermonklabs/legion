@@ -360,7 +360,7 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 	}
 	own := c.mergesIn(ctx, check.IssueKey, *repo, false)
 	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
-	if !own.read || len(own.pulls) == 0 && !linked.read {
+	if !own.read || len(own.pulls) == 0 && !linked.read || c.mergedNotKnown(own, linked.repos) {
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
@@ -452,7 +452,7 @@ func (c *comparisonReader) repositoryBranchBases(ctx context.Context, check disp
 		return compared
 	}
 	set := c.mergesIn(ctx, check.IssueKey, repo, linked)
-	if !set.read {
+	if !set.read || c.mergedNotKnown(set, nil) {
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(set.pulls) > 0
@@ -474,6 +474,7 @@ func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 	}
 	defaultBranch, _ := c.defaultBranchIn(ctx, repo)
 	if defaultBranch == noDefaultBranchNamed {
+		c.metUnproven(c.unprovenMerges(set.pulls))
 		return comparison{}
 	}
 	missed := merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo))

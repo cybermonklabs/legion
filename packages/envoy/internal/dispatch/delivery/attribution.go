@@ -462,7 +462,6 @@ type Attributor struct {
 	mergeBotClaims     []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
-	candidatesQuery    string
 	batchQuery         string
 	resolvedQuery      string
 	headQuery          string
@@ -475,7 +474,6 @@ type Attributor struct {
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
-		candidatesQuery:   attributionCandidatesQuery,
 		batchQuery:        attributionBatchQuery(),
 		resolvedQuery:     resolvedCandidatesQuery(),
 		headQuery:         headAttributedQuery(),
@@ -550,7 +548,7 @@ type attributionCandidate struct {
 }
 
 func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
-	rows, err := db.Query(ctx, a.candidatesQuery,
+	rows, err := db.Query(ctx, attributionCandidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
 	if err != nil {

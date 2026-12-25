@@ -224,6 +224,18 @@ func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args 
 	return tx.Commit(ctx)
 }
 
+func queryDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args []any, dest ...any) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := tx.QueryRow(ctx, sql, args...).Scan(dest...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
 	var held bool
 	if err := tx.QueryRow(ctx, `

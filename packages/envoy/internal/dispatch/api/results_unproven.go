@@ -129,6 +129,9 @@ func basisKeyOf(repo string, basis model.CheckBasis) (basisKey, bool) {
 	if basis.PullRequest == nil {
 		return basisKey{}, false
 	}
+	if basis.HeadRepo != "" {
+		repo = basis.Repo
+	}
 	return basisKey{repo: strings.ToLower(repo), commit: basis.Commit, number: *basis.PullRequest}, true
 }
 
@@ -149,7 +152,7 @@ func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[ba
 		if unproven == nil {
 			unproven = map[basisKey]bool{}
 		}
-		unproven[basisKey{repo: strings.ToLower(head.Repo), commit: head.HeadSHA, number: head.Number}] = true
+		unproven[basisKey{repo: strings.ToLower(head.RowRepo()), commit: head.HeadSHA, number: head.Number}] = true
 		c.met(c.unprovenCause(head.RowRepo(), head.Number, head.Incomplete))
 	}
 	return unproven

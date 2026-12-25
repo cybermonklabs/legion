@@ -1,0 +1,26 @@
+-- 20261224055605_pull_request_heads_read_failed.up.sql
+--
+-- Records on a pull request's head row when the delivery reconcile's last read of it failed, so
+-- every process of this build that takes the reconcile's lease lists the rows in one order: the
+-- parent pull requests step and the head pass each list a row whose read failed after every row
+-- whose last read did not, the oldest failure first, so rows that fail at every pass leave each
+-- batch to the rest and are still read where it has room. It adds:
+--
+--   pull_request_heads.read_failed_at
+--                        the moment of the reconcile pass whose read of the row failed, or left
+--                        the row unread; written only while the row is still at the head the pass
+--                        listed and read through the same repository (read_via). A failure counts
+--                        only while it is later than the row's read time (checked_at), or the row
+--                        holds none, so a read of either build that stamps the row ends it.
+--
+-- The release before names the column in no statement: it never writes it, its writes keep it, and
+-- its own selectors order the rows as they did.
+--
+-- The column is nullable with no default, a change to the catalog alone. The alter table takes
+-- ACCESS EXCLUSIVE on pull_request_heads, which the runner's transaction holds to the commit, and
+-- reads no row.
+--
+-- An image rollback leaves the column. The .down.sql drops it; an operator runs it on a lasting
+-- rollback, before the down files of 20261224055604, 20261224055603, 20261224055602 and
+-- 20261224055601.
+alter table pull_request_heads add column read_failed_at timestamptz;

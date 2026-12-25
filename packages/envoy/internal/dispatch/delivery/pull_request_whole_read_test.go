@@ -248,13 +248,18 @@ func writeHeadAsTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.
 // TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted: each writer of an attribution, in the
 // release before's SQL form, which names no marker, leaves the row as follows. A complete row of
 // an at-risk source reads incomplete at the release before's own rule, 18, which this build's
-// reconcile offers; one of a safe source stays complete; an upsert that changes no attribution fact
-// keeps a proven row's marker; the walk's move takes it away; a stamp at rule 18 is offered once
-// more; an edit that moves the issue key from the title to the body, which keeps the issue and the
-// source title_body a cut list gives, takes the head row's marker and leaves its delivery row
-// unread; the delivery row's copies of the inputs go unread; and its record of an answered read is
-// no answer (AnsweredCommitPulls), nor a moment this build's record of the pair keeps
-// (RecordCommitPullAnswered).
+// reconcile offers; one of a safe source stays complete; an upsert of the facts a proven row holds
+// takes its marker, since the row holds no body the read behind that write met, and keeps its keys;
+// a stamp alone, of the release before or of this build, a mark that leaves the row unread
+// (LeaveClosedHeadsUnread, LeaveLinkedHeadsUnread) or the time of a failed read keeps the marker;
+// the walk's move takes it away; a stamp at rule 18 is offered once more; an edit that moves the
+// issue key from the title to the body, which keeps the issue and the source title_body a cut list
+// gives, takes the head row's marker and leaves its delivery row unread; an edit of the body alone
+// that turns its trailer into a plain mention of the same issue, which keeps the title, the issue
+// and the source title_body while a commit trailer past the listed commits now decides the credit,
+// takes the head row's marker too; the delivery row's copies of the inputs go unread; and its
+// record of an answered read is no answer (AnsweredCommitPulls), nor a moment this build's record
+// of the pair keeps (RecordCommitPullAnswered).
 func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -299,12 +304,46 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 			t.Errorf("#913 after the release before's branch credit = %+v, want it complete: no history could change it", got)
 		}
 	})
-	t.Run("an upsert that changes no attribution fact", func(t *testing.T) {
+	t.Run("an upsert of the facts the row holds", func(t *testing.T) {
 		write("this build proves #914", historyWrite(914, &issue, sourceCommitMessage, "h914", "main", start, keys, true))
 		releaseBefore("the release before writes the facts #914 holds", historyWrite(914, &issue, sourceCommitMessage, "h914", "main", start.Add(time.Minute), nil, false))
-		if got := readWholeReadRow(t, ctx, pool, 914); !got.complete || !got.marked || !got.keysAt("h914") {
-			t.Errorf("#914 after the release before wrote the facts it holds = %+v, want it complete with its marker and keys", got)
+		if got := readWholeReadRow(t, ctx, pool, 914); got.complete || got.marked || got.rule != releaseBeforeRule || !got.keysAt("h914") {
+			t.Errorf("#914 after the release before wrote the facts it holds = %+v, want incomplete with no marker at rule %d and its keys kept: "+
+				"the row holds no body the read behind that write met", got, releaseBeforeRule)
 		}
+		if !offered(t, ctx, pool, 914) {
+			t.Error("#914 after the release before wrote the facts it holds is not offered to the reconcile")
+		}
+	})
+	t.Run("a stamp alone", func(t *testing.T) {
+		write("this build proves #919", historyWrite(919, &issue, sourceCommitMessage, "h919", "main", start, keys, true))
+		kept := func(after string, checked bool) {
+			t.Helper()
+			if got := readWholeReadRow(t, ctx, pool, 919); !got.complete || !got.marked || !got.keysAt("h919") || got.checked != checked {
+				t.Errorf("#919 after %s = %+v, want it complete with its marker and keys, read %t", after, got, checked)
+			}
+		}
+		exec("the release before stamps #919 read", releaseBeforeStamp, "acme/widgets", 919, start.Add(time.Minute), releaseBeforeRule)
+		kept("the release before's stamp", true)
+		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 919, start.Add(2*time.Minute), nil); err != nil {
+			t.Fatal(err)
+		}
+		kept("this build's stamp", true)
+		if left, err := (&Attributor{}).LeaveClosedHeadsUnread(ctx, pool, "acme/widgets", "main", "9191919191919191919191919191919191919191",
+			"Merge pull request #919 from acme/work"); err != nil || left != 1 {
+			t.Fatalf("leave #919 unread on a push of its merge: %d rows, %v; want 1", left, err)
+		}
+		kept("a push of its merge left it unread", false)
+		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 919, start.Add(3*time.Minute), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := (&Attributor{}).LeaveLinkedHeadsUnread(ctx, pool, []string{"https://github.com/acme/widgets/pull/919"}); err != nil {
+			t.Fatal(err)
+		}
+		kept("a link's change left it unread", false)
+		exec("this build records a failed read of #919", `update pull_request_heads set read_failed_at = $3 where repo = $1 and number = $2`,
+			"acme/widgets", 919, start.Add(4*time.Minute))
+		kept("the time of a failed read", false)
 	})
 	t.Run("the walk's move", func(t *testing.T) {
 		merged := historyWrite(915, &issue, sourceCommitMessage, "h915", "main", start, keys, true)
@@ -359,6 +398,25 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 			[]string{issue}, []string{}, []string{}, []string{issue}, []string{}, []string{}, []string{issue}, row.UpdatedAt, nil, []string{})
 		if !unread(t, ctx, pool, 917) {
 			t.Error("#917's delivery row after the release before stored the edit's inputs is not read again whole")
+		}
+	})
+	t.Run("an edit of the body alone that turns its trailer into a mention", func(t *testing.T) {
+		proved := historyWrite(918, &issue, sourceTitleBody, "h918", "main", start, &commitKeys{trailers: []string{other}, mentions: []string{}}, false)
+		proved.Title = "the work"
+		write("this build proves #918, credited by its body's trailer over a commit trailer past the listed commits", proved)
+		if premise := readWholeReadRow(t, ctx, pool, 918); !premise.complete || !premise.marked {
+			t.Fatalf("premise: #918 = %+v, want it complete with its marker", premise)
+		}
+		edited := historyWrite(918, &issue, sourceTitleBody, "h918", "main", start.Add(time.Minute), nil, false)
+		edited.Title = proved.Title
+		releaseBefore("the release before writes #918's edit, crediting the body's mention from a cut list", edited)
+		got := readWholeReadRow(t, ctx, pool, 918)
+		if got.complete || got.marked || got.rule != releaseBeforeRule || got.issue != issue || got.source != string(sourceTitleBody) {
+			t.Errorf("#918 after the release before wrote the edit = %+v, want %s by title_body, incomplete with no marker at rule %d: "+
+				"the commit trailer naming %s now outranks the body's mention", got, issue, releaseBeforeRule, other)
+		}
+		if !offered(t, ctx, pool, 918) {
+			t.Error("#918 after the release before wrote the edit is not offered to the reconcile")
 		}
 	})
 
@@ -1666,9 +1724,9 @@ func seedWholeCommitListRun(t *testing.T, ctx context.Context, pool *store.Pool)
 			values ('acme/widgets', 'h1', now() + interval '1 hour', true);
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo)
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys)
 		values ('acme/widgets', 1, 'ACME-1: one', 'https://github.com/acme/widgets/pull/1', 'octocat', now(),
-			'{ACME-1}', '{}', '{}', '{}', '{}', '{}', 'acme/widgets');
+			'{ACME-1}', '{}', '{}', '{}', '{}', '{}', 'acme/widgets', '{ACME-1}');
 		insert into pull_request_link_reads (repo, number, generation, due_at)
 			values ('acme/widgets', 1, nextval('pull_request_link_read_generations'), now());
 	`); err != nil {

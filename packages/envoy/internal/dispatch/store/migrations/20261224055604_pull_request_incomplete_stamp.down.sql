@@ -18,7 +18,7 @@ begin
       new.attribution_commit_keys := null;
       new.attribution_commit_keys_head := null;
       new.attribution_history_decided := null;
-    elsif (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
+    elsif 'facts' = any(tg_argv) or (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
           is distinct from (old.issue_key, old.attribution_source, old.attribution_complete, old.title) then
       new.attribution_whole_read_at := null;
     end if;

@@ -52,9 +52,14 @@ var mergedRow = mergedColumns + `, ` + headProven("pull_request_heads")
 // event's updated_at, which an edit of a pull request that merged earlier moves past a later merge.
 const NewestMergeFirst = `merged_at desc nulls last, number desc, repo`
 
-func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what string, statement headsStatement, parameters ...any) ([]MergedPullRequest, error) {
-	query, args := statement.query(answers, parameters...)
-	rows, err := q.Query(ctx, query, args...)
+func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what, writerSQL, answeredSQL string, args ...any) ([]MergedPullRequest, error) {
+	var rows pgx.Rows
+	var err error
+	if answers.empty() {
+		rows, err = q.Query(ctx, writerSQL, args...)
+	} else {
+		rows, err = q.Query(ctx, answeredSQL, append(args, answers.args()...)...)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", what, err)
 	}
@@ -82,7 +87,7 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what 
 // the branch it merged into, and each with whether its credit is proven (Proven). The rows are read
 // through pull_request_heads_issue_head's leading column.
 func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]MergedPullRequest, error) {
-	return readMerged(ctx, q, answers, "the merged pull requests of "+issueKey, mergeOfIssueRead, issueKey)
+	return readMerged(ctx, q, answers, "the merged pull requests of "+issueKey, mergeOfIssueWriterRead, mergeOfIssueAnsweredRead, issueKey)
 }
 
 var mergeOfIssueQuery = `
@@ -90,7 +95,9 @@ var mergeOfIssueQuery = `
 	where issue_key = $1 and state = 'merged' and read_via is null
 	order by ` + NewestMergeFirst
 
-var mergeOfIssueRead = newHeadsStatement("", mergeOfIssueQuery, 1, "")
+var mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
+
+var mergeOfIssueAnsweredRead = "with recursive " + answeredHeadsRelation(2, "") + "\n" + mergeOfIssueQuery
 
 // MergeIn is MergeOfIssue for repoFull, a repository issueKey does not resolve to: every merged
 // pull request the issue's external links name there (linkedPullRequestTerms), newest merge
@@ -98,10 +105,13 @@ var mergeOfIssueRead = newHeadsStatement("", mergeOfIssueQuery, 1, "")
 // once.
 func (a *Attributor) MergeIn(ctx context.Context, q store.Queryer, issueKey, repoFull string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests %s links in %s", issueKey, repoFull),
-		mergeInRead, issueKey, repoFull)
+		mergeInWriterRead, mergeInAnsweredRead, issueKey, repoFull)
 }
 
-var mergeInRead = newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
+var (
+	mergeInWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + mergeInQuery
+	mergeInAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(3, "") + "\n" + mergeInQuery
+)
 
 // LandingOf is every merged pull request of repo whose head was branch, newest merge first: the
 // pull requests that landed branch on the base each merged into. A reader that follows an
@@ -111,7 +121,8 @@ var mergeInRead = newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "
 // GitHub's spelling; the branch is compared as it is, since a git branch name is case-sensitive.
 // The read is one lookup on pull_request_heads_merged_head_ref (migration 20261125125702).
 func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
-	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch), landingRead, repo, branch)
+	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch),
+		landingWriterRead, landingAnsweredRead, repo, branch)
 }
 
 var landingQuery = `
@@ -119,14 +130,17 @@ var landingQuery = `
 	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
 	order by ` + NewestMergeFirst
 
-var landingRead = newHeadsStatement("", landingQuery, 2, "")
+var landingWriterRead = storedHeadsWith + landingQuery
+
+var landingAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + landingQuery
 
 // MergedPullRequestOf is pull request number of repo where it merged, as pull_request_heads holds
 // it with answers laid over it (HeadAnswers), and false where no merged row of it is held, with
 // the merge commit, the time of merge and the stamp of the read that left it incomplete. repo is
 // compared without case, as LandingOf compares it.
 func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (MergedPullRequest, bool, error) {
-	merged, err := readMerged(ctx, q, answers, fmt.Sprintf("the merged pull request %s#%d", repo, number), mergedPullRequestRead, repo, number)
+	merged, err := readMerged(ctx, q, answers, fmt.Sprintf("the merged pull request %s#%d", repo, number),
+		mergedPullRequestWriterRead, mergedPullRequestAnsweredRead, repo, number)
 	if err != nil || len(merged) == 0 {
 		return MergedPullRequest{}, false, err
 	}
@@ -137,15 +151,22 @@ var mergedPullRequestOfQuery = `
 	select ` + mergedRow + ` from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and state = 'merged'`
 
-var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")
+var mergedPullRequestWriterRead = storedHeadsWith + mergedPullRequestOfQuery
+
+var mergedPullRequestAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + mergedPullRequestOfQuery
 
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
-	query, args := headForRefreshRead.query(answers, repo, number)
+	var row pgx.Row
+	if answers.empty() {
+		row = q.QueryRow(ctx, headForRefreshWriterRead, repo, number)
+	} else {
+		row = q.QueryRow(ctx, headForRefreshAnsweredRead, append([]any{repo, number}, answers.args()...)...)
+	}
 	var head PullRequestHead
 	var proof stampedProof
 	var by, cause *string
 	var at *time.Time
-	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
+	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
 		&head.BaseRef, &head.State, &head.IssueKey, &head.AttributionSource, &head.EventAt, &head.MergeCommitSHA,
 		&head.MergedAt, &head.AttributionComplete, &by, &cause, &at, &proof.wholeRead, &proof.historyDecided, &proof.judged)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -164,7 +185,9 @@ var headForRefreshQuery = `
 		attribution_incomplete_at, ` + headProofColumns + `, attribution_complete and not ` + headProven("pull_request_heads") + `
 	from pull_request_heads where repo = $1 and number = $2`
 
-var headForRefreshRead = newHeadsStatement("", headForRefreshQuery, 2, "")
+var headForRefreshWriterRead = storedHeadsWith + headForRefreshQuery
+
+var headForRefreshAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + headForRefreshQuery
 
 // HoldAnswer is what Dispatch can say about one commit's history holding one merge commit.
 // HoldUnknown is that it cannot say now: the read failed, or the App cannot read the repository.

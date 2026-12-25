@@ -21,7 +21,7 @@
 --
 -- An image rollback leaves the column and the trigger, and the release before reads neither. The
 -- .down.sql restores the schema before this migration; an operator runs it on a lasting rollback,
--- after the down files of 20261224055604, 20261224055603 and 20261224055602.
+-- after the down files of 20261224055605, 20261224055604, 20261224055603 and 20261224055602.
 alter table commit_pull_reads add column answered_whole_at timestamptz;
 
 create function commit_pull_reads_whole_answer() returns trigger language plpgsql as $$

@@ -1267,8 +1267,8 @@ func TestReadCommitPullsTellsAPullRequestOfAnotherRepository(t *testing.T) {
 
 // TestAFailedReadOfTheCandidatesIssuesIsTheDatabases: a commit-pulls read whose attribution's read
 // of the issues a pull request's candidates name fails in the database answers that failure as a
-// StoreReadError, which its caller tells from GitHub's. The control is the same read with the
-// statement NewAttributor builds, which answers the pull request.
+// StoreReadError, which its caller tells from GitHub's. The control is the same read before the
+// test's own database loses the issues table, which answers the pull request.
 func TestAFailedReadOfTheCandidatesIssuesIsTheDatabases(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1285,12 +1285,13 @@ func TestAFailedReadOfTheCandidatesIssuesIsTheDatabases(t *testing.T) {
 	if pulls, err := read(NewAttributor()); err != nil || len(pulls.Heads) != 1 {
 		t.Fatalf("the control read answered %+v and %v, want #3", pulls.Heads, err)
 	}
-	failing := NewAttributor()
-	failing.candidatesQuery += " limit 1/0"
-	_, err := read(failing)
+	if _, err := pool.Exec(ctx, `alter table issues rename to issues_gone`); err != nil {
+		t.Fatalf("premise: rename the test database's issues table: %v", err)
+	}
+	_, err := read(NewAttributor())
 	var stored *StoreReadError
 	var refused *pgconn.PgError
-	if !errors.As(err, &stored) || !errors.As(stored.Err, &refused) || refused.Code != pgerrcode.DivisionByZero {
+	if !errors.As(err, &stored) || !errors.As(stored.Err, &refused) || refused.Code != pgerrcode.UndefinedTable {
 		t.Fatalf("the read whose read of the candidates' issues fails in the database answered %v, want a StoreReadError holding Postgres's refusal", err)
 	}
 }
