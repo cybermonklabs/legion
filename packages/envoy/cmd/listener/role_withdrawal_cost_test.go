@@ -13,11 +13,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -91,16 +93,38 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 			t.Fatal(err)
 		}
 	}
+	var originalEnvelope contracts.Envelope
+	if err := json.Unmarshal(original.Data, &originalEnvelope); err != nil {
+		t.Fatal(err)
+	}
 	rig.idle(rig.cfg(), role)
 	release, held := rig.cfg().roleKeepDrains.hold(testwait.Context(t), role)
 	if !held {
 		t.Fatal("hold cost fixture lane")
 	}
 	defer release()
-	for i := range length {
-		item := newEnvelope("agent", contracts.RoleTopicPrefix+role, fmt.Sprintf("fixture copy %d", i))
-		if err := rig.cfg().client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
-			t.Fatal(err)
+	if length > 0 {
+		js, err := rig.cfg().client.Connection().JetStream(testnats.MaxWait(t), natsgo.PublishAsyncMaxPending(length))
+		if err != nil {
+			t.Fatalf("open JetStream for cost fixture copies: %v", err)
+		}
+		futures := make([]natsgo.PubAckFuture, 0, length)
+		for i := range length {
+			item := newEnvelope("agent", contracts.RoleTopicPrefix+role, fmt.Sprintf("fixture copy %d", i))
+			data, err := json.Marshal(item)
+			if err != nil {
+				t.Fatalf("marshal fixture copy %d: %v", i, err)
+			}
+			future, err := js.PublishAsync(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+			if err != nil {
+				t.Fatalf("store fixture copy %d: %v", i, err)
+			}
+			futures = append(futures, future)
+		}
+		for i, ack := range burstAcks(t, js, "the stream's acknowledgement of the cost fixture copies", futures) {
+			if ack.Duplicate || ack.Stream != bus.Stream {
+				t.Fatalf("fixture copy %d acknowledgement: %+v, want a nonduplicate in %s", i, ack, bus.Stream)
+			}
 		}
 	}
 	prefix := "_INBOX.indexcost" + id.New()
@@ -244,8 +268,11 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 		if response.Code != http.StatusConflict {
 			t.Fatalf("present cross-role fact answered %d %s", response.Code, response.Body.String())
 		}
-	} else if response.Code != http.StatusOK {
-		t.Fatalf("measured HTTP operation: %d %s", response.Code, response.Body.String())
+	} else {
+		answered := requireAnswered(t, "measured HTTP operation", response, holder)
+		if answered.EventID != originalEnvelope.EventID {
+			t.Fatalf("measured HTTP operation changed original event %s to %s", originalEnvelope.EventID, answered.EventID)
+		}
 	}
 	wantRequests := indexCostBaseRequests(requestedRole)
 	wantData := map[string]int{}

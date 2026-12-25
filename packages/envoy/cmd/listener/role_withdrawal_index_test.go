@@ -137,6 +137,9 @@ func TestEveryRoleFrameReaderHonorsTheWithdrawalIndex(t *testing.T) {
 		if second.EventID != first.EventID {
 			t.Fatalf("recovery changed original event %s to %s", first.EventID, second.EventID)
 		}
+		if got := pastForwards(t, rig, original.Subject); got != 1 {
+			t.Fatalf("retry on another listener stored %d past-withdrawn forwards, want 1", got)
+		}
 		stand := rig.relayed(holder, answerDone)
 		got := framesOf(rig.throughMarker(stand, holder), "the retained original")
 		if len(got) != 1 || got[0].item.EventID != first.EventID {
@@ -475,6 +478,14 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 	if state == "legacy late" && (reader == "HTTP confirmed repeat" || reader == "HTTP cold repeat" || reader == "kept walk") {
 		requireLegacyLateOutcome(t, rig, readerCfg, reader, role, recipient, message, original, storedFrame.EventID, phase)
 		return
+	}
+	switch reader {
+	case "held role forward", "kept walk", "Dispatch marked send":
+		if state == "valid fact" && !lateAcceptanceCell(reader, state, phase) {
+			if got := pastForwards(t, rig, original.Subject); got != 1 {
+				t.Fatalf("%s stored %d past-withdrawn forwards, want 1", reader, got)
+			}
+		}
 	}
 	stand := rig.relayed(recipient, answerDone)
 	if lateAcceptanceCell(reader, state, phase) {
