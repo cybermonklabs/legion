@@ -134,7 +134,7 @@ func takeHeldV2Refusals() (report string, failed bool) {
 	if len(heldV2Refusals.mismatches) == 0 {
 		return out.String(), false
 	}
-	fmt.Fprintf(&out, "FAIL: %d /api/v2 refusal answer(s) hold to no schema their operation's document declares at their status:\n",
+	fmt.Fprintf(&out, "FAIL: %d /api/v2 refusal group(s) hold to no schema their operation's document declares at their status:\n",
 		len(heldV2Refusals.mismatches))
 	for _, key := range slices.Sorted(maps.Keys(heldV2Refusals.mismatches)) {
 		mismatch := heldV2Refusals.mismatches[key]

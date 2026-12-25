@@ -815,10 +815,6 @@ func TestProblemOfTurnsARefusalBodyIntoAProblem(t *testing.T) {
 	}
 }
 
-// RestatedProblem makes a problem's detail again from its error member, as ProblemOf makes it, for
-// a replay that rewrote a kept problem: every other member keeps its bytes and its place, a body
-// that does not begin with a problem's header is answered as it is, and a problem with no error
-// string is refused.
 func TestRestatedProblemMakesTheDetailAgainFromTheError(t *testing.T) {
 	t.Parallel()
 	const header = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_stale","title":"Conflict","status":409,`
@@ -850,6 +846,61 @@ func TestRestatedProblemMakesTheDetailAgainFromTheError(t *testing.T) {
 	} {
 		if got, err := apirefusal.RestatedProblem([]byte(row.body)); err == nil {
 			t.Errorf("%s: RestatedProblem(%q) = %q, want it refused", row.name, row.body, got)
+		}
+	}
+}
+
+func TestSplitProblemKeepsOnlyTheCanonicalRefusal(t *testing.T) {
+	t.Parallel()
+	const name = "ANSWER_NOT_KEPT"
+	const canonical = `{"changed":[{"n":1e+02, "text":"\u003c"}],"error":"m \u003c","code":"ANSWER_NOT_KEPT"}` + "\n"
+	const problem = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#answer_not_kept","title":"Answer Not Kept","status":201,"detail":"m \u003c","changed":[{"n":1e+02, "text":"\u003c"}],"error":"m \u003c","code":"ANSWER_NOT_KEPT"}` + "\n"
+	body, representation, err := apirefusal.SplitProblem(http.StatusCreated, []byte(problem))
+	if err != nil || string(body) != canonical {
+		t.Fatalf("SplitProblem = %q, %v, want %q", body, err, canonical)
+	}
+	if representation.Name != name || representation.Title != "Answer Not Kept" {
+		t.Fatalf("the representation = %+v, want %s and its status-independent title", representation, name)
+	}
+	if err := representation.Validate(http.StatusCreated, body); err != nil {
+		t.Fatalf("Validate refused the canonical body: %v", err)
+	}
+	restored, err := representation.Restore(http.StatusCreated, body)
+	if err != nil || string(restored) != problem {
+		t.Fatalf("Restore = %q, %v, want %q", restored, err, problem)
+	}
+	for _, row := range []struct {
+		name, body string
+	}{
+		{"no object", `<html>unreadable</html>`},
+		{"no header", canonical},
+		{"another status", strings.Replace(problem, `"status":201`, `"status":409`, 1)},
+		{"another type", strings.Replace(problem, `#answer_not_kept`, `#issue_changed`, 1)},
+		{"another detail", strings.Replace(problem, `"detail":"m \u003c"`, `"detail":"other"`, 1)},
+		{"non-string title", strings.Replace(problem, `"title":"Answer Not Kept"`, `"title":null`, 1)},
+		{"no code", strings.Replace(problem, `,"code":"ANSWER_NOT_KEPT"`, "", 1)},
+		{"duplicate code", strings.Replace(problem, `"code":"ANSWER_NOT_KEPT"`, `"code":"ANSWER_NOT_KEPT","code":"ANSWER_NOT_KEPT"`, 1)},
+		{"duplicate error", strings.Replace(problem, `"error":"m \u003c"`, `"error":"m \u003c","error":"m \u003c"`, 1)},
+		{"duplicate header", strings.Replace(problem, `"changed":`, `"detail":"m \u003c","changed":`, 1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got, _, err := apirefusal.SplitProblem(http.StatusCreated, []byte(row.body)); err == nil {
+				t.Errorf("SplitProblem accepted %q as %q", row.body, got)
+			}
+		})
+	}
+	for _, body := range []string{
+		`{"code":"ANSWER_NOT_KEPT"}`,
+		`{"code":"ANSWER_NOT_KEPT","error":null}`,
+		`{"code":"ISSUE_CHANGED","error":"m"}`,
+		`{"code":"ANSWER_NOT_KEPT","error":"m","detail":"d"}`,
+		`{"code":"ANSWER_NOT_KEPT","error":"m","error":"n"}`,
+	} {
+		if err := representation.Validate(http.StatusCreated, []byte(body)); err == nil {
+			t.Errorf("Validate accepted %q", body)
+		}
+		if got, err := representation.Restore(http.StatusCreated, []byte(body)); err == nil {
+			t.Errorf("Restore accepted %q as %q", body, got)
 		}
 	}
 }

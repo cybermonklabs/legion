@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,6 +22,7 @@ import (
 type keptReplayRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *server
 	method   string
 	pattern  string
 	target   string
@@ -39,7 +41,7 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 	if found {
 		mounted.route = &row
 	}
-	rig := &keptReplayRig{database: database, method: method, pattern: pattern, target: target, answers: map[string]http.HandlerFunc{}}
+	rig := &keptReplayRig{served: served, database: database, method: method, pattern: pattern, target: target, answers: map[string]http.HandlerFunc{}}
 	mux.HandleFunc(name, routeContext(withMount(mounted, nil,
 		served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
 			answer, named := rig.answers[r.Header.Get(contracts.IdempotencyKeyHeader)]
@@ -289,12 +291,6 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 	})
 }
 
-// A refusal a build before the problem form kept under a key of a route the rules of /api/v2 bind
-// is {code, error} and its members, under application/json. Its replay answers it as this build
-// answers that refusal: an RFC 9457 problem (apirefusal.ProblemOf) of its stored code and status,
-// with every member it holds, under application/problem+json, beside Idempotency-Replayed. A kept
-// problem, and a kept body that is no refusal object, replay byte for byte under the type they were
-// kept with, and the same kept refusal of a /api/v1 route keeps its bytes.
 func TestAKeptV2RefusalOfAnEarlierBuildIsReplayedAsAProblem(t *testing.T) {
 	t.Parallel()
 	const typeBase = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#"
@@ -449,14 +445,6 @@ func upstreamTextCodes(route keptRefusalRoute) []keptUpstreamCode {
 	return codes
 }
 
-// A non-2xx answer this build answered under a key is kept with the mark that this build kept it,
-// whatever wrote it: the refusal's writer, or the refusal's bytes written past the writer, which no
-// note of a refusal reaches. The key's repeat is answered the first answer's status, Content-Type
-// and bytes on both versions, under each code whose kept refusal can carry upstream text, in words
-// of this build's own that the rule for an unmarked row rewrites. The mark never reaches the
-// client. An unmarked row, which an earlier build kept, under such a code replays as stored where
-// its message is one that build wrote itself (on /api/v2 as the problem of its code, status and
-// message), and is rewritten in any other words under the same code, with none of them.
 func TestAKeptRefusalThisBuildWroteReplaysAsAnswered(t *testing.T) {
 	t.Parallel()
 	everywhere := []string{"v1", "v2", "v1-broker", "v2-broker"}
@@ -580,9 +568,6 @@ func keptRefusalBody(t *testing.T, name, message string) string {
 	return string(body) + "\n"
 }
 
-// An entry of unmarkedOwnWords stands for its messages with a value in place of each %s and %d.
-// Any other verb, or a lone %, would stand in its pattern as its own characters and match no
-// message the entry was written for, so ownWordsPatterns refuses the entry.
 func TestAnOwnWordsEntryWithAnotherVerbIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, entry := range []struct {
@@ -611,4 +596,218 @@ func TestAnOwnWordsEntryWithAnotherVerbIsRefused(t *testing.T) {
 func ownWordsPatternOf(code apicode.Code, format string) (pattern *regexp.Regexp, refusal any) {
 	defer func() { refusal = recover() }()
 	return ownWordsPatterns(map[apicode.Code][]string{code: {format}})[code], nil
+}
+
+func TestAKeptProblemStoresCanonicalBodyAndReplaysExactly(t *testing.T) {
+	t.Parallel()
+	const typeBase = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#"
+	for _, row := range []struct {
+		name, title, wireName, typeName string
+		code                            apicode.Code
+		status, callStatus              int
+		form                            apirefusal.Form
+	}{
+		{"server internal", "Internal Server Error", "INTERNAL", "internal", apicode.InternalError, 500, 0, apirefusal.V2Problem},
+		{"relayed internal at another status", "Conflict", "INTERNAL", "internal", apicode.Relayed("INTERNAL", 409), 409, 0, apirefusal.V2Problem},
+		{"answer not kept at a successful status", "Answer Not Kept", "ANSWER_NOT_KEPT", "answer_not_kept", apicode.AnswerNotKept, 201, 201, apirefusal.V2Problem},
+		{"upstream code with own words", "Conflict", "SOURCE_ACCESS", "source_access", apicode.SourceAccess, 409, 0, apirefusal.V2Problem},
+		{"v1 keeps its bytes", "", "PARENT_INPUT", "", apicode.ParentCycle, 409, 0, apirefusal.V1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			version, pattern, target := apiV2, "/api/v2/issues/{key}", "/api/v2/issues/CORE-1"
+			if row.form == apirefusal.V1 {
+				version, pattern, target = apiV1, "/api/v1/issues/{key}", "/api/v1/issues/CORE-1"
+			}
+			rig := newKeptReplayRig(t, version, http.MethodPatch, pattern, target)
+			const key = "canonical-problem"
+			canonical := `{"changed":[{"n":1e+02,"text":"\u003c"}],"error":"own m \u003c","code":"` + row.wireName + `"}` + "\n"
+			want := canonical
+			contentType := "application/json"
+			if row.form == apirefusal.V2Problem {
+				want = `{"type":"` + typeBase + row.typeName + `","title":"` + row.title + `","status":` + strconv.Itoa(row.status) +
+					`,"detail":"own m \u003c",` + canonical[1:]
+				contentType = apirefusal.ProblemContentType
+			}
+			runs := 0
+			first, repeat := rig.answerTwice(t, key, func(w http.ResponseWriter, r *http.Request) {
+				runs++
+				keepKeyedFailure(r.Context())
+				w.Header().Set("Content-Length", strconv.Itoa(len(want)))
+				w.Header().Set("Link", "</api/v2/issues/CORE-1>; rel=\"successor-version\"")
+				apirefusal.WriteBody(w, r, row.form, row.code, row.callStatus, func(name string) any {
+					return struct {
+						Changed json.RawMessage `json:"changed"`
+						Error   string          `json:"error"`
+						Code    string          `json:"code"`
+					}{json.RawMessage(`[{"n":1e+02,"text":"\u003c"}]`), "own m <", name}
+				})
+			})
+			for label, response := range map[string]*httptest.ResponseRecorder{"first": first, "repeat": repeat} {
+				if response.Code != row.status || response.Body.String() != want || response.Header().Get("Content-Type") != contentType {
+					t.Fatalf("%s = %d %s %q, want %d %s %q", label, response.Code, response.Header().Get("Content-Type"), response.Body, row.status, contentType, want)
+				}
+				requireNoKeptProblemMetadata(t, response)
+				if response.Header().Get("Link") != "</api/v2/issues/CORE-1>; rel=\"successor-version\"" {
+					t.Errorf("%s changed the successor link: %q", label, response.Header().Get("Link"))
+				}
+			}
+			if runs != 1 || replayed(first) || !replayed(repeat) {
+				t.Fatalf("runs=%d first replayed=%t repeat replayed=%t", runs, replayed(first), replayed(repeat))
+			}
+			if first.Header().Get("Content-Length") != strconv.Itoa(len(want)) {
+				t.Error("normalizing storage changed the live Content-Length")
+			}
+			var stored []byte
+			var headers http.Header
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select response, headers from request_keys where login = 'alice' and idempotency_key = $1
+			`, key).Scan(&stored, &headers); err != nil {
+				t.Fatal(err)
+			}
+			if string(stored) != canonical || headers.Get("Content-Type") != "application/json" {
+				t.Fatalf("stored %s %q, want application/json %q", headers.Get("Content-Type"), stored, canonical)
+			}
+			marker, marked := headers[storedProblemRepresentation]
+			if row.form == apirefusal.V2Problem {
+				if !marked || !slices.Equal(marker, []string{row.wireName, row.title}) || headers.Get("Content-Length") != "" {
+					t.Fatalf("stored representation=%q Content-Length=%q", marker, headers.Get("Content-Length"))
+				}
+				if repeat.Header().Get("Content-Length") != "" {
+					t.Errorf("the replay kept a stale Content-Length: %q", repeat.Header().Get("Content-Length"))
+				}
+				held, found, err := rig.served.readHeldRequestKey(t.Context(), "alice", key)
+				if err != nil || !found {
+					t.Fatalf("read the held answer: found=%t err=%v", found, err)
+				}
+				if _, leaked := held.linkValues["problem representation"]; leaked {
+					t.Fatalf("the representation became successor values: %v", held.linkValues)
+				}
+				if row.status/100 == 2 {
+					if _, own := headers[storedOwnRefusal]; own {
+						t.Error("the successful problem conflated representation with refusal provenance")
+					}
+				}
+			} else if marked || headers.Get("Content-Length") != strconv.Itoa(len(canonical)) {
+				t.Fatalf("v1 storage changed its representation: %v", headers)
+			}
+			if row.code == apicode.SourceAccess {
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					update request_keys set headers = headers - $1::text
+					where login = 'alice' and idempotency_key = $2
+				`, storedOwnRefusal, key); err != nil {
+					t.Fatal(err)
+				}
+				unmarked := keyedRequest(t, rig.handler, rig.method, rig.target, keptReplayBody, "alice", key)
+				const rewritten = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#source_access","title":"Conflict","status":409,"detail":"Dispatch cannot read the repository and branch this request named","code":"SOURCE_ACCESS","error":"Dispatch cannot read the repository and branch this request named"}` + "\n"
+				if unmarked.Code != http.StatusConflict || unmarked.Body.String() != rewritten {
+					t.Fatalf("representation without own-message provenance = %d %s, want %s", unmarked.Code, unmarked.Body, rewritten)
+				}
+				requireNoKeptProblemMetadata(t, unmarked)
+			}
+		})
+	}
+}
+
+func TestAMalformedKeptProblemRepresentationFailsClosed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		marker []string
+		body   string
+		own    bool
+	}{
+		{"empty marker", []string{}, `{"code":"ISSUE_CHANGED","error":"m"}`, true},
+		{"missing title", []string{"ISSUE_CHANGED"}, `{"code":"ISSUE_CHANGED","error":"m"}`, true},
+		{"extra metadata", []string{"ISSUE_CHANGED", "Conflict", "extra"}, `{"code":"ISSUE_CHANGED","error":"m"}`, true},
+		{"invalid type name", []string{"not a code", "Conflict"}, `{"code":"ISSUE_CHANGED","error":"m"}`, true},
+		{"missing error", []string{"ISSUE_CHANGED", "Conflict"}, `{"code":"ISSUE_CHANGED"}`, true},
+		{"non-string error", []string{"ISSUE_CHANGED", "Conflict"}, `{"code":"ISSUE_CHANGED","error":null}`, true},
+		{"another code", []string{"ISSUE_CHANGED", "Conflict"}, `{"code":"FOREIGN_CHILD_OPEN","error":"m"}`, true},
+		{"duplicated error", []string{"ISSUE_CHANGED", "Conflict"}, `{"code":"ISSUE_CHANGED","error":"m","error":"n"}`, true},
+		{"duplicate problem header", []string{"ISSUE_CHANGED", "Conflict"}, `{"code":"ISSUE_CHANGED","error":"m","detail":"n"}`, true},
+		{"invalid JSON", []string{"ISSUE_CHANGED", "Conflict"}, `{"code":"ISSUE_CHANGED","error":`, true},
+		{"upstream code without an error or provenance", []string{"SOURCE_ACCESS", "Conflict"}, `{"code":"SOURCE_ACCESS"}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeptReplayRig(t, apiV2, http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/CORE-1")
+			const key = "malformed-problem"
+			rig.keep(t, key, http.StatusConflict, `{"code":"ISSUE_CHANGED","error":"m"}`)
+			headers := http.Header{"Content-Type": {"application/json"}, storedProblemRepresentation: row.marker}
+			if row.own {
+				headers[storedOwnRefusal] = []string{}
+			}
+			if _, err := rig.database.Pool.Exec(t.Context(), `
+				update request_keys set headers = $1, response = $2 where login = 'alice' and idempotency_key = $3
+			`, headers, []byte(row.body), key); err != nil {
+				t.Fatal(err)
+			}
+			response := keyedRequest(t, rig.handler, rig.method, rig.target, keptReplayBody, "alice", key)
+			if code, _ := refusalOf(t, response); response.Code != http.StatusInternalServerError || code != "INTERNAL" {
+				t.Fatalf("malformed representation replayed %d %s, want 500 INTERNAL", response.Code, response.Body)
+			}
+			requireNoKeptProblemMetadata(t, response)
+		})
+	}
+}
+
+func TestAKeptProblemUsesItsLiveWireSize(t *testing.T) {
+	t.Parallel()
+	for _, extra := range []int{0, 1} {
+		t.Run(strconv.Itoa(extra), func(t *testing.T) {
+			t.Parallel()
+			rig := newKeptReplayRig(t, apiV2, http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/CORE-1")
+			const prefix = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#answer_not_kept","title":"Answer Not Kept","status":201,"detail":"m","code":"ANSWER_NOT_KEPT","error":"m","padding":"`
+			const suffix = "\"}\n"
+			padding := strings.Repeat("x", keyedAnswerKept-len(prefix)-len(suffix)+extra)
+			want := prefix + padding + suffix
+			first, repeat := rig.answerTwice(t, "wire-boundary", func(w http.ResponseWriter, r *http.Request) {
+				apirefusal.WriteBody(w, r, apirefusal.V2Problem, apicode.AnswerNotKept, http.StatusCreated, func(name string) any {
+					return struct {
+						Code    string `json:"code"`
+						Error   string `json:"error"`
+						Padding string `json:"padding"`
+					}{name, "m", padding}
+				})
+			})
+			if first.Code != http.StatusCreated || first.Body.String() != want {
+				t.Fatalf("first = %d (%d bytes), want 201 (%d exact bytes)", first.Code, first.Body.Len(), len(want))
+			}
+			var stored []byte
+			var headers http.Header
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select response, headers from request_keys where login = 'alice' and idempotency_key = 'wire-boundary'
+			`).Scan(&stored, &headers); err != nil {
+				t.Fatal(err)
+			}
+			if repeat.Code != http.StatusCreated || !replayed(repeat) {
+				t.Fatalf("repeat = %d %s, want replayed 201", repeat.Code, repeat.Body)
+			}
+			if extra == 0 {
+				if stored == nil || len(stored) >= keyedAnswerKept || repeat.Body.String() != want {
+					t.Fatal("the exact wire-size boundary was not kept and reconstructed")
+				}
+			} else if stored != nil || repeat.Body.String() == want {
+				t.Fatal("the oversized live problem was kept because its canonical body would fit")
+			} else if code, message := refusalOf(t, repeat); code != "ANSWER_NOT_KEPT" || !strings.Contains(message, "larger than") {
+				t.Fatalf("the oversized repeat = %s, want the answer-not-kept refusal", repeat.Body)
+			}
+			requireNoKeptProblemMetadata(t, repeat)
+		})
+	}
+}
+
+func requireNoKeptProblemMetadata(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	for name, values := range response.Header() {
+		if strings.Contains(name, " ") {
+			t.Errorf("the response exposes private header %q", name)
+		}
+		for _, value := range values {
+			if strings.Contains(value, "problem representation") || strings.Contains(value, storedSuccessorValue) {
+				t.Errorf("the response exposes private metadata in %s: %q", name, value)
+			}
+		}
+	}
 }

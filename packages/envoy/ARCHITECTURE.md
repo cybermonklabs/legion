@@ -54,6 +54,14 @@ The three share one module, which pins their dependency versions, and one image;
   A refusal of a `/api/v2` route is an RFC 9457 problem (`application/problem+json`, the type `dispatchwire.Problem`) that keeps `code` and `error`; `/api/v1`, `/auth`, the GitHub proxy, the test hooks and the own layers of the `/api/v2` rows that keep a `/api/v1` body keep `{code, error}` byte for byte, since deployed clients read those bytes (`apirefusal.Form` names the shape a writer answers).
   The analyzers `errorbody`, `errortext` and `codeliterals` (`internal/lint`) refuse a refusal written another way, upstream error text in a refusal or its log line, and a code's wire name spelled as a string outside `apicode`.
 
+- A keyed RFC 9457 refusal is served as a problem but stored as the pre-problem `code`, `error` and extension members, with no duplicate problem header, so the previous reader can apply its existing visibility projection.
+  The keyed API layer adapts storage and content headers; the shared refusal writer owns problem decomposition and reconstruction.
+  Private reconstruction metadata holds only non-sensitive facts, separate from own-message provenance, and reaches neither response headers nor successor links.
+  This build projects visibility and refreshes recipients before reconstructing the problem, without rewriting its own messages as upstream text.
+  With visibility and recipients unchanged, it preserves the first problem's exact response bytes and form.
+  A previous reader serves its own legacy form; a login and key never freeze authorization.
+  The original live bytes still determine the answer-size limit and whether the answer is kept.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.

@@ -225,6 +225,10 @@ func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return problemOf(name, title, status, members)
+}
+
+func problemOf(name, title string, status int, members []Member) ([]byte, error) {
 	header := ProblemHeaderMembers()
 	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
 		return nil, errProblemMember
@@ -257,6 +261,102 @@ func RestatedProblem(body []byte) ([]byte, error) {
 		}
 	}
 	return problemBytes(members)
+}
+
+// ProblemRepresentation holds the type's code name and title needed to restore a canonical refusal.
+type ProblemRepresentation struct {
+	Name  string
+	Title string
+}
+
+// SplitProblem separates a problem written by ProblemOf into its canonical refusal and safe
+// representation facts, preserving each refusal member's value bytes and order.
+func SplitProblem(status int, body []byte) ([]byte, ProblemRepresentation, error) {
+	members, err := ObjectMembers(body)
+	header := ProblemHeaderMembers()
+	if err != nil || len(members) < len(header) {
+		return nil, ProblemRepresentation{}, errNoObject
+	}
+	for i, name := range header {
+		if members[i].Name != name {
+			return nil, ProblemRepresentation{}, errProblemMember
+		}
+	}
+	name, message, err := problemRefusal(members[len(header):])
+	if err != nil {
+		return nil, ProblemRepresentation{}, err
+	}
+	var typeURI, title string
+	var heldStatus int
+	if json.Unmarshal(members[0].Value, &typeURI) != nil || typeURI != dispatchwire.ProblemType(name) ||
+		len(members[1].Value) == 0 || members[1].Value[0] != '"' || json.Unmarshal(members[1].Value, &title) != nil ||
+		json.Unmarshal(members[2].Value, &heldStatus) != nil || heldStatus != status ||
+		status < 100 || status > 599 || !bytes.Equal(members[3].Value, message) {
+		return nil, ProblemRepresentation{}, errors.New("the problem header does not match its refusal")
+	}
+	canonical := append(JoinMembers(members[len(header):]), '\n')
+	return canonical, ProblemRepresentation{Name: name, Title: title}, nil
+}
+
+// Restore makes the problem of a canonical refusal after its current visibility and recipients
+// have been applied, retaining the original type and title.
+func (representation ProblemRepresentation) Restore(status int, body []byte) ([]byte, error) {
+	members, err := representation.members(status, body)
+	if err != nil {
+		return nil, err
+	}
+	return problemOf(representation.Name, representation.Title, status, members)
+}
+
+// Validate checks a stored canonical refusal before replay can project or rewrite its members.
+func (representation ProblemRepresentation) Validate(status int, body []byte) error {
+	_, err := representation.members(status, body)
+	return err
+}
+
+func (representation ProblemRepresentation) members(status int, body []byte) ([]Member, error) {
+	members, err := ObjectMembers(body)
+	if err != nil {
+		return nil, err
+	}
+	name, _, err := problemRefusal(members)
+	if err != nil {
+		return nil, err
+	}
+	if name != representation.Name || status < 100 || status > 599 {
+		return nil, errors.New("the problem representation does not match its refusal")
+	}
+	return members, nil
+}
+
+func problemRefusal(members []Member) (string, json.RawMessage, error) {
+	var name string
+	var message json.RawMessage
+	codeFound := false
+	header := ProblemHeaderMembers()
+	for _, member := range members {
+		switch {
+		case slices.Contains(header[:], member.Name):
+			return "", nil, errProblemMember
+		case member.Name == "code":
+			if codeFound || json.Unmarshal(member.Value, &name) != nil || !apicode.IsValidCodeShape(name) {
+				return "", nil, errors.New("the refusal has no unique code name")
+			}
+			codeFound = true
+		case member.Name == "error":
+			if message != nil || len(member.Value) == 0 || member.Value[0] != '"' {
+				return "", nil, errNoMessage
+			}
+			message = member.Value
+		}
+	}
+	if !codeFound {
+		return "", nil, errors.New("the refusal has no code name")
+	}
+	if message == nil {
+		return "", nil, errNoMessage
+	}
+	return name, message, nil
 }
 
 func problemBytes(members []Member) ([]byte, error) {

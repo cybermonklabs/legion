@@ -673,6 +673,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 		}{
 			{name: "v1"},
 			{name: "v2", v2: true},
+			{name: "v2 full problem", v2: true},
 			{name: "v2 kept by an earlier build", v2: true, earlierBuild: true},
 		} {
 			t.Run(tc.name+" over "+kept.name, func(t *testing.T) {
@@ -734,6 +735,10 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				}
 				if kept.earlierBuild {
 					rig.unmarkKeptRefusals(t, insideKey, outsideKey)
+				} else if kept.name == "v2 full problem" {
+					rig.keepFullProblemRefusals(t, map[string][]byte{
+						insideKey: authorized.Body.Bytes(), outsideKey: public.Body.Bytes(),
+					})
 				}
 				rig.makePrivate(t)
 				requireTaken(t, "read the hidden child after revocation",
@@ -777,13 +782,49 @@ func requireNoneOf(t *testing.T, response *httptest.ResponseRecorder, hidden ...
 func (rig *privateProjectRig) unmarkKeptRefusals(t *testing.T, keys ...string) {
 	t.Helper()
 	unmarked, err := rig.database.Pool.Exec(t.Context(), `
-		update request_keys set headers = headers - $2::text where idempotency_key = any($1) and headers ? $2::text
-	`, keys, storedOwnRefusal)
+		update request_keys set headers = headers - $2::text - $3::text
+		where idempotency_key = any($1) and headers ? $2::text
+	`, keys, storedOwnRefusal, storedProblemRepresentation)
 	if err != nil {
-		t.Fatalf("take this build's mark off the kept refusals: %v", err)
+		t.Fatalf("take this build's marks off the kept refusals: %v", err)
 	}
 	if unmarked.RowsAffected() != int64(len(keys)) {
-		t.Fatalf("took this build's mark off %d kept refusals, want %d", unmarked.RowsAffected(), len(keys))
+		t.Fatalf("took this build's marks off %d kept refusals, want %d", unmarked.RowsAffected(), len(keys))
+	}
+}
+
+func (rig *privateProjectRig) keepFullProblemRefusals(t *testing.T, answers map[string][]byte) {
+	t.Helper()
+	for key, body := range answers {
+		updated, err := rig.database.Pool.Exec(t.Context(), `
+			update request_keys set response = $2,
+				headers = (headers - $3::text) || '{"Content-Type":["application/problem+json"]}'::jsonb
+			where idempotency_key = $1 and headers ? $3::text
+		`, key, body, storedProblemRepresentation)
+		if err != nil {
+			t.Fatalf("keep the full problem refusal: %v", err)
+		}
+		if updated.RowsAffected() != 1 {
+			t.Fatalf("updated %d kept refusals, want one", updated.RowsAffected())
+		}
+	}
+}
+
+func TestKeptSuccessProjectsRelationshipsWithoutRestatingProblem(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	hidden := rig.issue(t, privateTestProject, "Hidden parent", nil)
+	rig.makePrivate(t)
+	route := &mount{route: &apiRoute{routeRow: routeRow{Shape: routeShape{
+		Status: http.StatusOK, Response: model.Issue{},
+	}}}}
+	ctx := context.WithValue(t.Context(), mountKey{}, route)
+	ctx = withHeldViewer(ctx, model.Viewer{Sees: []string{brokerTestProject}, Open: true, AnyPrivate: true})
+	body := []byte(`{"type":"an issue extension","title":"Visible child","status":"todo","detail":"kept success detail","parent":"` + hidden + `","key":"BRK-1"}`)
+	want := `{"type":"an issue extension","title":"Visible child","status":"todo","detail":"kept success detail","parent":null,"key":"BRK-1"}`
+	projected, changed, err := projectKeptIssueKeys(ctx, rig.database.Pool, http.StatusOK, body)
+	if err != nil || !changed || string(projected) != want {
+		t.Fatalf("projected success = %q, %t, %v, want %q", projected, changed, err, want)
 	}
 }
 

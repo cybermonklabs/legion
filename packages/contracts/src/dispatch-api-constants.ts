@@ -452,10 +452,12 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
- * request, once the first has finished, is answered with the first's stored status and body and
- * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
+ * different for every new press. Dispatch accepts it optionally on `POST` and `PATCH` routes
+ * unless declared unkeyed. `/api/v2` `PUT` and `DELETE` routes accept it too unless they retain
+ * `/api/v1`'s unkeyed rule or bypass the keyed layer. A repeat with the same key and request,
+ * once the first has finished, replays its outcome with `IDEMPOTENCY_REPLAYED_HEADER`, subject to
+ * current visibility and the route's recovery rules, and runs nothing again.
+ * The same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
@@ -467,6 +469,25 @@ export const REFERENCE_TARGETS_MAX = 256;
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
  * later settle.
  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * A key does not preserve the login's earlier authority: replay removes issue details the caller
+ * can no longer read or whose visibility cannot be checked.
+ * A well-formed `/api/v2` RFC 9457 refusal reaches its first live caller unchanged, but its stored
+ * payload is the pre-problem `code`, `error` and extension members, with their value bytes and
+ * order preserved and no redundant `type`, `title`, `status` or `detail`.
+ * Stored `Content-Type` is `application/json`, with no stale `Content-Length`.
+ * This conversion follows the problem form, not the HTTP status class; the original live bytes
+ * still determine the answer-size limit and the `IDEMPOTENCY_ANSWER_NOT_KEPT` decision.
+ * Non-sensitive reconstruction facts stay in private metadata, separate from own-message
+ * provenance, with no error text, issue keys or body fragments copied into it.
+ * The previous reader safely discards it; neither it nor its markers reach headers or successor links.
+ * This build projects visibility and refreshes recipients before reconstructing the problem through
+ * the shared refusal writer, without treating its own messages as earlier-build upstream text.
+ * With visibility and recipients unchanged, it retains the first problem's exact body bytes,
+ * status, title, `Content-Type` and rich members. A malformed marked representation is an error,
+ * not a partial replay. This build also reads existing full-problem rows and converts valid earlier
+ * pre-problem refusals on problem routes. A previous reader serves its own legacy form, retaining
+ * visible conflict details, status and code without rerunning the write or gaining RFC 9457 support.
+ * `/api/v1` and intentionally legacy or raw replay bodies keep their applicable replay behavior.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -486,12 +507,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
- * holds no part of it and ends nothing, and a stored refusal is replayed as it was, but for a
- * refusal an earlier build may have written with the words of another system: the secrets
- * broker's refusal on a route that relays the broker, and a refusal of a code that only an
- * upstream system's failure answers anywhere, is replayed with its code and Dispatch's fixed
- * message for it, while a refusal Dispatch wrote itself on a broker route, such as
- * `404 FEATURE_OFF`, is replayed as it was. A write without the header is run as it always was,
+ * holds no part of it and ends nothing. A write without the header is run as it always was,
  * with no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";

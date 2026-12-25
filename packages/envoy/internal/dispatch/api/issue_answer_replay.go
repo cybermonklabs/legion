@@ -95,6 +95,7 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	} else if len(hidden) == 0 {
 		return body, false, nil
 	}
+	rewrittenError := false
 	hides := func(key string) bool { return err != nil || hidden[key] }
 	if details.hidesIssue(hides) || slices.ContainsFunc(details.reasonKeys, hides) {
 		issueText, reason, err := details.project(hides)
@@ -108,6 +109,7 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		}
 		if start, end, found := topLevelMember(body, "error"); found {
 			edits = append(edits, edit{start: start, end: end, replacement: reason})
+			rewrittenError = true
 		}
 	}
 	slices.SortFunc(edits, func(a, b edit) int { return cmp.Compare(a.start, b.start) })
@@ -125,9 +127,13 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		}
 		offset = edit.end
 	}
-	projected, notRestated := apirefusal.RestatedProblem(append(projected, body[offset:]...))
-	if notRestated != nil {
-		return nil, false, fmt.Errorf("restate the detail of a kept problem: %w", notRestated)
+	projected = append(projected, body[offset:]...)
+	if rewrittenError {
+		var notRestated error
+		projected, notRestated = apirefusal.RestatedProblem(projected)
+		if notRestated != nil {
+			return nil, false, fmt.Errorf("restate the detail of a kept problem: %w", notRestated)
+		}
 	}
 	return projected, true, nil
 }

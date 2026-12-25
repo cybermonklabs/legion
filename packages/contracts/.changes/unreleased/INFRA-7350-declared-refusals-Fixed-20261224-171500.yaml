@@ -12,6 +12,15 @@ body: |-
   `PATCH /api/v2/issues/{key}`.
 
   The document's description names `NOT_READY`, which `/api/v2` answers while the server starts, beside the router's guards and the other codes no operation lists.
+
+  The `Idempotency-Key` reference distinguishes a refusal's live problem form from its
+  previous-reader-projectable stored `code`, `error` and extension members. It describes the
+  matching stored content headers, non-sensitive private reconstruction metadata, and visibility
+  projection and recipient refresh before this build restores the problem. The same login and key
+  do not preserve earlier access. Current-reader replay retains the exact problem when visibility
+  and recipients are unchanged; the previous reader keeps its own legacy form. Private markers
+  reach neither response headers nor successor links. The live answer-size and answer-not-kept
+  rules, `/api/v1` and intentionally legacy or raw replay behavior remain unchanged.
 time: 2026-12-24T17:15:00Z
 custom:
     Issue: INFRA-7350

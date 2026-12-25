@@ -79,13 +79,35 @@ Each item below names a status and code, then its meaning.
 
 - The first answer, with `Idempotency-Replayed: ?1`
 
-  When a repeat is answered by replaying a stored answer (with the same run named in `Dispatch-Going-Run` or none, method, route, path values, query, media type and body), the layer returns the stored status, headers and body without running the handler again.
   The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
-  A stored refusal that an earlier build may have written with the words of another system is the exception: the repeat answers the same status and headers, the same code and the fixed message of that code.
-  Such a refusal has one of the codes `GITHUB_UNREADABLE`, `SOURCE_ACCESS`, `DELIVERY_SETTINGS_ACCESS`, `CHECK_RUN_NOT_SHOWN`, `ENVOY_UNAVAILABLE`, `ENVOY_UNSUBSCRIBE_FAILED`, `AGENT_SECRETS_REFUSAL_UNDECLARED` or `AGENT_SECRETS_UNAVAILABLE`, or comes from a route that relays the secrets broker, and a broker refusal keeps `answer_id` and `approve_url` where the stored body holds them.
-  A refusal Dispatch wrote itself on such a route, such as `404 FEATURE_OFF` for a Dispatch with no broker, is not the broker's and is replayed as it was stored.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
+
+  A key belongs to a login, but does not preserve that login's earlier authority.
+  A replay removes issue details the caller can no longer read, or whose visibility cannot be checked.
+  It retains the visible conflict details, status and code without running the write again.
+
+  The first live response to a well-formed `/api/v2` RFC 9457 refusal is unchanged.
+  Its stored payload is the pre-problem refusal: `code`, `error` and extension members, with their value bytes and order preserved.
+  The payload contains none of the redundant problem-header members `type`, `title`, `status` and `detail`.
+  The stored `Content-Type` is `application/json`, and no stale `Content-Length` is kept.
+  This conversion follows the response's problem form, not whether its HTTP status is a 2xx.
+  The 1 MiB answer limit and the decision to keep an answer still use the original live bytes.
+  A smaller stored representation does not turn an `ANSWER_NOT_KEPT` outcome into a kept answer.
+
+  Private metadata records the stored representation separately from whether Dispatch wrote the message itself.
+  Reconstruction metadata holds only non-sensitive facts needed to restore the problem's type and title.
+  It holds no copy of `error`, `detail`, issue keys, rich body fragments or the original problem.
+  The previous reader can discard this metadata safely, and neither the metadata nor its markers reach response headers or successor links.
+
+  This build projects visibility and refreshes recipients on the stored body before reconstructing the problem through the shared refusal writer.
+  It does not treat its own messages as earlier-build upstream text.
+  When visibility and recipients are unchanged, a replay through this build retains the first problem's exact body bytes, status, title, `Content-Type` and rich members.
+  A malformed marked representation is an error, not a partial replay.
+  This build also reads existing full-problem rows, keeping `detail` consistent with the projected `error`, and converts valid earlier pre-problem refusals on problem routes.
+  A previous reader serves its legacy form using its existing visibility projection, without a new `detail` copy that could bypass that projection.
+  It does not gain RFC 9457 support retroactively.
+  `/api/v1` and intentionally legacy or raw replay bodies retain their applicable replay behavior.
 
 - The first status with `ANSWER_NOT_KEPT`
 

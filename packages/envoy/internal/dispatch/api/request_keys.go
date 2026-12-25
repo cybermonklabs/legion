@@ -658,6 +658,20 @@ func takeOwnRefusal(headers http.Header) bool {
 	return marked
 }
 
+const storedProblemRepresentation = storedSuccessorValue + "problem representation"
+
+func takeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresentation, error) {
+	values, marked := headers[storedProblemRepresentation]
+	delete(headers, storedProblemRepresentation)
+	if !marked {
+		return nil, nil
+	}
+	if len(values) != 2 || !apicode.IsValidCodeShape(values[0]) {
+		return nil, errors.New("the kept problem representation is malformed")
+	}
+	return &apirefusal.ProblemRepresentation{Name: values[0], Title: values[1]}, nil
+}
+
 type heldRequestKey struct {
 	digest           string
 	method           string
@@ -670,6 +684,7 @@ type heldRequestKey struct {
 	recipients       *model.WriteRecipients
 	response         []byte
 	ownRefusal       bool
+	problem          *apirefusal.ProblemRepresentation
 	kept             bool
 	recovery         json.RawMessage
 	finished         bool
@@ -696,6 +711,8 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 		return keyExpired
 	case held.digest != digest:
 		return keyReused
+	case held.problem != nil && held.status != nil:
+		return keyAnswered
 	case route.resumes:
 		return held.resumedState()
 	case held.recovery != nil && route.replay != nil && (held.status != nil || held.lapsed):
@@ -727,7 +744,7 @@ func (held heldRequestKey) resumedState() keyState {
 }
 
 func (held heldRequestKey) storedSuccess() []byte {
-	if held.status == nil || *held.status < 200 || *held.status > 299 || !held.kept {
+	if held.status == nil || *held.status < 200 || *held.status > 299 || !held.kept || held.problem != nil {
 		return nil
 	}
 	return held.response
@@ -867,6 +884,18 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	}
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
+	}
+	held.problem, err = takeProblemRepresentation(held.headers)
+	if err != nil {
+		return held, false, err
+	}
+	if held.problem != nil && (!held.kept || held.status == nil) {
+		return held, false, errors.New("the kept problem representation has no answer")
+	}
+	if held.problem != nil {
+		if err := held.problem.Validate(*held.status, held.response); err != nil {
+			return held, false, fmt.Errorf("read a kept problem: %w", err)
+		}
 	}
 	held.ownRefusal = takeOwnRefusal(held.headers)
 	held.recipients = takeStoredWriteRecipients(held.headers)
@@ -1067,12 +1096,25 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		body = s.refreshWriteRecipients(r.Context(), body)
 		if !held.ownRefusal {
 			form := requestRefusalForm(r)
+			if held.problem != nil {
+				form = form.Names()
+			}
 			if replayed := replayedBody(form, route, *held.status, body); !bytes.Equal(replayed, body) {
 				headers = headers.Clone()
 				headers.Del("Content-Length")
 				headers.Set("Content-Type", form.ContentType())
 				body = replayed
 			}
+		}
+		if held.problem != nil {
+			body, err = held.problem.Restore(*held.status, body)
+			if err != nil {
+				s.writeHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
+				return
+			}
+			headers = headers.Clone()
+			headers.Del("Content-Length")
+			headers.Set("Content-Type", apirefusal.ProblemContentType)
 		}
 		noteStoredRefusal(w, *held.status, body)
 		recipients := held.recipients
@@ -1237,17 +1279,25 @@ func (s *server) settleRequestKey(
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
-	var response []byte
-	if !answer.passed {
-		response = append([]byte{}, answer.body.Bytes()...)
-	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
-	// among them.
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
 	headers = withSuccessorValues(r, headers)
+	var response []byte
+	if !answer.passed {
+		if headers.Get("Content-Type") == apirefusal.ProblemContentType {
+			if canonical, representation, err := apirefusal.SplitProblem(status, answer.body.Bytes()); err == nil {
+				response = canonical
+				headers.Set("Content-Type", "application/json")
+				headers.Del("Content-Length")
+				headers[storedProblemRepresentation] = []string{representation.Name, representation.Title}
+			}
+		}
+		if response == nil {
+			response = append([]byte{}, answer.body.Bytes()...)
+		}
+	}
 	if response != nil {
 		if answer.recipients != nil {
 			encoded, err := json.Marshal(answer.recipients)
@@ -1261,7 +1311,6 @@ func (s *server) settleRequestKey(
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
 		if status/100 != 2 {
-			headers = maps.Clone(headers)
 			headers[storedOwnRefusal] = []string{}
 		}
 	}

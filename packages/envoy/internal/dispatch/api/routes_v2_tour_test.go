@@ -743,15 +743,6 @@ func (contract *tourContract) answerHeld(method, pattern string, status int, hea
 	return nil
 }
 
-func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema.Schema {
-	t.Helper()
-	schema, err := contract.compileAt(path...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return schema
-}
-
 func (contract *tourContract) compileAt(path ...string) (*jsonschema.Schema, error) {
 	var pointer strings.Builder
 	for _, token := range path {

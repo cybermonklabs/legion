@@ -565,6 +565,22 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Keyed array and bodiless answers retain their unnegotiated status, headers and exact body bytes in `request_keys`, so an older server that replays those columns verbatim still answers a bare array or an empty `204`.
   Recipient negotiation belongs to the server answering the request, not to the key's identity ([Keyed writes](/legion/dispatch/server/keyed-writes/)).
 
+- **Stored keyed refusals.**
+  The first live `/api/v2` RFC 9457 response is unchanged, but its stored payload uses the pre-problem `code`, `error` and extension members that the previous reader can project.
+  Their value bytes and order are preserved, with no redundant `type`, `title`, `status` or `detail` in that payload.
+  Stored `Content-Type` is `application/json`, and no stale `Content-Length` is kept.
+  The problem form determines this conversion, not the HTTP status class, and the original live bytes still determine the answer-size limit and whether the answer is kept.
+  Non-sensitive reconstruction facts stay in private metadata the previous reader safely discards, separate from own-message provenance.
+  That metadata contains no error text, issue keys or body fragments and reaches neither response headers nor successor links.
+  This build projects visibility and refreshes recipients before reconstructing the problem through the shared refusal writer, without treating its own messages as upstream text.
+  With visibility and recipients unchanged, it replays the first problem's exact body bytes, status, title, content type and rich members.
+  Existing full-problem rows remain readable, and a malformed marked representation is an error rather than a partial response.
+  The previous build replays the same key in its own legacy form using its existing projection, preserving visible conflict details, status and code without a new duplicate `detail` field.
+  The same login and key do not preserve access that has been revoked or cannot be verified.
+  `/api/v1` and intentionally legacy or raw replay bodies keep their applicable behavior.
+  This representation needs no separate reader-first deployment, database migration or fleet gate.
+  [Keyed writes](/legion/dispatch/server/keyed-writes/) describes the stored and served forms.
+
 - **Stored documents.**
 
   - Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).

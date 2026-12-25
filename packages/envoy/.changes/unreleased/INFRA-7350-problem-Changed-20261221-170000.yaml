@@ -10,11 +10,28 @@ body: |-
   refusals of `POST /api/v2/rum/forward`, and `NOT_READY`, which every path answers while the
   server starts. The own refusals of the rows of the INFRA-979 tree and
   of the test hooks under `/api/v2/_test/` keep `{code, error}` under `application/json`, and
-  `/api/v1`, `/auth` and the GitHub proxy keep their bytes. A refusal an earlier build kept under an
-  `Idempotency-Key` of a bound route is replayed as a problem. A kept refusal replayed to a caller
-  who may no longer see an issue it named leaves that issue out of `detail` as it does of `error`
-  and `issues`. The new package
-  `github.com/sjawhar/envoy/dispatchwire` exports `Problem` and `QueryKeyUnknown` for a Go client.
+  `/api/v1`, `/auth` and the GitHub proxy keep their bytes. A valid pre-problem refusal an earlier
+  build kept under an `Idempotency-Key` of a bound route becomes a problem when this build replays it.
+  A kept refusal replayed to a caller who may no longer see an issue it named leaves that issue out
+  of `detail` as it does of `error` and `issues`.
+
+  Newly kept problems leave the first live response unchanged but store only the pre-problem
+  `code`, `error` and extension members, preserving their value bytes and order without a duplicate
+  problem header. Stored `Content-Type` is `application/json`, with no stale `Content-Length`.
+  Non-sensitive reconstruction facts stay in private metadata, separate from own-message
+  provenance, and reach neither response headers nor successor links. This build projects
+  visibility and refreshes recipients before reconstructing the problem, without rewriting its
+  own messages as upstream text. With visibility and recipients unchanged, replay keeps the first
+  problem's exact body bytes, status, title, content type and rich members. Existing full-problem
+  rows remain readable; malformed marked representations are errors rather than partial replays.
+  The previous reader serves its own legacy form with its existing projection and no new duplicate
+  `detail` copy. This does not repair that build's existing outage-409 or PATCH-413 projection gaps.
+  The same login and key do not freeze authorization. `/api/v1` and intentionally legacy or raw
+  replay bodies keep their applicable behavior. The live answer-size limit and answer-not-kept
+  decisions are unchanged, and no separate rollout, migration or fleet gate is required.
+
+  The new package `github.com/sjawhar/envoy/dispatchwire` exports `Problem` and `QueryKeyUnknown`
+  for a Go client.
   The `errorbody` analyzer counts every `+json` content type as JSON.
 time: 2026-12-21T17:00:00Z
 custom:
