@@ -446,7 +446,7 @@ async function prepare(h: Harness, state: State, count = 0) {
 function expectRefusal(h: Harness, owner: "view" | "indicator", reason?: string, sent = true) {
   expect(h.rows()).toHaveLength(1);
   expect(h.row()).toMatchObject({ status: "refused", sent, claimed: owner === "view" });
-  expect(["R", "U", "A", "X"]).toContain(savedRecord(h.row()?.key).phase);
+  expect(savedRecord(h.row()?.key).phase).toEqual(expect.stringMatching(/^[RUAX]$/));
   if (owner === "view") {
     const shown = within(screen.getByRole("dialog")).getByRole("alert");
     expect(shown).toBeVisible();
@@ -476,7 +476,7 @@ function expectSavedRows(h: Harness) {
           : row.status === "queued"
             ? ["N", "P"]
             : ["N", "P", "S", "X"];
-    expect(phases).toContain(record.phase);
+    expect(phases.some((phase) => phase === record.phase)).toBe(true);
   }
 }
 

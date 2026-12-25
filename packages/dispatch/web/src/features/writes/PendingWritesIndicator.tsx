@@ -28,7 +28,6 @@ import { discardWrite } from "./discard-write";
 import {
   notConfirmedRowNote,
   notSentRowNote,
-  type RowWrite,
   SendInterruptedError,
   SendStoppedError,
   WriteConfirmationRequiredError,
@@ -57,7 +56,7 @@ function checkFailure(refusal: Error): string {
     ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
     : KEPT_EDIT_WORDS.stopped;
 }
-function refusedLine(write: RowWrite, refusal: Error): string {
+function refusedLine(write: Write, refusal: Error): string {
   if (write.managed !== undefined) return `${write.label} — ${refusal.message}`;
   if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
   if (refusal instanceof WriteConfirmationRequiredError || refusal instanceof WriteUnconfirmedError)

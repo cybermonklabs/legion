@@ -462,7 +462,7 @@ export class Writes {
     string,
     {
       readonly generation: number;
-      readonly wait: PromiseWithResolvers<void>;
+      readonly wait: ReturnType<typeof Promise.withResolvers<void>>;
       verifySame: boolean;
     }
   >();

@@ -212,7 +212,9 @@ export function RemoveDocument({
       ? ["project", artifact.project, "artifacts"]
       : ["artifacts", artifact.issue_key]
   );
-  function confirmationFor(snapshot: ArtifactDeleteMode): DeletePrompt {
+  function confirmationFor(
+    snapshot: ArtifactDeleteMode
+  ): Extract<DeletePrompt, { kind: "confirm" | "refused" }> {
     const refusal = snapshot.recoverable ? null : permanentRefusal;
     return refusal === null ? { kind: "confirm", snapshot } : { kind: "refused", problem: refusal };
   }

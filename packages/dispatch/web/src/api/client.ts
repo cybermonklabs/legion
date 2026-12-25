@@ -2149,8 +2149,8 @@ export class DispatchApiClient {
   }
 
   deleteArtifact(id: string, bounds: WriteBounds, guard: ArtifactDeleteWireGuard): Promise<void> {
-    return this.sendWrite(
-      writeRequest("delete", "/api/v1/artifacts/{id}", { id }),
+    return this.sendWrite<void>(
+      { method: "DELETE", path: routeUrl("/api/v1/artifacts/{id}", { id }) },
       bounds,
       undefined,
       guard
