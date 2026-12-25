@@ -741,7 +741,9 @@ can be replaced by the declaration, even if another claim committed while this o
 A handover takes no fixed or reserved name, including a name beginning `legion-daemon:`.
 
 An entry to a person hands the name to any claim by exactly that principal: the person's
-enrollment through a machine login they approved, or their token trade. It is the one way a
+enrollment through a machine login they approved, or their token trade, including a sign-in's
+trade through the machine that holds the name, which with no entry admits the person and keeps
+the name for the machine. It is the one way a
 person takes back a name that a machine's own identity, a pod's account or another holder
 keeps for 90 days, since no rule lets a person take a machine's name (a machine principal is a
 whole service account's). The holder read under the row lock must again be exactly `from`. For

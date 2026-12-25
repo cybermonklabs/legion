@@ -71,13 +71,17 @@ func TestAPersonHandoverHandsTheNameToThatPersonFromThatHolderAlone(t *testing.T
 	declared := oauthstore.SessionHandover{Session: session, From: machineHolder, To: personPrincipal}
 	for _, c := range []struct {
 		name, holder, claimant string
-		registrar              string
+		registrar, actor       string
 		fixed, reserved        bool
 		wantTaken              string
 		want                   error
 	}{
 		{name: "the person takes it from the declared holder", holder: machineHolder, claimant: personPrincipal, wantTaken: machineHolder},
 		{name: "the person's pod trade takes it too", holder: machineHolder, claimant: personPrincipal, registrar: "system:serviceaccount:example-ns:example-daemon", wantTaken: machineHolder},
+		{name: "the person's trade through the declared holder as its machine takes it", holder: machineHolder, claimant: personPrincipal, actor: machineHolder, wantTaken: machineHolder},
+		{name: "the person's trade through a machine holding it with no matching entry is admitted, and the machine keeps it", holder: otherMachinePrincipal, claimant: personPrincipal, actor: otherMachinePrincipal},
+		{name: "a fixed name stays its holder's through that holder as the machine", holder: machineHolder, claimant: personPrincipal, actor: machineHolder, fixed: true, want: oauthstore.ErrSessionHeld},
+		{name: "a reserved name stays refused through its holder as the machine", holder: machineHolder, claimant: personPrincipal, actor: machineHolder, reserved: true, want: oauthstore.ErrSessionHeld},
 		{name: "another person is refused", holder: machineHolder, claimant: gracePrincipal, want: oauthstore.ErrSessionHeld},
 		{name: "a pod's account is refused", holder: machineHolder, claimant: accountPrincipal, want: oauthstore.ErrSessionHeld},
 		{name: "a holder other than the declared one keeps it", holder: accountPrincipal, claimant: personPrincipal, want: oauthstore.ErrSessionHeld},
@@ -93,7 +97,7 @@ func TestAPersonHandoverHandsTheNameToThatPersonFromThatHolderAlone(t *testing.T
 			if c.reserved {
 				s.Reserved = map[string]string{session: daemonPrincipal}
 			}
-			take, err := s.BindExchangeSession(ctx, oauthstore.ExchangeClaim{Session: session, Principal: c.claimant, Expires: hour, Registrar: c.registrar})
+			take, err := s.BindExchangeSession(ctx, oauthstore.ExchangeClaim{Session: session, Principal: c.claimant, Expires: hour, Registrar: c.registrar, Actor: c.actor})
 			if !errors.Is(err, c.want) || take.From != c.wantTaken || take.HandedOver != (c.wantTaken != "") {
 				t.Fatalf("claim of %s by %q over %q = %+v, %v, want it taken from %q, handed over %t, %v", session, c.claimant, c.holder, take, err, c.wantTaken, c.wantTaken != "", c.want)
 			}
@@ -102,7 +106,7 @@ func TestAPersonHandoverHandsTheNameToThatPersonFromThatHolderAlone(t *testing.T
 				t.Fatalf("the refusal over an undeclared holder = %v, want it to carry the declared from %q for the operator's line", err, machineHolder)
 			}
 			want := c.holder
-			if c.want == nil {
+			if c.want == nil && c.wantTaken != "" {
 				want = c.claimant
 			}
 			if got, _, _ := heldBy(t, pool, session); got != want {

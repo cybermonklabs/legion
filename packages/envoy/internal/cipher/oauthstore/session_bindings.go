@@ -177,7 +177,8 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		}
 	}
 	_, reserved := s.Reserved[session]
-	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved {
+	handOver := declared && holder == handover.From
+	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved && !handOver {
 		if _, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2) where session = $1`, session, until); err != nil {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
@@ -220,7 +221,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		return SessionTake{}, refused
 	}
 	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: declared && holder == handover.From}, nil
+		return SessionTake{From: holder, HandedOver: handOver}, nil
 	}
 	return SessionTake{}, nil
 }
