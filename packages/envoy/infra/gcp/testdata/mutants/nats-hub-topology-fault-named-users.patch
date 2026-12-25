@@ -1,0 +1,16 @@
+# nats-hub-topology-fault-named-users: the hubs no longer pass a fault of topology's own rows through unchanged, so a render refusal that no input caused reaches the caller as a core.InputError naming users.
+# package: ./infra/gcp/
+# must fail: TestTheHubNamesNoInputForAFaultOfTopologysRows/nats-hub
+# must fail: TestTheHubNamesNoInputForAFaultOfTopologysRows/clustered-hub
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -523,9 +523,6 @@
+ 	if errors.As(err, &input) {
+ 		return err
+ 	}
+-	if errors.Is(err, core.ErrTopologyRows) {
+-		return err
+-	}
+ 	switch message := err.Error(); {
+ 	case strings.HasPrefix(message, "sessionUser"), strings.HasPrefix(message, "noAuthUser"):
+ 		return &core.InputError{Input: "sessionUser", Err: err}

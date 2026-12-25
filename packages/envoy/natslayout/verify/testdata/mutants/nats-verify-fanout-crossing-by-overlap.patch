@@ -1,0 +1,27 @@
+# nats-verify-fanout-crossing-by-overlap: fanout-crossing counts every import whose subject overlaps a KV_envoy_fanout API subject, from any account.
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass/containment
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1110,20 +1110,7 @@
+ 	if !ok {
+ 		return false
+ 	}
+-	tokens := strings.Split(api, ".")
+-	for _, p := range streamTokens(tokens) {
+-		if fromHolder && slices.Contains(tokens[:min(p, len(tokens))], ">") {
+-			return true
+-		}
+-		switch {
+-		case p >= len(tokens):
+-		case tokens[p] == fanoutStream:
+-			return true
+-		case fromHolder && (tokens[p] == "*" || tokens[p] == ">"):
+-			return true
+-		}
+-	}
+-	return false
++	return strings.Contains(api, fanoutStream) || strings.ContainsAny(strings.TrimPrefix(api, jsAPI), "*>")
+ }
+ 
+ // streamTokens are the positions a JetStream API subject's stream token can hold: one for a

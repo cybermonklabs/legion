@@ -1,0 +1,15 @@
+# nats-catchup-census-accepted: an added capture that reaches envoy.catchup.census is accepted, so the census subject could cross into CATCHUP_STORE.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/census-capture
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/census-wildcard-capture
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -90,7 +90,7 @@
+ 			if subject == "" {
+ 				return fmt.Errorf("natslayout: catch-up's input gives %s an empty subject", stream)
+ 			}
+-			if natsgrant.SubjectsOverlap(subject, bus.CatchupCensusSubject) {
++			if subject == bus.CatchupCensusSubject+"." {
+ 				return fmt.Errorf("natslayout: catch-up's input gives %s the subject %s, which reaches %s", stream, subject, bus.CatchupCensusSubject)
+ 			}
+ 			for _, other := range slices.Sorted(maps.Keys(captures)) {
