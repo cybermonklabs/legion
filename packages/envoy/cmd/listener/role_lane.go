@@ -240,7 +240,10 @@ func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 		l.stopWatch()
 	}
 	endEnds := time.AfterFunc(laneEndStopBound, l.forwards.endEnds)
-	defer endEnds.Stop()
+	defer func() {
+		endEnds.Stop()
+		l.forwards.endEnds()
+	}()
 	if l.client != nil {
 		if err := l.client.Drain(timeout); err != nil {
 			logger.Warn("role lane drain error", slog.String("error", err.Error()))

@@ -37,7 +37,7 @@ func takenCopyBytes(t *testing.T, role string, seq uint64, forward contracts.Env
 	if withOrigin {
 		originHeader(header, origin)
 	}
-	return copyEndBytes(header, marshalListenerEnvelope(t, kept))
+	return storedBytes(header, marshalListenerEnvelope(t, kept))
 }
 
 func newCopyEndTaken(t *testing.T, in copyEndInput, input contracts.Envelope, held, handover bool) copyEndTaken {
@@ -103,9 +103,40 @@ func (c copyEndTaken) pass(t *testing.T) {
 	awaitKeptHandoversIdle(t, &c.cfg, c.role)
 }
 
+func (c copyEndTaken) read(t *testing.T, reader string) {
+	t.Helper()
+	if reader == "the takeover pass" {
+		c.pass(t)
+		return
+	}
+	if result, acks := c.takeOver(t); !result.handled || !result.ended || acks != 1 {
+		t.Fatalf("the relay's take-over of the frame = %+v with %d acks, want it handled and acknowledged once", result, acks)
+	}
+}
+
+func (c copyEndTaken) takeOver(t *testing.T) (roleFrameResult, int64) {
+	t.Helper()
+	seq := c.after - 1
+	raw, err := c.rig.harness.client.JS().GetMsg(bus.Stream, seq)
+	if err != nil {
+		t.Fatalf("read the frame at %d: %v", seq, err)
+	}
+	acker := &countingAcker{}
+	msg := bus.SessionMessage{Subject: raw.Subject, Header: raw.Header, Data: raw.Data, StreamSeq: seq, Delivered: 1, StoredAt: raw.Time, SessionAcker: acker}
+	relays := &sessionRelays{cfg: c.cfg, logger: c.cfg.logger}
+	result := relays.takeOverFrame(testwait.Context(t), copyEndPrevious, msg, nil)
+	return result, int64(acker.acks.Load())
+}
+
+func unmarked(kept []storedEnvelope) []storedEnvelope {
+	return slices.DeleteFunc(kept, func(stored storedEnvelope) bool {
+		return strings.HasPrefix(stored.item.DedupeKey, withdrawnFrameKeyPrefix)
+	})
+}
+
 func (c copyEndTaken) requireNextKeptAlone(t *testing.T) {
 	t.Helper()
-	kept := storedEnvelopes(t, c.rig.harness.client, bus.KeptRoleSubject(c.role))
+	kept := unmarked(storedEnvelopes(t, c.rig.harness.client, bus.KeptRoleSubject(c.role)))
 	if len(kept) != 1 || kept[0].item.EventID != c.nextEvent {
 		t.Fatalf("role %s's kept lane holds %v, want the next copy alone", c.role, eventsOf(kept))
 	}
@@ -127,6 +158,7 @@ func requireLanded(t *testing.T, what string, in copyEndInput, input contracts.E
 	if in.reason == "" {
 		want = []string{input.EventID, next}
 	}
+	landed = unmarked(landed)
 	if events := eventsOf(landed); !slices.Equal(events, want) || (in.reason == "" && landed[0].item.Payload != input.Payload) {
 		t.Fatalf("%s: %v landed, want %v, a copy at the max whole", what, events, want)
 	}
@@ -187,7 +219,7 @@ func copyEndHandedBytes(t *testing.T, successor string, seq uint64, withOrigin b
 		if withOrigin {
 			originHeader(header, contracts.LegacyAgentSubject(copyEndPrevious))
 		}
-		return copyEndBytes(header, marshalListenerEnvelope(t, handed))
+		return storedBytes(header, marshalListenerEnvelope(t, handed))
 	}
 }
 
@@ -259,7 +291,7 @@ func copyEndStaleRow(t *testing.T, in copyEndInput) {
 			if withOrigin {
 				originHeader(header, topic)
 			}
-			return copyEndBytes(header, marshalListenerEnvelope(t, handed.forwarded()))
+			return storedBytes(header, marshalListenerEnvelope(t, handed.forwarded()))
 		}
 	}
 	input := in.size(t, listenerCopy(role, copyEndSender, "the input"), forwardBytes(true), forwardBytes(false))
@@ -324,11 +356,11 @@ func newCopyEndLateLane(t *testing.T, in copyEndInput, input contracts.Envelope,
 	current.Payload = ""
 	if currentPast {
 		at := time.Now().UnixMilli()
-		current = copyEndSized(t, current, copyEndCap, func(item contracts.Envelope) int {
+		current = sized(t, current, copyEndCap, func(item contracts.Envelope) int {
 			forward := handed(item).forwarded()
 			forward.KeptAt = &at
 			header := natsgo.Header{natsgo.MsgIdHdr: {handed(item).msgID(agent)}, bus.KeptSinceHeader: {strconv.FormatInt(at, 10)}}
-			return copyEndBytes(originHeader(header, lane), marshalListenerEnvelope(t, forward))
+			return storedBytes(originHeader(header, lane), marshalListenerEnvelope(t, forward))
 		})
 	}
 	rig.store(t, lane, current, bus.KeptMsgID(bus.MsgIDKey(current).String(), role), bus.Keep{})
@@ -396,6 +428,9 @@ func copyEndLateFrameCurrentPastRow(t *testing.T, in copyEndInput) {
 		t.Fatalf("the late frame's takeover copy counts %d under envoy_role_kept_copy_superseded_total, want 1", got)
 	}
 	rig.requireDeadLetter(t, "the current copy past the max under the late frame's key", copyEndSender, input, "origin_too_large")
+	if letter := sentTo(t, rig.harness.client, copyEndSender)[0]; !strings.Contains(letter.Payload, "may have reached a holder") {
+		t.Fatalf("the dead letter reads %q beside a whole late frame on the holder's subject, want it to say that a holder may have the message", letter.Payload)
+	}
 	requireNoHolderNotice(t, rig.harness.client, "the late frame's takeover copy", agent)
 }
 
@@ -432,7 +467,7 @@ func newCopyEndLane(t *testing.T, rig *copyEndRig, in copyEndInput, input contra
 			if withOrigin {
 				originHeader(header, lane)
 			}
-			return copyEndBytes(header, marshalListenerEnvelope(t, forward))
+			return storedBytes(header, marshalListenerEnvelope(t, forward))
 		}
 	}
 	input = in.size(t, input, forwardBytes(true), forwardBytes(false))
@@ -538,7 +573,7 @@ func TestAHandOverPastTheMaxEvenWithoutTheOriginHeaderEndsAndTheCopiesBehindItAr
 				input.Source, input.DedupeKey = "dispatch", bus.PublishDedupePrefix+id.New()
 			}
 			rig, input, _ := copyEndDirect(t, past, input, successor)
-			if stored := copyEndBytes(natsgo.Header{}, marshalListenerEnvelope(t, input)); stored > copyEndCap {
+			if stored := storedBytes(natsgo.Header{}, marshalListenerEnvelope(t, input)); stored > copyEndCap {
 				t.Fatalf("UNKNOWN: the direct copy takes %d bytes on the replaced session's own subject, past the max of %d", stored, copyEndCap)
 			}
 			requireNoHolderNotice(t, rig.harness.client, "the hand-over", contracts.LegacyAgentSubject(successor))
@@ -663,14 +698,14 @@ func TestACopyAHookedPublishRefusesUnderATighterLimitEndsWithTheReasonOfThatLimi
 					if withOrigin {
 						originHeader(header, topic)
 					}
-					return copyEndBytes(header, marshalListenerEnvelope(t, item))
+					return storedBytes(header, marshalListenerEnvelope(t, item))
 				}
 			}
 			item := listenerCopy(role, copyEndSender, "the input")
 			if in.pastWithout {
-				item = copyEndSized(t, item, tighter+1, kept(false))
+				item = sized(t, item, tighter+1, kept(false))
 			} else {
-				item = copyEndSized(t, item, tighter+in.over, kept(true))
+				item = sized(t, item, tighter+in.over, kept(true))
 			}
 			rig.deliver(t, topic, item)
 			awaitKeptHandoversIdle(t, &rig.cfg, role)

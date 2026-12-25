@@ -137,7 +137,10 @@ func (s *roleSend) settle(outcome sendOutcome) {
 	s.d.delivery.messagesDelivered.Inc([2]string{"delivery_status", outcome.deliveryStatus()})
 	level := slog.LevelWarn
 	switch outcome {
-	case sendDelivered, sendSkipped, sendDedupe, sendUnclaimed, sendKept, sendHandedOff:
+	case sendDelivered, sendKept, sendHandedOff:
+		s.superseded.report()
+		level = slog.LevelInfo
+	case sendSkipped, sendDedupe, sendUnclaimed:
 		level = slog.LevelInfo
 	}
 	eventID := s.item.EventID
@@ -291,6 +294,15 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		outcome = sendUnclaimed
 	}
 	s.settle(outcome)
+}
+
+func (s *roleSend) refusedPast(past pastWithdrawn, err error) {
+	if past.lateFrame {
+		s.maybeStored(fmt.Errorf("%w: role %s: a forward of event %s was stored late and may have reached its holder, and the forward past it was refused: %w",
+			errLateFrameUnsettled, s.role, s.item.EventID, err))
+		return
+	}
+	s.refused(err)
 }
 
 func (s *roleSend) shownRecipient(id string) string {
@@ -559,7 +571,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					send.windowEnded(inProcess)
 					return
 				}
-				send.refused(err)
+				send.refusedPast(past, err)
 				return
 			}
 			send.attempts++
@@ -596,12 +608,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 						past = pastWithdrawn{frame: frame, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(stored.Keep.Origin, stored.Keep)}
 						continue
 					case frameCopyTooLarge:
-						past = pastWithdrawn{frame: attempt, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: keep}
+						past = pastWithdrawn{frame: attempt, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: keep, lateFrame: true}
 						continue
 					}
 					held = frame
 				}
-				send.superseded.report()
 				d.confirm(item, send.holder, ack.Sequence)
 				if ack.Duplicate || past.msgID != "" {
 					send.deliveredCopy(held, send.holder, sendDelivered)
@@ -612,13 +623,12 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			if errors.Is(err, bus.ErrDuplicateWithoutSequence) {
-				send.superseded.report()
 				send.record.charge.stored()
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
 				return
 			}
 			if forwardRefused(err) {
-				send.refused(err)
+				send.refusedPast(past, err)
 				return
 			}
 			send.record.charge.stored()

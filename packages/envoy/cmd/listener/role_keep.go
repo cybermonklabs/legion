@@ -910,9 +910,12 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			return err
 		}
-		report := judged.report
-		if publishes {
+		var report func()
+		switch {
+		case publishes:
 			report = func() { reportKeptCopyEnd(cfg, judged, end.report, refusal) }
+		case judged.report != nil:
+			report = func() { judged.report(nil) }
 		}
 		if err := lane.end(ctx, stored.Sequence); err != nil {
 			var unsettled *unsettledConfirm
@@ -961,8 +964,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
 		if judged.publishes {
-			report := judged.report
-			judged.report = func() { owe(report) }
+			judged.report = owedReport(owe, judged.report)
 		}
 		switch judged.step {
 		case keptCopyWait:
@@ -992,8 +994,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
 		ack, forwarded := forwardCopy(ctx, cfg, subject, forward, msgID, keep)
 		duplicate := forwarded == nil && ack.Duplicate
+		var superseded supersededCopies
 		if duplicate {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, keep, ack.Sequence)
+			superseded, forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, keep, ack.Sequence)
 		}
 		current := endingCopy{target: copyTarget{role: role}, id: storedIdentity(stored), item: item, held: true, forwarded: claim.forwardUnconfirmed()}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
@@ -1004,10 +1007,14 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			continue
 		}
+		current.forwarded = duplicate || claim.forwardUnconfirmed()
 		if terminal, ended := current.tooLarge(&cfg, judged.at, forwarded); ended {
 			cfg.attemptCache.Clear(key, holder)
 			report := terminal.report
-			terminal.report = func() { owe(report) }
+			terminal.report = owedReport(owe, func(refusal error) {
+				report(refusal)
+				superseded.report()
+			})
 			if err := endCopy(stored, terminal); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
@@ -1031,6 +1038,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				slog.String("source_session", item.SourceSession),
 				slog.String("dedupe_key", forward.DedupeKey),
 				slog.Int64("kept_at", keptAt))
+			superseded.report()
 		}
 		if !landed {
 			reportWhenSettled(err, report)
@@ -1048,22 +1056,21 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	}
 }
 
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, keep bus.Keep, seq uint64) (settled error) {
+func owedReport(owe func(report func()), report func(refusal error)) func(refusal error) {
+	return func(refusal error) { owe(func() { report(refusal) }) }
+}
+
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, keep bus.Keep, seq uint64) (supersededCopies, error) {
 	var superseded supersededCopies
-	defer func() {
-		if _, ended := copyTooLargeReason(settled); settled == nil || ended {
-			superseded.report()
-		}
-	}()
 	for {
 		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
-			return err
+			return superseded, err
 		}
 		late := lateFrameEnding(role, frame, stored)
 		standing, err := lateFrameWithdrawn(ctx, cfg, late, stored.Time, role, &superseded)
 		if err != nil || standing == frameStands {
-			return err
+			return superseded, err
 		}
 		msgID = withdrawnForwardMsgID(msgID, seq)
 		if standing == frameWithdrawn {
@@ -1073,7 +1080,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			switch {
 			case superseded.take(cfg, late, err):
 			case err != nil || !ack.Duplicate:
-				return err
+				return superseded, err
 			default:
 				seq = ack.Sequence
 				continue
@@ -1081,7 +1088,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		ack, err := forwardCopy(ctx, cfg, subject, forward, msgID, keep)
 		if err != nil || !ack.Duplicate {
-			return err
+			return superseded, err
 		}
 		seq = ack.Sequence
 	}
@@ -1177,8 +1184,7 @@ type keptCopyVerdict struct {
 	step      keptCopyStep
 	item      contracts.Envelope
 	at        time.Time
-	report    func()
-	refused   func(error)
+	report    func(refusal error)
 	publishes bool
 	drop      keptRoleDrop
 }
@@ -1186,7 +1192,7 @@ type keptCopyVerdict struct {
 func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
 	frame, err := readRoleFrame(stored.Data)
 	if err != nil {
-		return keptCopyVerdict{step: keptCopyEnd, report: func() {
+		return keptCopyVerdict{step: keptCopyEnd, report: func(error) {
 			cfg.roleKeptUndecodable.Inc()
 			cfg.logger.Error("listener kept role message cannot be decoded",
 				slog.String("role", role),
@@ -1197,7 +1203,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	item := frame.envelope()
 	at := now()
 	if isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
-		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
+		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func(error) {
 			cfg.logger.Info("listener kept role lane holds a withdrawn forward; nothing is forwarded for it",
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
@@ -1211,7 +1217,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return keptEndVerdict(&cfg, claimed, at, claim.reason)
 	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
-	endDrop := func(report func(), drop keptRoleDrop) keptCopyVerdict {
+	endDrop := func(report func(error), drop keptRoleDrop) keptCopyVerdict {
 		drop.forwarded = claim.forwardUnconfirmed()
 		return keptCopyVerdict{step: keptDropStep(kind), item: item, at: at, report: report, drop: drop}
 	}
@@ -1259,9 +1265,9 @@ func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 	}
 }
 
-func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, kind bus.KeptCopyKind, age time.Duration, stale bool, untold keptCopyUntold) func() {
+func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, kind bus.KeptCopyKind, age time.Duration, stale bool, untold keptCopyUntold) func(refusal error) {
 	keptBy := keptCopyKeptBy(kind)
-	return func() {
+	return func(error) {
 		cfg.roleKeptExpired.Inc([2]string{"kept_by", keptBy}, [2]string{"stale", strconv.FormatBool(stale)})
 		cfg.outcomes.expired(expiryKeptHour, 1)
 		untold.count(cfg, deadLetterExpired)
@@ -1632,11 +1638,8 @@ type keptCopyEndReport struct {
 }
 
 func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict, report keptCopyEndReport, refused error) {
-	switch {
-	case refused != nil && judged.refused != nil:
-		judged.refused(refused)
-	case judged.report != nil:
-		judged.report()
+	if judged.report != nil {
+		judged.report(refused)
 	}
 	if refused != nil {
 		report.counter.Inc([2]string{"result", "refused"}, [2]string{"reason", string(judged.drop.reason)})
@@ -1701,12 +1704,12 @@ var keptRoleRefusalLines = roleForwardRefusalLines{
 	modeUnadvertised: "listener kept role message's new holder does not advertise delivery mode",
 }
 
-func keptRoleRefusalReport(cfg listenerDeliveryHandlerConfig, role, holder string, item contracts.Envelope, msgID string, verdict forwardVerdict, untold keptCopyUntold) func() {
+func keptRoleRefusalReport(cfg listenerDeliveryHandlerConfig, role, holder string, item contracts.Envelope, msgID string, verdict forwardVerdict, untold keptCopyUntold) func(refusal error) {
 	reported := takenFrameOriginal(item, msgID, role)
 	attrs := []slog.Attr{slog.String("role", role), slog.String("source_session", item.SourceSession)}
 	outcome := refusedRoleForwardOutcome(verdict, reported, holder, keptRoleRefusalLines,
 		untold.level(slog.LevelWarn), append(attrs, untold.attrs()...)...)
-	return func() {
+	return func(error) {
 		applyDeliveryOutcome(cfg, reported, outcome)
 		untold.count(cfg, deadLetterDeliveryMode)
 	}

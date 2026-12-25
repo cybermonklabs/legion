@@ -123,6 +123,8 @@ func endCopyTooLarge() {}
 
 func endLaneCopyTooLarge() {}
 
+func markTooLargeFrame() {}
+
 func endUnkeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	_, _ = cfg.client.PublishStoredAck(ctx, "s", bus.Envelope{}, "m") // want `copystore: endUnkeptCopy calls bus.Client.PublishStoredAck`
 }

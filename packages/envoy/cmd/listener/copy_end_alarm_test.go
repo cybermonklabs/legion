@@ -58,7 +58,7 @@ func TestTheUnaccountedEndsAreTheLinesTheAlarmCounts(t *testing.T) {
 					if withOrigin {
 						originHeader(header, topic)
 					}
-					return copyEndBytes(header, marshalListenerEnvelope(t, handed.forwarded()))
+					return storedBytes(header, marshalListenerEnvelope(t, handed.forwarded()))
 				}
 			}
 			input := in.size(t, listenerCopy(role, copyEndSender, "the input"), forwarded(true), forwarded(false))
@@ -86,7 +86,7 @@ func TestTheUnaccountedEndsAreTheLinesTheAlarmCounts(t *testing.T) {
 		if verdict.report == nil {
 			t.Fatal("the key-conflict end of a copy with no sender reports nothing")
 		}
-		verdict.report()
+		verdict.report(nil)
 		return logs.String, event
 	}
 	hourLogs := func(rig *hourRig) func() string {

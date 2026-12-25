@@ -52,6 +52,8 @@ func endCopyTooLarge() {}
 
 func endLaneCopyTooLarge() {}
 
+func markTooLargeFrame() {}
+
 type supersededCopies struct{}
 
 func (s *supersededCopies) take() {}

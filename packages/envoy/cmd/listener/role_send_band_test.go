@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -78,8 +78,8 @@ func (r bandRoute) overhead(t *testing.T, subject, text string) (int, int, int) 
 	if origin == "" {
 		t.Fatalf("UNKNOWN: the calibration on %s carries no origin header", subject)
 	}
-	originBytes := copyEndBytes(natsgo.Header{native.HeaderOriginSubject: {origin}}, nil) - copyEndBytes(natsgo.Header{}, nil)
-	return copyEndBytes(stored.Header, stored.Data) - len(text), originBytes, copyEndBytes(stored.Header, nil)
+	originBytes := storedBytes(natsgo.Header{native.HeaderOriginSubject: {origin}}, nil) - storedBytes(natsgo.Header{}, nil)
+	return storedBytes(stored.Header, stored.Data) - len(text), originBytes, storedBytes(stored.Header, nil)
 }
 
 func bandMessage(n int) string { return strings.Repeat("m", n) }
@@ -254,7 +254,7 @@ func TestARouteAnswersARoleMessageTheOriginHeaderPushesPastTheMaxWith413(t *test
 		if stored.Header.Get(native.HeaderOriginSubject) != "" {
 			t.Fatalf("UNKNOWN: the direct message carries an origin header %v", stored.Header)
 		}
-		overhead := copyEndBytes(stored.Header, stored.Data) - len(calibration)
+		overhead := storedBytes(stored.Header, stored.Data) - len(calibration)
 		requireBandAnswer(t, "the direct message one byte past the max", route.send(t, fields(bandMessage(copyEndCap-overhead+1))), http.StatusRequestEntityTooLarge, "")
 		if got := route.counted(t, "too_large") + route.counted(t, "origin_too_large"); got != 0 {
 			t.Fatalf("the route counted %d role refusals for a direct message, want none", got)
@@ -262,19 +262,40 @@ func TestARouteAnswersARoleMessageTheOriginHeaderPushesPastTheMaxWith413(t *test
 	})
 	t.Run("the publish route's forward to a holder its caller is not shown", func(t *testing.T) {
 		t.Parallel()
-		const role = "band-route-hidden"
-		route := newBandRoute(t, publishRoute)
-		recorder := httptest.NewRecorder()
-		send := &roleSend{w: recorder, record: &requestRecord{logger: route.rig.harness.config.logger, line: "listener publish", laneKey: "topic"},
-			d: route.rig.deps, ctx: t.Context(), role: role, holder: bandRouteHolder, shown: roles.Resolution{State: roles.Unclaimed},
-			item: listenerCopy(role, bandRouteSender, "a message for a hidden holder")}
-		send.refused(&bus.CopyTooLargeError{Size: copyEndCap + 1, WithoutOrigin: copyEndCap - 64, MaxPayload: copyEndCap})
-		body := recorder.Body.String()
-		if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(body, native.HeaderOriginSubject) || strings.Contains(body, bandRouteHolder) {
-			t.Fatalf("the refusal answered %d %.400s, want 413 naming %s and not holder %s", recorder.Code, body, native.HeaderOriginSubject, bandRouteHolder)
-		}
-		if got := route.counted(t, "origin_too_large"); got != 1 {
-			t.Fatalf("the route counted %d refusals under origin_too_large, want 1", got)
+		url := testnats.URL(t)
+		client := setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(copyEndCap), bus.WithReplicas(1))
+		rig := newEdgeRigServingOn(t, []string{"PRIV"}, newRelayRigUnownedOnAs(t, client, url, relayPauseFirst, relayPauseMax, nil))
+		const sender, hidden, shown = "ses_band_edge_sender", "ses_band_edge_hidden", "ses_band_edge_shown"
+		token := rig.namedToken(sender, "PRIV")
+		requireStatus(t, rig.subscribe(t, token, sender), http.StatusOK, "the sender's registration")
+		for _, holder := range []struct{ id, project string }{{hidden, "PUB"}, {shown, "PRIV"}} {
+			role := "PRIV.band-" + strings.Repeat("r", 180) + "-" + strings.ToLower(holder.project)
+			rig.placeElsewhere(t, holder.id, holder.project)
+			if _, _, err := rig.deps.registry.SetRole(holder.id, "shared-listener", role, false); err != nil {
+				t.Fatalf("claim %s for %s: %v", role, holder.id, err)
+			}
+			publish := func(text string) *httptest.ResponseRecorder {
+				body, err := json.Marshal(map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "message": text, "idempotency_key": uuid.NewString()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rig.call(t, http.MethodPost, token, publishRoute, string(body))
+			}
+			calibration := bandMessage(300)
+			requireStatus(t, publish(calibration), http.StatusOK, "the calibration to "+holder.id)
+			raw, err := client.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(holder.id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := client.JS().GetMsg(bus.Stream, raw.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := publish(bandMessage(copyEndCap - (storedBytes(stored.Header, stored.Data) - len(calibration)) + 1))
+			body := answer.Body.String()
+			if answer.Code != http.StatusRequestEntityTooLarge || !strings.Contains(body, native.HeaderOriginSubject) || strings.Contains(body, hidden) {
+				t.Fatalf("the forward to %s one byte past the max answered %d %.400s, want 413 naming %s and never holder %s", holder.id, answer.Code, body, native.HeaderOriginSubject, hidden)
+			}
 		}
 	})
 }

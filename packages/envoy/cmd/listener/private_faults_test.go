@@ -129,20 +129,31 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	if got := unheld.shownRecipient(hidden); got != hidden {
 		t.Errorf("control: a send the rule does not hold names recipient %q, want %s", got, hidden)
 	}
-	for _, row := range []struct {
-		send    *roleSend
-		session string
-		names   bool
-	}{{send, hidden, false}, {send, shown, true}, {unheld, hidden, true}} {
-		failure := &handoffFailed{session: row.session, err: fmt.Errorf("publish legion hand-off to %s: %w",
-			listenerwire.LegionHandoffSubject("priv", row.session), &bus.MessageTooLargeError{Size: 2 << 20, MaxPayload: 1 << 20})}
-		recorder := httptest.NewRecorder()
-		answered := *row.send
-		answered.w, answered.record = recorder, &requestRecord{logger: rig.deps.delivery.logger, line: "listener publish", laneKey: "topic"}
-		answered.refused(answered.shownHandoffError(failure))
-		body := recorder.Body.String()
-		if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(body, "2097152 bytes") || strings.Contains(body, row.session) != row.names {
-			t.Errorf("the failed hand-off to %s answered %d %s, want 413 with the size, and the session named: %t", row.session, recorder.Code, body, row.names)
+}
+
+// TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides holds the publish route's 413 for
+// a role message whose hand-off to a Legion daemon does not fit: it names the stopped session only to
+// a caller whose token names that session's private project.
+func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const agent = "ses_handed_priv"
+	entry := legionAgentEntry(agent, "INFRA-204", "implementer")
+	withLegionAgent(t, rig.deps, entry)
+	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, agent)
+	rig.deps.handoff.client = setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(2048))
+	rig.rebuildRoutes()
+	rig.makePrivate(t, "PRIV")
+	for _, caller := range []struct {
+		session, project string
+		names            bool
+	}{{"ses_handed_infra_caller", "INFRA", false}, {"ses_handed_priv_caller", "PRIV", true}} {
+		token := rig.namedToken(caller.session, caller.project)
+		requireStatus(t, rig.subscribe(t, token, caller.session), http.StatusOK, "the registration of "+caller.session)
+		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":%q}`, contracts.RoleTopicPrefix+entry.RoleToken, caller.session, strings.Repeat("m", 4096))
+		answer := rig.call(t, http.MethodPost, token, "/v1/messages/publish", body)
+		if answer.Code != http.StatusRequestEntityTooLarge || strings.Contains(answer.Body.String(), agent) != caller.names {
+			t.Errorf("%s's role message answered %d %s; want 413, and the session named: %t", caller.session, answer.Code, answer.Body.String(), caller.names)
 		}
 	}
 }

@@ -1563,7 +1563,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	if verdict.step != keptCopyEnd || verdict.report == nil {
 		t.Fatal("the copy has no sender: want an end with an operator-visible failure, not a silent drop")
 	}
-	verdict.report()
+	verdict.report(nil)
 	lines := linesIn(logs.String(), bus.KeptCopyEndedLine, nil)
 	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["role"] != role ||
 		lines[0]["event_id"] != event || lines[0]["dedupe_key"] != key ||

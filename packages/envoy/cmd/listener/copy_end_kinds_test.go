@@ -70,7 +70,7 @@ func TestACopyThatDispatchAnswersForEndsThroughItsNoticeOnlyWhereAKeptLaneHoldsI
 						if withOrigin {
 							originHeader(header, topic)
 						}
-						return copyEndBytes(header, marshalListenerEnvelope(t, item))
+						return storedBytes(header, marshalListenerEnvelope(t, item))
 					}
 				}
 				input := in.size(t, copyOf(role, "the input"), kept(true), kept(false))
@@ -96,7 +96,7 @@ func TestACopyThatDispatchAnswersForEndsThroughItsNoticeOnlyWhereAKeptLaneHoldsI
 					if withOrigin {
 						originHeader(header, topic)
 					}
-					return copyEndBytes(header, marshalListenerEnvelope(t, handed.forwarded()))
+					return storedBytes(header, marshalListenerEnvelope(t, handed.forwarded()))
 				}
 			}
 			input := in.size(t, dispatchCopy(role, "the input"), forwarded(true), forwarded(false))

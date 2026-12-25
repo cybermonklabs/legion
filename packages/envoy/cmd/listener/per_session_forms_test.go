@@ -180,6 +180,46 @@ func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
 	}
 }
 
+// TestTheOwnSubjectScanReadsAgainASubjectItFoundEmpty holds the scan's order where a copy lands
+// between its reads: the agent subject is read empty, and while Dispatch's form is read, one copy is
+// stored on the agent subject and a later one on the form. The scan answers the earlier one first.
+func TestTheOwnSubjectScanReadsAgainASubjectItFoundEmpty(t *testing.T) {
+	t.Parallel()
+	const session = "ses_scan_between"
+	ctx := testwait.Context(t)
+	url := testnats.URL(t)
+	owner := setupPublishTestClientOn(t, url)
+	proxy := testnats.StartProxy(t, url)
+	scan := newOwnSubjectScan(setupPublishTestClientOn(t, proxy.URL()), session, 0)
+	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+native.DispatchAgentPrefix+"*."+session+`"`)
+	t.Cleanup(read.Release)
+	type answer struct {
+		message bus.StoredMessage
+		err     error
+	}
+	first := make(chan answer, 1)
+	go func() {
+		message, err := scan.next(ctx, 1)
+		first <- answer{message, err}
+	}()
+	testwait.Receive(t, "the read of Dispatch's form after the empty agent-subject reads", read.Held())
+	var stored []uint64
+	for _, subject := range []string{contracts.LegacyAgentSubject(session), formSubject(t, "INFRA", session)} {
+		ack, err := owner.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject(session), "scan-"+id.New())))
+		if err != nil {
+			t.Fatalf("store a copy on %s: %v", subject, err)
+		}
+		stored = append(stored, ack.Sequence)
+	}
+	read.Release()
+	if got := testwait.Receive(t, "the scan's first answer", first); got.err != nil || got.message.Sequence != stored[0] {
+		t.Fatalf("the scan's first answer is %d, %v; want the agent subject's copy at %d, stored before the form's at %d", got.message.Sequence, got.err, stored[0], stored[1])
+	}
+	if next, err := scan.next(ctx, stored[0]+1); err != nil || next.Sequence != stored[1] {
+		t.Fatalf("the scan's next answer is %d, %v; want the form's copy at %d", next.Sequence, err, stored[1])
+	}
+}
+
 func TestAHandoverWithNoFloorKeepsCopiesStoredBetweenItsOwnSubjectReads(t *testing.T) {
 	t.Parallel()
 	const role, previous, successor = "forms-floor", "ses_forms_floor_old", "ses_forms_floor_new"

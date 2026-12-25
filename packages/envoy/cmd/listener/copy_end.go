@@ -95,7 +95,7 @@ func endUnkeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, c end
 	switch {
 	case !publishes:
 		if judged.report != nil {
-			judged.report()
+			judged.report(nil)
 		}
 		return nil
 	case refusal != nil:
@@ -118,6 +118,18 @@ func endCopyTooLarge(ctx context.Context, cfg listenerDeliveryHandlerConfig, c e
 	return true, endUnkeptCopy(ctx, cfg, c, judged)
 }
 
+func markTooLargeFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, taken endingCopy, holding takenHolding, err error) (bus.StoredAck, takenHolding, bool, error) {
+	if _, refused := copyTooLargeReason(err); !refused {
+		return bus.StoredAck{}, holding, false, nil
+	}
+	role := taken.target.role
+	ack, err := storeTakenCopy(ctx, cfg, role, takenFrameMark(taken.item, holding), taken.id.msgID, taken.id.keep)
+	if err == nil && ack.Duplicate {
+		holding, err = takenHoldingAt(ctx, cfg, role, ack.Sequence)
+	}
+	return ack, holding, true, err
+}
+
 func endLaneCopyTooLarge(cfg listenerDeliveryHandlerConfig, c endingCopy, err error) bool {
 	if _, refused := copyTooLargeReason(err); !refused {
 		return false
@@ -137,8 +149,7 @@ func endLaneCopyTooLarge(cfg listenerDeliveryHandlerConfig, c endingCopy, err er
 		if ctx.Err() == nil && cfg.clk().Sleep(ctx, pause) == nil {
 			continue
 		}
-		untold := keptCopyUntold{untold: true, kind: bus.KeptCopyUntoldEndUnsent}
-		keptEndReport(&cfg, c, judged.drop.reason, untold, slog.String("error", failure.Error()))()
+		keptEndReport(&cfg, c, judged.drop.reason, keptCopyUntold{}, bus.KeptCopyUntoldEndUnsent)(failure)
 		return true
 	}
 }
@@ -199,19 +210,19 @@ func keptEndVerdict(cfg *listenerDeliveryHandlerConfig, c endingCopy, at time.Ti
 		item:   c.item,
 		at:     at,
 		drop:   keptRoleDrop{reason: reason, forwarded: c.forwarded},
-		report: keptEndReport(cfg, c, reason, untold),
-		refused: func(refusal error) {
-			refused := keptCopyUntold{untold: true, kind: bus.KeptCopyUntoldLetterRefused, forwarded: c.forwarded}
-			keptEndReport(cfg, c, reason, refused, slog.String("error", refusal.Error()))()
-		},
+		report: keptEndReport(cfg, c, reason, untold, bus.KeptCopyUntoldLetterRefused),
 	}
 }
 
-func keptEndReport(cfg *listenerDeliveryHandlerConfig, c endingCopy, reason deadLetterReason, untold keptCopyUntold, extra ...slog.Attr) func() {
+func keptEndReport(cfg *listenerDeliveryHandlerConfig, c endingCopy, reason deadLetterReason, untold keptCopyUntold, refusedKind string) func(refusal error) {
 	item := c.item
-	return func() {
+	return func(refusal error) {
+		ended := untold
+		if refusal != nil {
+			ended = keptCopyUntold{untold: true, kind: refusedKind, forwarded: c.forwarded}
+		}
 		cfg.messagesDelivered.Inc([2]string{"delivery_status", "failed"})
-		untold.count(*cfg, reason)
+		ended.count(*cfg, reason)
 		attrs := append([]slog.Attr{
 			c.target.attr(),
 			slog.String("source_session", item.SourceSession),
@@ -219,7 +230,10 @@ func keptEndReport(cfg *listenerDeliveryHandlerConfig, c endingCopy, reason dead
 			slog.String("dedupe_key", item.DedupeKey),
 			slog.Uint64("sequence", c.id.sequence),
 			slog.String(bus.KeptCopyReasonKey, string(reason)),
-		}, untold.attrs()...)
-		cfg.logger.DeliveryLog(untold.level(slog.LevelWarn), bus.KeptCopyEndedLine, "", item.Topic, item.EventID, "failed", append(attrs, extra...)...)
+		}, ended.attrs()...)
+		if refusal != nil {
+			attrs = append(attrs, slog.String("error", refusal.Error()))
+		}
+		cfg.logger.DeliveryLog(ended.level(slog.LevelWarn), bus.KeptCopyEndedLine, "", item.Topic, item.EventID, "failed", attrs...)
 	}
 }

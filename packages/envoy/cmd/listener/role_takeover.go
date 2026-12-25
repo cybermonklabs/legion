@@ -721,39 +721,17 @@ func takenCopyEnding(role string, item contracts.Envelope, seq uint64, storedAt 
 
 func keepTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, taken endingCopy) (bus.StoredAck, bool, error) {
 	ack, err := storeTakenCopy(ctx, cfg, taken.target.role, taken.item, taken.id.msgID, taken.id.keep)
-	var superseded supersededCopies
-	if superseded.take(cfg, taken, err) {
-		settled, readErr := takenIDStored(ctx, cfg, taken)
-		if readErr != nil {
-			return bus.StoredAck{}, false, readErr
-		}
-		if settled {
-			superseded.report()
-			return bus.StoredAck{}, true, nil
-		}
+	marked, holding, tooLarge, markErr := markTooLargeFrame(ctx, cfg, taken, takenHeldByEnd, err)
+	switch {
+	case !tooLarge:
+		return ack, false, err
+	case markErr != nil:
+		return bus.StoredAck{}, false, markErr
+	case holding != takenHeldByEnd:
+		return marked, false, nil
 	}
-	if ended, endErr := endCopyTooLarge(ctx, cfg, taken, err); ended {
-		return bus.StoredAck{}, true, endErr
-	}
-	return ack, false, err
-}
-
-func takenIDStored(ctx context.Context, cfg listenerDeliveryHandlerConfig, taken endingCopy) (bool, error) {
-	subject := (keptLane{role: taken.target.role, keepFor: taken.id.keep.For}).subject()
-	next := taken.id.sequence + 1
-	for range cfg.keptScanBound() {
-		stored, err := cfg.client.NextStoredMessage(ctx, subject, next)
-		switch {
-		case errors.Is(err, nats.ErrMsgNotFound):
-			return false, nil
-		case err != nil:
-			return false, fmt.Errorf("read role %s's kept lane for a mark of the frame at sequence %d: %w", taken.target.role, taken.id.sequence, err)
-		case stored.MsgID == taken.id.msgID:
-			return true, nil
-		}
-		next = stored.Sequence + 1
-	}
-	return false, nil
+	_, endErr := endCopyTooLarge(ctx, cfg, taken, err)
+	return bus.StoredAck{}, true, endErr
 }
 
 func takenFrameKeep(keep bus.Keep, item contracts.Envelope, storedAt time.Time) bus.Keep {
@@ -770,6 +748,33 @@ func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contra
 	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, seq)
 	mark.Payload = ""
 	mark.HolderEpoch = nil
+	return mark
+}
+
+type takenHolding uint8
+
+const (
+	takenHeldByCopy takenHolding = iota
+	takenHeldByWithdrawal
+	takenHeldByEnd
+)
+
+const endedFramePayload = "ended"
+
+func takenFrameMark(taken contracts.Envelope, holding takenHolding) contracts.Envelope {
+	mark := contracts.Envelope{
+		EventID:       taken.EventID,
+		Source:        taken.Source,
+		SourceEventID: taken.SourceEventID,
+		SourceSession: taken.SourceSession,
+		Topic:         taken.Topic,
+		Role:          taken.Role,
+		DedupeKey:     withdrawnFrameKeyPrefix + taken.DedupeKey,
+		IssuedAt:      taken.IssuedAt,
+	}
+	if holding == takenHeldByEnd {
+		mark.Payload = endedFramePayload
+	}
 	return mark
 }
 
@@ -818,8 +823,8 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		}
 		withdrawn := !ack.Duplicate
 		if ack.Duplicate {
-			mark, err := keptMarkAt(publishCtx, cfg, role, ack.Sequence)
-			withdrawn = err != nil || mark
+			holding, err := takenHoldingAt(publishCtx, cfg, role, ack.Sequence)
+			withdrawn = err != nil || holding == takenHeldByWithdrawal
 		}
 		cancel()
 		cfg.logger.Info("listener role send's forward was stored past its fence",
@@ -838,23 +843,32 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return false, failed
 }
 
-func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
+func takenHoldingAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (takenHolding, error) {
 	stored, _, err := readKeptRoleAt(ctx, cfg.client, role, seq)
 	if err != nil {
-		return false, err
+		return takenHeldByCopy, err
 	}
 	frame, err := readRoleFrame(stored.Data)
 	if err != nil {
-		return true, nil
+		return takenHeldByWithdrawal, nil
 	}
-	var rawKey []byte
+	var rawKey, rawPayload []byte
 	_ = eachTopLevelField(frame.data, func(key, value []byte) {
-		if keyNames(key, "dedupe_key") {
+		switch {
+		case keyNames(key, "dedupe_key"):
 			rawKey = value
+		case keyNames(key, "payload"):
+			rawPayload = value
 		}
 	})
 	dedupeKey, err := fieldText("dedupe_key", rawKey)
-	return err == nil && isWithdrawnFrame(dedupeKey, stored.MsgID, role), nil
+	if err != nil || !isWithdrawnFrame(dedupeKey, stored.MsgID, role) {
+		return takenHeldByCopy, nil
+	}
+	if payload, err := fieldText("payload", rawPayload); err == nil && payload == endedFramePayload {
+		return takenHeldByEnd, nil
+	}
+	return takenHeldByWithdrawal, nil
 }
 
 type roleFrameResult struct {

@@ -105,7 +105,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if answer.Code != row.status {
 				t.Fatalf("calibration: status %d, want %d; body %.400s", answer.Code, row.status, answer.Body.String())
 			}
-			overhead, headerBytes, mainBytes := 0, 0, 0
+			overhead, headerBytes, plainHeaderBytes := 0, 0, 0
 			subject := row.subject
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
@@ -113,7 +113,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header})
 				judged := maps.Clone(stored.Header)
 				judged.Del(native.HeaderOriginSubject)
-				mainBytes = inventoryMessageBytes(&natsgo.Msg{Header: judged})
+				plainHeaderBytes = inventoryMessageBytes(&natsgo.Msg{Header: judged})
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
 					t.Fatal("the stored calibration has no Nats-Msg-Id")
 				}
@@ -124,14 +124,14 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 				}
 			} else {
 				size, headers := inventoryEnvelopeBytes(t, row.path, row.fields, calibration)
-				overhead, headerBytes, mainBytes = size-len(calibration), headers, headers
+				overhead, headerBytes, plainHeaderBytes = size-len(calibration), headers, headers
 				subject, _ = row.fields["topic"].(string)
 				if subject == "" {
 					subject = contracts.LegacyAgentSubject(stopped)
 				}
 			}
 			room := maxPayload - bus.RelayFrameHeaderBytes(subject)
-			physical := maxPayload - mainBytes
+			physical := maxPayload - plainHeaderBytes
 			if room >= physical {
 				t.Fatalf("no relay band on %s: relay room %d, physical data room %d", subject, room, physical)
 			}
@@ -146,7 +146,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 				{"past-physical-bound", physical + 1},
 			}
 			inBand := func(data int) bool {
-				return headerBytes != mainBytes && data+mainBytes <= maxPayload && data+headerBytes > maxPayload && (!row.relayed || data <= room)
+				return headerBytes != plainHeaderBytes && data+plainHeaderBytes <= maxPayload && data+headerBytes > maxPayload && (!row.relayed || data <= room)
 			}
 			if band := maxPayload - headerBytes + 1; inBand(band) {
 				probes = append(probes, struct {
@@ -164,7 +164,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					before := inventoryStoredCount(t, rig.harness.client, counted)
 					want := row.status
 					band := inBand(probe.data)
-					physicalRefusal := probe.data+mainBytes > maxPayload
+					physicalRefusal := probe.data+plainHeaderBytes > maxPayload
 					relayRefusal := row.relayed && probe.data > room
 					if band || physicalRefusal || relayRefusal {
 						want = http.StatusRequestEntityTooLarge
@@ -173,7 +173,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					answer := call(t, text)
 					after := inventoryStoredCount(t, rig.harness.client, counted)
 					if answer.Code != want {
-						t.Errorf("status %d, want %d; data %d, physical %d, relay frame %d, max %d; body %.400s", answer.Code, want, probe.data, probe.data+mainBytes, probe.data+bus.RelayFrameHeaderBytes(subject), maxPayload, answer.Body.String())
+						t.Errorf("status %d, want %d; data %d, physical %d, relay frame %d, max %d; body %.400s", answer.Code, want, probe.data, probe.data+plainHeaderBytes, probe.data+bus.RelayFrameHeaderBytes(subject), maxPayload, answer.Body.String())
 					}
 					if want == http.StatusRequestEntityTooLarge {
 						namesOrigin := strings.Contains(answer.Body.String(), native.HeaderOriginSubject)
@@ -186,7 +186,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 						case namesOrigin:
 							t.Errorf("the 413 reads %.400s, naming %s for a message a bound refuses without it", answer.Body.String(), native.HeaderOriginSubject)
 						default:
-							inventoryRequireSizeAnswer(t, answer, physicalRefusal, probe.data, mainBytes, subject, maxPayload)
+							inventoryRequireSizeAnswer(t, answer, physicalRefusal, probe.data, plainHeaderBytes, subject, maxPayload)
 						}
 						if after != before {
 							t.Errorf("refused message stored %d new copies on %s, want none", after-before, counted)

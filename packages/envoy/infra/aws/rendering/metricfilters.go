@@ -199,7 +199,7 @@ var ListenerLogSignals = []LogSignal{
 			"notice accounts for it: the message is lost and nobody is told, unless the line names " +
 			"`forward_unconfirmed` (its holder may have it). `kind` says why: `no_sender`, it names no sender " +
 			"session and Dispatch does not answer for it; `dispatch_no_notice`, Dispatch answers for it but no " +
-			"kept lane holds it; `end_unsent`, its dead letter did not store within the role lane's bound; " +
+			"kept lane holds it; `end_unsent`, its dead letter is not confirmed in the role lane's bound; " +
 			"`letter_refused`, its dead letter or notice was refused for good (`error` says why). Read %s for its `event_id`, `dedupe_key` and role or session; " +
 			"`envoy_role_kept_expired_unaccounted_total` counts these by `reason` and `kind`.",
 	},

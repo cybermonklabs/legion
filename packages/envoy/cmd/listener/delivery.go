@@ -229,6 +229,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
+		if forwards := cfg.roleForwards; forwards != nil {
+			forwards.pending.Add()
+			defer forwards.pending.Done()
+		}
 		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
 	}
 }

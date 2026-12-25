@@ -65,24 +65,6 @@ func (r *copyEndRig) nextSeq(t *testing.T) uint64 {
 	return info.State.LastSeq + 1
 }
 
-func copyEndBytes(header natsgo.Header, body []byte) int {
-	return bus.MessageBytes(&natsgo.Msg{Header: header, Data: body})
-}
-
-func copyEndSized(t *testing.T, item contracts.Envelope, size int, bytesOf func(contracts.Envelope) int) contracts.Envelope {
-	t.Helper()
-	item.Payload = "x"
-	fixed := bytesOf(item) - 1
-	if size <= fixed {
-		t.Fatalf("UNKNOWN: a copy of %d bytes is no larger than its fixed fields, %d bytes", size, fixed)
-	}
-	item.Payload = strings.Repeat("x", size-fixed)
-	if got := bytesOf(item); got != size {
-		t.Fatalf("UNKNOWN: the padded copy takes %d bytes, want %d", got, size)
-	}
-	return item
-}
-
 type copyEndInput struct {
 	name        string
 	over        int
@@ -106,9 +88,9 @@ func (in copyEndInput) size(t *testing.T, item contracts.Envelope, withOrigin, w
 func (in copyEndInput) sizeTo(t *testing.T, limit int, item contracts.Envelope, withOrigin, withoutOrigin func(contracts.Envelope) int) contracts.Envelope {
 	t.Helper()
 	if in.pastWithout {
-		return copyEndSized(t, item, limit+1, withoutOrigin)
+		return sized(t, item, limit+1, withoutOrigin)
 	}
-	return copyEndSized(t, item, limit+in.over, withOrigin)
+	return sized(t, item, limit+in.over, withOrigin)
 }
 
 func originHeader(header natsgo.Header, origin string) natsgo.Header {
@@ -206,7 +188,7 @@ func TestACopyThatTheOriginHeaderPushesPastTheMaxIsDeadLetteredToItsSender(t *te
 						if withOrigin {
 							originHeader(header, topic)
 						}
-						return copyEndBytes(header, body)
+						return storedBytes(header, body)
 					}
 				}
 				in := input.size(t, listenerCopy(role, copyEndSender, "the input"), stored(true), stored(false))

@@ -97,12 +97,12 @@ func TestTheKeptCopyUnaccountedFilterCountsOnlyTheSizeEndsNobodyIsToldOf(t *test
 			counted: true,
 		},
 		{
-			name:    "end_unsent, too_large: a role-lane copy whose dead letter did not store within the forward's bound",
+			name:    "end_unsent, too_large: a role-lane copy whose dead letter was not confirmed within the end's bound",
 			write:   ended(slog.LevelError, "ses_sender", bus.KeptCopyReasonTooLarge, untold(bus.KeptCopyUntoldEndUnsent), unsent),
 			counted: true,
 		},
 		{
-			name:    "end_unsent, origin_too_large: a role-lane copy whose dead letter did not store within the forward's bound",
+			name:    "end_unsent, origin_too_large: a role-lane copy whose dead letter was not confirmed within the end's bound",
 			write:   ended(slog.LevelError, "ses_sender", bus.KeptCopyReasonOriginTooLarge, untold(bus.KeptCopyUntoldEndUnsent), unsent),
 			counted: true,
 		},
