@@ -31,6 +31,13 @@ func SetSlotClock(cfg *Config, clock interface {
 	cfg.hooks.slotClock = clock
 }
 
+// SlotClockRateBound is the rate a clock given to SetSlotClock must stay below, relative to the
+// process's clock: the bound on a slot read's or write's answer runs on the process's clock, and a
+// faster slot clock would bring the next renewal due before that bound ends.
+func SlotClockRateBound() float64 {
+	return float64(slotRenewal) / float64(slotAnswerWait)
+}
+
 // SetPinnedURLsForTest lets a natslive program put only the non-reconnecting storage connection
 // behind a fault proxy, without redirecting the replica's other clients.
 func SetPinnedURLsForTest(cfg *Config, urls []string) {

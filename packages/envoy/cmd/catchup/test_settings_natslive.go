@@ -32,8 +32,8 @@ const TestClockOffsetEnv = "ENVOY_CATCHUP_TEST_CLOCK_OFFSET"
 // clock of its rate slots against the process's (catchup.SetSlotClock), so a test of the built
 // program covers its first slot in a rate-th of R3's waits. The 2-second bound on the answer of a
 // slot's read or write runs on the process's clock and stays below the 5-second renewal period only
-// at a rate below 2.5, so a test keeps the rate below that. A build without the tag has no such
-// variable.
+// at a rate below 2.5 (catchup.SlotClockRateBound), so the build refuses a rate of that or more. A
+// build without the tag has no such variable.
 const TestSlotRateEnv = "ENVOY_CATCHUP_TEST_SLOT_RATE"
 
 func init() { testSettings = readTestSettings }
@@ -69,6 +69,9 @@ func readTestSettings(environ []string, config *catchup.Config) error {
 		rate, err := strconv.ParseFloat(raw, 64)
 		if err != nil || !(rate > 0) || math.IsInf(rate, 0) {
 			return fmt.Errorf("invalid %s %q: want a rate above 0", TestSlotRateEnv, raw)
+		}
+		if bound := catchup.SlotClockRateBound(); rate >= bound {
+			return fmt.Errorf("invalid %s %q: want a rate below %g, so a slot's answer bound ends before its next renewal", TestSlotRateEnv, raw, bound)
 		}
 		catchup.SetSlotClock(config, slotClock{start: time.Now(), rate: rate})
 		applied = append(applied, TestSlotRateEnv, rate)
