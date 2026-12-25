@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -30,7 +34,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		ci := makeCIStateBucket(t, natsURL)
 		t.Cleanup(ci.StopWatch)
 		client := connectDispatchPublisher(t, natsURL, natsURL)
-		github := startCIReconcileGitHub(t, 0)
+		github := startCIReconcileGitHub(t)
 		_, pem := githubtest.Key(t)
 		boot := bootConfig{
 			CIReconcileAtStart: true,
@@ -94,9 +98,10 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 }
 
 // TestACapLeavesTheCIReconcilePassItsProductionBound: under DISPATCH_PERIOD_CAP the legacy CI
-// reconcile runs at the cap, but a pass keeps production's bound, so a pass whose GitHub read
-// answers after the cap still records its head. It fails where the cap also bounds the pass, which
-// then ends every pass at the cap before GitHub answers.
+// reconcile runs at the cap, but a pass keeps production's bound: the deadline its first queries
+// carry is nearer to that bound than to the cap. It fails where the cap also bounds the pass. A
+// pass's rollback of a head's lock takes 2 s of its own, whatever bounds the pass, so a comparison
+// with the cap would not show that.
 func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -106,7 +111,7 @@ func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
 	t.Cleanup(ci.StopWatch)
 	client := connectDispatchPublisher(t, natsURL, natsURL)
 	const periodCap = time.Second
-	github := startCIReconcileGitHub(t, 2*periodCap)
+	github := startCIReconcileGitHub(t)
 	_, pem := githubtest.Key(t)
 	boot := bootConfig{
 		CIReconcileAtStart: true,
@@ -114,8 +119,9 @@ func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
 		VerdictAppID:       ciReconcileVerdictApp,
 		PeriodCap:          periodCap,
 	}
+	reads := &ciReconcileReads{}
 	startLegacyPollingForTest(t, &startupState{
-		database:   database,
+		database:   storetest.TracedStore(t, database, reads),
 		natsClient: client,
 		appCfg:     &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
 		ciInstance: &registeredInstance{},
@@ -124,6 +130,33 @@ func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
 		periods:    boot.loopPeriods(),
 	})
 	awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
+	if left := reads.longest(); left < cireconcile.Interval/2 {
+		t.Fatalf("under a %s cap the CI reconcile pass's queries had %s left at most, want near production's bound of %s: the cap moves no deadline", periodCap, left, cireconcile.Interval)
+	}
+}
+
+// ciReconcileReads traces a store's queries for the longest time that a CI reconcile pass's own had
+// left until their deadline as they began.
+type ciReconcileReads struct {
+	mu   sync.Mutex
+	left time.Duration
+}
+
+func (r *ciReconcileReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	if deadline, bounded := ctx.Deadline(); bounded && githubrate.CallerOf(ctx) == string(githubreads.CIReconcile) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.left = max(r.left, time.Until(deadline))
+	}
+	return ctx
+}
+
+func (r *ciReconcileReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *ciReconcileReads) longest() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.left
 }
 
 func startLegacyPollingForTest(t *testing.T, s *startupState) func() {
