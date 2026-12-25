@@ -11,7 +11,6 @@ require (
 	github.com/aws/smithy-go v1.28.6
 	github.com/cybermonklabs/legion/packages/daemon/stockgit v0.0.0
 	github.com/go-jose/go-jose/v4 v4.1.6
-	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761

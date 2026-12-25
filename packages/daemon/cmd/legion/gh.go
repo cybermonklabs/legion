@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -49,6 +51,10 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	}
 	if len(args) >= 2 && args[0] == "auth" && args[1] == "git-credential" {
 		call.kind, call.command = ghKindCredential, "auth git-credential"
+		if _, err := call.relays.configs.judged(env["GH_CONFIG_DIR"]); err != nil {
+			ghroute.PrintRefusal(stderr, err)
+			return 2
+		}
 		return runGitCredential(call.forkReads(ctx), args[2:], stdout, stderr)
 	}
 	beforeGh, stopHangup := hangupCancels(ctx)
@@ -66,7 +72,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		ghroute.PrintRefusal(stderr, ghroute.ReentryRefusal(real))
 		return 2
 	}
-	gh, wrapper, err := ghRunnable(env)
+	gh, wrapper, err := ghRunnable(env, &call.relays.configs)
 	if err != nil {
 		ghroute.PrintRefusal(stderr, err)
 		return 2
@@ -100,26 +106,20 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			return ghroute.ReadGitRemotes(beforeGh, ghChildEnviron(environ, nil))
 		}
 		steps.write(ghStepHelp)
-		help := newGhHelpKeep(beforeGh, gh, ghRoleStateBase, env, helpEnv).read
-		expanded, expandErr := expandGhPrivateNamesAlias(args, env["GH_CONFIG_DIR"], help)
-		if status, ok := signalled(beforeGh); ok {
-			return status
-		}
-		if expandErr != nil {
-			ghroute.PrintRefusal(stderr, expandErr)
-			return 2
-		}
-		target, err = ghroute.TargetOf(expanded, env, help, remotes,
+		help := newGhHelpKeep(func(path []string) (string, error) {
+			probeEnv, err := call.relays.helpEnviron(helpEnv)
+			if err != nil {
+				return "", err
+			}
+			return ghroute.ReadHelp(beforeGh, gh, probeEnv, path)
+		}, gh, ghRoleStateBase, env, helpEnv).read
+		target, err = ghroute.TargetOf(args, env, help, remotes,
 			func(owner, name string) (string, error) { return ghroute.DirFor(ownersDir, owner, name) }, ghroute.TargetOptions{
 				PrivateNames: true,
 				ReadBranch: func() (string, error) {
 					return ghroute.ReadGitBranch(beforeGh, ghChildEnviron(environ, nil))
 				},
 			})
-		if err == nil && !slices.Equal(args, expanded) && !target.PrivateNames && !target.PrivateNamesGraphQL {
-			err = errors.New("the command is a gh alias that does not expand to a guarded write. Run the command it names instead")
-		}
-		args = expanded
 		if target.RewrittenArgs != nil {
 			args = target.RewrittenArgs
 		}
@@ -131,7 +131,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
-	if err := ghConfigShape(ghCallDir(env, target)); err != nil {
+	if _, err := call.relays.configs.judged(ghCallDir(env, target)); err != nil {
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
@@ -143,11 +143,21 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	relays := call.relays
 	var buffered []byte
 	read := leakguard.GhReadWhole
-	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, target.WritesNothing)
+	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, ghVersionRead(args), target.WritesNothing)
+	if mode != ghVersionCall {
+		go ghRelayRoots()
+	}
 	var checkedFiles []*os.File
 	switch mode {
 	case ghRateLimitCall:
 	case ghVisibilityCall:
+	case ghVersionCall:
+		err := leakguard.New(leakguardOptions(leakguard.Options{RoleState: ghRoleStateBase, Env: environ})).Verify(leakguard.WhatGhCall)
+		if err != nil {
+			call.guardRan(read, err)
+			ghroute.PrintRefusal(stderr, err)
+			return 2
+		}
 	case ghReadCall, ghGuardedCall:
 		guardEnv := call.openGuardFile(environ)
 		if guardEnv == nil {
@@ -216,7 +226,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		if target.Dir != "" {
 			dir = target.Dir
 		}
-		if err := ghConfigShape(dir); err != nil {
+		if _, err := relays.configs.judged(dir); err != nil {
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
@@ -260,14 +270,17 @@ const (
 	ghReadCall
 	ghRateLimitCall
 	ghVisibilityCall
+	ghVersionCall
 )
 
-func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode {
+func ghCallModeOf(rateLimitRead, visibilityRead, versionRead, writesNothing bool) ghCallMode {
 	switch {
 	case rateLimitRead:
 		return ghRateLimitCall
 	case visibilityRead:
 		return ghVisibilityCall
+	case versionRead:
+		return ghVersionCall
 	case writesNothing:
 		return ghReadCall
 	}
@@ -297,7 +310,7 @@ func ghUnsetRefusal(env map[string]string) error {
 	return nil
 }
 
-func ghRunnable(env map[string]string) (gh, wrapper string, err error) {
+func ghRunnable(env map[string]string, configs *ghConfigs) (gh, wrapper string, err error) {
 	gh = env["LEGION_GH_PATH"]
 	if wrapper, err = ghWrapperPath(); err != nil {
 		return "", "", err
@@ -305,7 +318,7 @@ func ghRunnable(env map[string]string) (gh, wrapper string, err error) {
 	if err := refuseLegionGhAsRealGh(gh); err != nil {
 		return "", "", err
 	}
-	if err := ghConfigShape(env["GH_CONFIG_DIR"]); err != nil {
+	if _, err := configs.judged(env["GH_CONFIG_DIR"]); err != nil {
 		return "", "", err
 	}
 	return gh, wrapper, nil
@@ -369,45 +382,133 @@ func ghCallDir(env map[string]string, target ghroute.Target) string {
 	return env["GH_CONFIG_DIR"]
 }
 
-func ghConfigShape(dir string) error {
-	for _, name := range []string{ghconfig.HostsFile, ghconfig.ConfigFile} {
-		path := filepath.Join(dir, name)
-		data, err := ghconfig.ReadRegular(path)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			continue
-		case errors.Is(err, ghconfig.ErrNotRegular):
-			return fmt.Errorf("%s is no regular file, so it is not read, and gh is not run with it; it sends nothing; the daemon rewrites it within a minute", path)
-		case errors.Is(err, ghconfig.ErrTooLarge):
-			return fmt.Errorf("%s is larger than any file the daemon writes, so it is not read, and gh is not run with it; it sends nothing; the daemon rewrites it within a minute", path)
-		case err != nil:
-			return fmt.Errorf("cannot read %s: %w; it sends nothing", path, err)
+var ghReadConfig = ghconfig.ReadRegular
+
+type ghConfigs struct {
+	mu   sync.Mutex
+	read map[string]ghConfig
+}
+
+type ghConfig struct {
+	data []byte
+	err  error
+}
+
+func (c *ghConfigs) judged(dir string) ([]byte, error) {
+	if _, err := ghFileShape(filepath.Join(dir, ghconfig.HostsFile)); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	path := filepath.Join(dir, ghconfig.ConfigFile)
+	config, read := c.read[path]
+	if !read {
+		config.data, config.err = ghFileShape(path)
+		if c.read == nil {
+			c.read = make(map[string]ghConfig)
 		}
-		var doc yaml.Node
-		if err := yaml.Unmarshal(data, &doc); err != nil {
-			return fmt.Errorf("%s does not parse as YAML, so it cannot be read for a key that sends gh's requests elsewhere; it sends nothing", path)
-		}
-		if key := ghRoutingKeyIn(&doc); key != "" {
-			return fmt.Errorf("%s sets %s, which sends gh's requests with this directory's token somewhere other than github.com, so it sends nothing; the daemon rewrites this file within a minute", path, key)
-		}
-		if name != ghconfig.ConfigFile {
-			continue
-		}
-		var config struct {
-			Hosts   yaml.Node         `yaml:"hosts"`
-			Aliases map[string]string `yaml:"aliases"`
-		}
-		if err := doc.Decode(&config); err != nil {
-			return fmt.Errorf("%s does not parse as gh's configuration, so it cannot be read for what it changes of gh; it sends nothing", path)
-		}
-		if config.Hosts.Kind != 0 {
-			return fmt.Errorf("%s holds a hosts block, settings gh reads per host that the daemon never writes, so it sends nothing; the daemon rewrites this file within a minute", path)
-		}
-		if _, ok := config.Aliases["help"]; ok {
-			return fmt.Errorf("%s names an alias `help`, which gh would run on `legion gh help` in place of its help, so it sends nothing; the daemon rewrites this file within a minute", path)
+		c.read[path] = config
+	}
+	return config.data, config.err
+}
+
+func ghFileShape(path string) ([]byte, error) {
+	data, err := ghReadConfig(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, ghconfig.ErrNotRegular):
+		return nil, fmt.Errorf("%s is no regular file, so it is not read, and gh is not run with it; it sends nothing; the daemon rewrites it within a minute", path)
+	case errors.Is(err, ghconfig.ErrTooLarge):
+		return nil, fmt.Errorf("%s is larger than any file the daemon writes, so it is not read, and gh is not run with it; it sends nothing; the daemon rewrites it within a minute", path)
+	case err != nil:
+		return nil, fmt.Errorf("cannot read %s: %w; it sends nothing", path, err)
+	}
+	documents := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := documents.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s does not parse as YAML, so it cannot be read for a key that sends gh's requests elsewhere; it sends nothing", path)
+	}
+	if key := ghRoutingKeyIn(&doc); key != "" {
+		return nil, fmt.Errorf("%s sets %s, which sends gh's requests with this directory's token somewhere other than github.com, so it sends nothing; the daemon rewrites this file within a minute", path, key)
+	}
+	if filepath.Base(path) == ghconfig.ConfigFile {
+		if fault, remedy := ghConfigFault(&doc, documents.Decode(new(yaml.Node))); fault != "" {
+			return nil, fmt.Errorf("%s %s, so it sends nothing; %s, or wait for the daemon, which rewrites this file within a minute", path, fault, remedy)
 		}
 	}
-	return nil
+	return data, nil
+}
+
+const ghConfigRestored = "leave in it only the line the daemon writes, `version: \"1\"`"
+
+func ghConfigFault(doc *yaml.Node, next error) (fault, remedy string) {
+	if doc.Kind != yaml.DocumentNode || !errors.Is(next, io.EOF) {
+		return "does not hold exactly one YAML document", ghConfigRestored
+	}
+	top := doc.Content[0]
+	if top.Kind != yaml.MappingNode {
+		return "holds no YAML mapping of gh's settings", ghConfigRestored
+	}
+	if form := ghConfigForm(top); form != "" {
+		return "holds " + form + ", which gh does not read as YAML defines it", "remove it"
+	}
+	for i := 0; i < len(top.Content); i += 2 {
+		switch top.Content[i].Value {
+		case "hosts":
+			return "holds a hosts block, settings gh reads per host that the daemon never writes", "remove that block"
+		case "aliases":
+			if !ghDefaultAliases(top.Content[i+1]) {
+				return "sets a gh alias other than gh's own default, `co: pr checkout`, and gh can run an alias in place of one of its commands", "remove its aliases block, and run the gh command each alias stands for"
+			}
+		}
+	}
+	return "", ""
+}
+
+func ghConfigForm(node *yaml.Node) string {
+	switch {
+	case node.Anchor != "":
+		return "a YAML anchor"
+	case node.Kind == yaml.AliasNode:
+		return "a YAML alias of an anchor"
+	case node.Style&yaml.TaggedStyle != 0:
+		return "a YAML tag"
+	}
+	for _, child := range node.Content {
+		if form := ghConfigForm(child); form != "" {
+			return form
+		}
+	}
+	if node.Kind != yaml.MappingNode {
+		return ""
+	}
+	keys := make(map[string]bool, len(node.Content)/2)
+	for i := 0; i < len(node.Content); i += 2 {
+		switch key := node.Content[i]; {
+		case key.Kind != yaml.ScalarNode:
+			return "a key that is a mapping or a list"
+		case key.Tag == "!!merge":
+			return "a YAML merge key"
+		case keys[key.Value]:
+			return "one key twice"
+		default:
+			keys[key.Value] = true
+		}
+	}
+	return ""
+}
+
+func ghDefaultAliases(aliases *yaml.Node) bool {
+	switch {
+	case aliases.Kind == yaml.ScalarNode:
+		return aliases.Tag == "!!null"
+	case aliases.Kind != yaml.MappingNode:
+		return false
+	case len(aliases.Content) == 0:
+		return true
+	}
+	return len(aliases.Content) == 2 && aliases.Content[0].Value == "co" && aliases.Content[1].Value == "pr checkout"
 }
 
 func ghRoutingKeyIn(node *yaml.Node) string {
