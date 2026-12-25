@@ -532,7 +532,12 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
-	if retiredGraphStands(t, database) {
+	var retiredGraphPresent bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
+		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
+		t.Fatalf("read whether the retired embeddings_cosine index exists: %v", err)
+	}
+	if retiredGraphPresent {
 		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
 	}
 	recordEmbeddingProjectKeyFill(t, database, true)
