@@ -564,7 +564,7 @@
 ["TestAVersionedAuthorIsNotCreditedAgainAfterAReopen"]	300
 ["TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands"]	300
 ["TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock"]	300
-["TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips"]	300
+["TestAWarmBrowserKeystrokeFlushesInFourRoundTrips"]	300
 ["TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce"]	300
 ["TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState"]	300
 ["TestAWarmedReadSurvivesItsRoomsEviction"]	300

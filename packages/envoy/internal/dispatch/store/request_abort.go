@@ -129,8 +129,9 @@ type cancelConn struct {
 }
 
 func (c *cancelConn) Write(b []byte) (int, error) {
-	c.unread = true
-	return c.Conn.Write(b)
+	n, err := c.Conn.Write(b)
+	c.unread = err == nil
+	return n, err
 }
 
 func (c *cancelConn) Read(b []byte) (int, error) {

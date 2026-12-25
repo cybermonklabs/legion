@@ -155,10 +155,10 @@ func applySessionSettings(config *pgx.ConnConfig) {
 // where CancelRequest answered nil, the cancel's own connection was closed from the far end within
 // AbortedStatementBound, which the server does once it has taken the cancel, and the statement
 // ended with a 57014 of a cancel request (accesslog.CancelRequested). The server's close is read
-// as the cancel socket's EOF or reset, whether or not TLS runs over it, the reset being what
-// follows when the client's close_notify reaches a server socket that is closing: crypto/tls stops
-// its read at the server's close_notify and sends its own, so that socket is read to its end,
-// within the bound, as pgx closes it. The close shows the server's own only through a proxy that
+// as the cancel socket's EOF; on a TLS connection, where crypto/tls stops its read at the server's
+// close_notify and sends its own, the socket is read to its end within the bound as pgx closes it,
+// and a reset there counts too, as what follows when that close_notify reaches a server socket
+// that is closing. The close shows the server's own only through a proxy that
 // relays it, as the deployment's database proxy does, holding a cancel's connection open up to the
 // 2.8 s a cancel took at its slowest; a proxy that closes its side before it forwards the cancel
 // would read as delivered. CancelRequest answers nil also when the bound cuts its read with the
