@@ -46,6 +46,7 @@ func loadEdge(cfg *Config) error {
 			{"BROKER_LISTEN_ADDR", cfg.ListenAddr},
 			{"BROKER_METRICS_LISTEN_ADDR", cfg.MetricsListenAddr},
 			{"BROKER_AIRLOCK_LISTEN_ADDR", cfg.AirlockListenAddr},
+			{"BROKER_AIRLOCK_TLS_LISTEN_ADDR", cfg.AirlockTLSListenAddr},
 		} {
 			if port, ok := listenPort(other.addr); ok && port == int(edgePort) {
 				return fmt.Errorf("BROKER_EDGE_LISTEN_ADDR (%s) and %s (%s) name the same port, %d: the edge is a listener of its own, which the public load balancer reaches and no other caller does, so give it a port no other listener of the broker binds",

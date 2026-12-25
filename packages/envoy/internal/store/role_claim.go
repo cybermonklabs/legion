@@ -68,7 +68,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		}
 	}
 
-	item, err := r.UpsertWithin(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
+	item, err := r.mergeStoredRow(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
 	if err != nil {
 		return Interest{}, RoleClaim{}, err
 	}
@@ -82,9 +82,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	)
 	for {
 		var holderEpoch uint64
-		sameHolder := oldClaim.Revision != 0 &&
-			oldClaim.HolderSessionID == req.SessionID &&
-			oldClaim.HeldByProcess(req.ClientInstanceID)
+		sameHolder := oldClaim.Revision != 0 && oldClaim.HeldByClaimant(req.SessionID, req.ClientInstanceID)
 		if sameHolder && oldClaim.HolderEpoch() > 0 {
 			holderEpoch = oldClaim.HolderEpoch()
 		} else {
@@ -179,8 +177,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			return Interest{}, RoleClaim{}, errors.Join(err, holderErr, rollbackErr)
 		}
 		holder := current.HolderSessionID
-		heldBySession := holderErr == nil && holder == req.SessionID
-		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)
+		heldByClaimant := holderErr == nil && current.HeldByClaimant(req.SessionID, req.ClientInstanceID)
 		conditionalLoss := req.IfClaimRevision != nil && holderErr == nil && bus.IsCASConflict(err)
 		if heldByClaimant && !conditionalLoss {
 			return item, current, nil
@@ -209,7 +206,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	oldSessionID = oldClaim.HolderSessionID
 	r.setOwnRoleHolder(req.Role, req.SessionID, revision, epoch)
 	ensureCtx, cancelEnsure := r.claimCleanupContext(ctx)
-	if ensured, ensureErr := r.UpsertWithin(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); ensureErr == nil {
+	if ensured, ensureErr := r.mergeStoredRow(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); ensureErr == nil {
 		item = ensured
 	} else {
 		r.logger().Warn("registry role claim could not confirm its role topic on the claimant's interest record",
@@ -254,8 +251,14 @@ func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, cont
 		return context.WithCancel(ctx)
 	}
 	clk := r.timerClock()
-	reserve := min(claimCleanupWindow, deadline.Sub(clk.Now())/3)
-	return clk.WithDeadline(ctx, deadline.Add(-reserve))
+	return clk.WithDeadline(ctx, ClaimTriesDeadline(deadline, clk.Now()))
+}
+
+// ClaimTriesDeadline is when a role claim's tries end, for a caller whose deadline is deadline,
+// at now: it keeps back the lesser of claimCleanupWindow and a third of the time left, for the
+// cleanup read that answers a claim whose tries ran out.
+func ClaimTriesDeadline(deadline, now time.Time) time.Time {
+	return deadline.Add(-min(claimCleanupWindow, deadline.Sub(now)/3))
 }
 
 func (r *Registry) claimCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -282,7 +285,7 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequ
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
 		return nil
 	}
-	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}, req.Sent); err != nil {
+	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}, req.Sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err
 	}
 	r.restoreClaimTopic(cleanup, req, roleTopic)
@@ -294,7 +297,7 @@ func (r *Registry) restoreClaimTopic(ctx context.Context, req RoleClaimRequest, 
 	if err != nil || current.HolderSessionID != req.SessionID {
 		return
 	}
-	if _, err := r.UpsertWithin(ctx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); err != nil {
+	if _, err := r.mergeStoredRow(ctx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); err != nil {
 		r.logger().Warn("registry role claim rollback could not restore the role topic another process of its session holds",
 			slog.String("role", req.Role),
 			slog.String("session_id", req.SessionID),
