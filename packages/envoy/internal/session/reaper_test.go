@@ -121,11 +121,11 @@ func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 	if err := r.Put("ses_gone", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_gone: %v", err)
 	}
-	clock.advance(90 * time.Second)
+	clock.advance(time.Minute)
 	if err := r.Put("ses_stalled", SessionEntry{Port: 2, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_stalled: %v", err)
 	}
-	clock.advance(61 * time.Second)
+	clock.advance(time.Minute + time.Millisecond)
 	if _, state := r.Lookup("ses_stalled"); state != Unresponsive {
 		t.Fatalf("ses_stalled = %s, want %s", state, Unresponsive)
 	}
@@ -238,11 +238,11 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	clock.advance(90 * time.Second)
+	clock.advance(time.Minute)
 	if err := r.Put("ses_stalled", SessionEntry{Port: 2, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_stalled: %v", err)
 	}
-	clock.advance(61 * time.Second)
+	clock.advance(time.Minute + time.Millisecond)
 	if err := r.Put("ses_live", SessionEntry{Port: 3, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}

@@ -506,7 +506,7 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if err != nil || entry.Title != "new" {
 		t.Fatalf("Refresh(ses_a) below the fence = %+v, %v; want the live entry the bucket returned", entry, err)
 	}
-	clock.moveTo(recordCreated(t, recreated, "ses_a").Add(2 * time.Minute))
+	clock.moveTo(recordCreated(t, recreated, "ses_a").Add(time.Minute + time.Millisecond))
 	if _, err := r.Refresh(ctx, "ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Refresh(ses_a) below the fence past its TTL = %v, want not found", err)
 	}
@@ -878,7 +878,7 @@ func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 		t.Errorf("Refresh(ses_missing) = %v, want %v: the two answer a session the bucket does not hold alike", err, natsgo.ErrKeyNotFound)
 	}
 
-	clock.moveTo(recordCreated(t, r.watcher.KV().Legacy(), "ses_live").Add(2 * time.Minute))
+	clock.moveTo(recordCreated(t, r.watcher.KV().Legacy(), "ses_live").Add(time.Minute + time.Millisecond))
 	if _, err := r.RefreshFromLeader(ctx, "ses_live"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Errorf("RefreshFromLeader(ses_live) past its deadline = %v, want %v", err, natsgo.ErrKeyNotFound)
 	}
