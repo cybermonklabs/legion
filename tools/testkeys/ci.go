@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
-const passFormat = 1
+const passFormat = 2
 
 type passRecord struct {
 	Format  int       `json:"format"`
@@ -39,7 +41,7 @@ type passRecord struct {
 }
 
 func passKey(target, test, key string) string {
-	return store.Key("pass/v1", target, test, key)
+	return store.Key("pass/v2", target, test, key)
 }
 
 type attempt struct {
@@ -101,17 +103,21 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root, pkg, 
 	if err != nil {
 		return err
 	}
-	r.differ = view.mismatches(bin)
+	r.differ = view.mismatches(root, bin)
 	view.mark(bin, r.differ)
 	e, err := c.engine(st)
 	if err != nil {
 		return err
 	}
-	e.Settings = append(e.Settings, view.xdefs...)
+	attempts, options, err := readBEP(bep, r.target)
+	if err != nil {
+		return err
+	}
+	e.Settings = slices.Concat(e.Settings, view.settings, options)
 	if r.keys, err = runIn(ctx, e, root, bin); err != nil {
 		return err
 	}
-	if err := r.outcomes(bep, reports, r.target); err != nil {
+	if err := r.outcomes(attempts, reports, r.target); err != nil {
 		return err
 	}
 	r.compare(ctx, st, r.target, commit)
@@ -142,6 +148,7 @@ type report struct {
 	outcome  map[string]outcome
 	shards   int
 	cached   int
+	noReport int
 	covered  []string
 	wrong    []string
 	written  int
@@ -150,11 +157,7 @@ type report struct {
 	err      error
 }
 
-func (r *report) outcomes(bepPath, reports, target string) error {
-	attempts, err := readBEP(bepPath, target)
-	if err != nil {
-		return err
-	}
+func (r *report) outcomes(attempts []attempt, reports, target string) error {
 	r.outcome = map[string]outcome{}
 	dir, _, _ := strings.Cut(strings.TrimPrefix(target, "//"), ":")
 	for _, a := range attempts {
@@ -167,6 +170,7 @@ func (r *report) outcomes(bepPath, reports, target string) error {
 			suffix = fmt.Sprintf("run-%d-shard-%d-attempt-%d", a.run, a.bazelShard, a.attempt)
 		}
 		var cases map[string]string
+		var err error
 		for _, top := range []string{"test-reports", "failed-tests"} {
 			path := filepath.Join(reports, top, filepath.FromSlash(dir), a.name, suffix, "test.xml")
 			if cases, err = readJUnit(path); err == nil {
@@ -174,6 +178,9 @@ func (r *report) outcomes(bepPath, reports, target string) error {
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
+		}
+		if err != nil {
+			r.noReport++
 		}
 		for test, result := range cases {
 			o := outcome{result: result, fresh: !a.cached, whole: a.passed, shard: a.shard, attempt: a.attempt}
@@ -186,19 +193,22 @@ func (r *report) outcomes(bepPath, reports, target string) error {
 	return nil
 }
 
-func readBEP(path, target string) ([]attempt, error) {
+var harmlessOptions = regexp.MustCompile(`^--(no)?(config|enable_platform_specific_config|repo_env|build_metadata|symlink_prefix|downloader_config|lockfile_mode|` +
+	`keep_going|jobs|local_resources|verbose_failures|rewind_lost_inputs|skip_incompatible_explicit_targets|target_pattern_file|build_tests_only|` +
+	`(build|test)_tag_filters|test_size_filters|test_output|cache_test_results|experimental_ui_\w+|(show|build_event|bes|execution_log|remote|experimental_remote)_\w+)(=|$)`)
+
+func readBEP(path, target string) (out []attempt, options []string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
-	var out []attempt
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
 	cut := false
 	for sc.Scan() {
 		if cut {
-			return nil, fmt.Errorf("a line of %s before its last is not JSON", path)
+			return nil, nil, fmt.Errorf("a line of %s before its last is not JSON", path)
 		}
 		var ev struct {
 			ID struct {
@@ -216,10 +226,20 @@ func readBEP(path, target string) ([]attempt, error) {
 					CachedRemotely bool `json:"cachedRemotely"`
 				} `json:"executionInfo"`
 			} `json:"testResult"`
+			OptionsParsed *struct {
+				CmdLine []string `json:"cmdLine"`
+			} `json:"optionsParsed"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
 			cut = true
 			continue
+		}
+		if ev.OptionsParsed != nil {
+			for _, o := range ev.OptionsParsed.CmdLine {
+				if !harmlessOptions.MatchString(o) {
+					options = append(options, "bazel option "+strconv.Itoa(len(options))+" "+o)
+				}
+			}
 		}
 		id := ev.ID.TestResult
 		if id == nil || ev.TestResult == nil {
@@ -238,7 +258,7 @@ func readBEP(path, target string) ([]attempt, error) {
 		}
 		out = append(out, a)
 	}
-	return out, sc.Err()
+	return out, options, sc.Err()
 }
 
 func shardOf(label, target string) (int, bool) {
@@ -348,7 +368,8 @@ func (r *report) markdown() string {
 		fmt.Fprintf(&b, "No keys: %v\n", r.err)
 		return b.String()
 	}
-	total, ran, skipped, cachedOnly, notRun, reflected := 0, 0, 0, 0, 0, 0
+	total, ran, skipped, cachedOnly, notRun := 0, 0, 0, 0, 0
+	var whole []string
 	reasons := map[string][]string{}
 	for _, t := range r.keys.Tests {
 		total++
@@ -364,8 +385,8 @@ func (r *report) markdown() string {
 		}
 		if t.Key == "" {
 			reasons[t.Unknown] = append(reasons[t.Unknown], t.Name)
-		} else if t.Reflect {
-			reflected++
+		} else if t.Whole != "" {
+			whole = append(whole, t.Name)
 		}
 	}
 	unknown := 0
@@ -374,17 +395,18 @@ func (r *report) markdown() string {
 	}
 	s := r.keys.Stats
 	fmt.Fprintf(&b, "| Tests with no key (not reusable) | %d |\n|---|---:|\n", unknown)
-	fmt.Fprintf(&b, "| Test functions and subtests with a constant name | %d |\n", total)
+	fmt.Fprintf(&b, "| Top-level tests | %d |\n", total)
 	fmt.Fprintf(&b, "| Ran in this job | %d |\n", ran)
 	fmt.Fprintf(&b, "| Skipped in this job | %d |\n", skipped)
 	fmt.Fprintf(&b, "| Results Bazel copied from its cache, not runs | %d |\n", cachedOnly)
 	fmt.Fprintf(&b, "| Not run in this job | %d |\n", notRun)
 	fmt.Fprintf(&b, "| An unchanged key would have covered | %d |\n", len(r.covered))
 	fmt.Fprintf(&b, "| Of those, failed in this job | %d |\n", len(r.wrong))
-	fmt.Fprintf(&b, "| Keys that reach a method call chosen by reflection | %d |\n", reflected)
+	fmt.Fprintf(&b, "| Keys that take the whole binary | %d |\n", len(whole))
 	joins := r.groupRows(&b)
 	fmt.Fprintf(&b, "| Candidate passes written | %d |\n\n", r.written)
 	fmt.Fprintf(&b, "| Packages in the test binary | %d |\n|---|---:|\n", s.Packages)
+	fmt.Fprintf(&b, "| Of our own modules | %d |\n", s.Own)
 	fmt.Fprintf(&b, "| Analysed in this job | %d |\n", s.Analysed)
 	fmt.Fprintf(&b, "| Read from the store | %d |\n", s.FromStore)
 	fmt.Fprintf(&b, "| Packages Bazel builds otherwise than the analysis reads them | %d |\n", len(r.differ))
@@ -400,6 +422,9 @@ func (r *report) markdown() string {
 	fmt.Fprintf(&b, "| Store calls that failed | %d |\n", s.StoreErrors+r.failures)
 	fmt.Fprintf(&b, "| Seconds of analysis | %.1f |\n\n", s.Seconds)
 	fmt.Fprintf(&b, "Bazel ran %d shard attempts of the target, %d of them copied from its cache.\n\n", r.shards, r.cached)
+	if r.noReport > 0 {
+		fmt.Fprintf(&b, "%d of them left no test report, so their tests count as not run.\n\n", r.noReport)
+	}
 	if len(reasons) > 0 {
 		b.WriteString("<details><summary>Why tests are not reusable</summary>\n\n")
 		var list []string

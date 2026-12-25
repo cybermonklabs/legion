@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"maps"
@@ -78,24 +79,22 @@ func TestHello(t *testing.T) {
 			t.Fatal("hello")
 		}
 	})
-	t.Run("nothing", func(t *testing.T) {})
 }
 `,
 }
 
 type checkout struct {
-	t   *testing.T
-	dir string
-	pkg string
+	t    *testing.T
+	dir  string
+	pkg  string
+	tags []string
 }
 
 func newCheckout(t *testing.T, files ...map[string]string) *checkout {
 	dir := t.TempDir()
-	all := map[string]string{}
-	for _, set := range append([]map[string]string{fixture}, files...) {
-		for name, body := range set {
-			all[name] = body
-		}
+	all := maps.Clone(fixture)
+	for _, set := range files {
+		maps.Copy(all, set)
 	}
 	for name, body := range all {
 		path := filepath.Join(dir, filepath.FromSlash(name))
@@ -142,7 +141,7 @@ func (c *checkout) edit(name, old, replacement string) {
 func (c *checkout) run(e *Engine) *Result {
 	c.t.Helper()
 	ctx := context.Background()
-	bin, err := golist.Load(ctx, c.dir, c.pkg, nil)
+	bin, err := golist.Load(ctx, c.dir, c.pkg, c.tags)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -151,6 +150,44 @@ func (c *checkout) run(e *Engine) *Result {
 		c.t.Fatal(err)
 	}
 	return res
+}
+
+func engine() *Engine {
+	return &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
+}
+
+type step struct {
+	name    string
+	edit    func()
+	changed []string
+}
+
+func (c *checkout) steps(tests []string, steps []step) *Result {
+	c.t.Helper()
+	e := engine()
+	prev := c.run(e)
+	if got := slices.Sorted(maps.Keys(byName(prev))); !slices.Equal(got, tests) || len(prev.Tests) != len(tests) {
+		c.t.Fatalf("%d keys of the tests %v, want one for each of %v", len(prev.Tests), got, tests)
+	}
+	for _, s := range steps {
+		s.edit()
+		next := c.run(e)
+		for name, key := range byName(next) {
+			if strings.HasPrefix(key, "unknown") {
+				c.t.Fatalf("after an edit to %s, %s has no key: %s", s.name, name, key)
+			}
+		}
+		if got := changedTests(prev, next); !slices.Equal(got, s.changed) {
+			c.t.Errorf("an edit to %s changed the keys of %v, want %v", s.name, got, s.changed)
+		}
+		prev = next
+	}
+	fresh := *e
+	fresh.Fresh = true
+	if got := changedTests(prev, c.run(&fresh)); len(got) != 0 {
+		c.t.Errorf("the keys from stored summaries differ from the keys from nothing for %v", got)
+	}
+	return prev
 }
 
 func byName(res *Result) map[string]string {
@@ -182,17 +219,10 @@ func changes(before, after *Result, test string) []Change {
 
 func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 	c := newCheckout(t)
-	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
+	e := engine()
 	first := c.run(e)
-	names := slices.Sorted(func(yield func(string) bool) {
-		for name := range byName(first) {
-			if !yield(name) {
-				return
-			}
-		}
-	})
-	if want := []string{"TestHello", "TestHello/english", "TestHello/nothing", "TestSum"}; !slices.Equal(names, want) {
-		t.Fatalf("tests %v, want %v", names, want)
+	if want := []string{"TestHello", "TestSum"}; !slices.Equal(slices.Sorted(maps.Keys(byName(first))), want) {
+		t.Fatalf("tests %v, want the top-level tests %v", byName(first), want)
 	}
 	for name, key := range byName(first) {
 		if len(key) != 64 {
@@ -208,31 +238,25 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 		t.Fatalf("a comment, a reformat and edits to code no test reaches changed the keys of %v", got)
 	}
 	if quiet.Stats.Analysed != 1 || quiet.Stats.FromStore == 0 {
-		t.Fatalf("an edit to lib re-analysed %d packages and read %d from the store, want lib alone analysed", quiet.Stats.Analysed, quiet.Stats.FromStore)
+		t.Fatalf("an edit to bodies of lib analysed %d packages and read %d from the store, want lib alone analysed", quiet.Stats.Analysed, quiet.Stats.FromStore)
 	}
 
 	c.edit("lib/lib.go", "return \"hello\"", "return \"hi\"")
 	greet := c.run(e)
-	if got, want := changedTests(quiet, greet), []string{"TestHello", "TestHello/english", "TestHello/nothing"}; !slices.Equal(got, want) {
-		t.Fatalf("an edit to the method Hello calls through an interface changed %v, want %v: TestHello/nothing runs after TestHello/english", got, want)
+	if got, want := changes(quiet, greet, "TestHello"), []Change{{"changed", "example.com/fixture/lib.(English).Greet"}}; !slices.Equal(got, want) {
+		t.Fatalf("the change to TestHello is %v, want %v", got, want)
 	}
-	if got := changes(quiet, greet, "TestHello/english"); !slices.Equal(got, []Change{{"changed", "example.com/fixture/lib.(English).Greet"}}) {
-		t.Fatalf("the change to TestHello/english is %v, want the changed English.Greet alone", got)
+	if got, want := changedTests(quiet, greet), []string{"TestHello"}; !slices.Equal(got, want) {
+		t.Fatalf("an edit to the method Hello calls through an interface changed %v, want %v", got, want)
 	}
 
 	c.edit("lib/lib.go", "type French struct{}", "func (English) Farewell() string { return \"bye\" }\n\ntype French struct{}")
 	method := c.run(e)
-	if got := changes(greet, method, "TestHello/english"); !slices.Equal(got, []Change{{"methods", "example.com/fixture/lib.English"}}) {
-		t.Fatalf("a new method of a type that reaches an interface changed %v, want its method set", got)
+	if got, want := changes(greet, method, "TestHello"), []Change{{"added", "example.com/fixture/lib.(English).Farewell"}}; !slices.Equal(got, want) {
+		t.Fatalf("a new method of a type TestHello uses changed %v, want %v", got, want)
 	}
-	if got := changedTests(greet, method); slices.Contains(got, "TestSum") {
-		t.Fatalf("a new method of a type TestSum never uses changed TestSum's key")
-	}
-
-	c.edit("lib/lib.go", "func Add(a, b int) int {", "//go:noinline\nfunc Add(a, b int) int {")
-	directive := c.run(e)
-	if got, want := changedTests(method, directive), []string{"TestSum"}; !slices.Equal(got, want) {
-		t.Fatalf("a compiler directive on Add changed %v, want %v", got, want)
+	if got, want := changedTests(greet, method), []string{"TestHello"}; !slices.Equal(got, want) {
+		t.Fatalf("a new method of a type TestSum never uses changed %v, want %v", got, want)
 	}
 
 	fresh := *e
@@ -241,21 +265,23 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 	if fromNothing.Stats.FromStore != 0 {
 		t.Fatalf("a run from nothing read %d summaries from the store", fromNothing.Stats.FromStore)
 	}
-	if got := changedTests(directive, fromNothing); len(got) != 0 {
-		t.Fatalf("the keys from stored summaries differ from the keys from nothing for %v", got)
-	}
-	for i, s := range directive.Summaries {
+	for i, s := range method.Summaries {
 		a, _ := json.Marshal(s)
 		b, _ := json.Marshal(fromNothing.Summaries[i])
 		if string(a) != string(b) {
 			t.Fatalf("the stored summary of %s differs from the one made from nothing", s.Path)
 		}
 	}
+	stored := *e
+	stored.NeedGraph = false
+	if again := c.run(&stored); !again.Stats.KeysFromStore || len(changedTests(fromNothing, again)) != 0 {
+		t.Fatalf("the keys the store holds for the binary (read: %t) differ from the keys from nothing for %v", again.Stats.KeysFromStore, changedTests(fromNothing, again))
+	}
 }
 
 func TestADeclarationKeyCoversWhatItReferences(t *testing.T) {
 	c := newCheckout(t)
-	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
+	e := engine()
 	before := c.run(e).Graph.DeclKeys()
 	const even, odd, add, sum = "example.com/fixture/lib.Even", "example.com/fixture/lib.Odd", "example.com/fixture/lib.Add", "example.com/fixture/app.Sum"
 	if before[even] == "" || before[even] != before[odd] {
@@ -287,15 +313,19 @@ var constructs = map[string]string{
 	"more/more.go": `package more
 
 import (
-	_ "embed"
+	"embed"
+	"io"
 	"reflect"
 	"text/template"
-	"io"
 )
 
 type Base struct{ N int }
 
 type Opts struct{ Base }
+
+type Word = int
+
+type Aliased struct{ Word }
 
 func Half() any { return 1 / 2 }
 
@@ -304,6 +334,9 @@ var table = []int{1, 2}
 //go:embed data.txt
 
 var Data string
+
+//go:embed one` + "\u00a0" + `two
+var Pair embed.FS
 
 type Closer struct{}
 
@@ -325,109 +358,403 @@ func Render() error {
 
 func Twice(n int) int { return 2 * n }
 
-func Three() int
+type Result interface{ Value() int }
 
-const Width = 8
+type Item struct{}
+
+func (Item) Value() int { return 1 }
+
+func Items(yield func(Item) bool) { yield(Item{}) }
+
+type plug interface{ plug() int }
+
+type socket struct{}
+
+func (socket) plug() int { return 1 }
+
+func (socket) idle() int { return 1 }
+
+func Plugged() int { var p plug = socket{}; return p.plug() }
+
+type Runner struct{}
+
+func (Runner) Run() int { return 1 }
+
+func Invoke[T interface{ Run() int }](x T) int { return x.Run() }
+
+func Largest(a, b int) int { return max(a, b) }
+
+const (
+	First = iota
+	Second
+)
+
+var Names = map[string]int{"a": 1}
+
+var any1, any2 any = 1, 1
+
+var room = make([]int, 0, 1)
 `,
-	"more/three.s":  "#include \"textflag.h\"\n\nTEXT ·Three(SB),NOSPLIT,$0-8\n\tMOVQ $3, ret+0(FP)\n\tRET\n",
-	"more/data.txt": "one\n",
+	"more/pick.go":   "package more\n\nimport pick \"example.com/fixture/left\"\n\nfunc Picked() int { return pick.N() }\n",
+	"more/both.go":   "package more\n\nimport (\n\t\"example.com/fixture/left\"\n\t\"example.com/fixture/right\"\n)\n\nfunc Both() int { return left.N() + right.N() }\n",
+	"more/loop.go":   "package more\n\nfunc Funcs() (fs []func() int) {\n\tfor i := 0; i < 3; i++ {\n\t\tfs = append(fs, func() int { return i })\n\t}\n\treturn fs\n}\n",
+	"more/data.txt":  "one\n",
+	"more/one":       "foo\n",
+	"more/two":       "bar\n",
+	"left/left.go":   "package left\n\nfunc N() int { return 1 }\n\ntype A struct{}\n\nfunc (A) V() int { return 1 }\n\ntype B struct{}\n\nfunc (B) V() int { return 2 }\n\nfunc Make() A { return A{} }\n",
+	"order/a/a.go":   "package a\n\nfunc init() {}\n",
+	"order/b/b.go":   "package b\n\nfunc init() {}\n",
+	"more/order.go":  "package more\n\nimport (\n\t_ \"example.com/fixture/order/a\"\n\t_ \"example.com/fixture/order/b\"\n)\n\nvar turn int\n\nfunc next() int { turn++; return turn }\n\nvar turn1 = next()\n\nvar turn2 = next()\n",
+	"right/right.go": "package right\n\nfunc N() int { return 2 }\n",
+	"named/named.go": "package named\n\ntype T struct{}\n",
 	"more/more_test.go": `package more
 
-import "testing"
+import (
+	"fmt"
+	"reflect"
+	"testing"
 
-func TestEmbedded(t *testing.T) {
-	o := Opts{}
-	o.N = 127
-	o.N++
-	if o.N < 0 {
-		t.Fatal(o.N)
+	"example.com/fixture/left"
+	named "example.com/fixture/named"
+)
+
+func fail(t *testing.T, bad bool) {
+	if bad {
+		t.Fatal("bad")
 	}
 }
 
-func TestHalf(t *testing.T) {
-	if Half() != 0 {
-		t.Fatal(Half())
+func TestAlias(t *testing.T) {
+	fail(t, reflect.TypeOf(Aliased{}).Field(0).Type.Kind() != reflect.Int)
+}
+
+func TestCapture(t *testing.T) {
+	x, y := 1, 2
+	t.Run("compare", func(t *testing.T) { fail(t, x >= y) })
+}
+
+func TestData(t *testing.T) { fail(t, Data != "one\\n") }
+
+func TestEmbedded(t *testing.T) {
+	var o Opts
+	for range 200 {
+		o.N++
 	}
+	fail(t, int(o.N) != 200)
 }
 
 func TestFlow(t *testing.T) {
 	id := 0
 	t.Run("create", func(t *testing.T) { id = Twice(1) })
+	t.Run("read", func(t *testing.T) { fail(t, id != 2) })
+}
+
+func TestGeneric(t *testing.T) { fail(t, Invoke(Runner{}) != 1) }
+
+func TestHalf(t *testing.T) { fail(t, Half() != any(0)) }
+
+func TestIota(t *testing.T) { fail(t, Second != 1) }
+
+func TestIter(t *testing.T) {
+	var x Result
+	for x = range Items {
+		fail(t, x.Value() != 1)
+	}
+}
+
+func TestLocal(t *testing.T) {
+	type widget struct{}
+	fail(t, reflect.TypeOf(widget{}).Name() != "widget")
+}
+
+func TestLoop(t *testing.T) { fail(t, Funcs()[0]() != 0) }
+
+func TestMake(t *testing.T) { fail(t, left.Make().V() != 1) }
+
+func TestMax(t *testing.T) { fail(t, Largest(1, 2) != 2) }
+
+func TestMethods(t *testing.T) { fail(t, Methods() != 1) }
+
+func TestNames(t *testing.T) { fail(t, Names["a"] != 1) }
+
+func TestPackageName(t *testing.T) { fail(t, fmt.Sprintf("%T", named.T{}) != "named.T") }
+
+func TestPair(t *testing.T) {
+	b, err := Pair.ReadFile("two")
+	fail(t, err != nil || string(b) != "bar\\n")
+}
+
+func TestParallel(t *testing.T) {
+	x := 0
 	t.Run("read", func(t *testing.T) {
-		if id != 2 {
-			t.Fatal(id)
-		}
+		t.Parallel()
+		fail(t, x != 1)
 	})
+	t.Run("write", func(t *testing.T) { x = 1 })
 }
 
-func TestData(t *testing.T) {
-	if Data == "" {
-		t.Fatal("no data")
-	}
-}
+func TestPicked(t *testing.T) { fail(t, Picked() != 1 || Both() != 3) }
 
-func TestMethods(t *testing.T) {
-	if Methods() != 1 {
-		t.Fatal(Methods())
-	}
-}
+func TestPlug(t *testing.T) { fail(t, Plugged() != 1) }
 
-func TestTemplate(t *testing.T) {
-	if err := Render(); err != nil {
-		t.Fatal(err)
-	}
-}
+func TestTemplate(t *testing.T) { fail(t, Render() != nil) }
 
-func TestThree(t *testing.T) {
-	if Three() != 3 {
-		t.Fatal(Three())
-	}
-}
+type Suite struct{}
+
+func (Suite) TestBuild(t *testing.T) { t.Fail() }
+
+func TestBuild(t *testing.T) {}
 `,
 }
 
 func TestEditsThatChangeWhatATestRunsChangeItsKey(t *testing.T) {
 	c := newCheckout(t, constructs)
 	c.pkg = "./more"
-	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
-	all := []string{"TestData", "TestEmbedded", "TestFlow", "TestFlow/create", "TestFlow/read", "TestHalf", "TestMethods", "TestTemplate", "TestThree"}
-	prev := c.run(e)
-	if got := slices.Sorted(maps.Keys(byName(prev))); !slices.Equal(got, all) {
-		t.Fatalf("tests %v, want %v", got, all)
+	all := []string{"TestAlias", "TestBuild", "TestCapture", "TestData", "TestEmbedded", "TestFlow", "TestGeneric", "TestHalf", "TestIota", "TestIter", "TestLocal",
+		"TestLoop", "TestMake", "TestMax", "TestMethods", "TestNames", "TestPackageName", "TestPair", "TestParallel", "TestPicked", "TestPlug", "TestTemplate"}
+	code := func(old, replacement string) func() { return func() { c.edit("more/more.go", old, replacement) } }
+	tests := func(old, replacement string) func() {
+		return func() { c.edit("more/more_test.go", old, replacement) }
 	}
-	for _, step := range []struct {
-		name    string
-		edit    func()
-		changed []string
-	}{
-		{"a field type of an embedded struct", func() { c.edit("more/more.go", "type Base struct{ N int }", "type Base struct{ N int8 }") }, []string{"TestEmbedded"}},
-		{"a literal's kind", func() { c.edit("more/more.go", "return 1 / 2", "return 1.0 / 2") }, []string{"TestHalf"}},
-		{"an earlier sibling subtest", func() { c.edit("more/more_test.go", "id = Twice(1)", "id = Twice(3)") }, []string{"TestFlow", "TestFlow/create", "TestFlow/read"}},
-		{"a //go:noinline directive across a blank line", func() { c.edit("more/more.go", "func Twice(", "//go:noinline\n\nfunc Twice(") }, []string{"TestFlow", "TestFlow/create", "TestFlow/read"}},
-		{"an embedded file named across a blank line", func() { c.write("more/data.txt", "two\n") }, []string{"TestData"}},
-		{"a method's receiver from value to pointer", func() { c.edit("more/more.go", "func (Closer) Close()", "func (*Closer) Close()") }, []string{"TestMethods"}},
-		{"a method that reflection calls through a method's result", func() { c.edit("more/more.go", `return "n"`, `return "m"`) }, []string{"TestTemplate"}},
-		{"a package variable whose initializer can panic", func() {
-			c.edit("more/more.go", "var table = []int{1, 2}", "var table = []int{1, 2}\n\nvar third = table[1]")
+	last := c.steps(all, []step{
+		{"a field type of an embedded struct", code("type Base struct{ N int }", "type Base struct{ N int8 }"), []string{"TestEmbedded"}},
+		{"an embedded alias of a basic type", code("type Word = int", "type Word = byte"), []string{"TestAlias"}},
+		{"a literal's kind", code("return 1 / 2", "return 1.0 / 2"), []string{"TestHalf"}},
+		{"a subtest that sets what its sibling reads", tests("id = Twice(1)", "id = Twice(3)"), []string{"TestFlow"}},
+		{"which value a captured variable gets", tests("x, y := 1, 2", "y, x := 1, 2"), []string{"TestCapture"}},
+		{"a serial subtest that runs before a parallel one resumes", tests("{ x = 1 }", "{ x = 2 }"), []string{"TestParallel"}},
+		{"a method that a range over a function puts in an interface", code("func (Item) Value() int { return 1 }", "func (Item) Value() int { return 2 }"), []string{"TestIter"}},
+		{"a method that a type argument's constraint calls", code("func (Runner) Run() int { return 1 }", "func (Runner) Run() int { return 2 }"), []string{"TestGeneric"}},
+		{"a local type's name", tests("type widget struct{}\n\tfail(t, reflect.TypeOf(widget{})", "type gadget struct{}\n\tfail(t, reflect.TypeOf(gadget{})"), []string{"TestLocal"}},
+		{"a directive across a blank line", code("func Twice(", "//go:noinline\n\nfunc Twice("), []string{"TestFlow"}},
+		{"an embedded file named across a blank line", func() { c.write("more/data.txt", "two\n") }, []string{"TestData", "TestPair"}},
+		{"an embedded file whose patterns a no-break space splits", func() { c.write("more/two", "baz\n") }, []string{"TestData", "TestPair"}},
+		{"a method's receiver from value to pointer", code("func (Closer) Close()", "func (*Closer) Close()"), []string{"TestMethods"}},
+		{"a method that reflection calls through a method's result", code(`return "n"`, `return "m"`), []string{"TestTemplate"}},
+		{"an unexported method that an interface calls", code("func (socket) plug() int { return 1 }", "func (socket) plug() int { return 2 }"), []string{"TestPlug"}},
+		{"a method of a type it uses that no code names", code("func (socket) idle() int { return 1 }", "func (socket) idle() int { return 2 }"), []string{"TestPlug"}},
+		{"the expression an implied constant repeats", code("First = iota\n", "First = iota + 1\n"), []string{"TestIota"}},
+		{"a package function that shadows a built-in one", code("const (", "func max(a, b int) int { return a }\n\nconst ("), []string{"TestMax"}},
+		{"a variable whose initializer runs nothing", code(`{"a": 1}`, `{"a": 2}`), []string{"TestNames"}},
+		{"the package an import name stands for", func() { c.edit("more/pick.go", "fixture/left", "fixture/right") }, []string{"TestPicked"}},
+		{"a package's name", func() { c.edit("named/named.go", "package named", "package renamed") }, []string{"TestPackageName"}},
+		{"the language version a file's build constraint sets", func() { c.edit("more/loop.go", "package more", "//go:build go1.21\n\npackage more") }, []string{"TestLoop"}},
+		{"a method named like a test", tests("func (Suite) TestBuild(t *testing.T) { t.Fail() }", "func (Suite) TestBuild(t *testing.T) {}"), nil},
+		{"the test of that name", tests("func TestBuild(t *testing.T) {}", "func TestBuild(t *testing.T) { t.Fail() }"), []string{"TestBuild"}},
+		{"an initializer that indexes", code("var table = []int{1, 2}", "var table = []int{1, 2}\n\nvar third = table[2]"), all},
+		{"an initializer that compares interfaces", code("var any1,", "var same = any1 == any2\n\nvar any1,"), all},
+		{"what that comparison reads", code("any = 1, 1", "any = []int{1}, []int{1}"), all},
+		{"an initializer with an interface key", code("var room", "var byKey = map[any]int{any1: 1}\n\nvar room"), all},
+		{"an initializer that appends", code("var room = make([]int, 0, 1)", "var room = make([]int, 0, 1)\n\nvar ignored = append(room, 1)"), all},
+		{"what that initializer appends", code("append(room, 1)", "append(room, 2)"), all},
+		{"the type that a function of another package returns", func() { c.edit("left/left.go", "func Make() A { return A{} }", "func Make() B { return B{} }") }, []string{"TestMake"}},
+		{"which of two initializers runs first", func() {
+			c.edit("more/order.go", "var turn1 = next()\n\nvar turn2 = next()", "var turn2 = next()\n\nvar turn1 = next()")
+		}, all},
+		{"an import that makes another package initialize first", func() { c.edit("order/a/a.go", "package a", "package a\n\nimport _ \"example.com/fixture/order/b\"") }, all},
+		{"an init function", func() { c.write("more/init.go", "package more\n\nfunc init() { Names = nil }\n") }, all},
+		{"a TestMain", func() {
+			c.write("more/main_test.go", "package more\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n")
 		}, all},
 		{"a //go:debug line in another test file", func() { c.write("more/debug_test.go", "//go:debug panicnil=1\npackage more\n") }, all},
-		{"the assembly a test calls", func() { c.edit("more/three.s", "MOVQ $3", "MOVQ $4") }, []string{"TestThree"}},
-		{"assembly that includes go_asm.h", func() {
-			c.edit("more/three.s", "#include \"textflag.h\"", "#include \"textflag.h\"\n#include \"go_asm.h\"")
-		}, []string{"TestThree"}},
-		{"a constant of the package whose assembly includes go_asm.h", func() { c.edit("more/more.go", "const Width = 8", "const Width = 16") }, []string{"TestThree"}},
-	} {
-		step.edit()
-		next := c.run(e)
-		if got := changedTests(prev, next); !slices.Equal(got, step.changed) {
-			t.Fatalf("an edit to %s changed the keys of %v, want %v", step.name, got, step.changed)
+		{"the build tags", func() { c.tags = []string{"first"} }, all},
+		{"which build tags", func() { c.tags = []string{"other"} }, all},
+	})
+	for _, k := range last.Tests {
+		if k.Whole != "" {
+			t.Fatalf("%s takes the whole binary: %s", k.Name, k.Whole)
 		}
-		prev = next
 	}
-	fresh := *e
-	fresh.Fresh = true
-	if got := changedTests(prev, c.run(&fresh)); len(got) != 0 {
-		t.Fatalf("the keys from stored summaries differ from the keys from nothing for %v", got)
+}
+
+func TestCodeThatIsNotFollowedTakesTheWholeBinary(t *testing.T) {
+	test := map[string]string{"low/low_test.go": "package low\n\nimport \"testing\"\n\nfunc TestLoad(t *testing.T) { _ = Load() }\n\nfunc TestOther(t *testing.T) {}\n"}
+	all := []string{"TestLoad", "TestOther"}
+	dep := func(c *checkout) step {
+		return step{"a declaration of another package that no Go code names", func() { c.edit("dep/dep.go", "V int64 = 1", "V int64 = 2") }, all}
+	}
+	depFile := map[string]string{"dep/dep.go": "package dep\n\nvar V int64 = 1\n"}
+	t.Run("assembly", func(t *testing.T) {
+		c := newCheckout(t, test, depFile, map[string]string{
+			"low/low.go": "package low\n\nimport _ \"example.com/fixture/dep\"\n\nconst Width = 1\n\nfunc Load() int64\n",
+			"low/low.s":  "#include \"textflag.h\"\n#include  \"go_asm.h\"\n\nTEXT \u00b7Load(SB),NOSPLIT,$0-8\n\tMOVQ example\u00b7com\u2215fixture\u2215dep\u00b7V(SB), AX\n\tMOVQ $const_Width, ret+0(FP)\n\tRET\n",
+		})
+		c.pkg = "./low"
+		last := c.steps(all, []step{
+			dep(c),
+			{"a constant that go_asm.h describes", func() { c.edit("low/low.go", "Width = 1", "Width = 2") }, all},
+			{"the assembly", func() { c.edit("low/low.s", "ret+0(FP)\n", "ret+0(FP)\n\tMOVQ AX, ret+0(FP)\n") }, all},
+		})
+		if want := "example.com/fixture/low compiles low.s"; !strings.HasPrefix(last.Tests[0].Whole, want) {
+			t.Fatalf("the key of %s takes the whole binary because %q, want a reason that starts with %q", last.Tests[0].Name, last.Tests[0].Whole, want)
+		}
+	})
+	t.Run("linkname", func(t *testing.T) {
+		c := newCheckout(t, test, depFile, map[string]string{
+			"low/low.go": "package low\n\nimport (\n\t_ \"unsafe\"\n\n\t_ \"example.com/fixture/dep\"\n)\n\nfunc Load() int64 { return v }\n\n//go:linkname v example.com/fixture/dep.V\nvar v int64\n",
+		})
+		c.pkg = "./low"
+		c.steps(all, []step{dep(c)})
+	})
+}
+
+func module(t *testing.T, dir, version, body string) {
+	t.Helper()
+	at := filepath.Join(dir, "example.com", "third", "@v")
+	if err := os.MkdirAll(at, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const mod = "module example.com/third\n\ngo 1.27\n"
+	for name, text := range map[string]string{".info": `{"Version":"` + version + `"}`, ".mod": mod} {
+		if err := os.WriteFile(filepath.Join(at, version+name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.Create(filepath.Join(at, version+".zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	z := zip.NewWriter(f)
+	for name, text := range map[string]string{"go.mod": mod, "third.go": body} {
+		w, err := z.Create("example.com/third@" + version + "/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAModuleIsKeyedByItsVersionAndChecksumOrByItsFilesWhenADirectoryReplacesIt(t *testing.T) {
+	const third = "package third\n\nfunc N() int { return 1 }\n\nfunc Unused() int { return 1 }\n"
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", third)
+	module(t, proxy, "v1.1.0", third)
+	lister := strings.Replace(third, "package third\n", "package third\n\nimport \"unsafe\"\n\n//go:linkname typelinks reflect.typelinks\nfunc typelinks() ([]unsafe.Pointer, [][]int32)\n\nfunc count() int { s, _ := typelinks(); return len(s) }\n\nfunc Types() int { return count() }\n", 1)
+	module(t, proxy, "v1.2.0", lister)
+	module(t, proxy, "v1.4.0", third+"\ntype Broken struct{ F missing }\n")
+	module(t, proxy, "v1.3.0", lister+"\nvar types = Types()\n")
+	const gomod = "module example.com/fixture\n\ngo 1.27\n\nrequire example.com/third v1.0.0\n"
+	c := newCheckout(t, map[string]string{
+		"go.mod":           gomod,
+		"use/use_test.go":  "package use\n\nimport (\n\t\"testing\"\n\n\t\"example.com/third\"\n)\n\nfunc TestN(t *testing.T) { _ = third.N() }\n\nfunc TestNone(t *testing.T) {}\n",
+		"third/go.mod":     "module example.com/third\n\ngo 1.21\n",
+		"third/third.go":   third,
+		"third/loadlib.go": "package third\n",
+	})
+	c.pkg = "./use"
+	t.Setenv("GOPROXY", "file://"+filepath.ToSlash(proxy))
+	t.Setenv("GOSUMDB", "off")
+	t.Setenv("GOFLAGS", "-mod=mod -modcacherw")
+	all := []string{"TestN", "TestNone"}
+	c.steps(all, []step{
+		{"the version of a module", func() { c.edit("go.mod", "v1.0.0", "v1.1.0") }, all},
+		{"the checksum of that version", func() {
+			module(t, proxy, "v1.1.0", strings.Replace(third, "return 1", "return 2", 1))
+			if err := os.Remove(filepath.Join(c.dir, "go.sum")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOMODCACHE", t.TempDir())
+		}, all},
+		{"the directory that replaces it", func() { c.write("go.mod", gomod+"\nreplace example.com/third => ./third\n") }, all},
+		{"a function of that directory", func() { c.edit("third/third.go", "return 1", "return 3") }, []string{"TestN"}},
+		{"a function of it that no test reaches", func() { c.edit("third/third.go", "Unused() int { return 1", "Unused() int { return 3") }, nil},
+		{"the language version of its module", func() { c.edit("third/go.mod", "go 1.21", "go 1.22") }, []string{"TestN"}},
+	})
+	for _, s := range []struct {
+		name  string
+		edit  func()
+		whole string
+	}{
+		{"a module that can list the binary's types, which nothing asks for", func() { c.write("go.mod", strings.Replace(gomod, "v1.0.0", "v1.2.0", 1)) }, ""},
+		{"a test that asks for them", func() { c.edit("use/use_test.go", "third.N()", "third.Types()") }, "example.com/fixture/use can list the binary's types through example.com/third"},
+		{"a module that lists them as it initializes", func() {
+			c.edit("use/use_test.go", "third.Types()", "third.N()")
+			c.edit("go.mod", "v1.2.0", "v1.3.0")
+		}, "example.com/third can list the binary's types through example.com/third"},
+	} {
+		s.edit()
+		for _, k := range c.run(engine()).Tests {
+			if k.Key == "" || k.Whole != s.whole {
+				t.Errorf("with %s, %s has the key %q of the whole binary because %q, want a key because %q", s.name, k.Name, k.Key, k.Whole, s.whole)
+			}
+		}
+	}
+	c.edit("use/use_test.go", "third.N()", "third.Broken{}.F.G")
+	c.edit("go.mod", "v1.3.0", "v1.4.0")
+	for name, key := range byName(c.run(engine())) {
+		if want := "TestN uses the name G, which the type checker did not resolve"; !strings.Contains(key, want) {
+			t.Errorf("%s has the key %q, want none because %s", name, key, want)
+		}
+	}
+}
+
+func TestPackagesInitializeInTheOrderOfTheirLinkerSymbols(t *testing.T) {
+	r := &run{}
+	states := map[string]*pkgState{}
+	add := func(path string, deps ...string) {
+		st := &pkgState{pkg: &golist.Package{ID: path, Path: path}}
+		for _, d := range deps {
+			st.deps = append(st.deps, states[d])
+		}
+		states[path] = st
+		r.states = append(r.states, st)
+	}
+	add("m/z")
+	add("m/a")
+	add("m/a-b")
+	add("m/a/c")
+	add("m/d.v2")
+	add("m/d-x")
+	add("m/b", "m/z")
+	want := []string{"m/a-b", "m/a", "m/a/c", "m/d.v2", "m/d-x", "m/z", "m/b"}
+	if got := r.schedule(); !slices.Equal(got, want) {
+		t.Fatalf("the packages initialize in the order %v, want %v", got, want)
+	}
+}
+
+func TestEachSettingOfTheGoCommandIsInEveryKey(t *testing.T) {
+	bin := &golist.Binary{Env: map[string]string{}}
+	before := settingsOf(bin, nil)
+	for _, name := range []string{"GOVERSION", "GOOS", "GOARCH", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOFLAGS", "CGO_ENABLED", "CC", "CXX", "CGO_CFLAGS", "CGO_LDFLAGS"} {
+		bin.Env = map[string]string{name: "other"}
+		if slices.Equal(before, settingsOf(bin, nil)) {
+			t.Errorf("another %s left the settings as they were", name)
+		}
+	}
+}
+
+func TestADependencyThatCannotBeKeyedLeavesNoKeyInTheBinary(t *testing.T) {
+	c := newCheckout(t)
+	bin, err := golist.Load(context.Background(), c.dir, c.pkg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(bin.Packages, func(p *golist.Package) bool { return p.Path == "testing" })
+	bin.Packages[i].Unknown = "Bazel builds it otherwise"
+	res, err := engine().Run(context.Background(), bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range res.Tests {
+		if k.Key != "" || k.Unknown != "Bazel builds it otherwise" {
+			t.Errorf("%s has the key %q and the reason %q, want no key and the package's reason", k.Name, k.Key, k.Unknown)
+		}
+	}
+}
+
+func TestAPackageThatDoesNotTypeCheckLeavesNoKeyInTheBinary(t *testing.T) {
+	c := newCheckout(t)
+	c.edit("lib/lib.go", "func Unreached() int { return 1 }", "func Unreached() int { return \"one\" }")
+	for name, key := range byName(c.run(engine())) {
+		if !strings.Contains(key, "example.com/fixture/lib does not type-check") {
+			t.Errorf("%s has the key %q, though lib does not type-check", name, key)
+		}
 	}
 }
 
@@ -472,6 +799,14 @@ func Alone() string { return fmt.Sprint("alone") }
 func SetArgs() { os.Args = []string{"shared"} }
 
 func Args() int { return len(os.Args) }
+
+var bumps int
+
+func bump() int { bumps++; return 1 }
+
+var Snapshot = bump()
+
+func Bumps() int { return bumps }
 `,
 	"shared/shared_test.go": `package shared
 
@@ -494,6 +829,10 @@ func TestSetArgs(t *testing.T) { SetArgs() }
 func TestArgs(t *testing.T) { _ = Args() }
 
 func TestEnv(t *testing.T) { t.Setenv("MODE", "test") }
+
+func TestSnapshot(t *testing.T) { _ = Snapshot }
+
+func TestBumps(t *testing.T) { _ = Bumps() }
 `,
 	"shared/dep_test.go": `package shared
 
@@ -512,7 +851,7 @@ func TestKnown(t *testing.T) { _ = dep.Known("a") }
 func TestTestsThatShareAWrittenVariableAreReportedAndKeepTheirKeys(t *testing.T) {
 	c := newCheckout(t, sharedState)
 	c.pkg = "./shared"
-	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
+	e := engine()
 	first := c.run(e)
 	groups := map[string][]string{}
 	for _, g := range first.Groups {
@@ -527,30 +866,12 @@ func TestTestsThatShareAWrittenVariableAreReportedAndKeepTheirKeys(t *testing.T)
 		"TestHas TestPut":   {"example.com/fixture/shared.cache"},
 	}
 	if !maps.EqualFunc(groups, want, slices.Equal) {
-		t.Fatalf("groups %v, want %v: TestLimit reads a variable no test writes, fmt's pool and os.Args are the standard library's, and dep.Names is a dependency's", groups, want)
+		t.Fatalf("groups %v, want %v: TestLimit reads a variable no test writes, fmt's pool and os.Args are the standard library's, dep.Remember hands its map to the code that writes it, and only an initializer writes bumps", groups, want)
 	}
 	c.edit("shared/shared.go", "count++", "count += 2")
 	inc := c.run(e)
 	if got, want := changedTests(first, inc), []string{"TestInc"}; !slices.Equal(got, want) {
 		t.Fatalf("an edit to Inc changed the keys of %v, want %v: a group changes no key", got, want)
-	}
-}
-
-func TestTheLanguageVersionOfEachPackageIsASetting(t *testing.T) {
-	bin := &golist.Binary{Env: map[string]string{}, Packages: []*golist.Package{
-		{Path: "example.com/lib", GoVersion: "1.21"},
-		{Path: "example.com/app", GoVersion: "1.27"},
-		{Path: "fmt", Std: true},
-	}}
-	got := settingsOf(bin, nil)
-	for _, want := range []string{"language example.com/lib 1.21", "language example.com/app 1.27"} {
-		if !slices.Contains(got, want) {
-			t.Fatalf("settings %v lack %q", got, want)
-		}
-	}
-	bin.Packages[0].GoVersion = "1.22"
-	if slices.Equal(got, settingsOf(bin, nil)) {
-		t.Fatal("a dependency's language version left the settings as they were")
 	}
 }
 
@@ -577,39 +898,17 @@ func TestPlain(t *testing.T) {
 `,
 }
 
-func TestACgoPackageIsOneUnitOfTheKeysOfTheTestsThatReachIt(t *testing.T) {
+func TestACgoPackageTakesTheWholeBinaryAndNoKeyWhenItLinksAnOutsideLibrary(t *testing.T) {
 	c := newCheckout(t, cgoFixture)
 	c.pkg = "./user"
-	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
-	prev := c.run(e)
-	for name, key := range byName(prev) {
-		if strings.HasPrefix(key, "unknown: ") {
-			t.Fatalf("%s has no key: %s", name, key)
-		}
-	}
-	for _, step := range []struct {
-		name    string
-		edit    func()
-		changed []string
-	}{
-		{"the C preamble of a cgo file", func() { c.edit("cg/cg.go", "return 3;", "return 4;") }, []string{"TestUses"}},
-		{"a C file of the package", func() { c.write("cg/helper.c", "int helper(void) { return 2; }\n") }, []string{"TestUses"}},
+	all := []string{"TestPlain", "TestUses"}
+	c.steps(all, []step{
+		{"the C preamble of a cgo file", func() { c.edit("cg/cg.go", "return 3;", "return 4;") }, all},
+		{"a C file of the package", func() { c.write("cg/helper.c", "int helper(void) { return 2; }\n") }, all},
 		{"the file only a build without cgo compiles", func() { c.edit("cg/cg_pure.go", "return 3", "return 5") }, nil},
-	} {
-		step.edit()
-		next := c.run(e)
-		if got := changedTests(prev, next); !slices.Equal(got, step.changed) {
-			t.Fatalf("an edit to %s changed the keys of %v, want %v", step.name, got, step.changed)
-		}
-		prev = next
-	}
-	fresh := *e
-	fresh.Fresh = true
-	if got := changedTests(prev, c.run(&fresh)); len(got) != 0 {
-		t.Fatalf("the keys from stored summaries differ from the keys from nothing for %v", got)
-	}
+	})
 	c.edit("cg/cg.go", "import \"C\"", "// #cgo LDFLAGS: -lprebuilt\nimport \"C\"")
-	for name, key := range byName(c.run(e)) {
+	for name, key := range byName(c.run(engine())) {
 		if !strings.Contains(key, "-lprebuilt, a library outside its files") {
 			t.Fatalf("%s has the key %q, though its binary links a prebuilt library the key cannot read", name, key)
 		}

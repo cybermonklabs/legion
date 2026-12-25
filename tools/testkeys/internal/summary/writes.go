@@ -6,25 +6,19 @@ import (
 	"go/types"
 )
 
-func writtenVars(info *types.Info, root ast.Node, inFuncLit bool) map[*ast.Ident]bool {
-	out := map[*ast.Ident]bool{}
-	if root == nil {
-		return out
-	}
+func writtenVars(info *types.Info, root ast.Node, inFuncLit bool) map[string]bool {
+	out := map[string]bool{}
 	ast.PreorderStack(root, nil, func(n ast.Node, stack []ast.Node) bool {
 		id, ok := n.(*ast.Ident)
 		if !ok {
 			return true
 		}
 		v, ok := info.Uses[id].(*types.Var)
-		if !ok || v.IsField() || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() {
-			return true
-		}
-		if inFuncLit && !insideFuncLit(stack) {
+		if !ok || declID(v) == "" || inFuncLit && !insideFuncLit(stack) {
 			return true
 		}
 		if writes(info, id, stack) {
-			out[id] = true
+			out[declID(v)] = true
 		}
 		return true
 	})

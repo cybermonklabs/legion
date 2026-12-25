@@ -25,19 +25,25 @@ import (
 // package compiled for the test, such as "p [p.test]", apart from the plain one; Path is the path
 // it compiles under. GoFiles and Others (assembly, C, .syso) are absolute paths; Ignored are the
 // names of the source files of Dir that the build leaves out; Embeds are slash paths from Dir. Imports
-// maps each import path the package's files write to the ID of the package it names. Cgo says the
-// package compiles other Go files with cgo than without: it is read as a cgo build compiles it, its
-// Others then also hold its cgo files with their C preambles, and its tests' keys take it as one
-// unit; it is Unknown when its C code links a library outside its files other than the C
-// library's own (-l, -L, a .a, .so or .o file, pkg-config) or, in the repository's own modules,
-// reads headers from another directory (-I), as a module dependency's headers are in its pinned
-// module. Unknown says why the package cannot be analysed as the binary compiles it.
+// maps each import path the package's files write to the ID of the package it names.
+//
+// Own says that the repository's checkout decides the package's files: it is neither in the
+// standard library nor in the module cache, so its module has no version (a workspace module, or
+// one a replace takes from a directory). The files of any other package are those of its Module: the
+// path, version and checksum, with those of its replacement.
+//
+// Cgo says the package compiles other Go files with cgo than without: it is read as a cgo build
+// compiles it, and its Others then also hold its cgo files with their C preambles. It is Unknown
+// when its C code links a library outside its files other than the C library's own (-l, -L, a .a,
+// .so or .o file, pkg-config) or, in an Own package, reads headers from another directory (-I).
+// Unknown says why the package cannot be analysed as the binary compiles it.
 type Package struct {
 	ID        string
 	Path      string
 	Name      string
 	Dir       string
 	Std       bool
+	Own       bool
 	GoFiles   []string
 	Ignored   []string
 	Embeds    []string
@@ -52,12 +58,14 @@ type Package struct {
 // Binary is the packages of one test binary, each after the packages it imports. Tests are the
 // packages that hold the test functions: the package under test compiled with its _test.go files,
 // and its external test package when it has one. Env holds the go command's settings the build
-// depends on, Workspace the go, toolchain and godebug lines of the workspace file, and GODEBUG the
-// binary's default GODEBUG, which the //go:debug lines of its main package and its module set.
+// depends on, Tags the build tags, Workspace the go, toolchain and godebug lines of the workspace
+// file, and GODEBUG the binary's default GODEBUG, which the //go:debug lines of its main package and
+// its module set.
 type Binary struct {
 	Packages  []*Package
 	Tests     []*Package
 	Env       map[string]string
+	Tags      []string
 	Workspace []string
 	GODEBUG   string
 }
@@ -66,6 +74,8 @@ type Binary struct {
 // compilers and flags of its cgo packages included.
 var EnvNames = []string{"GOVERSION", "GOOS", "GOARCH", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOARM", "GO386", "GOWORK", "GOFLAGS",
 	"CGO_ENABLED", "CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS", "CGO_LDFLAGS"}
+
+const modCache = "GOMODCACHE"
 
 type listed struct {
 	ImportPath        string
@@ -93,17 +103,14 @@ type listed struct {
 	Deps              []string
 	DefaultGODEBUG    string
 	Module            *struct {
-		Path      string
-		Version   string
-		Main      bool
+		module
 		GoVersion string
-		Replace   *struct {
-			Path    string
-			Version string
-		}
+		Replace   *module
 	}
 	Error *struct{ Err string }
 }
+
+type module struct{ Path, Version, Sum string }
 
 const fields = "ImportPath,Name,Dir,Standard,ForTest,GoFiles,IgnoredGoFiles,IgnoredOtherFiles,CgoFiles,SFiles,CFiles,CXXFiles,HFiles,MFiles,FFiles,SysoFiles,SwigFiles,SwigCXXFiles,EmbedFiles,TestEmbedFiles,Imports,ImportMap,Deps,DefaultGODEBUG,Module,Error"
 
@@ -141,7 +148,9 @@ func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, err
 		return nil, fmt.Errorf("%s has no test binary: name one package that has tests", pattern)
 	}
 	target := strings.TrimSuffix(main.ImportPath, ".test")
-	b := &Binary{Env: env, GODEBUG: main.DefaultGODEBUG}
+	modcache := env[modCache] + string(filepath.Separator)
+	delete(env, modCache)
+	b := &Binary{Env: env, Tags: tags, GODEBUG: main.DefaultGODEBUG}
 	in := map[string]bool{}
 	for _, id := range main.Deps {
 		in[id] = true
@@ -153,11 +162,11 @@ func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, err
 		if p.Error != nil {
 			return nil, fmt.Errorf("list %s: %s", p.ImportPath, p.Error.Err)
 		}
-		pkg := convert(p)
+		pkg := convert(p, modcache)
 		if c := cgoByID[p.ImportPath]; !p.Standard && c == nil {
 			pkg.Unknown = "a build with cgo lists no package " + pkg.Path
 		} else if !p.Standard && !sameBase(append(slices.Clone(c.GoFiles), c.CgoFiles...), p.GoFiles) {
-			pkg = cgoPackage(c)
+			pkg = cgoPackage(c, modcache)
 		}
 		b.Packages = append(b.Packages, pkg)
 		if p.ForTest == target && (pkg.Path == target || pkg.Path == target+"_test") {
@@ -167,7 +176,7 @@ func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, err
 	if len(b.Tests) == 0 {
 		return nil, fmt.Errorf("%s has no test package in its binary", pattern)
 	}
-	b.Packages = importsFirst(withCgoImports(b.Packages, cgoByID))
+	b.Packages = importsFirst(withCgoImports(b.Packages, cgoByID, modcache))
 	workspace, err := workspaceLines(env["GOWORK"])
 	if err != nil {
 		return nil, err
@@ -176,22 +185,22 @@ func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, err
 	return b, nil
 }
 
-func cgoPackage(c *listed) *Package {
-	pkg := convert(c)
+func cgoPackage(c *listed, modcache string) *Package {
+	pkg := convert(c, modcache)
 	pkg.Cgo = true
 	for _, f := range c.CgoFiles {
 		pkg.GoFiles = append(pkg.GoFiles, filepath.Join(c.Dir, f))
 	}
 	delete(pkg.Imports, "C")
 	if !c.Standard {
-		pkg.Unknown = outsideFiles(pkg, c.Module == nil || c.Module.Main)
+		pkg.Unknown = outsideFiles(pkg)
 	}
 	return pkg
 }
 
 var systemLibraries = map[string]bool{"c": true, "m": true, "dl": true, "pthread": true, "rt": true, "util": true, "resolv": true}
 
-func outsideFiles(pkg *Package, own bool) string {
+func outsideFiles(pkg *Package) string {
 	for _, f := range pkg.GoFiles {
 		src, err := os.ReadFile(f)
 		if err != nil {
@@ -221,7 +230,7 @@ func outsideFiles(pkg *Package, own bool) string {
 					kind == "LDFLAGS" && strings.HasPrefix(flag, "-L"),
 					kind == "LDFLAGS" && (strings.HasSuffix(flag, ".a") || strings.HasSuffix(flag, ".so") || strings.HasSuffix(flag, ".o")):
 					return pkg.Path + " links " + flag + ", a library outside its files"
-				case own && strings.HasPrefix(flag, "-I"):
+				case pkg.Own && strings.HasPrefix(flag, "-I"):
 					return pkg.Path + " reads C headers from " + flag + ", outside its files"
 				}
 			}
@@ -230,7 +239,7 @@ func outsideFiles(pkg *Package, own bool) string {
 	return ""
 }
 
-func withCgoImports(pkgs []*Package, cgoByID map[string]*listed) []*Package {
+func withCgoImports(pkgs []*Package, cgoByID map[string]*listed, modcache string) []*Package {
 	have := map[string]bool{"unsafe": true}
 	for _, p := range pkgs {
 		have[p.ID] = true
@@ -252,7 +261,7 @@ func withCgoImports(pkgs []*Package, cgoByID map[string]*listed) []*Package {
 				p.Unknown = "a build with cgo makes " + p.Path + " import " + id + ", which it does not list"
 				continue
 			}
-			dep := cgoPackage(c)
+			dep := cgoPackage(c, modcache)
 			pkgs = append(pkgs, dep)
 			queue = append(queue, dep)
 		}
@@ -286,7 +295,7 @@ func importsFirst(pkgs []*Package) []*Package {
 	return out
 }
 
-func convert(p *listed) *Package {
+func convert(p *listed, modcache string) *Package {
 	pkg := &Package{ID: p.ImportPath, Path: p.ImportPath, Name: p.Name, Dir: p.Dir, Std: p.Standard, Imports: map[string]string{}}
 	if i := strings.IndexByte(pkg.Path, ' '); i >= 0 {
 		pkg.Path = pkg.Path[:i]
@@ -315,16 +324,21 @@ func convert(p *listed) *Package {
 	for from, to := range p.ImportMap {
 		pkg.Imports[from] = to
 	}
+	pkg.Own = !p.Standard && !strings.HasPrefix(p.Dir, modcache)
 	if m := p.Module; m != nil {
 		pkg.GoVersion = m.GoVersion
-		if !m.Main {
-			pkg.Module = m.Path + "@" + m.Version
-			if r := m.Replace; r != nil {
-				pkg.Module += " => " + r.Path + "@" + r.Version
+		if !pkg.Own {
+			pkg.Module = m.String()
+			if m.Replace != nil {
+				pkg.Module += " => " + m.Replace.String()
 			}
 		}
 	}
 	return pkg
+}
+
+func (m module) String() string {
+	return m.Path + "@" + m.Version + " " + m.Sum
 }
 
 func sameBase(a, b []string) bool {
@@ -364,7 +378,7 @@ func list(ctx context.Context, dir, pattern string, tags []string, cgo string) (
 }
 
 func goEnv(ctx context.Context, dir string) (map[string]string, error) {
-	cmd := exec.CommandContext(ctx, "go", append([]string{"env", "-json"}, EnvNames...)...)
+	cmd := exec.CommandContext(ctx, "go", append([]string{"env", "-json", modCache}, EnvNames...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
 	out, err := cmd.Output()

@@ -4,11 +4,9 @@ go_library(
     name = "summary",
     srcs = [
         "analyze.go",
-        "canon.go",
-        "convs.go",
-        "subtests.go",
+        "mentions.go",
         "summary.go",
-        "types.go",
+        "tokens.go",
         "writes.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/testkeys/internal/summary",
