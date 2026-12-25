@@ -119,6 +119,8 @@ func (c *cluster) withoutAddedRun(t testing.TB, list storesites.List, p storesit
 	fill := c.fillFirst(t, list, acc)
 	r := productionRun(p, firstHub+" without its added settings", b, true)
 	r.withoutAdded = true
+	r.drives = func(string) bool { return false }
+	r.until = func(string) bool { return true }
 	r.grant = grantRelease + ", alone: the run without the added settings takes no reduced-grant run"
 	r.notes = []string{fmt.Sprintf("without its added settings %v; it keeps the rig's connection and timing settings", droppedSettings(p))}
 	res := c.execute(t, list, acc, r, fill)
