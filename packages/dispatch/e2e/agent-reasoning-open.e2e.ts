@@ -193,6 +193,7 @@ async function expectOpen(
   ).toHaveCount(turns.length);
   for (const { frame, words } of turns) {
     const id = frame.message.id;
+    await turnOf(view, frame).scrollIntoViewIfNeeded();
     await expect
       .soft(toggleOf(view, frame), `${when}: ${id}'s reasoning is open`)
       .toHaveAttribute("aria-expanded", "true", { timeout: READING_MS });

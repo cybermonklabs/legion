@@ -468,6 +468,19 @@ filegroup(
     visibility = ["//docs/site:__pkg__"],
 )
 
+_REASONING_KEPT_MANUAL_INPUTS = [
+    "e2e/reasoning-kept.config.ts",
+    "e2e/reasoning-kept.manual.ts",
+]
+
+# The paired timings need both builds on one native worker.
+filegroup(
+    name = "e2e_reasoning_kept_manual",
+    srcs = _REASONING_KEPT_MANUAL_INPUTS,
+    tags = ["manual"],
+    testonly = True,
+)
+
 _E2E_UNREAD = [
     "*.md",
     "**/*.bzl",
@@ -480,7 +493,7 @@ _E2E_UNREAD = [
     "e2e/tools/replay/**",
     "e2e/verified-github-shard-weights.json",
     "legacy-web-dist.tgz",
-]
+] + _REASONING_KEPT_MANUAL_INPUTS
 
 filegroup(
     name = "e2e_shared_inputs",
@@ -530,7 +543,7 @@ filegroup(
             "e2e/tools/browser-cover/**",
             "e2e/tools/replay/**",
             "web/dist/**",
-        ],
+        ] + _REASONING_KEPT_MANUAL_INPUTS,
     ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
 )
 
