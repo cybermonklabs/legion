@@ -140,7 +140,7 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 
 const candidateTickApplication = "twobuild-candidate-tick"
 
-//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone; and it holds the stating tick's start to one docs.BlockIndexReconcileInterval after the earlier build's 201 (requireStatedWithinInterval), a wall-clock bound load could break.
+//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
@@ -148,7 +148,8 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
 	ready.waitForAnswer(t)
 	ask, answered := openEarlierAsk(t, old, issue)
-	requireStatedWithinInterval(t, ask, requireAskTick(t, b, ask, answered), answered)
+	stated := requireAskTick(t, b, ask, answered)
+	requireStatedByTheNextTick(t, b.b.Output.String(), ask, stated, answered)
 	ready.finish(t, 0)
 	requireReadyz(t, b.b.url(""), time.Second)
 }
@@ -299,13 +300,22 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	return askStated{opened: opened.At, marked: marked.At, started: started}
 }
 
-func requireStatedWithinInterval(t *testing.T, ask string, stated askStated, answered time.Time) {
+// requireStatedByTheNextTick fails unless the tick that stated the ask started no later than the
+// candidate's first tick to start after the earlier build's 201. The candidate starts one tick per
+// docs.BlockIndexReconcileInterval, so this holds the stating tick within one interval of the write
+// by the ticks' own cadence, which no wall-clock margin decides.
+func requireStatedByTheNextTick(t *testing.T, output, ask string, stated askStated, answered time.Time) {
 	t.Helper()
 	t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(stated.marked.Sub(stated.opened).Microseconds())/1000)
-	t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(stated.started.Sub(stated.opened).Microseconds())/1000)
 	t.Logf("the tick that stated ask %s started %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, stated.started.Sub(answered), answered.Sub(stated.opened))
-	if stated.started.Sub(answered) > docs.BlockIndexReconcileInterval {
-		t.Errorf("the tick that stated ask %s started %s after the earlier build's 201, want at most one %s tick interval", ask, stated.started.Sub(answered), docs.BlockIndexReconcileInterval)
+	var next time.Time
+	for _, line := range completeLines(output, finishedDecisionTickLine) {
+		if tick := decisionStepLogTime(t, line, "tick_started"); tick.After(answered) && (next.IsZero() || tick.Before(next)) {
+			next = tick
+		}
+	}
+	if !next.IsZero() && stated.started.After(next) {
+		t.Errorf("the tick that stated ask %s started at %s, after %s, the candidate's first tick since the earlier build's 201", ask, stated.started.Format(time.RFC3339Nano), next.Format(time.RFC3339Nano))
 	}
 }
 

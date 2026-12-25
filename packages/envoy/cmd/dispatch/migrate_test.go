@@ -178,12 +178,37 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	peer := releaseNetworkRecorder(t, &calls, false)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
+	inserted := witnessServerProcessInserts(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Errorf("server_processes holds %d rows, want zero", n)
 	}
+	if n := inserted(); n != 0 {
+		t.Errorf("migrate inserted %d server_processes rows, want zero", n)
+	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("migrate connected to the NATS or Envoy recorder %d times, want zero", n)
+	}
+}
+
+// witnessServerProcessInserts copies each server_processes row inserted from now on into a table of
+// its own, which a later delete of the row leaves standing, and returns how many it holds: a process
+// that registers and deregisters leaves server_processes empty, but its insert notified every
+// serving process.
+func witnessServerProcessInserts(t *testing.T, db *store.Store) func() int {
+	t.Helper()
+	migrateSQL(t, db, `
+		create schema release_witness;
+		create table release_witness.server_process_inserts (instance text not null);
+		create function release_witness.server_process_insert() returns trigger language plpgsql as $$
+		begin
+			insert into release_witness.server_process_inserts values (new.instance::text);
+			return new;
+		end $$;
+		create trigger release_witness_insert after insert on server_processes
+			for each row execute function release_witness.server_process_insert();`)
+	return func() int {
+		return migrateRead[int](t, db, `select count(*) from release_witness.server_process_inserts`)
 	}
 }
 
@@ -731,6 +756,7 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	migrate := startReleaseCommand(t, env, "migrate")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock_shared%", 1, migrate)
 	migrateEmbeddedVersions(t, db)
+	inserted := witnessServerProcessInserts(t, db)
 	releaseWaitSnapshot(t, env, 1, "assets")
 	env["DATABASE_URL"] = releaseDSN(t, dsn, "application_name", "release-wait")
 	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", testwait.PastTheRun.String())
@@ -748,6 +774,9 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	releaseProcessExit(t, wait, 0)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Errorf("server_processes = %d, want zero", n)
+	}
+	if n := inserted(); n != 0 {
+		t.Errorf("migrate inserted %d server_processes rows, want zero", n)
 	}
 }
 

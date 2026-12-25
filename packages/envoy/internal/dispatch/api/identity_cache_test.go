@@ -724,7 +724,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 				answered <- p.serve(request(cookie))
 			}()
 			after := testwait.Receive(t, "the request after the retirement to start", ids)
-			api.WaitUntil(t, "the request after the retirement to be answered or to wait on the held refresh", func() bool {
+			testwait.Eventually(t, "the request after the retirement to be answered or to wait on the held refresh", func() bool {
 				return len(answered) > 0 || waitsOnARefresh(after)
 			})
 			release()
