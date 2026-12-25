@@ -219,7 +219,7 @@ func TestARetainedGitHubFailureDoesNotGuessUsingTheRecordedRepositorySpelling(t 
 	}
 	consumer := githubConsumerName("CAPTURE")
 	msg := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject,
-		StreamSeq: 5, StoredAt: at, EventSource: "envoy", EventID: "unwatched-86", FailureClass: record.IntakeOwnerUnread,
+		StreamSeq: 5, StoredAt: at, EventSource: "envoy", EventID: "unwatched-86",
 		Payload: envelopeJSON(t, "unwatched-86", "envoy", `{"reason":"subscription_ended"}`)}
 	seedFailure(t, pool, msg, 1, 1, at)
 	open, found := intakeRecordOf(t, pool, consumer, msg.StreamSeq)
@@ -232,9 +232,8 @@ func TestARetainedGitHubFailureDoesNotGuessUsingTheRecordedRepositorySpelling(t 
 		t.Fatalf("settle the retained stream failure: %v", err)
 	}
 	given, found := intakeRecordOf(t, pool, consumer, msg.StreamSeq)
-	if !found || given.ID != open.ID || given.GiveUpReason != record.GiveUpConsumerMovedPast ||
-		given.FailureClass != record.IntakeOwnerUnread {
-		t.Fatalf("settled failure = %+v (found %t); want the original unread row given up because its consumer moved past", given, found)
+	if !found || given.ID != open.ID || given.GiveUpReason != record.GiveUpConsumerMovedPast {
+		t.Fatalf("settled failure = %+v (found %t); want the original row given up because its consumer moved past", given, found)
 	}
 	if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
 		t.Fatalf("sweep notices = %+v; want no guess from the recorded pull request", notices)

@@ -95,8 +95,9 @@ func TestAnIssueNameInNeitherFormIsPoison(t *testing.T) {
 // Through the Dispatch durable: an issue event named in the new form is applied; one named in the
 // old form is applied too, and logged at INFO with its subject and the running count of old-form
 // names the consumer has read, the first at once and then at most one line a minute, since every
-// daemon hears every project's events. A name in neither form names no issue; the daemon
-// terminates it without recording a give-up.
+// daemon hears every project's events. A name in neither form names no issue: it is dropped, its
+// line at WARN naming its subject, its stream sequence and the running count of such names, and
+// terminated with no record, never acknowledged in silence.
 func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -143,6 +144,8 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	if records := intakeRecords(t, pool); len(records) != 0 || strings.Contains(logs.String(), giveUpLine) {
 		t.Fatalf("the unowned malformed subject left intake records %+v or a give-up line:\n%s", records, logs)
 	}
+	requireLogLine(t, logs, "level=WARN", "names no Legion issue was dropped", "subject=notifications.dispatch.issue.CAPTURE.issue.updated",
+		"neither_form_count=1", "stream_seq="+strconv.FormatUint(neither.Sequence, 10))
 	if got := writeCount(t, pool); got != 2 {
 		t.Fatalf("%d facts applied in all, want 2: a name in neither form applies nothing", got)
 	}

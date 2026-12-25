@@ -93,8 +93,8 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
 	topic := &pubsubStandin{refusing: true}
 	runner.alerts = alertRouteTo(t, &logged, topic)
-	notice := record.DeploymentAlert{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
-		Reason: "the store refused the write of the implementer's claim"}
+	notice := record.ControllerNotice{Kind: "session-store-fault", Role: claim.RoleImplementer,
+		Reason: "the session store could not be reached"}
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, clock))
 	id := noticeRowID(t, runner.pool)
 	createdAt := rowCreatedAt(t, runner.pool, id)
@@ -123,7 +123,7 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	want := map[string]string{"origin": "agent-infra", "program": "Legion daemon of LEGION",
 		"key":     "legion/LEGION/outbox/" + strconv.FormatInt(id, 10) + "/" + strconv.FormatInt(createdAt.UnixMicro(), 10),
 		"state":   "firing",
-		"summary": "claim-write-refused on LEGION-208, role implementer"}
+		"summary": "session-store-fault on LEGION-208, role implementer"}
 	for key, value := range want {
 		if messages[0][key] != value {
 			t.Errorf("the published alert's %s is %q, want %q", key, messages[0][key], value)

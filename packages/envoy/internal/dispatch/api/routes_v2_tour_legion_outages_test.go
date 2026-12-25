@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"net/url"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -23,15 +22,6 @@ func legionOutagesTourSteps() []tourStep {
 					"action": "join", "item": 1, "effect": 1, "kind": "step",
 					"subject": project + "-9/a/1/tester/1", "episode": 1, "last_error": "no start error is recorded",
 				})
-			},
-			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.ProjectScope}},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/legion-intake-owner", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				req := outageByItsDaemon(t, tour, tour.project(t), nil)
-				req.Query = url.Values{"sequence": {"41"}, "event_id": {"no-stored-receipt"}}
-				return req
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.ProjectScope}},
 		},

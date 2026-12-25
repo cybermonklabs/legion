@@ -740,7 +740,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = append(handlers, controllerNoticeDeadLetters{project: cfg.Project, log: log, records: w.records}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, controllerNoticeDeadLetters{project: cfg.Project, log: log}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot and the run's boot
 	// event, before its first write of a record and before any fact (recordBoot). A step after it

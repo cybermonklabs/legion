@@ -141,10 +141,10 @@ func replayedRecord(t *testing.T, pool *pgxpool.Pool, id int64) record.IntakeFai
 	return record.IntakeFailure{}
 }
 
+// processedFacts is how many facts processed_events holds, and how many of source's eventID.
 func processedFacts(t *testing.T, pool *pgxpool.Pool, source, eventID string) (all, these int) {
 	t.Helper()
-	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where source = $1 and event_id = $2)
-		from processed_events where source <> 'intake-given-up-notice'`,
+	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where source = $1 and event_id = $2) from processed_events`,
 		source, eventID).Scan(&all, &these); err != nil {
 		t.Fatalf("read processed_events: %v", err)
 	}
@@ -233,12 +233,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 		t.Errorf("the handler applied the fact %d times, want once", calls)
 	}
 	if all, these := processedFacts(t, raw, given.EventSource, given.EventID); all != 1 || these != 1 {
-		t.Errorf("processed_events holds %d fact receipts, %d of them %s/%s; want that fact once", all, these, given.EventSource, given.EventID)
-	}
-	var receipt bool
-	if err := raw.QueryRow(ctx, `select exists(select 1 from processed_events
-		where source = 'intake-given-up-notice' and event_id = $1)`, fmt.Sprintf("%s:%d", spec.Project, given.ID)).Scan(&receipt); err != nil || !receipt {
-		t.Errorf("the give-up notice receipt for %s record %d = %t, %v; want one", spec.Project, given.ID, receipt, err)
+		t.Errorf("processed_events holds %d facts, %d of them %s/%s, want that one fact once", all, these, given.EventSource, given.EventID)
 	}
 	if calls := prepared.Load() - preparedBefore; calls != 1 {
 		t.Errorf("the replay prepared the issue %d times, want once, as a live delivery prepares it", calls)

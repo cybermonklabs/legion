@@ -75,7 +75,8 @@ Nothing takes a released issue out of the list the pass decides, because this re
 A pass line whose `held` counts are mostly `unowned_sandbox_gone` is the ordinary state of a deployment that has released pods, and the two numbers to read beside it are `decided` and `released`.
 A suspension that holds keeps the pod because it is one that the daemon never ends by itself (`RuleMayResume`).
 Its holder ends that pod, or a resume or a stop that outranks the holder does: resuming the agent starts the role in the pod that is still there where that pod was built with the role, and stopping it retires the agent and leaves the issue to this rule.
-The daemon records the hold even when a start is waiting for the pod. It sends no controller notice for that wait.
+The daemon records the hold even when a start is waiting for the pod.
+It sends no controller notice for that wait.
 
 The daemon also closes the pod of a child that has left the workflow while its tree runs on, which neither release takes.
 The child's park or close is its one close:

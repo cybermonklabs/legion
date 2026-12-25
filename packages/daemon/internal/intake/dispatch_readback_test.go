@@ -131,7 +131,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 			t.Fatalf("the stored event decodes to %+v, want it refused", fact)
 		}
 		r := newReadBack(t)
-		seedOwnedIntakeIssue(t, r.raw, pair.key)
 		r.feed.store(pair.key, pair.id, storedEvent)
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
 		r.requireReads(t, pair.asked())

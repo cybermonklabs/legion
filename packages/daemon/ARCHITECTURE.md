@@ -130,15 +130,20 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
-  A failure on an event addressed to one claim goes to that claim. Other notices go to the nearest architect at or above the issue whose claim holds its role, or to the tree root.
-  Child status and close notices start at the parent. Catch-ups and owner-step notices stay with the issue's own architect.
+  A failed event addressed to one claim goes to that claim.
+  A failed issue-wide event goes to its issue's architect.
+  Child status and close notices start at the parent.
+  Catch-ups and owner-step notices stay with the issue's own architect.
 
 - Admission retries an eligible failed root architect once on the same claim and launch, with no new task.
-  The outbox checks the root again after the pod wait check. The supervisor refuses a retry of a different or no longer failed launch.
+  The outbox checks the root again after the pod wait check.
+  The supervisor refuses a retry of a different or no longer failed launch.
   When admission cannot restore the architect, it logs the evidence once per stall arm and tree run after the action commits.
-  Intake checks ownership only when an event fails. It terminates an event without a retry or record only when ownership is known to be absent.
-  Unread GitHub ownership has one open failure and no notice. It remains retryable while the stream retains the event, even after the ordinary retry bound.
-  When intake gives up on a recorded issue's event, it queues one notice to the claim or architect and retains the failure for `legion intake`.
+
+- On an issue-intake failure, the daemon reads the issue the event names.
+  If it names no Legion issue, the daemon logs the drop and ends the delivery without a retry, failure record or notice.
+  Project events and priority feeds do not take this path.
+  If the daemon gives up on an owned event, it keeps the failure for `legion intake` and sends its notice through Envoy.
 
 - A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
@@ -208,7 +213,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
 - A decision the daemon cannot make is a Dispatch ask on the issue.
-  The workflow records the episode and queues its ask in one transaction. The outbox sends it independently of any controller.
+  The workflow records the episode and queues its ask in one transaction.
+  The outbox sends it independently of any controller.
   A person's answer to an informational daemon ask does not release a workflow hold.
   An architect escalates to a parent architect who owns the remedy or to a person who must decide.
 

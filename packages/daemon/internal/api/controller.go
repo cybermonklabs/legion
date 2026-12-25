@@ -37,25 +37,12 @@ type ControllerSecretRequest struct {
 	PluginContract int `json:"pluginContract"`
 }
 
-// ControllerSecretResponse is `POST /legion/v1/controller/secret`'s answer: the capability the
-// controller's Oh My Pi registers with, the design-gate steps the project gates
-// (`gates.design`), in the order it gates them, which `legion controller start` tells the
-// controller so its take comment promises a design approval only where the deployment gates a
-// step, and the watched workflows, which this daemon answers as the empty list, since it sends
-// each failed run of the project's `watched_workflows` to its alert route itself
-// (watchedWorkflowsAlertRouteContract). `legion controller start` refuses an answer that omits
-// the steps, which is a daemon from before contract 55.
-// `legion controller start` reads it; the plugin never does.
 type ControllerSecretResponse struct {
 	Secret string `json:"secret"`
 	// DesignGateSteps is the deployment's list, never nil, so a deployment that gates no step
 	// answers `[]` and only a daemon that does not know the field answers nothing at all.
-	DesignGateSteps []record.DesignStep `json:"designGateSteps"`
-	// WatchedWorkflows is the empty list, never nil, whatever the project names: the daemon tells
-	// no controller a watched workflow (watchedWorkflowsAlertRouteContract). The key stays as the
-	// watched-workflows entry (watchedWorkflowsContract) declared it, never absent:
-	// watchedWorkflowsAlertRouteContract changes its value, not its shape.
-	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows"`
+	DesignGateSteps  []record.DesignStep `json:"designGateSteps"`
+	WatchedWorkflows []WatchedWorkflow   `json:"watchedWorkflows"`
 	// RoleProfile records the rebuilt catalog for clients of the existing controller-secret API.
 	RoleProfile string `json:"roleProfile,omitempty"`
 	// RepositoryRole is the controller's repository role file (Options.ControllerRepository),

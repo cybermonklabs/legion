@@ -2284,7 +2284,6 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindNotice: true,
 		// The controller's notice, published to the controller's role topic.
 		record.OutboxKindControllerNotice: true,
-		record.OutboxKindDeploymentAlert:  false,
 		// The merger's message that its pull request left the queue, and a merge forward's message.
 		record.OutboxKindMergeQueueRemoval: true,
 		record.OutboxKindMergeForward:      true,

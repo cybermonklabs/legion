@@ -97,8 +97,8 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 
 			runner.settle(ctx, controllerRow, runner.controllerNotice(ctx, controllerRow, controller))
 			done := observed()
-			if done.Controller.Outcome != "not delivered: the controller copy is retired" || !done.Controller.DeliveredAt.IsZero() {
-				t.Fatalf("the controller's record after its row = %+v, want retired without a delivery", done.Controller)
+			if done.Controller.Queued || done.Controller.Outcome != "" || !done.Controller.DeliveredAt.IsZero() {
+				t.Fatalf("the controller's record after its row = %+v, want no queued row or recorded delivery", done.Controller)
 			}
 			if done.Architect != got.Architect {
 				t.Fatalf("the architect's record after the controller's row = %+v, want it as the architect's row left it: %+v", done.Architect, got.Architect)

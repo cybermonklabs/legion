@@ -392,27 +392,6 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "the event is of an issue deleted since"
 			holds(t, st, "DiscardIntakeGiveUps", want)
 		}},
-		{"IntakeGiveUpByID", func(t *testing.T, st *store.Store) {
-			given := givenUp(t, st, wholeMessage("LEGION", 41))
-			open := opened(t, st, failingMessage("LEGION", 42), 1, at)
-			inTx(t, st, func(tx pgx.Tx) {
-				_, err := records.DiscardIntakeGiveUps(ctx, tx, "LEGION", IntakeSelector{ID: given.ID}, "operator", "already fixed", time.Minute, later)
-				must(t, err)
-				got, err := records.IntakeGiveUpByID(ctx, tx, "LEGION", given.ID)
-				must(t, err)
-				if got.ID != given.ID || got.ClosedHow != IntakeDiscarded || !reflect.DeepEqual(got.IntakeMessage, given.IntakeMessage) {
-					t.Fatalf("retained give-up = %#v, want the closed record with full message %#v", got, given.IntakeMessage)
-				}
-				for _, probe := range []struct {
-					project string
-					id      int64
-				}{{"OTHER", given.ID}, {"LEGION", open.ID}} {
-					if _, err := records.IntakeGiveUpByID(ctx, tx, probe.project, probe.id); !errors.Is(err, ErrIntakeGiveUpNotFound) {
-						t.Errorf("read %s's give-up %d = %v, want not found", probe.project, probe.id, err)
-					}
-				}
-			})
-		}},
 	} {
 		t.Run(row.statement, func(t *testing.T) {
 			row.run(t, migratedStore(t))

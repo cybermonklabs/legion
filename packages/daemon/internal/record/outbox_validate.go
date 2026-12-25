@@ -138,19 +138,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
-	case DeploymentAlert:
-		if class, ok := ControllerNoticeClass(value.Kind); !ok || class != ClassAlert || strings.TrimSpace(value.Reason) == "" {
-			return fmt.Errorf("deployment alert for %s requires an alert kind and reason, got %q", issue, value.Kind)
-		}
 	case Notice:
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
 			return fmt.Errorf("an architect-stalled notice requires a reason")
-		}
-		if value.Kind == EventGivenUpNotice && value.Reason == "" {
-			return fmt.Errorf("an event-given-up notice requires a reason")
 		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
@@ -811,9 +804,6 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	}
 	if count < 1 {
 		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
-	}
-	if most := min(count, 100); len(giveUps) < 1 || len(giveUps) > most {
-		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
 	}
 	for _, giveUp := range giveUps {
 		if giveUp.ID <= 0 {

@@ -6,12 +6,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -188,11 +186,6 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
-	}
-	if natsClient := startup.natsClient; natsClient != nil {
-		built.ReadIntakeOwner = func(ctx context.Context, project string, sequence uint64, eventID string) (dispatchwire.IntakeOwner, error) {
-			return delivery.ReadIntakeOwner(ctx, database.Pool, natsClient.NextStoredMessage, project, sequence, eventID)
-		}
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps

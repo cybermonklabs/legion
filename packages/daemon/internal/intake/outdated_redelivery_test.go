@@ -33,6 +33,9 @@ import (
 // daemon runs in its order (the copy of Dispatch's issues, the workflow, admission) and one more
 // last that keeps every fact it is handed and the sequence intake marked it outdated by
 // (intake.DispatchIssue.OutdatedBy), reading each event back from a feed as Dispatch serves it. An
+// event a row holds behind another fails its read-back until that other event is applied, so the
+// consumer naks it and JetStream delivers it again once the other has applied: the order
+// dispatch://INFRA-9098 names, an older event of an issue redelivered after a newer one applied.
 
 const (
 	outdatedProject = "ACME"
@@ -40,13 +43,12 @@ const (
 	outdatedSession = "00000000-0000-7000-8000-000000000031"
 )
 
-var errOutdatedHeld = &intake.RetryLater{
-	Waiting: true,
-	Err:     errors.New("the test defers this event's read-back until the event it is held behind applies"),
-}
+// errOutdatedHeld is the read-back's failure while an event waits for the one it is held behind.
+var errOutdatedHeld = errors.New("the test holds this event's read back until the event it is held behind applies")
 
 // outdatedEvent is one event of outdatedIssue that a row stores in the feed and publishes, in the
 // row's order: its Dispatch id, its sequence in the issue's log, its type and its payload, and the
+// id of the event whose apply its read-back waits for (heldBehind, 0 for none).
 type outdatedEvent struct {
 	id, seq    int64
 	typ        string
@@ -109,7 +111,7 @@ type outdatedRig struct {
 
 	mu     sync.Mutex
 	handed []string
-	held   map[int64]int
+	held   map[int64]int // failed read-backs of each held event
 }
 
 // Apply keeps fact, as handedAt names it: the rig's last handler.
@@ -234,7 +236,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 			t.Fatalf("the Dispatch consumer did not acknowledge every event through stream sequence %d (%+v, %v); it logged:\n%s", last, info, err, r.logs.String())
 		}
 		for _, event := range batch {
-			if event.heldBehind != 0 && r.deferredReads(event.id) == 0 {
+			if event.heldBehind != 0 && r.failedReads(event.id) == 0 {
 				t.Fatalf("event %d was never held behind event %d: the row did not deliver it again after the other applied", event.id, event.heldBehind)
 			}
 		}
@@ -242,7 +244,8 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 	return r
 }
 
-func (r *outdatedRig) deferredReads(id int64) int {
+// failedReads is how many read-backs of the held event id failed.
+func (r *outdatedRig) failedReads(id int64) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.held[id]

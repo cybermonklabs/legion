@@ -150,15 +150,13 @@ type providerErrorLive struct {
 	ladderTask string
 }
 
-// The retry ladder keeps the worker's task. The sixth failure tells the architect alone.
-// The operator can still retry the claims left by those failures.
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newProviderErrorLive(t)
 	r.notices.holds(string(r.token(r.ladder, claim.RoleArchitect)), "ses-provider-errors-architect")
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
-	r.step("step2-the-sixth-turn-in-a-row-tells-only-the-architect", r.architectIsTold)
+	r.step("step2-the-sixth-turn-is-recorded-without-a-notice", r.outageStaysOnTheIssue)
 	r.step("step3-a-content-filter-carries-no-status-and-the-task-goes-again", r.refusalGoesAgain)
 	r.step("step4-an-error-that-cannot-clear-fails-the-claim-and-holds-the-issue", r.cannotClearFails)
 	r.step("step5-the-operator-stops-retries-and-reads-the-claims", r.operatorDrivesTheClaims)
@@ -217,6 +215,7 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	r.rt.overlays = func(token claim.Token) []string { return overlays[token] }
 
 	r.seed()
+	watchProviderErrorWrites(&r.liveAgentProof)
 	r.daemon = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
 	r.registerController()
@@ -445,41 +444,58 @@ func (r *providerErrorLive) ladderWalks() {
 		r.stands[overloadedProvider].count(), r.stands[overloadedProvider].requestsHolding(marker))
 }
 
-func (r *providerErrorLive) architectIsTold() {
-	t := r.t
-	told := awaitArchitectProviderErrors(&r.liveAgentProof, r.ladder, 1)
-	r.note("the issue's architect got one provider-errors notice: %q", told[0].Payload)
-	if !strings.Contains(told[0].Payload, strconv.Itoa(ladderSends)+" turns in a row") {
-		t.Fatalf("the architect's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
-	}
+func (r *providerErrorLive) outageStaysOnTheIssue() {
+	awaitStoredProviderErrors(&r.liveAgentProof, r.token(r.ladder, claim.RolePlanner), ladderSends)
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
-		t.Fatalf("%s was held by the run of provider errors: %+v", r.ladder, issue)
+		r.t.Fatalf("%s was held by the run of provider errors: %+v", r.ladder, issue)
 	}
-	r.note("%s is still %s: the notice holds nothing, and no attempt limit holds the issue",
-		r.ladder, r.issue(r.ladder).Phase)
+	r.note("%s is still %s; the claim records the failed turns without a hold", r.ladder, r.issue(r.ladder).Phase)
 }
 
-func awaitArchitectProviderErrors(p *liveAgentProof, issue string, count int) []listenerPublish {
+func awaitStoredProviderErrors(p *liveAgentProof, token claim.Token, count int) {
 	p.t.Helper()
-	var told []listenerPublish
-	p.await(fmt.Sprintf("%s's architect to receive %d provider-errors notices", issue, count), 3*time.Minute, func() bool {
-		told = p.architectNotices(issue, string(record.ProviderErrorsNotice))
-		return len(told) >= count
+	p.await(fmt.Sprintf("%s's stored provider error count to reach %d", token, count), time.Minute, func() bool {
+		held, found, err := p.st.ReadClaim(p.t.Context(), token)
+		return err == nil && found && held.ProviderErrorRun >= count
 	})
-	if len(told) != count {
-		p.t.Fatalf("%s's architect got %d provider-errors notices, want %d: %v", issue, len(told), count, told)
+}
+
+func watchProviderErrorWrites(p *liveAgentProof) {
+	p.t.Helper()
+	audit := pgx.Identifier{"proof_provider_outbox_" + p.cfg.Project}.Sanitize()
+	fn := pgx.Identifier{"proof_provider_record_" + p.cfg.Project}.Sanitize()
+	trigger := pgx.Identifier{"proof_provider_audit_" + p.cfg.Project}.Sanitize()
+	pool := p.st.Pool()
+	if _, err := pool.Exec(p.t.Context(), fmt.Sprintf(`
+		create table %s (issue text not null, kind text not null);
+		create function %s() returns trigger language plpgsql as $body$
+		begin
+			insert into %s values (new.issue, new.kind);
+			return new;
+		end;
+		$body$;
+		create trigger %s after insert on outbox for each row
+		when (new.payload->>'kind' = 'provider-errors') execute function %s();
+	`, audit, fn, audit, trigger, fn)); err != nil {
+		p.t.Fatalf("install provider notice outbox observer: %v", err)
 	}
-	var queued int
-	if err := p.st.Pool().QueryRow(p.t.Context(), `select count(*) from outbox
-		where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'provider-errors'`, issue).Scan(&queued); err != nil || queued != 0 {
-		p.t.Fatalf("controller provider-errors rows for %s = %d, %v, want none", issue, queued, err)
-	}
-	for _, published := range p.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(p.project))) {
-		if published.Message == noticeSummary(record.ProviderErrorsNotice, issue) {
-			p.t.Fatalf("the controller received a provider-error notice: %+v", published)
+	p.t.Cleanup(func() {
+		defer func() {
+			if _, err := pool.Exec(context.Background(), fmt.Sprintf(`drop trigger %s on outbox; drop function %s(); drop table %s`, trigger, fn, audit)); err != nil {
+				p.t.Errorf("remove provider notice outbox observer: %v", err)
+			}
+		}()
+		var queued int
+		if err := pool.QueryRow(context.Background(), fmt.Sprintf(`select count(*) from %s
+			where issue = $1 or split_part(issue, '-', 1) = $1`, audit), p.cfg.Project).Scan(&queued); err != nil || queued != 0 {
+			p.t.Errorf("provider notice rows committed for %s = %d, error %v; want none", p.cfg.Project, queued, err)
 		}
-	}
-	return told
+		for _, published := range p.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(p.project))) {
+			if strings.HasPrefix(published.Message, "provider-errors on ") {
+				p.t.Errorf("the controller received a provider-error notice: %+v", published)
+			}
+		}
+	})
 }
 
 // refusalGoesAgain drives the second half of R2: a turn a content filter ended carries no HTTP

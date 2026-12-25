@@ -12,9 +12,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -55,21 +57,53 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		requireAsked(t, d, 1, 0, 0)
 	})
 
-	t.Run("failed_project_event_leaves_no_giveup_and_later_event_applies", func(t *testing.T) {
+	t.Run("project_beyond_horizon_redelivery", func(t *testing.T) {
 		t.Parallel()
 		r := newRankReadBack(t, "ACME")
 		subject, envelope := capturedProjectEnvelope(t)
 		first := r.deliver(r.message(subject, envelope, 10, readBackStored))
-		requireAsked(t, first, 0, 1, 0)
+		requireAsked(t, first, 0, 0, 1)
 		r.requireNothingHandled(t)
 		r.requireNotProcessed(t)
 		r.requireNoNotStoredLine(t)
+		if failure, found := r.openFailure(10); !found || failure.GivenUp() || !strings.Contains(failure.LastError, dispatch.ErrEventBeyondHorizon.Error()) {
+			t.Errorf("failed future lookup = %+v (found %t), want an open beyond-horizon failure", failure, found)
+		}
+		again := r.deliver(first.deliveredAgain(2))
+		requireAsked(t, again, 0, 0, 1)
+		r.requireNotProcessed(t)
+		r.setProjectAnswer(readBackCapture(t, "project-updated.log.json"))
+		real := r.deliver(first.deliveredAgain(3))
+		r.requireRankReads(t, []feedRead{{"ACME", 5}, {"ACME", 5}, {"ACME", 5}}, nil)
+		r.requireApplied(t, ProjectUpdated{Project: "ACME", Seq: 2})
+		r.requireProcessedOnce(t, "rank:ACME:dispatch-5")
 		if failure, found := r.openFailure(10); found {
-			t.Errorf("future project event left an intake record: %+v", failure)
+			t.Errorf("successful redelivery left an open failure: %+v", failure)
+		}
+		requireAsked(t, real, 1, 0, 0)
+	})
+
+	t.Run("project_beyond_horizon_giveup", func(t *testing.T) {
+		t.Parallel()
+		r := newRankReadBack(t, "ACME")
+		subject, envelope := capturedProjectEnvelope(t)
+		clock := clocktest.New(readBackNow)
+		r.run.spec.Clock = clock
+		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, time.Second
+		first := r.deliver(r.message(subject, envelope, 10, readBackStored))
+		requireAsked(t, first, 0, 0, 1)
+		clock.Advance(time.Second)
+		last := r.deliver(first.deliveredAgain(2))
+		requireAsked(t, last, 0, 1, 0)
+		r.requireNothingHandled(t)
+		r.requireNotProcessed(t)
+		r.requireNoNotStoredLine(t)
+		given, found := r.openFailure(10)
+		if !found || !given.GivenUp() || given.GiveUpReason != record.GiveUpBound {
+			t.Fatalf("future lookup give-up = %+v (found %t), want the existing bound", given, found)
 		}
 		r.setProjectAnswer(readBackCapture(t, "project-updated.log.json"))
 		real := r.deliver(r.message(subject, envelope, 11, readBackStored))
-		r.requireRankReads(t, []feedRead{{"ACME", 5}, {"ACME", 5}}, nil)
 		r.requireApplied(t, ProjectUpdated{Project: "ACME", Seq: 2})
 		r.requireProcessedOnce(t, "rank:ACME:dispatch-5")
 		requireAsked(t, real, 1, 0, 0)
@@ -240,10 +274,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 				r.requireNothingHandled(t)
 				r.requireNotProcessed(t)
 				r.requireNoNotStoredLine(t)
-				requireAsked(t, d, 0, 1, 0)
-				if failure, found := r.openFailure(10); found {
-					t.Fatalf("the unowned rank cue left an intake record: %+v", failure)
-				}
+				requireAsked(t, d, 0, 0, 1)
 			})
 		}
 	})

@@ -78,10 +78,7 @@ type IntakeMessage struct {
 	Payload       []byte
 	EventSource   string
 	EventID       string
-	FailureClass  string
 }
-
-const IntakeOwnerUnread = "owner_unread"
 
 // IntakeFailure is one row of intake_failures. It is an open failure while GivenUpAt is zero, and
 // a give-up after: open while ClosedAt is zero, and closed by a replay or a discard after.
@@ -222,12 +219,11 @@ func IntakeHeaders(headers map[string][]string) []byte {
 	return append(block, end...)
 }
 
-// The columns of a record as scanIntakeFailure reads them, and the same with its headers and
 const (
 	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, `
 	intakeFailureRest = `, coalesce(event_source, ''), coalesce(event_id, ''), first_failed_at, updated_at, deliveries,
 	ended_delivery, last_error, given_up_at, coalesce(give_up_reason, ''), replay_claimed_at, closed_at,
-	coalesce(closed_how, ''), coalesce(closed_by, ''), discarded_at, coalesce(discarded_by, ''), coalesce(discard_reason, ''), coalesce(failure_class, '')`
+	coalesce(closed_how, ''), coalesce(closed_by, ''), discarded_at, coalesce(discarded_by, ''), coalesce(discard_reason, '')`
 	intakeFailureColumns = intakeFailureKey + `headers, payload` + intakeFailureRest
 	intakeGiveUpColumns  = intakeFailureKey + `null::bytea, null::bytea` + intakeFailureRest
 )
@@ -249,7 +245,7 @@ func scanIntakeFailure(row scanner) (IntakeFailure, error) {
 	var reason, how string
 	if err := row.Scan(&f.ID, &f.Project, &f.Consumer, &subject, &seq, &f.StoredAt, &streamCreated, &f.Headers, &f.Payload, &f.EventSource,
 		&f.EventID, &f.FirstFailedAt, &f.UpdatedAt, &f.Deliveries, &f.EndedDelivery, &f.LastError, &givenUp, &reason,
-		&claimed, &closed, &how, &f.ClosedBy, &discarded, &f.DiscardedBy, &f.DiscardReason, &f.FailureClass); err != nil {
+		&claimed, &closed, &how, &f.ClosedBy, &discarded, &f.DiscardedBy, &f.DiscardReason); err != nil {
 		return IntakeFailure{}, err
 	}
 	f.Subject, f.StreamSeq = string(subject), uint64(seq)
@@ -336,19 +332,6 @@ func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message Intake
 		now, delivered, streamCreatedArg(message))...)
 }
 
-// SetOpenIntakeFailureClass updates the ownership classification of the open failure being settled.
-func (s *Postgres) SetOpenIntakeFailureClass(ctx context.Context, tx pgx.Tx, project string, id int64, class string) error {
-	tag, err := tx.Exec(ctx, `update intake_failures set failure_class = nullif($3, '')
-		where project = $1 and id = $2 and given_up_at is null`, project, id, class)
-	if err != nil {
-		return fmt.Errorf("classify intake failure %d: %w", id, err)
-	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("classify intake failure %d: no open failure", id)
-	}
-	return nil
-}
-
 // NoteFailure records that delivery delivered of message failed with lastError, a far side's
 // error text kept as storetext.FarSideError keeps it (the caller logs it whole): it inserts the
 // open failure at the message's first failed delivery, and sets the count, the delivery that
@@ -357,13 +340,13 @@ func (s *Postgres) SetOpenIntakeFailureClass(ctx context.Context, tx pgx.Tx, pro
 // is and answers, and the intake terminates the message.
 func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, error) {
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created, failure_class)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13, nullif($14, ''))
+		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13)
 		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at,
-			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error, failure_class = excluded.failure_class
+			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
-		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message), message.FailureClass)...)
+		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message))...)
 }
 
 // LockHeldReview takes the kept review reviewID's row for key share, where it is still there,
@@ -458,28 +441,28 @@ func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message Int
 // A record of the same message already in the table
 // (the give-up a replay kept the review from, closed as applied, or the open failure of a
 // redelivery) is given up again as gone and opened: its close and its claim are cleared, and its
-// first failure, deliveries and discard stay. It returns the whole record, or false if the kept
-// review was deleted. The review and its intake record must belong to the recording issue's
-// project; otherwise the kept row stays.
-func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, issue string, id int64, lastError string, now time.Time) (IntakeFailure, bool, error) {
+// first failure, deliveries and discard stay. It answers the record, without the message's bytes,
+// and true; and false, with nothing written, where no kept review id is left (the deletion of
+// expired kept facts took it). A record of the message that another project keeps refuses the
+// give-up, and the kept row stays.
+func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stream_created,
 		stored_at, headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error,
 		given_up_at, give_up_reason)
 		select project, consumer, subject, stream_seq, stream_created, stored_at, headers, payload, source, event_id, $2, $2, 1, 0, $3, $2, $4
 		from kept_pull_request_facts where id = $1 and kind = 'review'
-			and project = (select project from issues where key = $5)
 		on conflict (consumer, stream_seq, stored_at) do update set given_up_at = excluded.given_up_at,
 			give_up_reason = excluded.give_up_reason, last_error = excluded.last_error, updated_at = excluded.updated_at,
 			stream_created = excluded.stream_created, replay_claimed_at = null, closed_at = null, closed_how = null, closed_by = null
 		where intake_failures.project = excluded.project
-		returning `+intakeFailureColumns, id, now, storetext.FarSideError(lastError), string(GiveUpGone), issue))
+		returning `+intakeGiveUpColumns, id, now, storetext.FarSideError(lastError), string(GiveUpGone)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		var kept bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from kept_pull_request_facts where id = $1 and kind = 'review')`, id).Scan(&kept); err != nil {
 			return IntakeFailure{}, false, fmt.Errorf("read whether the kept review %d is left: %w", id, err)
 		}
 		if kept {
-			return IntakeFailure{}, false, fmt.Errorf("give up the gone kept review %d: issue %s and the review's intake records do not belong to the same project", id, issue)
+			return IntakeFailure{}, false, fmt.Errorf("give up the gone kept review %d: another project's record holds its message's key", id)
 		}
 		return IntakeFailure{}, false, nil
 	}
@@ -517,16 +500,6 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 		return false, fmt.Errorf("clear the open failure of %s's message %d: %w", consumer, streamSeq, err)
 	}
 	return tag.RowsAffected() == 1, nil
-}
-
-// ClearInterruptedIntakeFailure removes an open failure whose redelivery already holds its row.
-// This path terminates the delivery and does not read or write its kept review.
-func (s *Postgres) ClearInterruptedIntakeFailure(ctx context.Context, tx pgx.Tx, project string, id int64) error {
-	_, err := tx.Exec(ctx, `delete from intake_failures where project = $1 and id = $2 and given_up_at is null`, project, id)
-	if err != nil {
-		return fmt.Errorf("clear the open failure %d of %s: %w", id, project, err)
-	}
-	return nil
 }
 
 // ListPassedFailures is project's open failures of consumer at or below throughSeq, in stream
@@ -628,20 +601,6 @@ func (s *Postgres) IntakeRecords(ctx context.Context, tx pgx.Tx) ([]IntakeFailur
 		return nil, fmt.Errorf("read the intake's records: %w", err)
 	}
 	return records, nil
-}
-
-// IntakeGiveUpByID reads the full retained message for a project's give-up, even after
-// replay or discard closed it. An open failure is not a give-up.
-func (s *Postgres) IntakeGiveUpByID(ctx context.Context, tx pgx.Tx, project string, id int64) (IntakeFailure, error) {
-	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `select `+intakeFailureColumns+`
-		from intake_failures where project = $1 and id = $2 and given_up_at is not null`, project, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return IntakeFailure{}, ErrIntakeGiveUpNotFound
-	}
-	if err != nil {
-		return IntakeFailure{}, fmt.Errorf("read %s's give-up %d: %w", project, id, err)
-	}
-	return failure, nil
 }
 
 // giveUpForUpdate is project's give-up id, locked for the rest of the transaction, and

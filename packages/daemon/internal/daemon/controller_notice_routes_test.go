@@ -117,7 +117,7 @@ func TestADeadLetterSettlesOnlyItsExactRetiredControllerNotice(t *testing.T) {
 		}
 	}
 	var logged bytes.Buffer
-	handler := controllerNoticeDeadLetters{project: "LEGION", log: slog.New(slog.NewJSONHandler(&logged, nil)), records: record.NewStore()}
+	handler := controllerNoticeDeadLetters{project: "LEGION", log: slog.New(slog.NewJSONHandler(&logged, nil))}
 	key := record.OutboxPublishKey(27, now)
 	for _, letter := range []struct{ id, key string }{
 		{"wrong-time", record.OutboxPublishKey(27, now.Add(time.Microsecond))},

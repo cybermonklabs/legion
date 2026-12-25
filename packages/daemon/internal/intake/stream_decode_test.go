@@ -203,13 +203,12 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 		t.Error("the ambiguous subject reached a handler")
 		return Result{}, nil
 	}))
-	if acks, terms, naks := delivery.asked(); terms != 0 || acks != 0 || len(naks) != 1 {
-		t.Fatalf("asked %d acks, %d terms and naks %v of JetStream; want one NAK:\n%s", acks, terms, naks, logs)
+	if acks, terms, naks := delivery.asked(); terms != 1 || acks != 0 || len(naks) != 0 {
+		t.Fatalf("asked %d acks, %d terms and naks %v of JetStream, want the message terminated:\n%s", acks, terms, naks, logs)
 	}
-	open, found := intakeRecordOf(t, pool, github, 1001)
-	if !found || open.GivenUp() || open.FailureClass != record.IntakeOwnerUnread ||
-		strings.Contains(logs.String(), giveUpLine) || len(readFailureRecipientNotices(t, pool)) != 0 {
-		t.Fatalf("the ambiguous subject left record %+v (found %t); want an open unread failure and no notice:\n%s", open, found, logs)
+	given, ok := intakeRecordOf(t, pool, github, 1001)
+	if !ok || !given.GivenUp() || given.GiveUpReason != record.GiveUpUndecodable || !strings.Contains(given.LastError, "ambiguous") {
+		t.Fatalf("the record of the ambiguous subject = %+v (found %t), want it given up as undecodable with the ambiguity as its error", given, ok)
 	}
 }
 

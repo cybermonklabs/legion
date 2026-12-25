@@ -1,9 +1,5 @@
 package daemon
 
-// A pod no path can read (runtime.ErrNoWorkspaceReader) is told to the issue's architect and the
-// project's controller once, and read on no timer. An ordinary failed read keeps today's hourly
-// read (pods.DeclineUnreadRetry).
-
 import (
 	"context"
 	"errors"
@@ -69,8 +65,8 @@ func wantNoReaderDelivery(t *testing.T, published []outboxPublish, tree, issue, 
 		}
 	}
 	if len(observed) != 1 || observed[0].Architect.Outcome != store.NoReaderDelivered ||
-		observed[0].Controller.Queued || observed[0].Controller.Outcome != "not delivered: the controller copy is retired" {
-		t.Fatalf("the records of the read = %+v, want architect delivery and controller settlement without sending", observed)
+		observed[0].Controller.Queued || observed[0].Controller.Outcome != "" || !observed[0].Controller.DeliveredAt.IsZero() {
+		t.Fatalf("the records of the read = %+v, want architect delivery and no queued or delivered controller copy", observed)
 	}
 }
 
@@ -228,9 +224,11 @@ func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 			t.Fatalf("read outbox row %d: %v", id, err)
 		}
 		row.Kind, row.LeaseToken = record.OutboxKind(kind), leaseOutboxRow(t, pool, id)
-		if err := runner.execute(ctx, row); err != nil &&
-			!(row.Kind == record.OutboxKindControllerNotice && errors.Is(err, errRetiredControllerNoticeSettled)) {
+		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("run outbox row %d: %v", id, err)
+		}
+		if row.Kind == record.OutboxKindControllerNotice {
+			runner.settle(ctx, row, nil)
 		}
 	}
 }
@@ -313,8 +311,8 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
 	waiting := out.records.Observations[0]
 	if !waiting.Architect.Queued || waiting.Architect.Outcome != "" || waiting.Controller.Queued ||
-		waiting.Controller.Outcome != "not delivered: the controller copy is retired" {
-		t.Fatalf("the records without an architect holder = %+v, want the architect row waiting and the controller row retired without delivery", waiting)
+		waiting.Controller.Outcome != "" || !waiting.Controller.DeliveredAt.IsZero() {
+		t.Fatalf("the records without an architect holder = %+v, want the architect row waiting and no controller delivery", waiting)
 	}
 	if _, delivered := publisher.snapshot(); len(noReaderPublishes(delivered, architectTopic(t, rig.issue.Tree))) != 0 ||
 		len(noReaderPublishes(delivered, controllerRoleTopic)) != 0 {

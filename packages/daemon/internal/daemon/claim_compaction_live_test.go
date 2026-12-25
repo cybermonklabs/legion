@@ -148,20 +148,13 @@ type compactPane struct {
 	stand *paneStandin
 }
 
-// TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive drives the eight steps
-// in the order each one's state follows from the last: the overlays every pane runs under, the
-// operator's compaction of a phase worker the ladder holds, the controller's own compaction and
-// the second notice its count reset makes possible, a root architect that owes nothing, a
-// compaction the endpoint holds past the RPC timeout, every refusal through both doors, the
-// fresh sessions both doors start, and the fresh session that starts a worker whose process is
-// gone, which runs last because it kills the panes the steps before it drive.
 func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)
 	r.step("step2-the-operator-compacts-a-phase-worker-the-ladder-holds", r.operatorCompactsAPhaseWorker)
-	r.step("step3-the-controller-compacts-and-the-architect-hears-a-second-run", r.controllerCompactsAndArchitectHearsTwice)
+	r.step("step3-the-controller-compacts-and-resets-the-provider-error-count", r.controllerCompactsAndResetsCount)
 	r.step("step4-a-root-architect-that-owes-no-task-is-sent-nothing-and-says-already-compacted", r.architectIsSentNothing)
 	r.step("step5-a-held-summary-outlasts-the-rpc-timeout-and-refuses-a-fresh-session", r.heldSummaryOutlastsTheTimeout)
 	r.step("step6-every-refusal-gets-its-own-message-through-both-doors", r.everyRefusalGetsItsMessage)
@@ -227,6 +220,7 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	r.rt.overlays = func(token claim.Token) []string { return r.overlays[token] }
 
 	r.seed()
+	watchProviderErrorWrites(&r.liveAgentProof)
 	r.daemon = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
 	r.registerController()
@@ -554,7 +548,7 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		r.pane(token).stand.turnsHolding(marker))
 }
 
-func (r *claimCompactionLive) controllerCompactsAndArchitectHearsTwice() {
+func (r *claimCompactionLive) controllerCompactsAndResetsCount() {
 	t := r.t
 	token := r.token(r.notice, claim.RoleImplementer)
 	r.notices.holds(string(r.token(r.notice, claim.RoleArchitect)), "ses-compaction-architect")
@@ -564,8 +558,7 @@ func (r *claimCompactionLive) controllerCompactsAndArchitectHearsTwice() {
 	for run := 1; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	told := awaitArchitectProviderErrors(&r.liveAgentProof, r.notice, 1)
-	r.note("the architect got one provider-errors notice: %q", told[0].Payload)
+	awaitStoredProviderErrors(&r.liveAgentProof, token, 6)
 	// Six refused turns in a row, twice launch_failure_limit's default, fail no claim: a 529 can
 	// clear, so each turn's task went to the same session again (dispatch://INFRA-4508).
 	if held := r.claim(token); held.State == string(supervise.StateFailed) {
@@ -588,20 +581,13 @@ func (r *claimCompactionLive) controllerCompactsAndArchitectHearsTwice() {
 	if ended.Attrs["providerErrorRun"] != float64(0) {
 		t.Fatalf("the compaction left providerErrorRun %v, want it back to zero", ended.Attrs["providerErrorRun"])
 	}
-	// The owed task the compaction sent again is the first of the six turns that earn the second
-	// notice: it ends in the same 529, so the run starts over at one.
 	r.awaitErroredTurnFrom(token, 1, from, ladderDelays[0]+time.Minute)
 	r.note("the compaction put the run back to zero and sent the owed task again, whose turn starts the next run at 1")
 	for run := 2; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	told = awaitArchitectProviderErrors(&r.liveAgentProof, r.notice, 2)
-	for _, notice := range told {
-		if !strings.Contains(notice.Payload, "6 turns in a row") {
-			t.Fatalf("the architect's notice does not name six turns: %q", notice.Payload)
-		}
-	}
-	r.note("the architect got a second notice after six more refused turns: %q", told[1].Payload)
+	awaitStoredProviderErrors(&r.liveAgentProof, token, 6)
+	r.note("after compaction, the claim recorded six new provider errors")
 }
 
 // architectIsSentNothing compacts the one claim that owes no task — an idle root architect — and

@@ -300,25 +300,6 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 	return nil
 }
 
-// GiveUpGoneKeptReview keeps the original event for replay and queues its owner's notice in the
-// recording transaction. Enqueue wakes the issue's notice lane once the transaction commits.
-func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, issue string, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
-	if !claim.KeyOfProject(s.project, issue) {
-		return record.IntakeFailure{}, false, fmt.Errorf("give up review %d for issue %s in %s: %w", id, issue, s.project, claim.ErrKeyOfAnotherProject)
-	}
-	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, issue, id, lastError, now)
-	if err != nil || !ok {
-		return given, ok, err
-	}
-	if given.Project != s.project {
-		return record.IntakeFailure{}, false, fmt.Errorf("give up review %d of %s in %s: %w", id, given.Project, s.project, claim.ErrKeyOfAnotherProject)
-	}
-	if err := intake.QueueGoneReviewNotice(ctx, tx, given, issue, now, s.Enqueue); err != nil {
-		return record.IntakeFailure{}, false, err
-	}
-	return given, true, nil
-}
-
 // EnqueueStart wakes the row's lane as Enqueue does: a phase worker's start is written through
 // this statement since the start became a row of its own (workflow.StartOrOwe,
 // record.Store.EnqueueStart), so without the wake here the worker whose phase has just been

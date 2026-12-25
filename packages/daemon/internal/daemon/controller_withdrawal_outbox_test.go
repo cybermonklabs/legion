@@ -112,12 +112,12 @@ func TestTheDaemonWithdrawsRetainedNoticesOfKindsItsBuildRetires(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(requests) != 2 {
-		t.Fatalf("withdrawals = %+v; want two attempts for the retired notices and no third after success", requests)
+		t.Fatalf("withdrawals = %+v; want two attempts for the tick and no third after success", requests)
 	}
-	want := []string{keyOf(1), keyOf(2), keyOf(6)}
+	want := []string{keyOf(1)}
 	for _, req := range requests {
 		if req.Role != string(claim.ControllerToken("legion")) || !slices.Equal(req.Keys, want) {
-			t.Fatalf("withdrawal = %+v; want only this project's retained notices %v", req, want)
+			t.Fatalf("withdrawal = %+v; want only this project's retained tick %v", req, want)
 		}
 	}
 }

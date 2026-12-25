@@ -210,8 +210,7 @@ type Deps struct {
 	// AgentPublisher queues a person's targeted message on its session's own subject when neither
 	// the listener's registry nor its known-session store holds that session. Nil is a deployment
 	// with no NATS and no test hooks, where such a message settles failed instead.
-	AgentPublisher  AgentPublisher
-	ReadIntakeOwner IntakeOwnerReader
+	AgentPublisher AgentPublisher
 	// AgentSecrets relays the credential-request UI to the secrets broker; nil (the broker URL
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.
@@ -549,8 +548,7 @@ type DepsInput struct {
 	AgentStream agentstream.Source
 	// AgentPublisher queues a targeted message for a session no store of the listener's holds;
 	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
-	AgentPublisher  AgentPublisher
-	ReadIntakeOwner IntakeOwnerReader
+	AgentPublisher AgentPublisher
 	// AgentSecretsURL is the secrets broker's API base URL (DISPATCH_AGENT_SECRETS_URL); empty
 	// means the feature is off. AgentSecretsTokenFile is the file holding Dispatch's own
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
@@ -728,7 +726,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		BrokerTokens:             input.BrokerTokens,
 		AgentStream:              input.AgentStream,
 		AgentPublisher:           input.AgentPublisher,
-		ReadIntakeOwner:          input.ReadIntakeOwner,
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
