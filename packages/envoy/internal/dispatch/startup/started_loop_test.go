@@ -280,6 +280,41 @@ func TestFleetCensusStaysAvailableUntilTheLapseReadAnswers(t *testing.T) {
 	}
 }
 
+func TestFleetCensusRefreshesMembershipWithoutADeregistrationWake(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	departed := registerStopped(t, database, c1)
+	survivor := registerStopped(t, database, c2)
+	stampHeartbeat(t, database, survivor.ID, time.Hour)
+	deps := serving(database.Pool, nil, c2)
+	deps.PodReports = &PodReportConfig{}
+	announcer := New(deps)
+	announcer.clock = fakeLoopClock()
+	read, err := announcer.announce(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcer.cutoff = read.cutoff
+	want := []FleetPod{{Pod: departed.ID, Commit: c1}, {Pod: survivor.ID, Commit: c2}}
+	slices.SortFunc(want, func(a, b FleetPod) int { return strings.Compare(a.Pod, b.Pod) })
+	if got := announcer.FleetPods(); !slices.Equal(got, want) {
+		t.Fatalf("before the delete, fleet pods = %+v, want %+v", got, want)
+	}
+
+	tag, err := database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1`, departed.ID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("delete the departed pod's row: %d rows, %v", tag.RowsAffected(), err)
+	}
+	lapsed, _, err := announcer.lapsed(t.Context())
+	if err != nil || lapsed {
+		t.Fatalf("refresh with no expired row left in the database: lapsed=%v, %v", lapsed, err)
+	}
+	want = []FleetPod{{Pod: survivor.ID, Commit: c2}}
+	if got := announcer.FleetPods(); !slices.Equal(got, want) {
+		t.Fatalf("after the refresh, fleet pods = %+v, want %+v", got, want)
+	}
+}
+
 // The cutoff a whole pass keeps for the passes at a lapse is the one it read the live processes by,
 // in the same read: a process the pass counted live, whose heartbeat lapses after that read and
 // before the pass ends, is found at the next lapse. A C1 process stamped an hour ahead and a C2
@@ -364,7 +399,7 @@ func TestFleetCensusBecomesUnknownWhenPublishOutlastsALapse(t *testing.T) {
 	if err != nil || len(live) != 1 || live[0].ID != survivor.ID {
 		t.Fatalf("the registry while publishing holds live processes %+v (%v), want only %s", live, err, survivor.ID)
 	}
-	fake.Set(fake.Now().Add(lapse.Sub(before) + statementTimeout))
+	fake.Set(fake.Now().Add(lapse.Sub(before)))
 	if publisher.inFlight() != 1 {
 		t.Fatal("the publish must still be blocked after the fleet read deadline")
 	}
