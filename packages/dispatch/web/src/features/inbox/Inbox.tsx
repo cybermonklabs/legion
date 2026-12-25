@@ -172,6 +172,7 @@ import {
   DoneControl,
   type DoneView,
   DoneViewContext,
+  useDoneView,
 } from "./DoneControls";
 import { AnsweredCard } from "./DonePane";
 import {
@@ -2488,18 +2489,13 @@ function InboxBody({
     }));
     if (pane) openRow(rowId({ answered, kind: "answered" }));
   };
+  const changeOwed = useCallback((press: number) => press > changeSpent.current, []);
   /** What Done hands the answered asks it draws (`DoneViewContext`); nothing outside Done. */
-  const doneView: DoneView | undefined = done
-    ? {
-        changeAnswer,
-        changeEnded,
-        changeOpened,
-        changeOwed: (press) => press > changeSpent.current,
-        changing,
-        keepPlace,
-        marks: threads.marks,
-      }
-    : undefined;
+  const doneView = useDoneView(
+    done,
+    { changeEnded, changeOpened, changeOwed, changing, marks: threads.marks },
+    { changeAnswer, keepPlace }
+  );
   /** The Done control `selector` names on the row the keys act on: the row the column or the
    *  reading view shows, else the focused row; null where it draws none. */
   const doneControlInHand = (selector: string): HTMLElement | null => {
