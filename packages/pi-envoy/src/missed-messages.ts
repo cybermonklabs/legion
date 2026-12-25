@@ -13,7 +13,7 @@ import {
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { storedFacts, stringField } from "@legion/pi-shared/read-once";
 
-const ENVOY_MESSAGE = "envoy-message";
+export const ENVOY_MESSAGE = "envoy-message";
 
 export const REPLAY_DELIVERED_ENTRY = "envoy-replay-delivered";
 

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -72,6 +72,25 @@ bun_output(
         "bash",
         "packages/claude-envoy/tests/built.sh",
     ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+bun_build(
+    name = "delivery_rank_clients_bundle",
+    srcs = [
+        "tests/delivery-rank-clients.ts",
+        "tests/transpiler-cache.ts",
+    ],
+    command = [
+        "bun",
+        "build",
+        "tests/delivery-rank-clients.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/delivery-rank-clients.js",
+    ],
+    out_dir = "bundle",
+    visibility = ["//scripts:__pkg__"],
 )
 
 bun_script_test(

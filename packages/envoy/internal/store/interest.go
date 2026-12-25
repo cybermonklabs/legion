@@ -20,12 +20,13 @@ import (
 // session whose process ends keeps them: the interest reaper stops the row of a session gone past
 // its grace (Registry.Reap) if it has subscriptions to keep (keptTopics). The session's next
 // registration merges into the stopped row as into any other (mergeForUpsert), so a process
-// that resumes the session follows them again without naming them. The row goes when the session
-// unsubscribes the last of them or is deregistered (Registry.Remove), or once the session's life
-// has passed: StoppedInterestRetention plus InterestRefreshAge after the later of the row's last
-// write and the session's last heartbeat, the time the stop writes as the row's UpdatedAt (the
-// stop's own time where the listener knew no heartbeat). A partial unsubscribe from a stopped row
-// does not restart that clock.
+// that resumes the session follows them again without naming them. A session that unsubscribes
+// the last of them or is deregistered (Registry.Remove) keeps its row with no topics. The reaper
+// deletes the row of a gone session that has nothing to keep, and a stopped row once the
+// session's life has passed: StoppedInterestRetention plus InterestRefreshAge after the later of
+// the row's last write and the session's last heartbeat, the time the stop writes as the row's
+// UpdatedAt (the stop's own time where the listener knew no heartbeat). An unsubscribe from a
+// stopped row does not restart that clock.
 type Interest struct {
 	SessionID string   `json:"session_id"`
 	MachineID string   `json:"machine_id"`
@@ -46,6 +47,18 @@ func (item Interest) Wire() listenerwire.Interest {
 		UpdatedAt: item.UpdatedAt,
 		Stopped:   item.Stopped,
 	}
+}
+
+// Owner is the listener whose durable decides the messages on the session's agent subject: the
+// one the session last registered through (mergeForUpsert), or none. A stopped row names no
+// listener, and a row with no topics names none either: every registration stores the session's
+// agent subject in its row, so such a row is one an emptying removal left (Registry.Remove), a
+// session that follows nothing, which every reader takes as it takes a session with no row.
+func (item Interest) Owner() string {
+	if len(item.Topics) == 0 {
+		return ""
+	}
+	return item.MachineID
 }
 
 func keepsTopic(sessionID, topic string) bool {
@@ -93,7 +106,7 @@ func oneInterest(topic string) string {
 
 func Remove(item Interest, topics []string) Interest {
 	if len(topics) == 0 {
-		item.Topics = nil
+		item.Topics = []string{}
 		return item
 	}
 	cut := map[string]bool{}
