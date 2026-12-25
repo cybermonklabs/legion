@@ -6,6 +6,10 @@ printf 'startup phase %s cross-build launcher entered\n' "$EPOCHREALTIME" >&2
 : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
 : "${PGBIN:?the postgresql_server tool must supply PGBIN}"
+if [[ ${DISPATCH_E2E_REUSE_SERVERS:-} == 1 || ${DISPATCH_E2E_LAYOUT_SHARD:-} == 1 ]]; then
+  echo "cross-build-run: the previous Dispatch PostgreSQL archive requires starting a private stack" >&2
+  exit 1
+fi
 dir="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
 commit=$(<"$dir/COMMIT")
 if [[ "$commit" != "${DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE:?the target must name its earlier commit}" ]]; then

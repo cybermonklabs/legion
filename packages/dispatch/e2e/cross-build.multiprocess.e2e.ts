@@ -1584,7 +1584,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await expect(save).toBeVisible();
     await field.fill(commentBodies.edit);
     await save.click();
-    await expect.poll(() => saves.length, "the page tried its blocked save").toBeGreaterThan(0);
+    await expect.poll(() => saves.length, "the page retried its blocked save").toBeGreaterThan(1);
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     const stop = card.getByRole("button", { name: "Stop trying" });
     await expect(stop).toBeVisible({ timeout: SEND_DEADLINE_MS + expectTimeout });
@@ -3620,19 +3620,17 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       const mark = (await proxiedRequests()).length;
       const eventsAt = Date.now();
       await onlineAndFocused(page);
-      for (const end = Date.now() + 6_000; Date.now() < end; await sleep(250)) {
-        if ((listReadsAt.at(-1) ?? 0) >= eventsAt) break;
-      }
+      await expect
+        .poll(() => listReadsAt.at(-1) ?? 0, {
+          message: `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`,
+          timeout: 15_000,
+        })
+        .toBeGreaterThanOrEqual(eventsAt);
       readsAfter.push(
         (await proxiedRequests())
           .slice(mark)
           .filter((read) => read.method === "GET")
           .map((read) => read.path)
-      );
-      skipFor(
-        (listReadsAt.at(-1) ?? 0) >= eventsAt
-          ? undefined
-          : `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`
       );
       return changedAt;
     };

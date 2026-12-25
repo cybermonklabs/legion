@@ -140,12 +140,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const previousKey = process.env[previousPgKeyVariable];
   const previousDigest = process.env[previousPgDigestVariable];
   const hasPreviousFixture = previousDatabase || previousKey || previousDigest;
-  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") {
-    if (hasPreviousFixture) {
-      throw new Error("the previous Dispatch PostgreSQL archive requires starting a private stack");
-    }
-    return;
-  }
+  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return;
   await refuseMissingBrowsers(config.filteredProjects);
   const databaseTemplate = prepareLayoutAfterSharding
     ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
