@@ -59,7 +59,8 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 	var teamStopped atomic.Bool
 	endedAt := time.Now()
 	var releaseID atomic.Pointer[string]
-	row, err := record.NewOutboxRow(teamIssue, record.IssueSuspend{Tree: teamIssue, Generation: 1, TreeGeneration: 1}, time.Now())
+	suspension := record.IssueSuspend{Tree: teamIssue, Generation: 1, TreeGeneration: 1}
+	row, err := record.NewOutboxRow(teamIssue, suspension, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +149,13 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 	if closed.Load() != 0 || opened.Load() != 0 || len(rig.rt.CallsOf("Suspend")) != 0 {
 		t.Fatal("source backlog released the executing team's process")
 	}
+	boot := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project,
+		outbox:     &outbox{supervisor: rig.sup, project: rig.project, trees: st, log: quietLogger()},
+		taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}
+	boot.outbox.releaseOutsideForTeam = boot.releaseExecutingTeamTasks
+	if err := boot.outbox.suspendIssue(ctx, row, suspension); err != nil || closed.Load() != 0 || opened.Load() != 0 {
+		t.Fatalf("a stale lifecycle row started a new close: %v, %d closes and %d opens", err, closed.Load(), opened.Load())
+	}
 	wrongScope := errors.New("the task's detached scope has not ended")
 	scope.prove = func(_ context.Context, loc runtime.Locator, generation uint64) error {
 		if loc.Claim != launch.Claim || generation != launch.ProcessGeneration || closed.Load() == 0 {
@@ -159,7 +167,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 	first := func() error {
 		if lifecycle {
 			work.taskIssues = &taskIssueQueue{client: client}
-			return work.releaseExecutingTeamTasks(ctx, row)
+			return work.releaseExecutingTeamTasks(ctx, row, true)
 		}
 		return work.applyTaskSnapshot(ctx, source, client, nil)
 	}
@@ -172,8 +180,6 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 		}
 		return rig.rt.Suspend(ctx, loc)
 	}
-	boot := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
-		outbox: &outbox{supervisor: rig.sup}, taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}
 	closedSource, err := client.WorkflowSnapshot(ctx, sourceIssue)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +187,10 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 	if err := boot.applyOutsideTasks(ctx, closedSource, client); err != nil || opened.Load() != 0 {
 		t.Fatalf("a closed snapshot with exact end proof returned %v with %d opens", err, opened.Load())
 	}
-	if err := boot.releaseExecutingTeamTasks(ctx, row); err != nil {
+	if _, err := st.Pool().Exec(ctx, `update issues set generation = 2 where key = $1`, teamIssue); err != nil {
+		t.Fatal(err)
+	}
+	if err := boot.outbox.suspendIssue(ctx, row, suspension); err != nil {
 		t.Fatal(err)
 	}
 	wantOpens := int32(0)
@@ -204,4 +213,12 @@ type outsideScopeFixture struct {
 
 func (r *outsideScopeFixture) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
 	return r.prove(ctx, loc, generation)
+}
+
+func (r *outsideScopeFixture) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error), _ ...func(context.Context, runtime.ActRead) error) error {
+	allowed, err := authorize(ctx)
+	if allowed {
+		return errors.New("the superseded suspension may not stop the pod")
+	}
+	return err
 }

@@ -301,11 +301,14 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if input.TeamRun == "" && input.Attempt == "" {
+			if release != "" {
+				return nil, false, errorf(apicode.RunReportInput, "release_id requires a held task attempt")
+			}
 			slot, err := untakenTaskRelease(writer, workflow, task)
 			if err != nil {
 				return nil, false, err
 			}
-			return workflow.CloseTask(ctx, tx, slot, release)
+			return workflow.CloseTask(ctx, tx, slot, "")
 		}
 		team, err := runReportUUID("team_run", input.TeamRun)
 		if err != nil {

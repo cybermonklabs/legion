@@ -177,7 +177,7 @@ func currentOutsideTask(source dispatch.WorkflowSnapshot, slot dispatch.Workflow
 	return dispatch.WorkflowAttempt{}, false
 }
 
-func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row record.OutboxRow) error {
+func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row record.OutboxRow, mayClose bool) error {
 	if w.taskIssues == nil {
 		return nil
 	}
@@ -194,12 +194,18 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 	}
 	for _, source := range sources {
 		snapshot, err := client.WorkflowSnapshot(ctx, source)
+		if dispatch.Missing(err) && !dispatch.NoRoute(err) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		for _, slot := range taskSlots(snapshot) {
 			attempt, found := currentOutsideTask(snapshot, slot)
 			if !found || attempt.TeamIssue != issue || !outsideAttemptMatches(w.dispatchProject, source, slot, attempt) || slot.Cancelled {
+				continue
+			}
+			if !mayClose && slot.ClosedAt == nil {
 				continue
 			}
 			id := taskReleaseID("lifecycle", row.ID, issue, source, slot)

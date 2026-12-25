@@ -72,7 +72,7 @@ type outbox struct {
 	dispatch                dispatch.Client
 	readRunReport           func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue       func(context.Context, string) error
-	releaseOutsideForTeam   func(context.Context, record.OutboxRow) error
+	releaseOutsideForTeam   func(context.Context, record.OutboxRow, bool) error
 	prepareReport           func(supervise.Claim)
 	notices                 outboxNotices
 	reportSender            func(context.Context, notify.Message) error
@@ -2781,7 +2781,16 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 	return true, r.owedRowDropped(ctx, row.Issue, payload)
 }
 
-func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
+func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (runErr error) {
+	var releasedOutside bool
+	if r.releaseOutsideForTeam != nil && (payload.Op == "issue_close" || payload.Op == "tree_close") {
+		// A superseded row can settle custody it already closed before the outbox acknowledges it.
+		defer func() {
+			if runErr == nil && !releasedOutside {
+				runErr = r.releaseOutsideForTeam(ctx, row, false)
+			}
+		}()
+	}
 	if payload.FirstMessage {
 		if r.readAffectedIssue == nil {
 			return errors.New("outbox has no current issue reader for a retained role message")
@@ -3387,9 +3396,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		if r.releaseOutsideForTeam != nil {
-			if err := r.releaseOutsideForTeam(ctx, row); err != nil {
+			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
 				return err
 			}
+			releasedOutside = true
 		}
 		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token, WriteMark: row.WriteMark}); err != nil {
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
@@ -3410,9 +3420,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		if r.releaseOutsideForTeam != nil {
-			if err := r.releaseOutsideForTeam(ctx, row); err != nil {
+			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
 				return err
 			}
+			releasedOutside = true
 		}
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, WriteMark: row.WriteMark}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
@@ -3725,7 +3736,16 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 	return nil
 }
 
-func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) error {
+func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) (runErr error) {
+	var authorized bool
+	if r.releaseOutsideForTeam != nil {
+		// The pod's suspension may be obsolete while its exact task release still stands.
+		defer func() {
+			if runErr == nil && !authorized {
+				runErr = r.releaseOutsideForTeam(ctx, row, false)
+			}
+		}()
+	}
 	if r.supervisor == nil {
 		return errors.New("issue suspension executor has no claim supervisor")
 	}
@@ -3735,7 +3755,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	}
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
-	ended, authorized := true, false
+	ended := true
 	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
 		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
 			r.log.Info("outbox: the pod the close's check read is no longer the issue's pod; the suspension takes nothing",
@@ -3747,7 +3767,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		ended = act
 		authorized = act && err == nil
 		if authorized && r.releaseOutsideForTeam != nil {
-			if err := r.releaseOutsideForTeam(ctx, row); err != nil {
+			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
 				return false, err
 			}
 		}

@@ -546,13 +546,20 @@ func TestTaskReleaseRequiresExactPostCloseLaunchProof(t *testing.T) {
 	closePath := "/tasks/work/release/close"
 	openPath := "/tasks/work/release/open"
 	closeBody := map[string]any{"team_run": team, "attempt": attempt}
+	keeperID := uuid.NewString()
 	type release struct {
 		ID string `json:"release_id"`
 	}
-	closed := decodeBody[release](t, wantStatus(t, "close custody", rig.call(t, http.MethodPost, closePath, rig.daemon, closeBody), http.StatusOK))
+	closed := decodeBody[release](t, wantStatus(t, "close custody with the durable operation's release ID",
+		rig.call(t, http.MethodPost, closePath, rig.daemon, withFields(closeBody, map[string]any{"release_id": keeperID})), http.StatusOK))
 	repeated := decodeBody[release](t, wantStatus(t, "repeat close", rig.call(t, http.MethodPost, closePath, rig.daemon, closeBody), http.StatusOK))
-	if closed.ID == "" || closed != repeated {
+	if closed.ID != keeperID || closed != repeated {
 		t.Fatalf("close returned %+v then %+v, want one release", closed, repeated)
+	}
+	competing := decodeBody[release](t, wantStatus(t, "a different command cannot replace the standing close",
+		rig.call(t, http.MethodPost, closePath, rig.daemon, withFields(closeBody, map[string]any{"release_id": uuid.NewString()})), http.StatusOK))
+	if competing != closed {
+		t.Fatalf("a competing command replaced the standing close: before %+v, after %+v", closed, competing)
 	}
 	wantStatus(t, "the old launch cannot receive work after close", rig.call(t, http.MethodGet, launch, worker, nil), http.StatusConflict)
 	proof := map[string]any{"team_run": team, "release_id": closed.ID, "ended": []any{}}
@@ -587,8 +594,10 @@ func TestUntakenTaskStaysMutedUntilTheExactOpen(t *testing.T) {
 		t.Fatalf("untaken close = %+v, want a standing release with no launch proof", closed)
 	}
 	other := uuid.NewString()
-	competing := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "a competing close returns the standing receipt",
-		rig.call(t, http.MethodPost, closePath, rig.daemon, map[string]string{"release_id": other}), http.StatusOK))
+	wantStatus(t, "a caller cannot choose an ID reusable across untaken closures",
+		rig.call(t, http.MethodPost, closePath, rig.daemon, map[string]string{"release_id": other}), http.StatusBadRequest)
+	competing := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "a repeated untaken close returns the standing receipt",
+		rig.call(t, http.MethodPost, closePath, rig.daemon, closeBody), http.StatusOK))
 	if competing.ReleaseID != closed.ReleaseID || competing.ClosedAt == nil || !closed.ClosedAt.Equal(*competing.ClosedAt) {
 		t.Fatalf("the competing request replaced the standing close: before %+v, after %+v", closed, competing)
 	}
