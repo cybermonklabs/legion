@@ -76,9 +76,32 @@ Both help forms accept `-h` and exit successfully without reading an API.
   a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
-  token. The pull-request workflow must trigger on `pull_request` and may also trigger on
-  pushes to `main`. With a push trigger, `ci` runs only on pull requests and `main-cache`
-  runs only on pushes to `main`. Neither job may wait for the other or change its check name.
+  token. The pull-request workflow must trigger on `pull_request` and on pushes to
+  `automation/merge-bot/**`, with `branches: ['automation/merge-bot/**']` as the push trigger's
+  whole filter. The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`
+  and judging that push's run, so a workflow with no such trigger fails, and so does a push
+  trigger for any other branch, tag or path. GitHub lists a skipped job in a run, and the bot
+  judges a staging run only when it lists `ci` alone, so `ci` is the workflow's one job:
+  `main-cache` and `ci-ok` fail like any other job. `ci` waits for no job and runs on every staging
+  push and every pull request that is not a draft, at each of its heads:
+  - Under the name `ci`, or with no name, it has no `if`. Its `pull_request` trigger's `types`
+    include `opened`, `synchronize` and `reopened`, GitHub's default when `types` is left out.
+  - To skip a draft, it must be `main`'s job: the name
+    `${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}`,
+    which GitHub evaluates only when the job runs, with
+    `if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft`.
+    Its `types` also include `ready_for_review`, since a draft marked ready with no new commit
+    starts only a `ready_for_review` run.
+
+  Any other `if` fails. GitHub reports a skipped job as a passing check, so the draft `if`
+  under the name `ci` fails, and so does the draft name with any other `if`. Other types
+  beside the required ones pass.
+
+  A `pull_request` filter applies to the whole workflow, and `ci` must run for every pull
+  request into `main`, so the trigger takes no branch or path filter: `branches`,
+  `branches-ignore`, `paths` or `paths-ignore` fails with any value, an empty list included.
+  The check does not read filter patterns. A `pull_request` trigger or `types` the check cannot
+  read gives UNKNOWN, and so does any other key under the trigger.
   A recorded split workflow must have a `merge_group` trigger. The check resolves YAML aliases
   and verifies that the recorded file is `ci.yaml` at `main` and its text matches its Git blob
   hash. A live hash mismatch or YAML the check cannot read gives UNKNOWN.
