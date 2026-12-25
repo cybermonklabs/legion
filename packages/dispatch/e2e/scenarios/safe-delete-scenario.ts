@@ -831,20 +831,20 @@ export async function runSafeDeleteScenario<T>(
   return [page, await observe(await runSurface(browser, site, "cli"))];
 }
 
-export async function probeStagingSmokeProject(site: SafeDeleteScenarioContext, flagOn: boolean) {
-  const smoke = { ...site, project: "SMOKE" };
+export async function probeStagingSmokeProject(
+  site: SafeDeleteScenarioContext,
+  flagOn: boolean,
+  otherProject: string
+) {
+  const smoke = { ...site, project: otherProject };
   const target = await prepare(smoke, `Staging flag check ${site.runId}`);
   const address = `/api/v1/artifacts/${target.artifactId}/text`;
   const initial = await api<LiveText>(smoke, address);
-  if (
-    initial.status !== 200 ||
-    initial.body?.document_delete !== flagOn ||
-    !initial.body.markdown.includes(seed)
-  ) {
-    throw new ScenarioSetupError(
-      "SMOKE document does not have the expected initial text and delete flag"
-    );
+  if (initial.status !== 200) {
+    throw new ScenarioSetupError(`Initial read in ${otherProject}: ${answerLine(initial)}`);
   }
+  const original = initial.body?.markdown;
+  const hasText = typeof original === "string";
   const removed = await cli(smoke, target, "artifact-delete");
   const during = await api<LiveText>(smoke, address);
   const restored = await cli(smoke, target, "artifact-restore");
@@ -852,20 +852,22 @@ export async function probeStagingSmokeProject(site: SafeDeleteScenarioContext, 
   return {
     artifactId: target.artifactId,
     issueKey: target.issueKey,
+    initialMatches: initial.body?.document_delete === flagOn && hasText && original.includes(seed),
     deleteStatus: removed.answer.status,
     deleteCode: removed.answer.code,
     deleteExit: removed.exit,
     deleteRecipientsEnvelope: removed.answer.recipientEnvelope === true,
     deleteNamesProjectFlag:
       removed.answer.error?.includes("document_delete") === true &&
-      removed.answer.error.includes(smoke.project),
+      removed.answer.error.split(/\W+/u).includes(otherProject),
     readAfterDeleteStatus: during.status,
     readAfterDeleteCode: during.code,
-    textUnchangedAfterDeleteRefusal: during.body?.markdown === initial.body.markdown,
+    textUnchangedAfterDeleteRefusal:
+      during.status === 200 && hasText && during.body?.markdown === original,
     restoreStatus: restored.answer.status,
     restoreCode: restored.answer.code,
     restoreExit: restored.exit,
     finalReadStatus: final.status,
-    finalTextMatches: final.body?.markdown === initial.body.markdown,
+    finalTextMatches: final.status === 200 && hasText && final.body?.markdown === original,
   };
 }

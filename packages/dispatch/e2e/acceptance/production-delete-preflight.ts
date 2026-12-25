@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { devSignInPath, sessionCookieFrom } from "../api";
 import {
   type SafeDeleteScenarioContext,
@@ -37,6 +38,7 @@ type Preflight = {
   mode: Scenario["mode"];
   control: Control;
   deployment: Record<string, unknown>;
+  otherProject?: string;
   revoke?: () => Promise<number>;
 };
 
@@ -139,7 +141,7 @@ async function checkCredential(origin: string, bearer: string): Promise<void> {
   }
 }
 
-async function testCredential(origin: string, project: string, login: string, runId: string) {
+async function testCredential(origin: string, projectKeys: string[], login: string, runId: string) {
   const signIn = await request(origin, devSignInPath(login));
   const cookie = signIn?.status === 302 ? sessionCookieFrom(signIn) : undefined;
   if (cookie === undefined) {
@@ -157,7 +159,8 @@ async function testCredential(origin: string, project: string, login: string, ru
   if (existing?.status !== 200 || !Array.isArray(projects)) {
     throw new ScenarioSetupError(`Harness project list: ${answerLine(existing)}`);
   }
-  if (!projects.some((entry: unknown) => record(entry) && entry.key === project)) {
+  for (const project of projectKeys) {
+    if (projects.some((entry: unknown) => record(entry) && entry.key === project)) continue;
     const made = await post("/api/v1/projects", {
       key: project,
       name: "Document delete acceptance",
@@ -168,7 +171,7 @@ async function testCredential(origin: string, project: string, login: string, ru
   }
   const minted = await post("/api/v1/me/agent-tokens", {
     name: `Document delete check ${runId}`,
-    projects: [project],
+    projects: projectKeys,
     scopes: ["person"],
     expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
   });
@@ -208,68 +211,72 @@ export async function prepareSafeDeleteRun(
     }
     return value;
   };
-  const mode = env.DISPATCH_CHECK_MODE ?? "deployment";
+  const selection = env.DISPATCH_CHECK_MODE ?? "deployment";
+  const staging = env.DISPATCH_CHECK_KUBE_CONTEXT === "none";
+  if (selection === "staging" && !staging) {
+    throw new ScenarioSetupError(
+      "DISPATCH_CHECK_MODE=staging requires DISPATCH_CHECK_KUBE_CONTEXT=none"
+    );
+  }
+  const testHarness = selection === "test";
+  const mode = staging ? "staging" : testHarness ? "test" : "deployment";
   const control = controls.find((value) => value === (env.DISPATCH_CHECK_CONTROL ?? "none"));
   if (
-    (mode !== "test" && mode !== "deployment" && mode !== "staging") ||
+    (selection !== "test" && selection !== "deployment" && selection !== "staging") ||
     control === undefined ||
     (mode !== "test" && control !== "none")
   ) {
     throw new ScenarioSetupError("Invalid scenario mode or control");
   }
-  const origin = readOrigin(env.DISPATCH_URL, mode);
-  const project = take("DISPATCH_CHECK_PROJECT", /^[A-Z][A-Z0-9_]*$/u);
-  if (mode === "staging" && project !== "SDCHECK") {
-    throw new ScenarioSetupError("Staging mode is restricted to the SDCHECK scratch project");
+  if (env.DISPATCH_CHECK_TEST_COMPACTION === "1" && mode !== "test") {
+    throw new ScenarioSetupError("Compaction is a control for the test stack only");
+  }
+  const origin = readOrigin(env.DISPATCH_URL, testHarness ? "test" : mode);
+  const project = take("DISPATCH_CHECK_PROJECT", PROJECT_KEY_PATTERN);
+  const otherProject = staging
+    ? take("DISPATCH_CHECK_OTHER_PROJECT", PROJECT_KEY_PATTERN)
+    : undefined;
+  if (otherProject === project) {
+    throw new ScenarioSetupError(
+      "DISPATCH_CHECK_OTHER_PROJECT must differ from DISPATCH_CHECK_PROJECT"
+    );
   }
   const site = { origin, project, runId, directory };
+  if (
+    testHarness &&
+    (new URL(origin).port !== env.DISPATCH_E2E_PORT || env.DISPATCH_E2E_REUSE_SERVERS !== "1")
+  ) {
+    throw new ScenarioSetupError("Test mode requires the private loopback with-harness.sh server");
+  }
+  const supplied = testHarness
+    ? undefined
+    : {
+        bearer: take("DISPATCH_CHECK_BEARER", bearerPattern),
+        session: take("DISPATCH_SESSION_ID", /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u),
+      };
+  let deployment: Preflight["deployment"];
   if (mode === "test") {
-    if (new URL(origin).port !== env.DISPATCH_E2E_PORT || env.DISPATCH_E2E_REUSE_SERVERS !== "1") {
-      throw new ScenarioSetupError(
-        "Test mode requires the private loopback with-harness.sh server"
-      );
-    }
     const { commit } = await checkHealth(origin, project, mode);
-    const health = {
-      commit: typeof commit === "string" && /^[0-9a-f]{7,40}$/u.test(commit) ? commit : null,
+    deployment = {
+      health: {
+        commit: typeof commit === "string" && /^[0-9a-f]{7,40}$/u.test(commit) ? commit : null,
+      },
     };
-    const { bearer, revoke } = await testCredential(
-      origin,
-      project,
-      env.DEV_SIGNIN_LOGIN ?? "alice",
-      runId
-    );
-    try {
-      await checkCredential(origin, bearer);
-    } catch (error) {
-      await revoke();
-      throw error;
-    }
-    return {
-      context: { ...site, bearer, session: `safe-delete-${runId}` },
-      mode,
-      control,
-      deployment: { health },
-      revoke,
+  } else {
+    const release = (label: "S1" | "S2"): Release => ({
+      tag: take(`DISPATCH_CHECK_${label}_TAG`, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u),
+      digest: take(`DISPATCH_CHECK_${label}_DIGEST`, /^sha256:[0-9a-f]{64}$/u),
+    });
+    const releases = {
+      s1: release("S1"),
+      s2: { ...release("S2"), commit: take("DISPATCH_CHECK_S2_COMMIT", releaseCommitPattern) },
     };
-  }
-  const bearer = take("DISPATCH_CHECK_BEARER", bearerPattern);
-  const session = take("DISPATCH_SESSION_ID", /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
-  const release = (label: "S1" | "S2"): Release => ({
-    tag: take(`DISPATCH_CHECK_${label}_TAG`, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u),
-    digest: take(`DISPATCH_CHECK_${label}_DIGEST`, /^sha256:[0-9a-f]{64}$/u),
-  });
-  const context = take("DISPATCH_CHECK_KUBE_CONTEXT", /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]*$/u);
-  if (mode === "deployment" && context === "none") {
-    throw new ScenarioSetupError("Production requires a Kubernetes pod and image read");
-  }
-  const name = /^[a-z0-9][a-z0-9.-]*$/u;
-  const kubernetes =
-    context === "none"
-      ? { context, skipped: true }
+    const name = /^[a-z0-9][a-z0-9.-]*$/u;
+    const kubernetes = staging
+      ? { context: "none", skipped: true }
       : readKubernetes(
           {
-            context,
+            context: take("DISPATCH_CHECK_KUBE_CONTEXT", /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]*$/u),
             namespace: take("DISPATCH_CHECK_KUBE_NAMESPACE", name),
             deployment: take("DISPATCH_CHECK_KUBE_DEPLOYMENT", name),
             selector: take("DISPATCH_CHECK_KUBE_SELECTOR", /^[a-zA-Z0-9][a-zA-Z0-9._/=,()! -]*$/u),
@@ -277,13 +284,40 @@ export async function prepareSafeDeleteRun(
           },
           env
         );
-  const releases = {
-    s1: release("S1"),
-    s2: { ...release("S2"), commit: take("DISPATCH_CHECK_S2_COMMIT", releaseCommitPattern) },
+    const health = await checkHealth(origin, project, mode);
+    deployment = {
+      health,
+      releases,
+      kubernetes,
+      ...(testHarness ? { testHarness: true } : {}),
+    };
+    deploymentEvidence(deployment, project, mode);
+  }
+  const prepared = {
+    mode,
+    control,
+    deployment,
+    ...(otherProject === undefined ? {} : { otherProject }),
   };
-  const health = await checkHealth(origin, project, mode);
-  const deployment = { health, releases, kubernetes };
-  deploymentEvidence(deployment, project, mode);
-  await checkCredential(origin, bearer);
-  return { context: { ...site, bearer, session }, mode, control, deployment };
+  if (supplied !== undefined) {
+    await checkCredential(origin, supplied.bearer);
+    return { ...prepared, context: { ...site, ...supplied } };
+  }
+  const { bearer, revoke } = await testCredential(
+    origin,
+    otherProject === undefined ? [project] : [project, otherProject],
+    env.DEV_SIGNIN_LOGIN ?? "alice",
+    runId
+  );
+  try {
+    await checkCredential(origin, bearer);
+  } catch (error) {
+    await revoke();
+    throw error;
+  }
+  return {
+    ...prepared,
+    context: { ...site, bearer, session: `safe-delete-${runId}` },
+    revoke,
+  };
 }

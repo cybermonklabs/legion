@@ -24,7 +24,7 @@ import {
   sqlFor,
   UnknownEvidence,
 } from "./production-read-evidence";
-import { controllerReadRecipe, exportPsqlArgs, psqlEnvelope } from "./production-read-fence";
+import { controllerReadRecipe, exportPsqlArgs, exportPsqlOptions } from "./production-read-fence";
 
 const waitMs = 15 * 60_000;
 const callMs = 25_000;
@@ -98,7 +98,6 @@ async function send(
   config: Coordination,
   directory: string,
   request: Request,
-  scenario: Scenario,
   attempt: number,
   timeout = callMs
 ) {
@@ -110,10 +109,10 @@ async function send(
 
 The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${config.origin}. Extract the exact SQL file bytes from version 1 into a private file and set read_sql to its absolute path. Use the read-only wrapper in agent-infra legion/references/reads.md, “Dispatch's database”. Use only the approved connection serving ${request.readOrigin}; if no read route serves that origin, do not run the query. Set connection to the verified connection string.
 
-Keep the guide's credential setup and cleanup. Inside its Bash wrapper, replace only the final psql invocation and query here-document with the block below. It checks the SQL file's SHA-256 and runs three queries in one read-only psql invocation: the before bound, the unchanged export SELECT, and the after bound. Run the whole block once for this request. Save all three results as one stdout file; never reconstruct the bounds or reuse another invocation's results.
+Keep the guide's credential setup and cleanup. Inside its Bash wrapper, replace only the final psql invocation and query here-document with the block below. It checks the whole SQL file's SHA-256 and runs that file once in a read-only psql invocation: the before bound, the unchanged export SELECT, and the after bound. Save all three results as one stdout file; never reconstruct the bounds or reuse another invocation's results.
 
 \`\`\`bash
-${controllerReadRecipe(scenario, request.sqlSha256)}
+${controllerReadRecipe(request.sqlSha256)}
 \`\`\`
 
 Upload ${outputName} as a new file on ${config.issue} on ${config.origin} using dispatch artifact --issue ${config.issue} --name ${outputName} --path <receipt-file>. Do not force or replace a version. The JSON file must have these fields:
@@ -147,8 +146,7 @@ async function publish(
   config: Coordination,
   directory: string,
   request: Request,
-  scenario: Scenario,
-  sql: string,
+  sql: string | Buffer,
   attempt: number,
   timeout = callMs
 ) {
@@ -179,10 +177,10 @@ async function publish(
       ),
     "Dispatch did not confirm version 1 of the requested SQL artifact"
   );
-  await send(config, directory, request, scenario, attempt, timeout);
+  await send(config, directory, request, attempt, timeout);
 }
 
-async function readLocal(request: Request, scenario: Scenario, sql: string): Promise<Captured> {
+async function readLocal(request: Request, sql: Buffer): Promise<Captured> {
   const url = process.env.DISPATCH_CHECK_DATABASE_URL ?? "";
   const parsed = /^postgres(?:ql)?:\/\/[^/?#]*\/[a-zA-Z0-9_]+(?:\?([^#]*))?$/u.exec(url);
   requireEvidence(parsed, "a local PostgreSQL URL with a database name is required");
@@ -223,9 +221,15 @@ async function readLocal(request: Request, scenario: Scenario, sql: string): Pro
     )
   );
   const run = spawnSync("psql", [...exportPsqlArgs, "-d", clean.url], {
-    env: { ...env, LC_ALL: "C", PGPASSWORD: clean.password, PGCONNECT_TIMEOUT: "5" },
+    env: {
+      ...env,
+      LC_ALL: "C",
+      PGOPTIONS: exportPsqlOptions,
+      PGPASSWORD: clean.password,
+      PGCONNECT_TIMEOUT: "5",
+    },
     stdio: ["pipe", "pipe", "pipe"],
-    input: psqlEnvelope(scenario, sql),
+    input: sql,
     timeout: 35_000,
     maxBuffer: maxEvidenceBytes + 4096,
   });
@@ -320,13 +324,7 @@ function remoteOutput(
   return { receipt, raw, artifactSha256: hash };
 }
 
-async function waitRemote(
-  config: Coordination,
-  directory: string,
-  request: Request,
-  scenario: Scenario,
-  sql: string
-) {
+async function waitRemote(config: Coordination, directory: string, request: Request, sql: Buffer) {
   const start = performance.now();
   let resent = false;
   let attempt = 1;
@@ -339,9 +337,9 @@ async function waitRemote(
       console.error(
         `psql reported ${captured.receipt.retry}; requesting another read (${attempt} of 3 retries)`
       );
-      await publish(config, directory, request, scenario, sql, ++attempt);
+      await publish(config, directory, request, sql, ++attempt);
     } else if (!resent && remaining <= waitMs / 2 && remaining > callMs) {
-      await send(config, directory, request, scenario, attempt);
+      await send(config, directory, request, attempt);
       resent = true;
     }
     const delay = Math.min(5_000, waitMs - (performance.now() - start));
@@ -355,6 +353,10 @@ async function main() {
   requireEvidence(
     extra === undefined && (command === "request" || command === "wait"),
     "use production-read-request.sh [scenario.json] or production-read-wait.sh [output-slug]"
+  );
+  requireEvidence(
+    process.env.DISPATCH_CHECK_KUBE_CONTEXT !== "none",
+    "DISPATCH_CHECK_KUBE_CONTEXT=none selects staging; no database read is allowed"
   );
   const directory = await privateDirectory();
   requireEvidence(
@@ -373,7 +375,7 @@ async function main() {
     const request = requestFor(scenario, scenarioSha256, config?.issue ?? null);
     const sql = sqlFor(scenario);
     await writeFile(join(directory, "doc-updates-read.sql"), sql, { flag: "wx", mode: 0o600 });
-    if (config !== undefined) await publish(config, directory, request, scenario, sql, 1);
+    if (config !== undefined) await publish(config, directory, request, sql, 1);
     await putJson(join(directory, "read-request.json"), {
       ...request,
       coordinationOrigin: config?.origin ?? null,
@@ -394,8 +396,8 @@ async function main() {
   );
   const { captured, attempt } =
     config === undefined
-      ? { captured: await readLocal(request, scenario, sql), attempt: 1 }
-      : await waitRemote(config, directory, request, scenario, sql);
+      ? { captured: await readLocal(request, sql), attempt: 1 }
+      : await waitRemote(config, directory, request, sql);
   const receipt = readReceipt(captured.receipt, request, attempt);
   await writeFile(join(directory, `${outputSlug}.stdout`), captured.raw, {
     flag: "wx",

@@ -629,32 +629,49 @@ _HOST_BROWSER_TOOLS = [
     "postgresql_server",
 ]
 
-bun_script_test(
-    name = "e2e_production_safe_delete",
-    size = "small",
-    before = _HOST_BROWSER_BEFORE,
-    command = _BUILT + [
-        "bash",
-        "e2e/acceptance/production-delete-test-stack.sh",
-    ],
-    data = _BUILT_DATA + [
-        "e2e/acceptance/production-delete-check.spec.ts",
-        ":e2e_harness_data",
-    ],
-    directory = "packages/dispatch",
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
-    },
-    overlay = API_GENERATED,
-    tags = [
-        "browser",
-        "e2e-project:chromium",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["jq"],
-)
+_STAGING_SMOKE_BINARY = "//packages/envoy:dispatch_staging_smoke_binary"
+
+[
+    bun_script_test(
+        name = name,
+        size = "small",
+        before = _HOST_BROWSER_BEFORE,
+        command = _BUILT + [
+            "bash",
+            "e2e/acceptance/production-delete-test-stack.sh",
+        ] + args,
+        data = _BUILT_DATA + [
+            "e2e/acceptance/production-delete-check.spec.ts",
+            ":e2e_harness_data",
+        ] + ([_STAGING_SMOKE_BINARY] if args else []),
+        directory = "packages/dispatch",
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+            "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+        } | ({
+            "BUN_RUNNER_RUNFILE_ONLY_STAGING_BINARY": "$(rlocationpath %s)" % _STAGING_SMOKE_BINARY,
+        } if args else {}),
+        overlay = API_GENERATED,
+        tags = [
+            "browser",
+            "e2e-project:chromium",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["jq"],
+    )
+    for name, args in [
+        ("e2e_production_safe_delete", []),
+        (
+            "e2e_safe_delete_staging_on",
+            ["staging-on"],
+        ),
+        (
+            "e2e_safe_delete_staging_project",
+            ["staging-project"],
+        ),
+    ]
+]
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 

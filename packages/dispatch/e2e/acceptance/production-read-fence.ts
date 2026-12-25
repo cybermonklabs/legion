@@ -1,15 +1,16 @@
 import {
   type ExportFence,
+  fenceColumn,
   readExportFence,
   requireEvidence,
-  type Scenario,
-  sqlFor,
   UnknownEvidence,
 } from "./production-read-evidence";
 
-const artifactId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-const fenceColumn = { before: "safe_delete_before", after: "safe_delete_after" } as const;
+const header = Buffer.from(`${fenceColumn}\n`);
 const footer = Buffer.from("\n(1 row)\n");
+
+export const exportPsqlOptions =
+  "-c default_transaction_read_only=on -c default_transaction_isolation=read\\ committed";
 
 export const exportPsqlArgs = [
   "-X",
@@ -18,8 +19,6 @@ export const exportPsqlArgs = [
   "-v",
   "ON_ERROR_STOP=1",
   "--single-transaction",
-  "-c",
-  "SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY",
   "-A",
   "-F",
   "\t",
@@ -33,29 +32,7 @@ export const exportPsqlArgs = [
   "-",
 ] as const;
 
-export function fenceQuery(scenario: Scenario, position: keyof ExportFence) {
-  const [first, second] = scenario.documents.map((doc) => doc.artifactId);
-  requireEvidence(
-    first && second && artifactId.test(first) && artifactId.test(second) && first !== second,
-    "the export fence requires two distinct canonical artifact IDs"
-  );
-  return `select json_object_agg(requested.id::text, bounds.update_range) as ${fenceColumn[position]}
-from (values ('${first}'::uuid), ('${second}'::uuid)) as requested(id)
-cross join lateral (
-  select case when min(version) is not null
-    then json_build_object('first', min(version)::text, 'last', max(version)::text)
-  end as update_range
-  from doc_updates where artifact_id = requested.id
-) as bounds;\n`;
-}
-
-export function psqlEnvelope(scenario: Scenario, sql: string) {
-  requireEvidence(sql === sqlFor(scenario), "the SQL file differs from the approved query");
-  return fenceQuery(scenario, "before") + sql + fenceQuery(scenario, "after");
-}
-
 function readFenceRow(stdout: Buffer, start: number, position: keyof ExportFence) {
-  const header = Buffer.from(`${fenceColumn[position]}\n`);
   const jsonStart = start + header.length;
   const end = stdout.indexOf(10, jsonStart);
   requireEvidence(
@@ -80,7 +57,7 @@ function readFenceRow(stdout: Buffer, start: number, position: keyof ExportFence
 /** The approved SELECT cannot print a line that consists of a fence column label. */
 export function splitPsqlOutput(stdout: Buffer): { raw: Buffer; exportFence: ExportFence } {
   const before = readFenceRow(stdout, 0, "before");
-  const end = stdout.indexOf(`\n${fenceColumn.after}\n`, before.next) + 1;
+  const end = stdout.indexOf(`\n${fenceColumn}\n`, before.next) + 1;
   requireEvidence(
     end > before.next,
     "the PostgreSQL output is missing the export or its after fence"
@@ -96,22 +73,16 @@ export function splitPsqlOutput(stdout: Buffer): { raw: Buffer; exportFence: Exp
   };
 }
 
-export function controllerReadRecipe(scenario: Scenario, sqlSha256: string) {
-  requireEvidence(/^[0-9a-f]{64}$/u.test(sqlSha256), "the export SQL has no verified digest");
-  const flags = exportPsqlArgs
-    .map((arg) => (arg === "\t" ? "$'\\t'" : arg.includes(" ") ? `'${arg}'` : arg))
-    .join(" ");
+export function controllerReadRecipe(sqlSha256: string) {
+  requireEvidence(/^[0-9a-f]{64}$/u.test(sqlSha256), "the read SQL has no verified digest");
+  const flags = exportPsqlArgs.map((arg) => (arg === "\t" ? "$'\\t'" : arg)).join(" ");
   return `cp -- "$read_sql" "$d/read.sql" || exit 1
 printf '%s  %s\\n' '${sqlSha256}' "$d/read.sql" | sha256sum --check --status || exit 1
-{ cat <<'SAFE_DELETE_BEFORE' && cat -- "$d/read.sql" && cat <<'SAFE_DELETE_AFTER'
-${fenceQuery(scenario, "before")}SAFE_DELETE_BEFORE
-${fenceQuery(scenario, "after")}SAFE_DELETE_AFTER
-} > "$d/export.sql" || exit 1
 
 export LC_ALL=C
 psql_status=0
-PGPASSFILE="$d/pgpass" psql ${flags} -d "$connection" \\
-  < "$d/export.sql" > "$d/stdout" 2> "$d/stderr" || psql_status=$?
+PGOPTIONS='${exportPsqlOptions}' PGPASSFILE="$d/pgpass" psql ${flags} -d "$connection" \\
+  < "$d/read.sql" > "$d/stdout" 2> "$d/stderr" || psql_status=$?
 if [ "$psql_status" -ne 0 ]; then
   : > "$d/stdout" || exit 1
 fi`;

@@ -4,22 +4,35 @@ set -euo pipefail
 umask 077
 
 case "${1:-pass}" in
-  pass|compaction|checkpoint|empty) control=none ;;
+  pass|compaction|checkpoint|empty|staging-on|staging-project) control=none ;;
   delete_count_fence_off|capability_check_off|generation_check_off) control=$1 ;;
-  *) printf 'Usage: %s [pass|delete_count_fence_off|capability_check_off|generation_check_off|compaction|checkpoint|empty]\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s [pass|delete_count_fence_off|capability_check_off|generation_check_off|compaction|checkpoint|empty|staging-on|staging-project]\n' "$0" >&2; exit 2 ;;
 esac
 case_name=${1:-pass}
+flag=project:SDCHECK
+if [[ $case_name == staging-on ]]; then flag=on; fi
 
 cd -- "$(dirname -- "$0")/../.."
 acceptance=e2e/acceptance
 if [[ ${DISPATCH_E2E_REUSE_SERVERS:-} != 1 ]]; then
   : "${DISPATCH_E2E_SERVER_BIN:?A prebuilt Dispatch test server is required}"
   : "${DISPATCH_E2E_WEB_DIST:?A prebuilt Dispatch web bundle is required}"
+  if [[ $case_name == staging-* ]]; then
+    : "${TEST_SRCDIR:?Run the staging smoke with Bazel}"
+    : "${BUN_RUNNER_RUNFILE_ONLY_STAGING_BINARY:?The stamped fixture server is required}"
+    staged="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_STAGING_BINARY/dispatch"
+    [[ -x $staged ]]
+    DISPATCH_CHECK_S1_DIGEST=$(sha256sum "$DISPATCH_E2E_SERVER_BIN")
+    DISPATCH_CHECK_S2_DIGEST=$(sha256sum "$staged")
+    export DISPATCH_CHECK_S1_DIGEST="sha256:${DISPATCH_CHECK_S1_DIGEST%% *}"
+    export DISPATCH_CHECK_S2_DIGEST="sha256:${DISPATCH_CHECK_S2_DIGEST%% *}"
+    export DISPATCH_E2E_SERVER_BIN="$staged"
+  fi
   unset DATABASE_URL DISPATCH_E2E_PORT DISPATCH_E2E_NATS_URLS
   exec env DISPATCH_E2E_REAL_BROKER=0 DISPATCH_E2E_PROCESSES=1 DISPATCH_E2E_SIGNIN= \
     DISPATCH_E2E_IDENTITY=cookie \
     DISPATCH_E2E_PG_BIN="${PGBIN:-${DISPATCH_E2E_PG_BIN:-}}" \
-    DISPATCH_E2E_DOCUMENT_DELETE_MODE="project:SDCHECK" \
+    DISPATCH_E2E_DOCUMENT_DELETE_MODE="$flag" \
     bash "$acceptance/with-harness.sh" bash "$acceptance/production-delete-test-stack.sh" "$case_name"
 fi
 if [[ -n ${DISPATCH_E2E_PG_BIN:-} ]]; then
@@ -30,9 +43,9 @@ if [[ ! ${DISPATCH_E2E_PORT:-} =~ ^[1-9][0-9]{0,4}$ || ${DISPATCH_E2E_PROCESSES:
   printf 'A private, single-process with-harness.sh stack is required.\n' >&2
   exit 2
 fi
-: "${DATABASE_URL:?with-harness.sh must supply a disposable database}"
 export DISPATCH_URL="http://127.0.0.1:$DISPATCH_E2E_PORT" DISPATCH_CHECK_MODE=test
-export DISPATCH_CHECK_PROJECT=SDCHECK DISPATCH_CHECK_CONTROL="$control" DISPATCH_CHECK_DATABASE_URL="$DATABASE_URL"
+export DISPATCH_CHECK_PROJECT=SDCHECK DISPATCH_CHECK_CONTROL="$control"
+unset DISPATCH_CHECK_KUBE_CONTEXT DISPATCH_CHECK_BEARER DISPATCH_CHECK_DATABASE_URL
 export DISPATCH_CHECK_TEST_COMPACTION=0
 if [[ $case_name == compaction ]]; then DISPATCH_CHECK_TEST_COMPACTION=1; fi
 unset DISPATCH_CHECK_BEARER
@@ -41,6 +54,37 @@ root=$(cd -- "$root" && pwd)
 export DISPATCH_CHECK_DIR
 DISPATCH_CHECK_DIR=$(mktemp -d "$root/safe-delete-$case_name.XXXXXXXX")
 printf 'Test stack evidence: %s\n' "$DISPATCH_CHECK_DIR"
+
+if [[ $case_name == staging-* ]]; then
+  export DISPATCH_CHECK_KUBE_CONTEXT=none DISPATCH_CHECK_OTHER_PROJECT=OTHER
+  export DISPATCH_CHECK_S1_TAG=fixture-s1 DISPATCH_CHECK_S2_TAG=fixture-s2
+  export DISPATCH_CHECK_S2_COMMIT=c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+  env -u DATABASE_URL bash "$acceptance/production-delete-check.sh"
+  smoke=$DISPATCH_CHECK_DIR/staging-smoke.json
+  jq -e --arg flag "$flag" --arg commit "$DISPATCH_CHECK_S2_COMMIT" '
+    .mode == "staging" and .verdict == "PASS" and .reasons == [] and
+    .otherProject == "OTHER" and .smokeProject.issueKey != null and
+    (.smokeProject.issueKey | startswith("OTHER-")) and
+    .deployment.kubernetes == {context: "none", skipped: true} and
+    .deployment.health.document_delete == $flag and .deployment.health.commit == $commit and
+    .deployment.health.fleet_commit == $commit and
+    (.deployment.health.fleet_pods | length == 1 and all(.[]; .commit == $commit and .document_delete == $flag)) and
+    ([.documents[].path] == ["page", "cli"]) and all(.documents[]; .storage == "NOT_RUN")
+  ' "$smoke" >/dev/null
+  for unexpected in scenario.json read-request.json doc-updates-read.sql final.json; do
+    [[ ! -e $DISPATCH_CHECK_DIR/$unexpected ]]
+  done
+  record=$(jq -c . "$smoke")
+  if [[ $record =~ dsp_[a-zA-Z0-9_-]{43} ]]; then
+    printf 'Test evidence contains a credential-shaped value and cannot be printed.\n' >&2
+    exit 1
+  fi
+  printf 'staging-smoke.json %s\n' "$record"
+  exit 0
+fi
+
+: "${DATABASE_URL:?with-harness.sh must supply a disposable database}"
+export DISPATCH_CHECK_DATABASE_URL="$DATABASE_URL"
 
 call_hook() {
   local method=$1 path=$2 body=$3 observed
@@ -70,27 +114,37 @@ unread_control() {
 }
 call_hook PUT /api/v1/artifacts/_test/safe-delete "$switches" ||
   unread_control "The test stack did not enable the requested control."
-step1=0
-bash "$acceptance/production-delete-check.sh" || step1=$?
-if [[ $step1 != 4 ]]; then
-  unread_control "Command 1 exited $step1 instead of 4 (read pending)."
+step4=0
+if [[ $case_name == pass ]]; then
+  (
+    cd -- ../..
+    packages/dispatch/e2e/acceptance/production-delete-check.sh; test $? -eq 4 &&
+      packages/dispatch/e2e/acceptance/production-read-request.sh &&
+      packages/dispatch/e2e/acceptance/production-read-wait.sh &&
+      bun packages/dispatch/e2e/acceptance/decode-updates.ts --from-artifact
+  ) || step4=$?
+else
+  step1=0
+  bash "$acceptance/production-delete-check.sh" || step1=$?
+  if [[ $step1 != 4 ]]; then
+    unread_control "Command 1 exited $step1 instead of 4 (read pending)."
+  fi
+  case "$case_name" in
+    checkpoint|empty)
+      page=$(jq -er '.documents[0].artifactId' "$DISPATCH_CHECK_DIR/scenario.json")
+      bun "$acceptance/production-stack-read-control.ts" "$case_name" "$page"
+      ;;
+  esac
+  bash "$acceptance/production-read-request.sh" || unread_control "Command 2 failed."
+  bash "$acceptance/production-read-wait.sh" || unread_control "Command 3 did not finish the database read."
+  bun "$acceptance/decode-updates.ts" --from-artifact || step4=$?
 fi
-
 scenario=$DISPATCH_CHECK_DIR/scenario.json
 ids=$(jq -er '[.documents[].artifactId] | select(length == 2 and (unique | length == 2)) | select(all(test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))) | .[]' "$scenario")
 mapfile -t documents <<< "$ids"
-case "$case_name" in
-  checkpoint|empty)
-    bun "$acceptance/production-stack-read-control.ts" "$case_name" "${documents[0]}"
-    ;;
-esac
-
-slug=$(bash "$acceptance/production-read-request.sh") || unread_control "Command 2 failed."
-[[ -n $slug ]] || unread_control "Command 2 did not produce an output slug."
-bash "$acceptance/production-read-wait.sh" || unread_control "Command 3 did not finish the database read."
-step4=0
-bun "$acceptance/decode-updates.ts" --from-artifact || step4=$?
 final=$DISPATCH_CHECK_DIR/final.json
+slug=$(jq -er '.evidence.outputRef | select(test("^safe-delete-[0-9a-f-]+-[1-4]-doc-updates-output-json$"))' "$final") ||
+  unread_control "No finished decoder record names the requested output."
 for file in "$scenario" "$final"; do
   [[ -r $file ]] || continue
   record=$(jq -c . "$file")

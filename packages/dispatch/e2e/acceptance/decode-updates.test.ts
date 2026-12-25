@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import {
   checkedOutput,
   digest,
   type ExportFence,
+  fenceColumn,
   type Marker,
   namesFor,
   readReceipt,
@@ -25,6 +26,7 @@ import {
   type ScenarioDocument,
   sqlFor,
   stagingSmokeRecord,
+  type UpdateBounds,
   type UpdateRange,
 } from "./production-read-evidence";
 import { splitPsqlOutput } from "./production-read-fence";
@@ -137,18 +139,26 @@ function output(...lines: string[]) {
   return `kind\tartifact_id\tversion\tbytes\n${lines.length ? `${lines.join("\n")}\n` : ""}(${lines.length} ${lines.length === 1 ? "row" : "rows"})\n`;
 }
 
+function bound(range: UpdateRange): UpdateBounds {
+  return {
+    ...range,
+    rows: Number(BigInt(range.last) - BigInt(range.first) + 1n),
+    checkpoint: null,
+  };
+}
+
 function fixtureFence(scenario: Scenario): ExportFence {
   const before = Object.fromEntries(
     scenario.documents.map((doc) => [
       doc.artifactId,
-      fixtureRanges.get(doc) ?? { first: "1", last: "2" },
+      bound(fixtureRanges.get(doc) ?? { first: "1", last: "2" }),
     ])
   );
   return { before, after: structuredClone(before) };
 }
 
 function framedExport(raw: string, fence: ExportFence) {
-  return `safe_delete_before\n${JSON.stringify(fence.before)}\n(1 row)\n${raw}safe_delete_after\n${JSON.stringify(fence.after)}\n(1 row)\n`;
+  return `${fenceColumn}\n${JSON.stringify(fence.before)}\n(1 row)\n${raw}${fenceColumn}\n${JSON.stringify(fence.after)}\n(1 row)\n`;
 }
 
 function verdict(scenario: Scenario, raw: string, fence = fixtureFence(scenario)) {
@@ -242,18 +252,46 @@ test("refuses an unowned append before the range read even when clean text remai
 test("refuses a read when its range changes across the export", () => {
   const scenario = run();
   const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
-  const good = { [page]: { first: "1", last: "2" }, [cli]: { first: "1", last: "2" } };
+  const good = fixtureFence(scenario);
   for (const changed of [
     { first: "2", last: "2" },
     { first: "1", last: "3" },
   ]) {
     const result = verdict(scenario, raw, {
-      before: good,
-      after: { ...good, [page]: changed },
+      before: good.before,
+      after: { ...good.after, [page]: bound(changed) },
     });
     expect(result.verdict).toBe("UNKNOWN");
     expect(result.documents[1]?.texts?.C).toBe(true);
   }
+});
+
+test("a checkpoint committed only after the export makes that document UNKNOWN", () => {
+  const scenario = run();
+  const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
+  const fence = fixtureFence(scenario);
+  const pageBound = fence.after[page];
+  if (!pageBound) throw new Error("fixture did not observe the first document");
+  const observedAfter = { ...pageBound, rows: 2, checkpoint: "2" };
+  fence.after[page] = observedAfter;
+  const result = verdict(scenario, raw, fence);
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.documents[0]?.checkpoint).toBe(true);
+  expect(result.documents[1]?.texts?.C).toBe(true);
+});
+
+test("the stored row count must agree with the exported population", () => {
+  const scenario = run();
+  const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
+  const fence = fixtureFence(scenario);
+  const pageBound = fence.after[page];
+  if (!pageBound) throw new Error("fixture did not observe the first document");
+  const wrongCount = { ...pageBound, rows: 3, checkpoint: null };
+  fence.before[page] = wrongCount;
+  fence.after[page] = wrongCount;
+  const result = verdict(scenario, raw, fence);
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.documents[1]?.texts?.C).toBe(true);
 });
 
 test("refuses a gap in owned write receipts even with a complete export", () => {
@@ -324,7 +362,7 @@ for (const compact of [false, true]) {
         const [first, second] = scenario.documents;
         const folded = output(...rows(first, ["A", "C"], true), ...rows(second, ["A", "C"], true));
         const earlierFence = fixtureFence(scenario);
-        earlierFence.before[first.artifactId] = { first: "1", last: "2" };
+        earlierFence.before[first.artifactId] = bound({ first: "1", last: "2" });
         const interveningFold = verdict(scenario, folded, earlierFence);
         expect(interveningFold.verdict).toBe("UNKNOWN");
         expect(interveningFold.documents[0]?.texts).toBeNull();
@@ -749,6 +787,47 @@ function stagingSmoke(flag: "on" | "project:SDCHECK"): Scenario {
   };
 }
 
+function runStageCommand(stage: Scenario) {
+  const directory = mkdtempSync(join(tmpdir(), "safe-delete-stage-command-"));
+  try {
+    const fixture = join(directory, "playwright-result.json");
+    writeFileSync(fixture, JSON.stringify(stage), { mode: 0o600 });
+    writeFileSync(
+      join(directory, "bun"),
+      `#!/bin/sh
+if [ "\${4:-}" = playwright ]; then
+  cp "$STAGE_FIXTURE" "$DISPATCH_CHECK_DIR/staging-smoke.json"
+else
+  exec "$REAL_BUN" "$@"
+fi
+`,
+      { mode: 0o700 }
+    );
+    const result = spawnSync(
+      "/bin/bash",
+      [fileURLToPath(new URL("./production-delete-check.sh", import.meta.url))],
+      {
+        env: {
+          PATH: `${directory}:${process.env.PATH}`,
+          DISPATCH_CHECK_DIR: directory,
+          DISPATCH_CHECK_KUBE_CONTEXT: "none",
+          DISPATCH_URL: stage.origin,
+          STAGE_FIXTURE: fixture,
+          REAL_BUN: process.execPath,
+        },
+        encoding: "utf8",
+      }
+    );
+    expect(JSON.parse(readFileSync(join(directory, "staging-smoke.json"), "utf8"))).toEqual(
+      JSON.parse(JSON.stringify(stage))
+    );
+    expect(existsSync(join(directory, "doc-updates-read.sql"))).toBe(false);
+    return result;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 for (const flag of ["on", "project:SDCHECK"] as const) {
   test(`staging smoke with flag ${flag} skips Kubernetes and never decodes database evidence`, async () => {
     const scenario = stagingSmoke(flag);
@@ -768,31 +847,42 @@ for (const flag of ["on", "project:SDCHECK"] as const) {
       )
     );
     try {
-      const prepared = await prepareSafeDeleteRun(
-        {
-          DISPATCH_CHECK_MODE: "staging",
-          DISPATCH_CHECK_PROJECT: scenario.project,
-          DISPATCH_URL: scenario.origin,
-          DISPATCH_CHECK_BEARER: "dsp_fixture_staging_only",
-          DISPATCH_SESSION_ID: "fixture-staging-session",
-          DISPATCH_CHECK_S1_TAG: stagingFleet.deployment.releases.s1.tag,
-          DISPATCH_CHECK_S1_DIGEST: stagingFleet.deployment.releases.s1.digest,
-          DISPATCH_CHECK_S2_TAG: stagingFleet.deployment.releases.s2.tag,
-          DISPATCH_CHECK_S2_DIGEST: stagingImage,
-          DISPATCH_CHECK_S2_COMMIT: stagingCommit,
-          DISPATCH_CHECK_KUBE_CONTEXT: "none",
-          PATH: "",
-        },
-        scenario.runId,
-        "/fixture"
-      );
+      const env = {
+        DISPATCH_CHECK_OTHER_PROJECT: "OTHER",
+        DISPATCH_CHECK_PROJECT: scenario.project,
+        DISPATCH_URL: scenario.origin,
+        DISPATCH_CHECK_BEARER: "dsp_fixture_staging_only",
+        DISPATCH_SESSION_ID: "fixture-staging-session",
+        DISPATCH_CHECK_S1_TAG: stagingFleet.deployment.releases.s1.tag,
+        DISPATCH_CHECK_S1_DIGEST: stagingFleet.deployment.releases.s1.digest,
+        DISPATCH_CHECK_S2_TAG: stagingFleet.deployment.releases.s2.tag,
+        DISPATCH_CHECK_S2_DIGEST: stagingImage,
+        DISPATCH_CHECK_S2_COMMIT: stagingCommit,
+        DISPATCH_CHECK_KUBE_CONTEXT: "none",
+        PATH: "",
+      };
+      for (const [change, reason] of [
+        [
+          { DISPATCH_CHECK_MODE: "staging", DISPATCH_CHECK_KUBE_CONTEXT: "named-kube" },
+          /staging|Staging/u,
+        ],
+        [{ DISPATCH_CHECK_OTHER_PROJECT: env.DISPATCH_CHECK_PROJECT }, /OTHER_PROJECT/u],
+        [{ DISPATCH_CHECK_OTHER_PROJECT: undefined }, /OTHER_PROJECT/u],
+      ] as const) {
+        await expect(
+          prepareSafeDeleteRun({ ...env, ...change }, scenario.runId, "/fixture")
+        ).rejects.toThrow(reason);
+        expect(paths).toEqual([]);
+      }
+      const prepared = await prepareSafeDeleteRun(env, scenario.runId, "/fixture");
       expect(prepared.mode).toBe("staging");
       expect(paths).toEqual(["/healthz", "/api/v1/whoami"]);
       expect(prepared.deployment).toEqual(scenario.deployment);
       const enabled = flag === "on";
       const smokeProject = {
         artifactId: "c0000000-0000-4000-8000-000000000003",
-        issueKey: "SMOKE-1",
+        issueKey: "OTHER-1",
+        initialMatches: true,
         deleteStatus: enabled ? 200 : 409,
         deleteCode: enabled ? undefined : "ARTIFACT_NOT_UNTOUCHED",
         deleteExit: enabled ? 0 : 1,
@@ -807,29 +897,32 @@ for (const flag of ["on", "project:SDCHECK"] as const) {
         finalReadStatus: 200,
         finalTextMatches: true,
       };
-      const smoke = stagingSmokeRecord(
-        { ...scenario, deployment: prepared.deployment },
-        smokeProject
-      );
+      const value = { ...scenario, deployment: prepared.deployment };
+      const smoke = stagingSmokeRecord(value, smokeProject, "OTHER");
       expect(smoke).toMatchObject({
         mode: "staging",
         verdict: "PASS",
         smokeProject,
         documents: [{ storage: "NOT_RUN" }, { storage: "NOT_RUN" }],
       });
-      expect(() => stagingSmokeRecord(scenario, { ...smokeProject, restoreStatus: 202 })).toThrow();
-      expect(() =>
-        stagingSmokeRecord(scenario, { ...smokeProject, finalTextMatches: false })
-      ).toThrow();
+      for (const change of [{ restoreStatus: 202 }, { finalTextMatches: false }]) {
+        expect(stagingSmokeRecord(scenario, { ...smokeProject, ...change }, "OTHER").verdict).toBe(
+          "FAIL"
+        );
+      }
       const changed = structuredClone(scenario);
       const doc = changed.documents[0].checks.find(
         ({ name }) => name === "restored text exactly matches its pre-delete text"
       );
       if (!doc) throw new Error("the test has no exact restore observation");
       doc.passed = false;
-      expect(() => stagingSmokeRecord(changed, smokeProject)).toThrow(
-        "restored text exactly matches"
-      );
+      const failed = stagingSmokeRecord(changed, smokeProject, "OTHER");
+      expect(failed.verdict).toBe("FAIL");
+      expect(failed.reasons.join("\n")).toContain("restored text exactly matches");
+      const passedCommand = runStageCommand(smoke);
+      const failedCommand = runStageCommand(failed);
+      expect(passedCommand.status, passedCommand.stderr).toBe(0);
+      expect(failedCommand.status, failedCommand.stderr).toBe(1);
       const decoded = decodeStagingFleet(smoke, "staging");
       expect(decoded.status, decoded.stderr).toBe(3);
       expect(decoded.stderr).toContain("staging smoke records do not have a database read");
@@ -840,32 +933,41 @@ for (const flag of ["on", "project:SDCHECK"] as const) {
 }
 
 test("production refuses the staging record before requesting or decoding the read", () => {
-  const scenario = stagingSmoke("project:SDCHECK");
-  const decoded = decodeStagingFleet(scenario);
-  expect(decoded.status, decoded.stderr).toBe(3);
-  expect(decoded.stderr).toContain("staging smoke records do not have a database read");
-  const directory = mkdtempSync(join(tmpdir(), "safe-delete-prod-mode-"));
-  try {
-    writeFileSync(join(directory, "scenario.json"), JSON.stringify(scenario), { mode: 0o600 });
-    const read = spawnSync(
-      process.execPath,
-      [fileURLToPath(new URL("./production-read.ts", import.meta.url)), "request"],
-      {
-        env: {
-          ...process.env,
-          DISPATCH_CHECK_DIR: directory,
-          DISPATCH_CHECK_MODE: "deployment",
-          DISPATCH_URL: scenario.origin,
-          PATH: "",
-        },
-        encoding: "utf8",
+  const stage = stagingSmoke("project:SDCHECK");
+  for (const [scenario, file, kubeContext, why] of [
+    [stage, "staging-smoke.json", "", "staging smoke records do not have a database read"],
+    [stage, "scenario.json", "", "staging smoke records do not have a database read"],
+    [stagingFleet, "scenario.json", "none", "DISPATCH_CHECK_KUBE_CONTEXT=none selects staging"],
+  ] as const) {
+    const directory = mkdtempSync(join(tmpdir(), "safe-delete-prod-mode-"));
+    try {
+      const saved = JSON.stringify(scenario);
+      writeFileSync(join(directory, file), saved, { mode: 0o600 });
+      for (const [script, arg] of [
+        ["./production-read.ts", "request"],
+        ["./production-read.ts", "wait"],
+        ["./decode-updates.ts", "--from-artifact"],
+      ]) {
+        const read = spawnSync(
+          process.execPath,
+          [fileURLToPath(new URL(script, import.meta.url)), arg],
+          {
+            env: {
+              DISPATCH_CHECK_DIR: directory,
+              DISPATCH_CHECK_KUBE_CONTEXT: kubeContext,
+              DISPATCH_URL: scenario.origin,
+              PATH: "",
+            },
+            encoding: "utf8",
+          }
+        );
+        expect(read.status, read.stderr).toBe(3);
+        expect(read.stderr).toContain(why);
       }
-    );
-    expect(read.status, read.stderr).toBe(3);
-    expect(read.stderr).toContain("staging smoke records do not have a database read");
-    expect(existsSync(join(directory, "doc-updates-read.sql"))).toBe(false);
-  } finally {
-    rmSync(directory, { recursive: true });
+      expect(readdirSync(directory)).toEqual([file]);
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
   }
 });
 
@@ -1038,7 +1140,7 @@ test("reads authentic stdout but refuses a different query, origin, output or ps
   expect(() => checkedOutput(complete, framed.subarray(0, framed.length - 1))).toThrow();
   for (const text of [
     raw,
-    framed.toString("utf8").slice(0, framed.indexOf("safe_delete_after")),
+    framed.toString("utf8").slice(0, framed.lastIndexOf(fenceColumn)),
     framed.toString("utf8").slice(framed.indexOf("kind\tartifact_id")),
   ]) {
     const incomplete = Buffer.from(text);
@@ -1113,7 +1215,10 @@ test("wait and decode use the saved request without a slug and refuse invalid ha
     const slug = requested.stdout.trim();
     expect(slug).not.toBe("");
     const expectedSql = readFileSync(sqlPath, "utf8");
-    expect(expectedSql).toBe(
+    const statements = expectedSql.split(/;\n/).filter(Boolean);
+    expect(statements.length).toBe(3);
+    expect(statements[0]).toBe(statements[2]);
+    expect(`${statements[1]};\n`).toBe(
       `select 'checkpoint' as kind, artifact_id, ceiling as version, null::bytea as bytes
 from doc_checkpoints where artifact_id in ('${page}'::uuid, '${cli}'::uuid)
 union all
@@ -1147,13 +1252,7 @@ order by artifact_id, kind, version;\n`
     const waited = wait();
     expect(waited.status, waited.stderr).toBe(0);
     const submitted = readFileSync(tripwire, "utf8");
-    const beforeAt = submitted.indexOf("safe_delete_before");
-    const exportAt = submitted.indexOf(expectedSql);
-    const afterAt = submitted.indexOf("safe_delete_after");
-    expect(beforeAt).toBeGreaterThanOrEqual(0);
-    expect(exportAt).toBeGreaterThan(beforeAt);
-    expect(submitted.lastIndexOf(expectedSql)).toBe(exportAt);
-    expect(afterAt).toBeGreaterThanOrEqual(exportAt + expectedSql.length);
+    expect(submitted).toBe(expectedSql);
     const stdoutPath = join(directory, `${slug}.stdout`);
     expect(readFileSync(stdoutPath, "utf8")).toBe(framed);
     refuseDecode("the output slug does not belong", `${slug}-wrong`);

@@ -7,8 +7,9 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 `e2e/acceptance/production-delete-check.sh` types in two new documents of a scratch project.
 It deletes and restores the first through Chromium and the second using the `dispatch` command line.
 The first command records the stored update versions acknowledged on the run's own requests.
-The database reader reads the range just before and just after the export in one read-only invocation.
-It saves all three results together. Deployment and test-stack output use the same parser.
+The read request publishes one SQL file with three SELECTs: the bounds, the export, and the same bounds again.
+Each bound reads the first and last retained versions, row count, and checkpoint ceiling for each document.
+The controller checks the file's SHA-256, runs that file once on a read-only PostgreSQL connection, and saves the three results together. Deployment and test-stack output use the same parser.
 Only the decoded PostgreSQL read can finish the check.
 
 Run the test stack with `bazel test //packages/dispatch:e2e_production_safe_delete`.
@@ -43,7 +44,7 @@ test "$status" -eq 4 && bash e2e/acceptance/production-read-request.sh &&
 The first command does not run a database query itself.
 Exit 4 means the scenario finished and the PostgreSQL read is pending.
 Exit 2 means setup or the scenario failed; do not run the other commands.
-The request sends the controller the export query for only those two documents, plus the range queries that bracket it.
+The request and receipt bind the SHA-256 of the whole SQL file. Only the two run documents are queried.
 The export reads a checkpoint's position, never its contents.
 The decoder requires the complete, consecutive range retained by PostgreSQL between the two bound reads. That range may include a compacted first row.
 It must end at the run's last acknowledged write, with no extra versions.
@@ -52,13 +53,15 @@ It reports unknown if a bound is missing or changes, a row in the retained range
 The check proves what the database holds in one consistent read. A row missing from PostgreSQL itself, which looks the same as a legitimate fold, is outside what it can see.
 A retained fold that contains garbage-collected content gives `UNKNOWN`: PostgreSQL no longer holds the earlier text needed to prove it was never stored.
 
-For a staging smoke, set `DISPATCH_CHECK_MODE=staging`, `DISPATCH_CHECK_PROJECT=SDCHECK`, and `DISPATCH_URL` to staging.
-Use a staging personal bearer. Set `DISPATCH_CHECK_KUBE_CONTEXT=none` to skip the Kubernetes read; evidence then records that it was skipped.
-Run only `production-delete-check.sh`, once with the staging flag `project:SDCHECK` and once with `on`.
+For a staging smoke, set `DISPATCH_URL` to staging and set `DISPATCH_CHECK_PROJECT` to the selected scratch project.
+Set `DISPATCH_CHECK_OTHER_PROJECT` to a different project in which the staging personal bearer can write.
+Set `DISPATCH_CHECK_KUBE_CONTEXT=none` to select staging mode. It verifies the release against `/healthz` and the fleet, and records that it did not read Kubernetes.
+Run only `production-delete-check.sh`, once with the staging flag `project:<DISPATCH_CHECK_PROJECT>` and once with `on`, each in a new private directory.
 The page delete returns 204; the CLI requests a recipients envelope and gets 200. Each then reads 410, restores with 200, and reads the exact pre-delete text.
-The additional `SMOKE` document must refuse delete and restore with 409 when the flag excludes it. When the flag is `on`, the CLI deletes and restores it and checks the exact text.
-Exit 0 and `staging-smoke.json` mean the smoke passed. It produces no database read request.
-Both database commands and the decoder refuse staging records.
+The document in the other project must refuse delete and restore with 409 when the flag excludes it. When the flag is `on`, the CLI deletes and restores it and checks the exact text.
+The command writes `staging-smoke.json` with `PASS` and exits 0 if all checks hold, or writes `FAIL` and the reasons and exits 1 if a behavior check fails. Setup errors exit 2.
+Staging makes no database request. Commands 2 through 4 refuse staging mode and staging records.
+On the private stack, `//packages/dispatch:e2e_safe_delete_staging_project` and `//packages/dispatch:e2e_safe_delete_staging_on` exercise both settings in Chromium.
 
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI

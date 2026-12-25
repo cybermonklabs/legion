@@ -7,6 +7,7 @@ import {
   lifecycleChecks,
   type Marker,
   markerNames,
+  namesFor,
   privateDirectory,
   putJson,
   type Receipt,
@@ -196,17 +197,46 @@ export function decodeEvidence(scenario: Scenario, stdout: string, fence: Export
     const entry = stored.get(scenarioDocument.artifactId);
     if (!entry) continue;
     const { result, updates } = entry;
+    const before = fence.before[result.artifactId];
+    const after = fence.after[result.artifactId];
+    const exportedCeiling = result.ceiling;
+    result.ceiling = after?.checkpoint ?? exportedCeiling ?? before?.checkpoint ?? null;
+    result.checkpoint = result.ceiling !== null;
     if (result.checkpoint)
       reasons.push(`${result.path}: a checkpoint exists at version ${result.ceiling}`);
     if (result.rows === 0) reasons.push(`${result.path}: the read returned no doc_updates rows`);
-    if (result.checkpoint || result.rows === 0) continue;
-    const before = fence.before[result.artifactId];
-    const after = fence.after[result.artifactId];
-    if (!before || !after || before.first !== after.first || before.last !== after.last) {
-      reasons.push(`${result.path}: the stored update range changed across the export`);
+    if (
+      !before ||
+      !after ||
+      before.first !== after.first ||
+      before.last !== after.last ||
+      before.rows !== after.rows ||
+      before.checkpoint !== after.checkpoint
+    ) {
+      reasons.push(`${result.path}: the stored update bounds changed across the export`);
       continue;
     }
-    result.updateRange = before;
+    if (exportedCeiling !== before.checkpoint) {
+      reasons.push(
+        `${result.path}: the exported checkpoint differs from the database checkpoint ceiling`
+      );
+      continue;
+    }
+    const firstVersion = result.rows === 0 ? null : entry.first.toString();
+    const lastVersion = result.rows === 0 ? null : entry.last.toString();
+    if (
+      !entry.contiguous ||
+      firstVersion !== before.first ||
+      lastVersion !== before.last ||
+      result.rows !== before.rows
+    ) {
+      reasons.push(
+        `${result.path}: received ${result.rows} updates from ${firstVersion} to ${lastVersion}, not the database-retained contiguous range ${before.first} to ${before.last} (${before.rows} updates)`
+      );
+      continue;
+    }
+    if (result.checkpoint || firstVersion === null || lastVersion === null) continue;
+    result.updateRange = { first: firstVersion, last: lastVersion };
     const { writeReceipts } = scenarioDocument;
     const finalReceipt = writeReceipts.at(-1);
     if (
@@ -218,25 +248,15 @@ export function decodeEvidence(scenario: Scenario, stdout: string, fence: Export
       );
       continue;
     }
-    if (before.last !== finalReceipt) {
+    if (lastVersion !== finalReceipt) {
       reasons.push(`${result.path}: the export does not end at the run's last write receipt`);
-      continue;
-    }
-    if (
-      !entry.contiguous ||
-      entry.first !== BigInt(before.first) ||
-      entry.last !== BigInt(before.last)
-    ) {
-      reasons.push(
-        `${result.path}: received ${result.rows} updates from ${entry.first} to ${entry.last}, not the database-retained contiguous range ${before.first} to ${before.last}`
-      );
       continue;
     }
 
     const document = new Y.Doc({ gc: false });
     try {
       const first = updates[0];
-      if (before.first !== "1" && first !== undefined) {
+      if (firstVersion !== "1" && first !== undefined) {
         const { structs } = Y.decodeUpdate(first);
         requireEvidence(
           !structs.some(
@@ -347,6 +367,8 @@ async function main() {
     | (Receipt & {
         attempt: number;
         artifactSha256: string | null;
+        requestSlug: string;
+        outputSlug: string;
         exportFence?: ExportFence;
         coordinationOrigin: string | null;
       })
@@ -357,6 +379,10 @@ async function main() {
     requireEvidence(
       flag === "--from-artifact" && extra === undefined,
       "use --from-artifact [output-slug]"
+    );
+    requireEvidence(
+      process.env.DISPATCH_CHECK_KUBE_CONTEXT !== "none",
+      "DISPATCH_CHECK_KUBE_CONTEXT=none selects staging; no database read is allowed"
     );
     directory = await privateDirectory();
     const held = await scenarioIn(directory);
@@ -396,7 +422,15 @@ async function main() {
       (scenario.mode === "test") === (artifactSha256 === null),
       "the output does not match the selected read route"
     );
-    evidence = { ...receipt, attempt: output.attempt, artifactSha256, coordinationOrigin };
+    const { requestSlug, outputSlug } = namesFor(request, output.attempt);
+    evidence = {
+      ...receipt,
+      attempt: output.attempt,
+      artifactSha256,
+      requestSlug,
+      outputSlug,
+      coordinationOrigin,
+    };
     const stdout = checkedOutput(receipt, await readPrivateFile(join(directory, `${slug}.stdout`)));
     const { raw, exportFence } = splitPsqlOutput(stdout);
     evidence.exportFence = exportFence;
@@ -416,7 +450,7 @@ async function main() {
       ],
     };
   }
-  if (directory !== undefined) {
+  if (directory !== undefined && scenario?.mode !== "staging") {
     try {
       await putJson(join(directory, "final.json"), {
         mode: scenario?.mode ?? null,

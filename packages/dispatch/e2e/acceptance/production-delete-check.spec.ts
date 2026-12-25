@@ -37,43 +37,57 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
   if (!dir?.isDirectory() || (dir.mode & 0o077) !== 0 || dir.uid !== process.getuid?.()) {
     throw new Error("DISPATCH_CHECK_DIR must be a private directory owned by this user");
   }
-  const recordPath = join(
-    directory,
-    process.env.DISPATCH_CHECK_MODE === "staging" ? "staging-smoke.json" : "scenario.json"
-  );
-  if (
-    await lstat(recordPath).then(
-      () => true,
-      () => false
-    )
-  ) {
-    throw new Error("DISPATCH_CHECK_DIR already contains a result; use a new directory");
+  for (const result of ["scenario.json", "staging-smoke.json", "scenario-error.txt"]) {
+    if (
+      await lstat(join(directory, result)).then(
+        () => true,
+        () => false
+      )
+    ) {
+      throw new Error("DISPATCH_CHECK_DIR already contains a result; use a new directory");
+    }
   }
   try {
     const compact = process.env.DISPATCH_CHECK_TEST_COMPACTION === "1";
-    if (compact && process.env.DISPATCH_CHECK_MODE !== "test") {
-      throw new ScenarioSetupError("Compaction is a control for the test stack only");
-    }
-    const { context, mode, control, deployment, revoke } = await prepareSafeDeleteRun(
+    const { context, mode, control, deployment, otherProject, revoke } = await prepareSafeDeleteRun(
       process.env,
       runId,
       directory
     );
     let revoked: number | undefined;
-    const documents = await runSafeDeleteScenario(browser, context, async (document) => {
-      if (compact) {
-        if (document.writeReceipts.length < 2) {
-          throw new ScenarioSetupError("The compaction case did not write multiple updates");
+    const run = async () => {
+      const documents = await runSafeDeleteScenario(browser, context, async (document) => {
+        if (compact) {
+          if (document.writeReceipts.length < 2) {
+            throw new ScenarioSetupError("The compaction case did not write multiple updates");
+          }
+          await compactDocument(context.origin, context.bearer, document.artifactId);
+          document.checks.push({
+            name: "compaction hook accepted",
+            passed: true,
+            observed: "HTTP 204",
+          });
         }
-        await compactDocument(context.origin, context.bearer, document.artifactId);
-        document.checks.push({
-          name: "compaction hook accepted",
-          passed: true,
-          observed: "HTTP 204",
-        });
-      }
-      return { ...document, storage: mode === "staging" ? ("NOT_RUN" as const) : document.storage };
-    }).finally(async () => {
+        return {
+          ...document,
+          storage: mode === "staging" ? ("NOT_RUN" as const) : document.storage,
+        };
+      });
+      const { health } = deployment;
+      const smoke =
+        otherProject === undefined
+          ? undefined
+          : {
+              project: otherProject,
+              observation: await probeStagingSmokeProject(
+                context,
+                record(health) && health.document_delete === "on",
+                otherProject
+              ),
+            };
+      return { documents, smoke };
+    };
+    const { documents, smoke } = await run().finally(async () => {
       revoked = await revoke?.();
     });
     if (revoked !== undefined) {
@@ -85,11 +99,6 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
         });
       }
     }
-    const { health } = deployment;
-    const smokeProject =
-      mode === "staging"
-        ? await probeStagingSmokeProject(context, record(health) && health.document_delete === "on")
-        : undefined;
     const scenario = {
       runId,
       startedAt,
@@ -101,10 +110,11 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
       deployment,
       documents,
     };
+    const recordPath = join(directory, mode === "staging" ? "staging-smoke.json" : "scenario.json");
     const result =
-      smokeProject === undefined
+      smoke === undefined
         ? readScenario(scenario)
-        : stagingSmokeRecord(scenario, smokeProject);
+        : stagingSmokeRecord(scenario, smoke.observation, smoke.project);
     await writeFile(recordPath, `${JSON.stringify(result, null, 2)}\n`, {
       flag: "wx",
       mode: 0o600,

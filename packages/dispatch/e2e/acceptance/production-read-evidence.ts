@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 
 export const markerNames = ["A", "B", "C", "D", "E"] as const;
 export type Marker = (typeof markerNames)[number];
@@ -23,9 +24,16 @@ export interface UpdateRange {
   first: string;
   last: string;
 }
+export interface UpdateBounds {
+  first: string | null;
+  last: string | null;
+  rows: number;
+  checkpoint: string | null;
+}
+
 export interface ExportFence {
-  before: Record<string, UpdateRange | null>;
-  after: Record<string, UpdateRange | null>;
+  before: Record<string, UpdateBounds>;
+  after: Record<string, UpdateBounds>;
 }
 
 export interface ScenarioDocument {
@@ -192,16 +200,21 @@ export function isUpdateVersion(value: unknown): value is string {
   return matches(value, /^[1-9][0-9]{0,18}$/u) && BigInt(value) <= 9223372036854775807n;
 }
 
-function readUpdateRange(value: unknown): UpdateRange | null {
+function readUpdateBounds(value: unknown): UpdateBounds | null {
   if (
     !record(value) ||
-    !isUpdateVersion(value.first) ||
-    !isUpdateVersion(value.last) ||
-    BigInt(value.first) > BigInt(value.last)
+    typeof value.rows !== "number" ||
+    !Number.isSafeInteger(value.rows) ||
+    value.rows < 0 ||
+    (value.checkpoint !== null && value.checkpoint !== "0" && !isUpdateVersion(value.checkpoint))
   ) {
     return null;
   }
-  return { first: value.first, last: value.last };
+  const { first, last, rows, checkpoint } = value;
+  if (rows === 0) return first === null && last === null ? { first, last, rows, checkpoint } : null;
+  return isUpdateVersion(first) && isUpdateVersion(last) && BigInt(first) <= BigInt(last)
+    ? { first, last, rows, checkpoint }
+    : null;
 }
 
 export function readExportFence(value: unknown): ExportFence {
@@ -214,10 +227,10 @@ export function readExportFence(value: unknown): ExportFence {
     requireEvidence(pairs.length === 2, "the export fence does not name two artifacts");
     return Object.fromEntries(
       pairs.map(([artifactId, observation]) => {
-        const range = readUpdateRange(observation);
+        const range = readUpdateBounds(observation);
         requireEvidence(
-          uuid.test(artifactId) && (observation === null || range !== null),
-          "the export fence has an invalid artifact or update range"
+          uuid.test(artifactId) && range !== null,
+          "the export fence has an invalid artifact, update range, row count or checkpoint ceiling"
         );
         return [artifactId, range];
       })
@@ -304,8 +317,8 @@ export function deploymentEvidence(
   const skipped =
     mode === "staging" && kubernetes.context === "none" && kubernetes.skipped === true;
   requireEvidence(
-    !skipped || Object.keys(kubernetes).length === 2,
-    "the staging record mixes skipped and observed Kubernetes evidence"
+    mode !== "staging" || (skipped && Object.keys(kubernetes).length === 2),
+    "staging must record that Kubernetes was skipped"
   );
   requireEvidence(
     Array.isArray(fleet) &&
@@ -362,9 +375,7 @@ export function readScenario(value: unknown): Scenario {
       iso(value.endedAt) &&
       value.startedAt <= value.endedAt &&
       matches(value.project, /^[A-Z][A-Z0-9_]*$/u) &&
-      (value.mode === "test" ||
-        value.mode === "deployment" ||
-        (value.mode === "staging" && value.project === "SDCHECK")) &&
+      (value.mode === "test" || value.mode === "deployment" || value.mode === "staging") &&
       (value.control === "none" ||
         (value.mode === "test" &&
           (value.control === "delete_count_fence_off" ||
@@ -375,7 +386,8 @@ export function readScenario(value: unknown): Scenario {
       value.documents.length === 2,
     "the scenario record is incomplete or invalid"
   );
-  const origin = readOrigin(value.origin, value.mode);
+  const privateSmoke = value.mode === "staging" && value.deployment.testHarness === true;
+  const origin = readOrigin(value.origin, privateSmoke ? "test" : value.mode);
   requireEvidence(origin === value.origin, "the scenario did not record a canonical origin");
   if (value.mode !== "test") deploymentEvidence(value.deployment, value.project, value.mode);
   const storage = value.mode === "staging" ? "NOT_RUN" : "PENDING";
@@ -410,6 +422,7 @@ export function readScenario(value: unknown): Scenario {
 interface SmokeProjectObservation {
   artifactId: string;
   issueKey: string;
+  initialMatches: boolean;
   deleteStatus: number;
   deleteCode?: string;
   deleteExit: number;
@@ -425,62 +438,106 @@ interface SmokeProjectObservation {
   finalTextMatches: boolean;
 }
 
-export function stagingSmokeRecord(value: unknown, smokeProject: SmokeProjectObservation) {
+export function stagingSmokeRecord(
+  value: unknown,
+  smokeProject: SmokeProjectObservation,
+  otherProject: string
+) {
   const scenario = readScenario(value);
   const { health } = scenario.deployment;
   requireEvidence(scenario.mode === "staging" && record(health), "expected a staging smoke");
+  const reasons: string[] = [];
   for (const { path, checks } of scenario.documents) {
-    requireEvidence(
-      checks.some(({ name }) => name === "restored text exactly matches its pre-delete text"),
-      `${path}: exact restored text was not compared`
-    );
-    const failure = checks.find(({ passed }) => !passed);
-    requireEvidence(!failure, `${path}: ${failure?.name} (${failure?.observed})`);
+    if (!checks.some(({ name }) => name === "restored text exactly matches its pre-delete text")) {
+      reasons.push(`${path}: exact restored text was not compared`);
+    }
+    for (const { name, passed, observed } of checks) {
+      if (!passed) reasons.push(`${path}: ${name} (${observed})`);
+    }
   }
   requireEvidence(
-    matches(smokeProject.artifactId, uuid) && /^SMOKE-[1-9][0-9]*$/u.test(smokeProject.issueKey),
-    "the additional staging document is not in SMOKE"
+    matches(otherProject, PROJECT_KEY_PATTERN) &&
+      otherProject !== scenario.project &&
+      matches(smokeProject.artifactId, uuid) &&
+      scenario.documents.every(({ artifactId }) => artifactId !== smokeProject.artifactId) &&
+      issueKey.test(smokeProject.issueKey) &&
+      smokeProject.issueKey.startsWith(`${otherProject}-`),
+    "the additional staging document is not in the configured other project"
   );
   const enabled = health.document_delete === "on";
-  requireEvidence(
-    enabled
-      ? smokeProject.deleteExit === 0 &&
-          smokeProject.deleteStatus === 200 &&
-          smokeProject.deleteRecipientsEnvelope &&
-          smokeProject.readAfterDeleteStatus === 410 &&
-          smokeProject.readAfterDeleteCode === "ARTIFACT_DELETED" &&
-          smokeProject.restoreExit === 0 &&
-          smokeProject.restoreStatus === 200
-      : smokeProject.deleteExit !== 0 &&
-          smokeProject.deleteStatus === 409 &&
-          smokeProject.deleteCode === "ARTIFACT_NOT_UNTOUCHED" &&
-          smokeProject.deleteNamesProjectFlag &&
-          smokeProject.readAfterDeleteStatus === 200 &&
-          smokeProject.textUnchangedAfterDeleteRefusal &&
-          smokeProject.restoreExit !== 0 &&
-          smokeProject.restoreStatus === 409 &&
-          smokeProject.restoreCode === "RESTORE_NOT_AVAILABLE",
-    "the staging SMOKE project did not get the expected delete, read and restore answers"
-  );
-  requireEvidence(
-    smokeProject.finalReadStatus === 200 && smokeProject.finalTextMatches,
-    "the staging SMOKE document's final text differs from its original text"
-  );
-  return { ...scenario, smokeProject, verdict: "PASS" };
+  if (!smokeProject.initialMatches) {
+    reasons.push(`${otherProject}: the first read did not match the expected text and flag`);
+  }
+  const expectedLifecycle = enabled
+    ? smokeProject.deleteExit === 0 &&
+      smokeProject.deleteStatus === 200 &&
+      smokeProject.deleteRecipientsEnvelope &&
+      smokeProject.readAfterDeleteStatus === 410 &&
+      smokeProject.readAfterDeleteCode === "ARTIFACT_DELETED" &&
+      smokeProject.restoreExit === 0 &&
+      smokeProject.restoreStatus === 200
+    : smokeProject.deleteExit !== 0 &&
+      smokeProject.deleteStatus === 409 &&
+      smokeProject.deleteCode === "ARTIFACT_NOT_UNTOUCHED" &&
+      smokeProject.deleteNamesProjectFlag &&
+      smokeProject.readAfterDeleteStatus === 200 &&
+      smokeProject.textUnchangedAfterDeleteRefusal &&
+      smokeProject.restoreExit !== 0 &&
+      smokeProject.restoreStatus === 409 &&
+      smokeProject.restoreCode === "RESTORE_NOT_AVAILABLE";
+  if (!expectedLifecycle) {
+    reasons.push(`${otherProject}: delete, read and restore did not give the expected answers`);
+  }
+  if (smokeProject.finalReadStatus !== 200 || !smokeProject.finalTextMatches) {
+    reasons.push(`${otherProject}: the final text differs from the original text`);
+  }
+  return {
+    ...scenario,
+    otherProject,
+    smokeProject,
+    verdict: reasons.length === 0 ? "PASS" : "FAIL",
+    reasons,
+  };
 }
 
-export function sqlFor(scenario: Scenario) {
+function queryArtifacts(scenario: Scenario): [string, string] {
   const [first, second] = scenario.documents.map(({ artifactId }) => artifactId);
   requireEvidence(
     matches(first, uuid) && matches(second, uuid) && first !== second,
     "the query requires two distinct canonical artifact IDs"
   );
+  return [first, second];
+}
+
+export const fenceColumn = "safe_delete_bounds";
+
+export function boundSelectFor(scenario: Scenario) {
+  const [first, second] = queryArtifacts(scenario);
+  return `select json_object_agg(requested.id::text, json_build_object(
+  'first', bounds.first_version::text, 'last', bounds.last_version::text,
+  'rows', bounds.rows, 'checkpoint', checkpoint.ceiling::text
+)) as ${fenceColumn}
+from (values ('${first}'::uuid), ('${second}'::uuid)) as requested(id)
+cross join lateral (
+  select min(version) as first_version, max(version) as last_version, count(version) as rows
+  from doc_updates where artifact_id = requested.id
+) as bounds
+left join doc_checkpoints as checkpoint on checkpoint.artifact_id = requested.id;\n`;
+}
+
+export function exportSelectFor(scenario: Scenario) {
+  const [first, second] = queryArtifacts(scenario);
   const ids = `'${first}'::uuid, '${second}'::uuid`;
   return `select 'checkpoint' as kind, artifact_id, ceiling as version, null::bytea as bytes
 from doc_checkpoints where artifact_id in (${ids})
 union all
 select 'update', artifact_id, version, update from doc_updates where artifact_id in (${ids})
 order by artifact_id, kind, version;\n`;
+}
+
+export function sqlFor(scenario: Scenario) {
+  const bound = boundSelectFor(scenario);
+  return bound + exportSelectFor(scenario) + bound;
 }
 
 export function digest(content: string | Uint8Array) {
@@ -548,9 +605,9 @@ export async function requestIn(
     slug === undefined || slug === outputSlug,
     "the output slug does not belong to this scenario"
   );
-  const sql = sqlFor(scenario);
+  const sql = await readPrivateFile(join(directory, "doc-updates-read.sql"));
   requireEvidence(
-    (await readPrivateFile(join(directory, "doc-updates-read.sql"))).equals(Buffer.from(sql)),
+    sql.equals(Buffer.from(sqlFor(scenario))),
     "the SQL file differs from the approved query"
   );
   return { request, coordinationOrigin, outputSlug, sql };
@@ -647,6 +704,12 @@ export async function privateDirectory() {
     dir.isDirectory() && (dir.mode & 0o077) === 0 && dir.uid === process.getuid?.(),
     "DISPATCH_CHECK_DIR must be a private directory owned by this user"
   );
+  try {
+    await lstat(join(path, "staging-smoke.json"));
+    throw new UnknownEvidence("staging smoke records do not have a database read");
+  } catch (error) {
+    if (!record(error) || error.code !== "ENOENT") throw error;
+  }
   return path;
 }
 
