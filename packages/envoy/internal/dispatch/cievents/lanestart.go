@@ -164,14 +164,26 @@ func sameInstant(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-const lockHeadHolds = `select pg_advisory_xact_lock(hashtext('ci_lane_head_holds'), hashtext(lower($1) || '@' || $2))`
+const lockHeadKeysSQL = `select pg_advisory_xact_lock(hashtext('ci_lane_head_holds'), k)
+	from (select distinct hashtext(lower(h.repo) || '@' || h.sha) as k from unnest($1::text[], $2::text[]) as h (repo, sha)) keys
+	order by k`
 
-func lockHeadHoldsOf(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, lockHeadHolds, repo, sha)
+func lockHeadKeys(ctx context.Context, tx pgx.Tx, heads []headKey) error {
+	if len(heads) == 0 {
+		return nil
+	}
+	repos, shas := make([]string, len(heads)), make([]string, len(heads))
+	for i, head := range heads {
+		repos[i], shas[i] = head.repo, head.sha
+	}
+	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, shas); err != nil {
+		return fmt.Errorf("cievents: lock the holds of %d heads: %w", len(heads), err)
+	}
+	return nil
 }
 
 func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced *time.Time, msg Message) error {
-	if err := lockHeadHoldsOf(ctx, tx, repo, sha); err != nil {
+	if err := lockHeadKeys(ctx, tx, []headKey{{repo: repo, sha: sha}}); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, holdOnReplace, repo, sha, replaced, msg.Kind, msg.ID)
@@ -274,7 +286,7 @@ func HoldHead(ctx context.Context, pool *store.Pool, hold HeadHold) error {
 	if err := CheckLane(ctx, tx, hold.Activation); err != nil {
 		return err
 	}
-	if err := lockHeadHoldsOf(ctx, tx, hold.Repo, hold.SHA); err != nil {
+	if err := lockHeadKeys(ctx, tx, []headKey{{repo: hold.Repo, sha: hold.SHA}}); err != nil {
 		return err
 	}
 	held, err := tx.Exec(ctx, holdBackfillHead, hold.Activation, hold.Repo, hold.SHA, hold.Kind, hold.Cause, hold.Replaces)

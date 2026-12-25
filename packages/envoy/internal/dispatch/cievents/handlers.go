@@ -1,7 +1,6 @@
 package cievents
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,17 +83,11 @@ func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Messag
 				continue
 			}
 			if repo, sha, ok := handler.Head(msg); ok && repo != "" && sha != "" {
-				heads = append(heads, headKey{strings.ToLower(repo), sha})
+				heads = append(heads, headKey{repo: repo, sha: sha})
 			}
 		}
 	}
-	slices.SortFunc(heads, func(a, b headKey) int { return cmp.Or(strings.Compare(a.repo, b.repo), strings.Compare(a.sha, b.sha)) })
-	for _, head := range slices.Compact(heads) {
-		if err := lockHeadHoldsOf(ctx, tx, head.repo, head.sha); err != nil {
-			return fmt.Errorf("cievents: lock the holds of %s@%s: %w", head.repo, head.sha, err)
-		}
-	}
-	return nil
+	return lockHeadKeys(ctx, tx, heads)
 }
 
 func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {
