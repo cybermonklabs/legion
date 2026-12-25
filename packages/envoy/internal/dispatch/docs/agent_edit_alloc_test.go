@@ -14,6 +14,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -25,6 +26,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+// checkFixturesEnv set to 1, as the edit-cost Job (job.sh) sets it, runs the fork rows and the
+// room heap test on the fixtures their Verification checks name. Unset, as in CI's test parts,
+// they run smaller fixtures, where what they assert does not depend on the document's size.
+const checkFixturesEnv = "DISPATCH_CHECK_FIXTURES"
+
+func checkFixtures() bool { return os.Getenv(checkFixturesEnv) == "1" }
+
+// editCostForkProseBytes is the size of the prose the fork rows edit: the check's 1 MiB, or
+// 100 KiB in CI. A row's fork reads, the blocks it reads, copies and renders and its whole
+// renders are counts of the edit's own work, the same at either size.
+func editCostForkProseBytes() int {
+	if checkFixtures() {
+		return 1 << 20
+	}
+	return 100 << 10
+}
 
 // editCostAllocated is what one call of run allocates: the least of attempts runs of it, so a
 // garbage collection or a pool's first growth inside one run is not read as the call's own cost.
@@ -96,9 +114,9 @@ const editCostFootnoteAttempts = 3
 
 // An agent edit reads its state once and touches only required blocks. The warm and
 // cold rows run both without a precondition and with the document token the edit
-// before it answered, on the 1 MiB prose fixture; the footnote rows below hold a definition the
-// edited paragraph refers to, and then a thousand of them beside a thousand blocks of another
-// kind holding the same bytes, whose two edits allocate alike.
+// before it answered, on the prose fixture editCostForkProseBytes sizes; the footnote rows
+// below hold a definition the edited paragraph refers to, and then a thousand of them beside a
+// thousand blocks of another kind holding the same bytes, whose two edits allocate alike.
 //
 //nolint:paralleltest // it changes GOMAXPROCS and GOGC for allocation measurements.
 func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
@@ -111,7 +129,8 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 	oldGCPercent := debug.SetGCPercent(20)
 	defer debug.SetGCPercent(oldGCPercent)
 	logEditCostRuntime(t, "guarded")
-	markdown := proseMarkdown(t, 1<<20)
+	markdown := proseMarkdown(t, editCostForkProseBytes())
+	t.Logf("the fork rows edit %d bytes of prose (%s=%q)", len(markdown), checkFixturesEnv, os.Getenv(checkFixturesEnv))
 	service, artifactID := editCostRoom(t, markdown)
 	// editCostRoom seeds the fixture over createDocument's placeholder version 1, which no pass
 	// indexed: the first edit would be the document's first indexing, which reads that version

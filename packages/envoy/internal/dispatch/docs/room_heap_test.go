@@ -35,9 +35,17 @@ const (
 	heapTreeCommitEnv = "ROOM_HEAP_TREE"
 )
 
+// heapFixtureMarkdown is the prose the prose and ask fixtures hold: the check's 1 MiB, 57,600
+// elements, or 256 KiB in CI, where every arm's ratio was measured the same.
 func heapFixtureMarkdown(t *testing.T) string {
 	t.Helper()
-	return proseFixture1MiB(t)
+	size := 256 << 10
+	if checkFixtures() {
+		size = 1 << 20
+	}
+	prose := proseMarkdown(t, size)
+	t.Logf("room-heap: prose holds %d bytes (%s=%q)", len(prose), checkFixturesEnv, os.Getenv(checkFixturesEnv))
+	return prose
 }
 
 func heapAskFixtureMarkdown(t *testing.T, prose string) string {
@@ -67,14 +75,18 @@ func heapTaskFixtureMarkdown(prose string) string {
 	return b.String()
 }
 
+// heapAsksChecksFixtureMarkdown is a head of prose and then heapAsksChecksBlocks asks and as many
+// checks, the head 64 KiB for 400 of each and in that proportion for fewer, so the blocks' share
+// of the document, which the Blocks read's ratio follows, is the same at either count.
 func heapAsksChecksFixtureMarkdown(prose string) string {
-	head := prose[:min(len(prose), 64<<10)]
+	blocks := heapAsksChecksBlocks()
+	head := prose[:min(len(prose), (64<<10)*blocks/400)]
 	if end := strings.LastIndex(head, "\n\n"); end > 0 {
 		head = head[:end]
 	}
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(head, "\n"))
-	for block := range heapAsksChecksBlocks {
+	for block := range blocks {
 		fmt.Fprintf(&b, "\n\n:::ask{#q%d urgency=\"low\"}\nShip part %d now?\n\n- Yes: Now.\n- No: Later.\n:::", block, block)
 		fmt.Fprintf(&b, "\n\n:::check{#k%d subject=\"code\" program=\"worker\"}\nPart %d passes its check.\n:::", block, block)
 	}
@@ -82,7 +94,14 @@ func heapAsksChecksFixtureMarkdown(prose string) string {
 	return b.String()
 }
 
-const heapAsksChecksBlocks = 400
+// heapAsksChecksBlocks is how many asks, and as many checks, the asks-and-checks fixture holds:
+// 400 for the check's run, 100 in CI, where every ratio was measured within 0.01 of the 400's.
+func heapAsksChecksBlocks() int {
+	if checkFixtures() {
+		return 400
+	}
+	return 100
+}
 
 type preparedHeapFixture struct {
 	state     []byte
@@ -91,8 +110,8 @@ type preparedHeapFixture struct {
 }
 
 // heapFixture is one document the room heap test measures: its name in the figures, its markdown
-// built from the 1 MiB prose, the asks its reads answer, whether it measures the decoded document
-// alone (arm 1), and the number its trials' issues count up from.
+// built from the prose (heapFixtureMarkdown), the asks its reads answer, whether it measures the
+// decoded document alone (arm 1), and the number its trials' issues count up from.
 type heapFixture struct {
 	name     string
 	markdown func(t *testing.T, prose string) string
@@ -116,7 +135,7 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		{name: "prose", markdown: func(_ *testing.T, prose string) string { return prose }, decoded: true, issues: 1},
 		{name: "ask", markdown: heapAskFixtureMarkdown, asks: 1, issues: 100},
 		{name: "task", markdown: func(_ *testing.T, prose string) string { return heapTaskFixtureMarkdown(prose) }, issues: 200},
-		{name: "asks-checks", markdown: func(_ *testing.T, prose string) string { return heapAsksChecksFixtureMarkdown(prose) }, asks: heapAsksChecksBlocks, issues: 300},
+		{name: "asks-checks", markdown: func(_ *testing.T, prose string) string { return heapAsksChecksFixtureMarkdown(prose) }, asks: heapAsksChecksBlocks(), issues: 300},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			ran++

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func proseFixture1MiB(t *testing.T) string { return proseMarkdown(t, 1<<20) }
-
 func proseFixture100KiB(t *testing.T) string { return proseMarkdown(t, 100<<10) }
 
 func proseMarkdown(t testing.TB, size int) string {

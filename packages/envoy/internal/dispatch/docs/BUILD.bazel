@@ -235,8 +235,10 @@ _FORK = ["TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks"]
 _ROOM_HEAP = ["TestAnEditedRoomHoldsOneCopyOfItsDocument"]
 
 # keep
+_INDEX_ROWS = ["TestAnEditsIndexAllocatesInProportion"]
+
+# keep
 _INDEX_COST = [
-    "TestAnEditsIndexAllocatesInProportion",
     "TestAnEditsPointerCheckAllocatesInProportion",
     "TestAnIndexResolvesAllScannedIssueKeysInOneRead",
     "TestAnUnmeasuredLayoutsMentionScanAllocatesNothing",
@@ -728,9 +730,7 @@ go_test_part(
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_SETTLEMENT_STRESS + _FORK + _ROOM_HEAP),
-        "-test.skip",
-        anchored(_ROOM_HEAP) + "/^(ask|asks-checks)$$",
+        anchored(_SETTLEMENT_STRESS),
         "-test.v",
     ],
     deadline = 120,
@@ -772,7 +772,7 @@ go_test_part(
     of = "docs_norace_test",
     args = [
         "-test.run",
-        anchored(_PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD),
+        anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
     shared = True,
@@ -781,13 +781,11 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "docs_norace_room_heap_test",
+    name = "docs_norace_conditional_placement_test",
     of = "docs_norace_test",
     args = [
         "-test.run",
-        anchored(_INDEX_COST + _ROOM_HEAP),
-        "-test.skip",
-        anchored(_ROOM_HEAP) + "/^(prose|task)$$",
+        anchored(_CONDITIONAL_PLACEMENT_REBUILD),
         "-test.v",
     ],
     shared = True,
@@ -804,6 +802,128 @@ go_test_part(
     ],
     shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_fork_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FORK),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_heap_prose_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ROOM_HEAP) + "/^prose$$",
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_heap_ask_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ROOM_HEAP) + "/^ask$$",
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_heap_task_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ROOM_HEAP) + "/^task$$",
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_heap_asks_checks_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ROOM_HEAP) + "/^asks-checks$$",
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_index_warm_cold_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_INDEX_ROWS) + "/^(warm|cold)$$",
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_index_rows_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_INDEX_ROWS),
+        "-test.skip",
+        anchored(_INDEX_ROWS) + "/^(warm|cold)$$",
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_index_cost_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_INDEX_COST),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep

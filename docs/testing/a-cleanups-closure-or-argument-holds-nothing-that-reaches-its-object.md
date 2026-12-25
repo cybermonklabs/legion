@@ -26,13 +26,15 @@ CI runs it in the document package's race tests, `docs_test` and its numbered sh
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
 The same `env` reaches the package's plain Bazel test targets:
 
-- `docs_norace_test` checks settlement past ygo's default pending queue, an agent edit's fork reads and the room heap of the prose and task fixtures, and `docs_norace_room_heap_test` an edit's index allocations and the room heap of the ask and asks-and-checks fixtures.
+- `docs_norace_test` checks settlement past ygo's default pending queue.
 
 - `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
 
-- `docs_norace_placement_test` checks insert placement past the decode cap, plain and conditional.
+- `docs_norace_placement_test` and `docs_norace_conditional_placement_test` check insert placement past the decode cap.
 
 - `docs_norace_render_test` runs the full-size render storms.
+
+- `docs_norace_fork_test`, `docs_norace_heap_prose_test`, `docs_norace_heap_ask_test`, `docs_norace_heap_task_test`, `docs_norace_heap_asks_checks_test`, the three `docs_norace_index_*_test` parts and `docs_norace_edit_cost_test` check an agent edit's cost and an edited room's heap.
 
 - `docs_edit_rebuild_test` checks edit rebuilds past the decode cap, and `docs_edit_rebuild_refusal_test` their refusals.
 

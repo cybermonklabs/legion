@@ -291,7 +291,7 @@ readonly -a copySkipped=(
   packages/envoy/internal/dispatch/docs/write_corpus_test.go
   packages/envoy/internal/dispatch/docs/write_corpus_compat_test.go
   packages/envoy/internal/dispatch/docs/write_corpus_reads_test.go
-  # The room heap test, through the head's proseFixture1MiB and the layout its seedRendering returns.
+  # The room heap test, through the layout the head's seedRendering returns.
   packages/envoy/internal/dispatch/docs/room_heap_test.go
 )
 
@@ -700,6 +700,9 @@ if [ -f "$OUT/skipped.txt" ]; then put "$OUT/skipped.txt"; fi
 # and builds and tests one package at a time (GOFLAGS' -p=1), so no command repeats -p=1.
 export GOGC=20 GOMAXPROCS=1
 export GOFLAGS="${GOFLAGS:-} -p=1"
+# The tests run the fixtures the Verification checks name, not the smaller ones CI's parts run
+# (DISPATCH_CHECK_FIXTURES in docs/agent_edit_alloc_test.go).
+export DISPATCH_CHECK_FIXTURES=1
 say "go $(cd "$SRC/head/packages/envoy" && go version)"
 
 # Postgres answers on the sidecar before any test asks it. Postgres binds its port once it is

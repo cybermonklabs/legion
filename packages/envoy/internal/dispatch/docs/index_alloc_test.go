@@ -36,8 +36,15 @@ import (
 const editIndexAllocBudget = 64 << 10
 
 // editIndexAllocSizes are the two documents the rows measure on: the same edit and the same
-// mentions, with 100 untouched paragraphs beside them and with 10,000.
-var editIndexAllocSizes = []int{100, 10_000}
+// mentions, with 100 untouched paragraphs beside them and with 10,000 for the check's run
+// (checkFixtures), or 2,000 in CI. Over 10,000 the budget catches a pass allocating 6.6 bytes
+// or more per stored row; over 2,000, 34 bytes or more.
+var editIndexAllocSizes = func() []int {
+	if checkFixtures() {
+		return []int{100, 10_000}
+	}
+	return []int{100, 2_000}
+}()
 
 // editIndexAllocAttempts is how many times each measurement runs; the least of them is the
 // operation's cost (editCostAllocated).
@@ -45,8 +52,9 @@ const editIndexAllocAttempts = 2
 
 // An agent edit's index allocates in proportion to what the edit changed, not to the document it
 // changed it in: the same edit with the same mentions, while the untouched paragraphs grow from
-// 100 to 10,000, indexes within editIndexAllocBudget of the same bytes. A failing allocation
-// row uses the EDITCOST-EXPECTED marker.
+// 100 to editIndexAllocSizes' larger count, indexes within editIndexAllocBudget of the same
+// bytes. A failing allocation row uses the EDITCOST-EXPECTED marker. Each row is a subtest, so
+// CI's parts can split them; a warm row that fails, as at the base, ends the test there.
 //
 //nolint:paralleltest // it changes GOMAXPROCS and GOGC for allocation measurements.
 func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
@@ -59,31 +67,37 @@ func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
 	oldGCPercent := debug.SetGCPercent(20)
 	defer debug.SetGCPercent(oldGCPercent)
 	logEditCostRuntime(t, "guarded")
-	warm := map[int]uint64{}
-	for _, paragraphs := range editIndexAllocSizes {
-		warm[paragraphs] = editIndexAllocMeasure(t, paragraphs, false)
-	}
-	if grown := editIndexAllocGrowth(warm); grown > editIndexAllocBudget {
-		failAsExpectedAtBase(t, "the index allocation", "the warm edit's index",
-			"the index of the edit allocates %d bytes over %d untouched paragraphs and %d over %d, %d bytes apart, want them within %d",
-			warm[editIndexAllocSizes[1]], editIndexAllocSizes[1], warm[editIndexAllocSizes[0]], editIndexAllocSizes[0], grown, editIndexAllocBudget)
+	if !t.Run("warm", func(t *testing.T) {
+		warm := map[int]uint64{}
+		for _, paragraphs := range editIndexAllocSizes {
+			warm[paragraphs] = editIndexAllocMeasure(t, paragraphs, false)
+		}
+		if grown := editIndexAllocGrowth(warm); grown > editIndexAllocBudget {
+			failAsExpectedAtBase(t, "the index allocation", "the warm edit's index",
+				"the index of the edit allocates %d bytes over %d untouched paragraphs and %d over %d, %d bytes apart, want them within %d",
+				warm[editIndexAllocSizes[1]], editIndexAllocSizes[1], warm[editIndexAllocSizes[0]], editIndexAllocSizes[0], grown, editIndexAllocBudget)
+		}
+	}) {
+		return
 	}
 
-	cold := map[int]uint64{}
-	for _, paragraphs := range editIndexAllocSizes {
-		cold[paragraphs] = editIndexAllocMeasure(t, paragraphs, true)
-	}
-	if grown := editIndexAllocGrowth(cold); grown > editIndexAllocBudget {
-		t.Errorf("the index of a cold edit allocates %d bytes over %d untouched paragraphs and %d over %d, %d bytes apart, want them within %d",
-			cold[editIndexAllocSizes[1]], editIndexAllocSizes[1], cold[editIndexAllocSizes[0]], editIndexAllocSizes[0], grown, editIndexAllocBudget)
-	}
+	t.Run("cold", func(t *testing.T) {
+		cold := map[int]uint64{}
+		for _, paragraphs := range editIndexAllocSizes {
+			cold[paragraphs] = editIndexAllocMeasure(t, paragraphs, true)
+		}
+		if grown := editIndexAllocGrowth(cold); grown > editIndexAllocBudget {
+			t.Errorf("the index of a cold edit allocates %d bytes over %d untouched paragraphs and %d over %d, %d bytes apart, want them within %d",
+				cold[editIndexAllocSizes[1]], editIndexAllocSizes[1], cold[editIndexAllocSizes[0]], editIndexAllocSizes[0], grown, editIndexAllocBudget)
+		}
+	})
 
 	for _, row := range editIndexParentRows() {
 		t.Run(row.name, func(t *testing.T) { row.run(t) })
 	}
 
-	editIndexLayoutSources(t)
-	editIndexWonFence(t)
+	t.Run("layout sources", editIndexLayoutSources)
+	t.Run("won fence", editIndexWonFence)
 }
 
 // editIndexAllocGrowth is how much more the larger document's index allocated than the smaller
