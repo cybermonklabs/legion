@@ -80,6 +80,7 @@ go_test(
     size = "small",
     srcs = [
         "directory_test.go",
+        "executor_linux_test.go",
         "executor_test.go",
         "identity_test.go",
         "main_test.go",
