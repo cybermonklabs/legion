@@ -52,6 +52,14 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 		wantExcluded   map[string]string
 	}{
 		{
+			name: "sessions whose later record names other topics",
+			sessions: []SessionRecord{live("ses_left", push), live("ses_left", squad), live("ses_left_wild", "notifications.github.>"), live("ses_left_wild", squad),
+				live("ses_joined", squad), live("ses_joined", push, "notifications.github.>")},
+			msg:            StoredMessage{Subject: push},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_joined"},
+		},
+		{
 			name:           "a session whose topic matches the subject by wildcard",
 			sessions:       []SessionRecord{live("ses_follow", "notifications.github.acme.*.push"), live("ses_other", "notifications.github.acme.widgets.pull_request")},
 			msg:            StoredMessage{Subject: push},
@@ -129,6 +137,13 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			name:         "a role-marked forward to a session no role record names reaches no holder",
 			sessions:     []SessionRecord{live("ses_plain")},
 			roles:        []RoleRecord{{Role: "reviewer", HolderSessionID: "ses_holder"}},
+			msg:          StoredMessage{Subject: contracts.LegacyAgentSubject("ses_plain"), RecipientKind: RecipientRole},
+			wantExcluded: map[string]string{"role/ses_plain": exclusionNotRoleHolder},
+		},
+		{
+			name:         "a role message on the subject of the session that held the role before",
+			sessions:     []SessionRecord{live("ses_plain")},
+			roles:        []RoleRecord{{Role: "reviewer", HolderSessionID: "ses_plain"}, {Role: "reviewer", HolderSessionID: "ses_holder"}},
 			msg:          StoredMessage{Subject: contracts.LegacyAgentSubject("ses_plain"), RecipientKind: RecipientRole},
 			wantExcluded: map[string]string{"role/ses_plain": exclusionNotRoleHolder},
 		},

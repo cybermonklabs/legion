@@ -830,21 +830,24 @@ type stopTestCall struct {
 // transcript holds each answer with its status and time, and the outcome the delete's answer
 // names: removed, kept, or unknown for a 200 that names none and for a refusal. Only a removal
 // ends the session's span in the whole-run ledger, which a new record period keeps. A refused
-// delete is the stop's error and stays in the transcript, and the session's connection still
-// closes.
+// hand-back stays in the transcript and is no error, since the shipped client logs one and goes on
+// to its delete. A refused delete is the stop's error and stays in the transcript, and the
+// session's connection still closes.
 func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name         string
-		deleteStatus int
-		body         string
-		deleted      *bool
+		name           string
+		handBackStatus int
+		deleteStatus   int
+		body           string
+		deleted        *bool
 	}{
-		{name: "the listener deletes the session", deleteStatus: http.StatusOK, body: `{"deleted":true}`, deleted: new(true)},
-		{name: "the listener keeps the session", deleteStatus: http.StatusOK, body: `{"deleted":false,"reason":"the registration belongs to another client instance"}`, deleted: new(false)},
-		{name: "the listener names no outcome", deleteStatus: http.StatusOK, body: `{}`},
-		{name: "the listener gives no body", deleteStatus: http.StatusOK},
-		{name: "the listener refuses the delete", deleteStatus: http.StatusServiceUnavailable, body: `{"error":"stub answer"}`},
+		{name: "the listener deletes the session", handBackStatus: http.StatusOK, deleteStatus: http.StatusOK, body: `{"deleted":true}`, deleted: new(true)},
+		{name: "the listener keeps the session", handBackStatus: http.StatusOK, deleteStatus: http.StatusOK, body: `{"deleted":false,"reason":"the registration belongs to another client instance"}`, deleted: new(false)},
+		{name: "the listener names no outcome", handBackStatus: http.StatusOK, deleteStatus: http.StatusOK, body: `{}`},
+		{name: "the listener gives no body", handBackStatus: http.StatusOK, deleteStatus: http.StatusOK},
+		{name: "the listener refuses the delete", handBackStatus: http.StatusOK, deleteStatus: http.StatusServiceUnavailable, body: `{"error":"stub answer"}`},
+		{name: "the listener refuses the hand-backs", handBackStatus: http.StatusServiceUnavailable, deleteStatus: http.StatusOK, body: `{"deleted":true}`, deleted: new(true)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -885,6 +888,10 @@ func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 					var body listenerwire.UnsubscribeRequest
 					_ = json.NewDecoder(r.Body).Decode(&body)
 					calls = append(calls, stopTestCall{route: route, session: body.SessionID, named: strings.Join(body.Topics, ","), instance: body.ClientInstanceID})
+					if row.handBackStatus != http.StatusOK {
+						w.WriteHeader(row.handBackStatus)
+						return
+					}
 					_ = json.NewEncoder(w).Encode(listenerwire.UnsubscribeResponse{Removed: append([]string{}, body.Topics...)})
 				default:
 					http.NotFound(w, r)
@@ -949,8 +956,8 @@ func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 			}
 			for i, role := range []string{"load-role-0", "load-role-1"} {
 				back := stop.RoleHandBacks[i]
-				if back.Role != role || back.Status != http.StatusOK || back.Err != "" || back.AnsweredAt.Before(stop.StartedAt) || back.TookMS < 0 {
-					t.Errorf("hand-back %d is %+v, want %s answered 200 with its time", i, back, role)
+				if back.Role != role || back.Status != row.handBackStatus || (back.Err == "") != (row.handBackStatus == http.StatusOK) || back.AnsweredAt.Before(stop.StartedAt) || back.TookMS < 0 {
+					t.Errorf("hand-back %d is %+v, want %s answered %d with its time, and an error only for a refusal", i, back, role, row.handBackStatus)
 				}
 			}
 			deleted := stop.Delete

@@ -84,8 +84,10 @@ spec:
         - name: driver
           image: {{q .Image}}
           resources:
-            requests: {cpu: "4", memory: 6Gi, ephemeral-storage: 16Gi}
-            limits: {cpu: "4", memory: 6Gi, ephemeral-storage: 16Gi}
+            # The listeners, Dispatch and Postgres run here too: at six times the profile the harness,
+            # the listeners and Dispatch used 2 CPUs and 3.7 GiB.
+            requests: {cpu: "8", memory: 12Gi, ephemeral-storage: 16Gi}
+            limits: {cpu: "8", memory: 12Gi, ephemeral-storage: 16Gi}
           volumeMounts:
             - {name: work, mountPath: /work}
           env:

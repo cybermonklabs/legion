@@ -113,6 +113,12 @@ type EligibleResult struct {
 type RecipientLedger struct {
 	mu       sync.Mutex
 	sessions map[string]SessionRecord
+	// exact and wildcard hold the sessions that follow each topic, and holds how many roles each
+	// session holds. A step's accounting asks for each stored message's recipients, so a scan of
+	// every session for each would take time that grows with the square of the load.
+	exact    map[string]map[string]bool
+	wildcard map[string]map[string]bool
+	holds    map[string]int
 	roles    map[string]RoleRecord
 	durables map[string]ServiceDurableRecord
 	excluded []subjectExclusion
@@ -126,6 +132,9 @@ type subjectExclusion struct {
 func NewRecipientLedger() *RecipientLedger {
 	return &RecipientLedger{
 		sessions: make(map[string]SessionRecord),
+		exact:    make(map[string]map[string]bool),
+		wildcard: make(map[string]map[string]bool),
+		holds:    make(map[string]int),
 		roles:    make(map[string]RoleRecord),
 		durables: make(map[string]ServiceDurableRecord),
 	}
@@ -136,13 +145,43 @@ func (l *RecipientLedger) PutSession(r SessionRecord) {
 	r.Topics = slices.Clone(r.Topics)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	for _, topic := range l.sessions[r.SessionID].Topics {
+		index := l.topicIndex(topic)
+		delete(index[topic], r.SessionID)
+		if len(index[topic]) == 0 {
+			delete(index, topic)
+		}
+	}
+	for _, topic := range r.Topics {
+		index := l.topicIndex(topic)
+		if index[topic] == nil {
+			index[topic] = map[string]bool{}
+		}
+		index[topic][r.SessionID] = true
+	}
 	l.sessions[r.SessionID] = r
+}
+
+func (l *RecipientLedger) topicIndex(topic string) map[string]map[string]bool {
+	for token := range strings.SplitSeq(topic, ".") {
+		if token == "*" || token == ">" {
+			return l.wildcard
+		}
+	}
+	return l.exact
 }
 
 // PutRole records r, replacing the role's earlier record.
 func (l *RecipientLedger) PutRole(r RoleRecord) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if former, ok := l.roles[r.Role]; ok {
+		l.holds[former.HolderSessionID]--
+		if l.holds[former.HolderSessionID] == 0 {
+			delete(l.holds, former.HolderSessionID)
+		}
+	}
+	l.holds[r.HolderSessionID]++
 	l.roles[r.Role] = r
 }
 
@@ -201,12 +240,22 @@ func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleR
 			reason = x.reason
 		}
 	}
-	own, direct := agentSubjectSession(msg.Subject)
-	for _, id := range slices.Sorted(maps.Keys(l.sessions)) {
-		r := l.sessions[id]
-		if !(direct && own == id) && !slices.ContainsFunc(r.Topics, func(topic string) bool { return subjectMatches(topic, msg.Subject) }) {
-			continue
+	reached := map[string]bool{}
+	if own, direct := agentSubjectSession(msg.Subject); direct {
+		if _, known := l.sessions[own]; known {
+			reached[own] = true
 		}
+	}
+	if subjectMatches(msg.Subject, msg.Subject) {
+		maps.Copy(reached, l.exact[msg.Subject])
+	}
+	for topic, sessions := range l.wildcard {
+		if subjectMatches(topic, msg.Subject) {
+			maps.Copy(reached, sessions)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(reached)) {
+		r := l.sessions[id]
 		switch {
 		case reason != "":
 			result.exclude(RecipientSession, id, reason)
@@ -237,7 +286,7 @@ func (l *RecipientLedger) roleRecipient(msg StoredMessage, result *EligibleResul
 		result.exclude(RecipientRole, msg.Subject, exclusionPrivateLane)
 	case holder == msg.SenderSession:
 		result.exclude(RecipientRole, holder, exclusionSender)
-	case !l.holdsRole(holder):
+	case l.holds[holder] == 0:
 		result.exclude(RecipientRole, holder, exclusionNotRoleHolder)
 	default:
 		r, ok := l.sessions[holder]
@@ -249,15 +298,6 @@ func (l *RecipientLedger) roleRecipient(msg StoredMessage, result *EligibleResul
 			result.add(RecipientRole, holder)
 		}
 	}
-}
-
-func (l *RecipientLedger) holdsRole(session string) bool {
-	for _, r := range l.roles {
-		if r.HolderSessionID == session {
-			return true
-		}
-	}
-	return false
 }
 
 func (l *RecipientLedger) durableRecipients(msg StoredMessage, result *EligibleResult) {

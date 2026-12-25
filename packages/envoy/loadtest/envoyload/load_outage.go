@@ -58,9 +58,11 @@ func loadErrorStatus(err error) string {
 }
 
 // serviceAway is an outage's rule where a server or a listener generation is gone: it explains an
-// action that reached no server, or that a server refused because the one it needs is gone.
+// action that reached no server, or that a server refused because the one it needs is gone or did
+// not answer it in time.
 func serviceAway(failed LoadError) bool {
-	return slices.Contains([]string{loadTimeout, loadRefused, loadReset, loadNoResponder, loadLeaderMoved, strconv.Itoa(http.StatusServiceUnavailable)}, failed.Status)
+	return slices.Contains([]string{loadTimeout, loadRefused, loadReset, loadNoResponder, loadLeaderMoved,
+		strconv.Itoa(http.StatusServiceUnavailable), strconv.Itoa(http.StatusGatewayTimeout)}, failed.Status)
 }
 
 // credentialRevoked is an outage's rule where the event revoked sessions' credentials: it explains

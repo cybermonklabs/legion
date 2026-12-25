@@ -250,7 +250,15 @@ func (window *answerWindow) label(answer workloadAnswer) string {
 	}
 }
 
+// answerPartBound is how long one part of a step's answers may take to store. The parts have no
+// bound together: their number grows with the load, and a cut would lose the answers of the
+// largest steps alone.
+const answerPartBound = 30 * time.Second
+
+// writeAnswers stores the answers recorded since the last call, those of a step that was cut as
+// well, and sums the ones of window.
 func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (R3Answers, ObservationParts, error) {
+	ctx = context.WithoutCancel(ctx)
 	w.answerSpills.Wait()
 	w.answerFileMu.Lock()
 	defer w.answerFileMu.Unlock()
@@ -294,8 +302,10 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 		if len(lines) == 0 {
 			return nil
 		}
+		partCtx, cancel := context.WithTimeout(ctx, answerPartBound)
+		defer cancel()
 		w.partMu.Lock()
-		ref, err := w.writePart(ctx, lines)
+		ref, err := w.writePart(partCtx, lines)
 		if err == nil {
 			refs.Parts = append(refs.Parts, ref.Object)
 			refs.Count += count

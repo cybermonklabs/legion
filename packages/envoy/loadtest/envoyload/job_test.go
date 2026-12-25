@@ -382,7 +382,7 @@ func TestTheNATSContainersRunAtTheRunsMemoryUnderTheHubsGoMemLimit(t *testing.T)
 				}
 				want, goMemLimit := map[string]any{"cpu": "5", "memory": row.memory, "ephemeral-storage": "4Gi"}, any(row.goMemLimit)
 				if container["name"] == "driver" {
-					want, goMemLimit = map[string]any{"cpu": "4", "memory": "6Gi", "ephemeral-storage": "16Gi"}, nil
+					want, goMemLimit = map[string]any{"cpu": "8", "memory": "12Gi", "ephemeral-storage": "16Gi"}, nil
 				}
 				for _, kind := range []string{"requests", "limits"} {
 					if got := yamlAt(t, container, "resources", kind); !reflect.DeepEqual(got, want) {

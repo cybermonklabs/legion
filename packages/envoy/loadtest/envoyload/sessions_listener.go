@@ -750,7 +750,9 @@ type StopAnswer struct {
 }
 
 // StopSession stops a running session as a client's stop does: it ends its registrations, hands
-// back each role it holds, deletes its session, and closes its connection (stop).
+// back each role it holds, deletes its session, and closes its connection (stop). A hand-back the
+// listener refuses is no error: the shipped client logs it and goes on to its delete, and the
+// stop's transcript holds the refusal.
 func (s *ListenerSessions) StopSession(ctx context.Context, sessionID string) error {
 	s.mu.Lock()
 	sess := s.sessions[sessionID]
@@ -776,7 +778,8 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 		_, err := sess.client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: sess.id,
 			Topics: []string{contracts.RoleTopicPrefix + role}, ClientInstanceID: sess.instance})
 		rec.RoleHandBacks = append(rec.RoleHandBacks, RoleHandBack{Role: role, StopAnswer: s.stopAnswer(began, err)})
-		if err != nil {
+		var refusal *listenerclient.Refusal
+		if err != nil && !errors.As(err, &refusal) {
 			errs = append(errs, fmt.Errorf("sessions: %s hand back role %s: %w", sess.id, role, err))
 		}
 	}

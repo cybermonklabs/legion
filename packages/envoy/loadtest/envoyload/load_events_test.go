@@ -131,6 +131,7 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 	}{
 		{"a connection refused while the server is away", kill, webhook(3 * time.Second), syscall.ECONNREFUSED, actionWebhook, "connection_refused", false},
 		{"a 503 while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusServiceUnavailable), actionWebhook, "503", false},
+		{"a 504 of a message the listener could not store while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusGatewayTimeout), actionWebhook, "504", false},
 		{"a 403 while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", true},
 		{"a connection refused before the kill", kill, webhook(time.Second), syscall.ECONNREFUSED, "", "", true},
 		{"a connection refused once the server is back", kill, webhook(6 * time.Second), syscall.ECONNREFUSED, "", "", true},
