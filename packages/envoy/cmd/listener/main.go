@@ -1122,6 +1122,9 @@ func main() {
 
 	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
 	startingClient.Store(client)
+	go func() {
+		_, _ = client.Conn.Request("$JS.API.STREAM.SNAPSHOT.ENVOY_NOTIFICATIONS", nil, 2*time.Second)
+	}()
 	starting := context.Background()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
