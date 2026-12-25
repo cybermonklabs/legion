@@ -91,23 +91,34 @@ export function useGrowingBox(
     }
     const child = box.firstElementChild;
     box.style.removeProperty("overflow");
-    let drawn = box.getBoundingClientRect().height;
     let eased = 0;
+    const naturalHeight = (): number => {
+      if (child === null) return 0;
+      const inside = window.getComputedStyle(child);
+      const around = window.getComputedStyle(box);
+      const edges = [
+        inside.marginTop,
+        inside.marginBottom,
+        around.paddingTop,
+        around.paddingBottom,
+        around.borderTopWidth,
+        around.borderBottomWidth,
+      ];
+      return edges.reduce(
+        (height, edge) => height + (Number.parseFloat(edge) || 0),
+        child.getBoundingClientRect().height
+      );
+    };
     const ease = (): void => {
-      box.style.transition = "none";
-      box.style.removeProperty("height");
-      const height = box.getBoundingClientRect().height;
-      const from = drawn;
-      drawn = height;
-      if (height <= 0 || Math.abs(height - from) <= 0.5) {
-        box.style.removeProperty("transition");
-        return;
-      }
+      const to = naturalHeight();
+      const from = box.getBoundingClientRect().height;
+      if (to <= 0 || Math.abs(to - from) <= 0.5) return;
       window.clearTimeout(eased);
+      box.style.transition = "none";
       box.style.height = `${from}px`;
       box.getBoundingClientRect();
-      easeTo(box, height, reduced);
-      eased = window.setTimeout(free, easeMs(from, height) + 40);
+      easeTo(box, to, reduced);
+      eased = window.setTimeout(free, easeMs(from, to) + 40);
     };
     ease();
     const watch = new ResizeObserver(ease);
