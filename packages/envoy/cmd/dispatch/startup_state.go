@@ -146,6 +146,8 @@ type startupLeases struct {
 	redeliveryGate          duty.Leases
 	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
+	windowReadinessRepair   duty.Leases
+	windowReadinessSweep    duty.Leases
 	mergeWindow             duty.Leases
 	ciVerify                duty.Leases
 	architectureImport      duty.Leases
