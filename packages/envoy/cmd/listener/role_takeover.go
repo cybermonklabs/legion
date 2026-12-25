@@ -150,6 +150,7 @@ type takeoverFaultSet struct {
 	beforeCopy          func(role, previous string, frameSeq uint64) error
 	beforeRecordWrite   func(role, previous string, next uint64, finished bool)
 	floorRead           func(previous string) error
+	mailCheckRead       func(ctx context.Context, previous string) error
 	relayClaimRead      func(role string) error
 	relayCopy           func(role string, frameSeq uint64) error
 	claimRecordWrite    func(role, previous string) error
@@ -241,7 +242,7 @@ func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Lo
 		narrowCtx, cancel = context.WithDeadline(narrowCtx, deadline)
 		defer cancel()
 	}
-	if err := d.consumers.storedFilterWrite(narrowCtx, d.registry, former, filterAfterTakeover); err != nil {
+	if err := d.consumers.storedFilterWrite(narrowCtx, d.registry, d.sessions, former, filterAfterTakeover); err != nil {
 		logger.Warn("listener role takeover left the former holder's consumer filter unnarrowed; the role's notice lane may reach that session until its next registration or relay restart",
 			slog.String("role", role),
 			slog.String("lane", lane),
@@ -372,7 +373,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	started := cfg.now()
 	life, lifeFrom := takeoverRecordLife, time.UnixMilli(record.ClaimedAt)
 	if handover {
-		life, lifeFrom = handoverRecordLife, time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+		life, lifeFrom = handoverRecordLife, takeoverBase(record)
 	}
 	lifeOver := started.Sub(lifeFrom) > life
 	result := takeoverPassResult{record: stored}
@@ -404,8 +405,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		if handover && (copied+handed > 0 || (writes && verdict == passRefused)) {
 			why := "the replaced session is live, so what it has not read stays its own"
-			if verdict == passRefused {
+			switch verdict {
+			case passRefused:
 				why = "the replaced session and the session that replaced it do not last register as one principal, so nothing more of the replaced session's is copied"
+			case passPending:
+				why = "the replaced session has no known-session record, so nothing more of the replaced session's is copied until a record shows both sessions register as one principal"
 			}
 			cfg.logger.Info("listener handover pass copied nothing more: "+why,
 				slog.String("role", record.Role),
@@ -415,14 +419,18 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				slog.Int("handed_over", handed),
 				slog.Bool("finished", record.Finished))
 		}
+		var pending error
+		if verdict == passPending && !record.Finished {
+			pending = handoverPending(ctx, cfg, record, successor, started, lifeFrom.Add(life))
+		}
 		if !writes {
-			result.done = true
-			return result, nil
+			result.done = pending == nil
+			return result, pending
 		}
 		if verdict == passWaits {
 			record.HolderSeenAt = started.UnixMilli()
 		}
-		return written(record, true, nil)
+		return written(record, true, pending)
 	}
 	bounded := lifeOver && !handover
 	var last uint64
@@ -457,7 +465,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	if verdict != passCopies {
 		return setBack(verdict, 0, 0)
 	}
-	base := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+	base := takeoverBase(record)
 	next := record.Next
 	if next == 0 {
 		start, missed, err := takeoverStart(ctx, cfg, record, base.Add(-maxRoleKeepWindow), handover)
@@ -506,10 +514,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			next = message.Sequence + 1
 			continue
 		}
-		frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
-		if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
-			kind = takenNone
-		}
+		frame, kind := takenMessage(message, record, handover, base)
 		if kind == takenNone {
 			next = message.Sequence + 1
 			continue
@@ -580,7 +585,23 @@ const (
 	passCopies passVerdict = iota
 	passWaits
 	passRefused
+	passPending
 )
+
+func takeoverBase(record bus.TakeoverRecord) time.Time {
+	return time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+}
+
+func floorStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous string) (uint64, bool, error) {
+	floor, known, err := cfg.client.SessionReadFloor(ctx, previous)
+	switch {
+	case err != nil:
+		return 0, false, fmt.Errorf("read the floor of %s's session consumer: %w", previous, err)
+	case !known:
+		return 1, false, nil
+	}
+	return floor + 1, true, nil
+}
 
 func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
@@ -588,14 +609,13 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 			return 0, false, err
 		}
 	}
-	floor, known, err := cfg.client.SessionReadFloor(ctx, record.Previous)
-	if err != nil {
-		return 0, false, fmt.Errorf("read the floor of %s's session consumer: %w", record.Previous, err)
-	}
-	if known {
-		return floor + 1, false, nil
-	}
-	if !record.FloorMissed {
+	next, known, err := floorStart(ctx, cfg, record.Previous)
+	switch {
+	case err != nil:
+		return 0, false, err
+	case known:
+		return next, false, nil
+	case !record.FloorMissed:
 		return 0, true, nil
 	}
 	from := since.UTC().Format(time.RFC3339)
@@ -604,7 +624,7 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	}
 	first, err := bus.FirstOwnStored(record.Previous, math.MaxUint64, func(subject string) (bus.StoredMessage, error) {
 		if handover {
-			return cfg.client.NextStoredMessage(ctx, subject, 1)
+			return cfg.client.NextStoredMessage(ctx, subject, next)
 		}
 		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
 	})
@@ -657,6 +677,14 @@ func takenFrame(subject string, data []byte, role, previous string, handover boo
 		return frame, takenDirectCopy
 	}
 	return roleFrame{}, takenNone
+}
+
+func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleFrame, takenKind) {
+	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
+	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
+		return roleFrame{}, takenNone
+	}
+	return frame, kind
 }
 
 func storeTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, kept contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {

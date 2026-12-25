@@ -74,6 +74,7 @@ type listenerDeliveryHandlerConfig struct {
 	roleKeptExpiryNotices      *metrics.Counter
 	roleSendTooLarge           *metrics.Counter
 	roleKeptUndecodable        *metrics.Counter
+	handoversPending           *metrics.Counter
 	outcomes                   *deliveryOutcomes
 	roleKeptSweepWalked        *metrics.Counter
 	roleKeptSweepPasses        *metrics.Counter

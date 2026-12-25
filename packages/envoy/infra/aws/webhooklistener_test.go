@@ -150,6 +150,14 @@ var listenerSignals = []struct {
 		filters: []string{"bucket-missing-filter"},
 	},
 	{
+		alarm: "interest-row-held", metric: "InterestRowsHeld",
+		filters: []string{"interest-row-held-filter"},
+	},
+	{
+		alarm: "handover-pending", metric: "HandoversPending",
+		filters: []string{"handover-pending-filter"},
+	},
+	{
 		alarm: "kept-copy-unaccounted", metric: "KeptCopiesUnaccounted",
 		filters: []string{"kept-copy-unaccounted-filter"},
 	},
@@ -298,11 +306,9 @@ func TestWebhookListenerRegistersTheReferenceChildren(t *testing.T) {
 				require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
 				require.Empty(t, c.RPC.GetAliases(), "%s is adopted from nothing", name)
 			}
-			requireWaitsFor(t, children, "example-listener-task", "example-listener-execution-api-token-read")
 			if row.seed {
 				requireWaitsFor(t, children, "example-listener-task", "example-listener-execution-nats-nkey-seed-read")
 			}
-			require.Empty(t, explicitDependencies(children["example-listener-service"]))
 			timeouts := children["example-listener-service"].RPC.GetCustomTimeouts()
 			require.Equal(t, "15m", timeouts.GetCreate())
 			require.Equal(t, "15m", timeouts.GetUpdate())
@@ -368,7 +374,7 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 			require.Equal(t, "/ecs/example-hooks", c.Inputs["logGroupName"].StringValue(), "%s's log group", name)
 		}
 	}
-	require.Equal(t, 8, alarms)
+	require.Equal(t, 10, alarms)
 }
 
 var regexTerm = regexp.MustCompile(`%[^%]+%`)

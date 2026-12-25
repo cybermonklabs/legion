@@ -1052,6 +1052,7 @@ func main() {
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a kept lane holds and a walk ended, by result (stored, or refused for good and not sent again) and reason (expired, delivery_mode, key_conflict, origin_too_large or too_large, as envoy_role_kept_expired_unaccounted_total names them)")
 	roleSendTooLarge := met.NewCounter("envoy_role_send_too_large_total", "Role publishes and role-marked sends the publish route or the send route answered 413 because the message, with the headers the listener writes on its forward or its keep, is past the server's max payload, by route (publish or send) and reason (origin_too_large where it fits every bound, a forward's relay frame included, without the Envoy-Origin-Subject header, too_large for any other size refusal)")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
+	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
 	roleKeptSweepPasses := met.NewCounter("envoy_role_kept_sweep_passes_total", "Completed passes of the kept-role sweep: one for each pass whose bounded walk read to its end and whose context did not end, the passes that move where the next walk starts and set envoy_role_kept_sweep_hold_age_seconds. A pass whose walk failed or whose context ended counts none, though the copies its walk read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from a walk that only read copies")
 	laneRefused := newLaneRefusedCounter(met)
@@ -1377,6 +1378,7 @@ func main() {
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleSendTooLarge:      roleSendTooLarge,
 		roleKeptUndecodable:   roleKeptUndecodable,
+		handoversPending:      handoversPending,
 		roleKeptSweepWalked:   roleKeptSweepWalked,
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
@@ -1421,6 +1423,7 @@ func main() {
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
 	delivery.rewrites = rewrites
 	delivery.registrationCallBudget = storeRequestWait()
+	serveInterestRowHeld(met, delivery)
 	delivery.consumerCounts = deliverySeries.consumers
 	delivery.ownFormsLeftOut = deliverySeries.ownFormsLeftOut
 	delivery.outcomes = deliverySeries.outcomes
@@ -1640,6 +1643,10 @@ func main() {
 
 	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
 		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
+
+	kvLoopsDone = append(kvLoopsDone, startSweep(kvLoopsCtx, clock.Real(), interestRowRecheckInterval,
+		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
+		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 
 	kvLoopsDone = append(kvLoopsDone, registry.StartInterestMarkerCollector(kvLoopsCtx, client.JS, 5*time.Minute))
 
