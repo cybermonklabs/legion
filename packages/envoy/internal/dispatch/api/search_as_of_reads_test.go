@@ -448,15 +448,19 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
 		t.Fatalf("truncate embeddings before the load of the windows: %v", err)
 	}
+	phase := cutPhase(t, "copy-windows")
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
+	phase()
+	phase = cutPhase(t, "rewrite-window-heap")
 	if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
 		t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 	}
+	phase()
 }
 
 type cutReadsCorpus struct {
@@ -505,11 +509,16 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
+	phase := cutPhase(t, "generate-copy-events")
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
 	corpus.copyEvents(t, database)
+	phase()
+	phase = cutPhase(t, "derive-count-present")
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
+	phase()
+	phase = cutPhase(t, "prepare-window-load")
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -517,7 +526,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
+	phase()
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
+	phase = cutPhase(t, "write-ties")
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
@@ -529,8 +540,14 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	phase()
+	phase = cutPhase(t, "fill-text-versions")
 	fillTextVersionsPast(t, database, cut)
+	phase()
+	phase = cutPhase(t, "build-vector-indexes")
 	asOfSyntheticFinish(t, database, "128MB", 0)
+	phase()
+	phase = cutPhase(t, "post-fill-vacuum")
 	recordEmbeddingProjectKeyFill(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
@@ -548,6 +565,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
+	phase()
 }
 
 var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}
@@ -918,9 +936,12 @@ func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string) {
 	if len(tables) == 0 {
 		t.Fatalf("the transaction the %s is explained in may lock no table, so nothing holds its statistics still between the counted runs", what)
 	}
-	if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share update exclusive mode"); err != nil {
+	started := time.Now()
+	// SHARE excludes writes and statistics updates but lets counted readers share the fence.
+	if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share mode"); err != nil {
 		t.Fatalf("hold the tables still for the counted runs of the %s: %v", what, err)
 	}
+	fmt.Printf("CUT_PLAN_LOCK %s %d %s\n", t.Name(), len(tables), time.Since(started).Round(time.Millisecond))
 }
 
 func planWorkDifferences(first, second []explaintest.Node) string {
