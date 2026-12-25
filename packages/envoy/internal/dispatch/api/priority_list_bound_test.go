@@ -106,7 +106,7 @@ type relationShape struct {
 
 var priorityListShapes = map[bool]map[string]relationShape{
 	false: {
-		"issues":                        {full: 1},
+		"issues":                        {full: 1, probes: 1},
 		"priority_members":              {full: 2, ranges: 1},
 		"artifacts":                     {full: 1},
 		"issue_resolved":                {full: 1},
