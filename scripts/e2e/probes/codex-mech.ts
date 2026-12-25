@@ -382,6 +382,8 @@ function rollout(env: Env, thread: string) {
 async function plainResume(env: Env, thread: string, route: string, absent: string, defaultControl?: string) {
   const offset = requests.length;
   const startedAt = performance.now();
+  const lockPath = join(env.CODEX_HOME, "thread-writer-locks", `${thread}.lock`);
+  const flock = ["flock", "--shared", "--conflict-exit-code", "42"];
   const tui = terminal(route, env, ["resume", thread]);
   try {
     await tui.ready();
@@ -393,6 +395,10 @@ async function plainResume(env: Env, thread: string, route: string, absent: stri
     await until(`${route} on exact-ID rollout`, () => readFileSync(path, "utf8").includes(`Mechanism ${route}`) || undefined);
     await Bun.sleep(queueCadenceMs + 2_000);
     assert.equal(tui.child.exitCode, null, `${route} exited before the observation completed`);
+    assert(existsSync(lockPath), `${route}: plain resume did not create the thread's writer lock`);
+    const held = Bun.spawnSync([...flock, "--nonblock", lockPath, "/bin/true"], { env, timeout: 2_000 });
+    assert.equal(held.exitCode, 42, `${route}: writer lock was not held: ${held.stderr.toString()}`);
+    record("writer-locks", { route, thread, path: lockPath, heldExit: held.exitCode, at: now() });
     const observed = requests.slice(offset);
     const leaked = observed.some((row) => JSON.stringify(row.input).includes(`Mechanism ${absent}`));
     assert(!leaked && !tui.visible().includes(`Mechanism ${absent}`), `${route}: plain resume received ${absent}`);
@@ -404,6 +410,11 @@ async function plainResume(env: Env, thread: string, route: string, absent: stri
   } finally {
     await tui.close();
   }
+  const release = launch(`${route}-writer-release`, env, [...flock, "--timeout", "20", lockPath, "/bin/true"]);
+  const exitCode = await release.exited;
+  assert.equal(exitCode, 0, `${route}: the plain runtime did not release the thread's writer lock`);
+  record("writer-locks", { route, thread, path: lockPath, releasedExit: exitCode, at: now() });
+  console.log(JSON.stringify({ route, thread, writerReleased: true }));
 }
 
 async function controlThread(env: Env) {
