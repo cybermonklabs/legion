@@ -1,4 +1,4 @@
-# c-senders-skip coverage map against the pending-row audit, at c6fbda69 (version 2: rulings recorded)
+# c-senders-skip coverage map against the pending-row audit, at c6fbda69 (version 3: rulings and INFRA-187's decisions recorded)
 
 Head `c6fbda69d2d1b9c48e77da0e13e2e27306f037cf` (PR cybermonklabs/legion#11323). Audit: dispatch://INFRA-9372/artifact/pending-row-audit-md version 3, whose pointers are at 57e7ed01; the pointers below are at c6fbda69. Check rows and controls: dispatch://INFRA-9372/artifact/row-map-md version 7 (c-senders-skip), against Verification version 36. Written by this issue's tester and reviewer at the architect's request (14:31Z), before the implementer's push for the two defects of dispatch://INFRA-9372/comment/d705e962-8f59-44f7-82b5-3c2e6d4efa90.
 
@@ -38,17 +38,19 @@ This issue's architect ruled on version 1 in dispatch://INFRA-9372/comment/0e566
 
 - **The delete's two-statement race** (gap 12). It refuses the delete once with Retry-After 1 s and writes nothing.
 
-**Sent to INFRA-187's architect**
+**INFRA-187's decisions (version 3)**
 
-These concern the contract between this guard, INFRA-9881 and INFRA-9373. The push waits for the answer only if it asks for code.
+INFRA-187's architect decided the items sent there in dispatch://INFRA-9372/comment/bbd9e5ca-4354-4ecb-b711-971f8d6a5988 (15:11Z). Each follows INFRA-187's spec version 143 and changes no requirement.
 
-- R-G1, the reply and error callbacks that settle release-1 rows (gap 9).
+- **R-G1, the reply, accept and error callbacks** (gap 9): exempt, with a reason. These callbacks are the addressee's own outcome of a delivery it received, or main's live-role-holder rule. Release 1 applies the same claim rules, so the base records the outcome release 1 would record. Refusing them would lose the answer, and after a rollback nothing would retry it. c-senders-skip's words become: "settles none outside the Retry routes and the addressee's own reply, accept and error callbacks".
 
-- R-G2, the final 403 to a release-1 attempt's addressee (gap 10).
+- **R-G2, the two reply checks** (gap 10): fixed in this push. For an attempt that only release 1's comment intent names, `api/message_delivery.go:219` and `api/comment_delivery.go:925` take that intent's addressee as the attempt's addressee. The base then accepts the reply that release 1 would accept. Row: one attempt, where both builds accept the same session's reply and refuse another session's. Control: keep main's check, and the addressee's reply is refused 403.
 
-- T12, `keptMessageAttempts` (gap 9b).
+- **T12, `keptMessageAttempts`' fail closure** (gap 9b): right under spec version 143's rule for a pair. Where the base's message intent was committed first, release 1 sends it as a message under the message's key, and settles its comment intent with that outcome, with no send. So release 1 never sends a message-kind copy whose comment intent stays live. INFRA-9373 owns that send. Its architect is asked to confirm that its code does this, and to add a row if none holds it.
 
-- P6, a possible second delivery for a mixed event (gap 13).
+- **P6, and T8, T10 and T11: option (B)** (gap 13; the copy rulings above). The base sends no copy to a target whose only attempt release 1 will send: a pair, or an attempt of a post that release 1 wrote. A skipped intent's target stays in `intentTargets`, so no route copy and no fallback copy goes to it, and release 1 alone delivers the post when it relays the attempt. (A), handing the session the post twice, is ruled out against R6, so P6 gets no recorded reason.
+
+- **v37's publisher row follows (B).** P takes no route copy from the base, the outbox keeps no fallback copy, and the reply's rows read as before. New control: drop the skipped target from `intentTargets`; P then takes a route copy, and the row fails.
 
 ## Gaps this push must carry (each as a row with its control in Verification v37, or as a recorded reason)
 
