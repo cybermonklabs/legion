@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/push"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
@@ -43,6 +44,8 @@ func (startup *startupState) reserveLeases() {
 	leases.redeliver = reserve("webhook redelivery")
 	leases.ciReconcile = reserve("CI reconcile")
 	leases.windowReconcile = reserve("merge window reconcile")
+	leases.windowReadinessRepair = reserve("merge window GitHub readiness repair")
+	leases.windowReadinessSweep = reserve("merge window GitHub readiness sweep")
 	leases.mergeWindow = reserve("merge window")
 	leases.ciVerify = reserve("CI verify")
 	leases.architectureImport = reserve("architecture import")
@@ -71,6 +74,10 @@ func (startup *startupState) reserveLeases() {
 	}
 	if leases.textVersions, err = textversions.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
+		startup.exitBoot()
+	}
+	if leases.pushSender, err = push.ReserveLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for the push sender", "error", err)
 		startup.exitBoot()
 	}
 	if err := leaseCallers.Complete(); err != nil {

@@ -1,13 +1,3 @@
-// Package fixtureimports prevents the Dispatch server from importing the offline writers that
-// issuecolumns.Writers marks ServerImportsNone. The fixtures insert historical issue rows outside
-// the production issue-write paths. No request may reach those writes.
-//
-// The rule is judged in the pass of the server, cmd/dispatch, alone: the server program is every
-// package of the module its non-test files import, directly or through another (package
-// program's summary of each package's own imports), and the tests import the fixtures by design.
-// Each import, by a package of that program, of a package in the directory of such a writer's
-// file or below it that declares a function is reported at the import. Counting both fixtures
-// prevents the check from passing without examining either.
 package fixtureimports
 
 import (
@@ -21,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 )
 
-// Analyzer reports, in the pass of cmd/dispatch, each import of the package of a writer
-// issuecolumns.Writers exempts as imported by no server package.
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
 const serverPackage = report.ModulePath + "/cmd/dispatch"

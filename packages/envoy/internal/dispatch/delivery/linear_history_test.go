@@ -42,7 +42,7 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 		deployOf[apply.RunID] = id
 	}
 	rows, err := pool.Query(ctx, `select number, merged_at, coalesce(merge_commit_sha, '') from delivery_pull_requests
-		where repo = $1 and merged_at is not null`, repo)
+		where lower(repo) = lower($1) and merged_at is not null`, repo)
 	if err != nil {
 		t.Fatalf("read the pull requests: %v", err)
 	}

@@ -85,9 +85,6 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		if err != nil {
 			return err
 		}
-		if result.Held != "" {
-			return fmt.Errorf("%w: %s", ErrPointHeld, result.Held)
-		}
 		delivered = !result.Repeat
 		return nil
 	})
@@ -141,12 +138,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	event, source := r.core.At(e, at)
 	ctx = r.core.OpenFact(ctx)
 	was, err := r.load(ctx, tx, subject, e, h)
-	if holding := (*HeldSubject)(nil); errors.As(err, &holding) {
-		if err := r.core.SettleFact(ctx, tx); err != nil {
-			return Result[F]{}, fmt.Errorf("settle the apply of a held subject: %w", err)
-		}
-		return Result[F]{At: at, Held: holding.Words}, nil
-	}
 	if err != nil {
 		return Result[F]{}, err
 	}
@@ -242,12 +233,6 @@ func (r *Runner[S, E, F]) end(ctx context.Context, tx pgx.Tx, subject string, id
 	return nil
 }
 
-// StateIn is the state of subject the record holds in tx for e, loaded as an apply of e loads it
-// (load), its kept effects among it. The runner writes nothing for it: no lock, no subject row, no
-// key; the core's Load may still write (workflowcore's Load writes the hold of a subject held for
-// its sinks, and refuses). It is what a caller judges an event on before a transaction of its own
-// applies it (a read-only transaction among them). A subject the runner has not yet recorded is
-// read at time 0 with no id minted.
 func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string, e E) (S, error) {
 	var h held
 	err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`, r.core.Name(), subject).

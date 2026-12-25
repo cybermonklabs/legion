@@ -1,6 +1,6 @@
 {
   "package": "aws",
-  "version": "7.50.0-infra8591.1",
+  "version": "7.50.0-infra8591.2",
   "pulumiAWS": {
     "repository": "https://github.com/pulumi/pulumi-aws.git",
     "tag": "v7.50.0",

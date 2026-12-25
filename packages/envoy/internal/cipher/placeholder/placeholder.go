@@ -60,4 +60,6 @@ func Hash(placeholder string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func ASCIILetterOrDigit(b byte) bool { return cipheraddr.ASCIILetterOrDigit(b) }
+func ASCIILetterOrDigit(b byte) bool {
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
+}

@@ -8,7 +8,6 @@ load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # ke
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")  # keep
-load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
@@ -17,11 +16,6 @@ load(":image_targets.bzl", "envoy_images")  # keep
 all_files()
 
 workspace_sources(name = "tree")
-
-workspace_sources(
-    name = "context_tree",
-    kind = "context",
-)
 
 workspace_sources(
     name = "go_tree",
@@ -53,23 +47,8 @@ exports_files(
 
 # keep
 exports_files(
-    [
-        ".golangci-test-sleep.yml",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "docker/Dockerfile",
-        "docker/merge-window.Dockerfile",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
+    ["docs/architecture.md"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
 # keep
@@ -77,7 +56,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//packages/envoy:__subpackages__",
         "//tools/models/internal/manifest:__pkg__",
     ],
@@ -112,16 +90,23 @@ _INTAKE_LOADER = "//packages/envoy:intake_receiver_image_built_load"
 
 _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
 
-# One native startup check for each architecture of the release.
 # keep
 [
     go_test(
         name = "intake_receiver_image_" + arch,
         size = "medium",
         srcs = ["intake_image_test.go"],
+        data = [
+            "//:.github/scripts/check-intake-receiver-image.sh",
+            "//packages/envoy/cmd/listener",
+            "//packages/envoy/scripts:test-intake-receiver-image.sh",
+        ],
         deadline = 120,
         env = {
             "INTAKE_IMAGE": built_image_tag(_INTAKE_LOADER),
+            "INTAKE_INVENTORY_CHECKER": "$(rlocationpath //:.github/scripts/check-intake-receiver-image.sh)",
+            "INTAKE_INVENTORY_HARNESS": "$(rlocationpath //packages/envoy/scripts:test-intake-receiver-image.sh)",
+            "INTAKE_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
             "INTAKE_NATS_IMAGE": IMAGE_TAGS[_INTAKE_NATS],
         },
         images = [
@@ -134,6 +119,7 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
             cpu,
             "@platforms//os:linux",
         ],
+        tools = ["tar"],
         deps = [
             "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/listenerwire",
@@ -151,7 +137,6 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
     ]
 ]
 
-# Validate the OCI artifact before the listener smoke test runs.
 # keep
 genrule(
     name = "smoke_image_notices",
@@ -186,8 +171,8 @@ _CIPHER_VET_INPUTS = [
 _VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
 
 _VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,hubruletest,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,hubruletest,intake_image,memory,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
 ]
 
 # keep
@@ -263,15 +248,22 @@ with_tools_test(
         "//:.github/go-release-targets.json",
         "//:bazel_pins",
         "//:go_work",
+        "//packages/envoy/cmd/listener:listener_pack_linux_amd64",
+        "//packages/envoy/cmd/listener:listener_pack_linux_arm64",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:pinned_go_licenses",
     ],
+    env = {
+        "ENVOY_PACK_LISTENER_AMD64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_amd64)",
+        "ENVOY_PACK_LISTENER_ARM64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_arm64)",
+    },
     tags = ["x86_64"],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "go_licenses",
+        "jq",
         "source_tree",
         "tar",
     ],
@@ -322,7 +314,6 @@ workspace_sources(
     kind = "migrations",
 )
 
-# The Squawk lint's tree: its migrations, .squawk.toml and the script, run by checkout.sh.
 # keep
 sh_binary(
     name = "squawk_migrations_command",
@@ -334,14 +325,6 @@ sh_binary(
     ],
 )
 
-# Job test-arm64: Squawk lints the tree's migrations whose paths the base, the commit
-# the change lands onto (LEGION_BASE_SHA), does not hold. Squawk 2.75.0 is the release
-# .github/ci-tools.yaml's squawk rows pin for each CPU (the squawk tool), within a one-minute
-# deadline. It runs in the sandbox, in the tree of :squawk_migrations_command's declared files
-# (source_tree), and reads the base from @envoy_migrations_base (bazel/change_base.bzl): the
-# listing of every *.up.sql file the base holds, beside the base's migrations. Its key holds the
-# tree's migrations and those bytes, and no commit id, so a result is reused until a migration
-# changes at the head or the base. A run with no base fails, naming why.
 # keep
 with_tools_test(
     name = "squawk_migrations",
@@ -476,7 +459,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep
@@ -492,6 +475,7 @@ filegroup(
 # keep
 go_srcs(
     name = "listener_go_srcs",
+    visibility = ["//packages/envoy/internal/listenertest:__pkg__"],
     deps = ["//packages/envoy/cmd/listener"],
 )
 

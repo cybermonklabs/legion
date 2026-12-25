@@ -121,9 +121,9 @@ func repositoryCIQuery(t *testing.T, store *telemetrytest.Store, sql string) str
 	return store.Query(t, telemetrytest.Admin, sql)
 }
 
-func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old, new string) {
+func repositoryCIViewStatement(t *testing.T, migration, view string) string {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile(fmt.Sprintf("schema/%d_repository_ci.up.sql", repositoryCIVersion))
+	text, err := telemetry.SchemaFiles.ReadFile("schema/" + migration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,12 +131,21 @@ func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old
 	if err != nil {
 		t.Fatal(err)
 	}
-	var original string
+	var found string
 	for _, statement := range statements {
 		if strings.Contains(statement, "CREATE OR REPLACE VIEW events."+view+"\n") {
-			original = statement
+			found = statement
 		}
 	}
+	if found == "" {
+		t.Fatalf("control: %s makes no events.%s", migration, view)
+	}
+	return found
+}
+
+func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old, new string) {
+	t.Helper()
+	original := repositoryCIViewStatement(t, fmt.Sprintf("%d_repository_ci.up.sql", repositoryCIVersion), view)
 	if !strings.Contains(original, old) {
 		t.Fatalf("control: events.%s's statement does not hold %q", view, old)
 	}
@@ -425,7 +434,7 @@ func TestRepositoryCIQueueReworkRunnerMinutesAndMerges(t *testing.T) {
 	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 	for _, check := range []struct{ name, sql, want string }{
 		{"queue times", "SELECT pull_request, first_entered_at, merged_at, queue_seconds, entries, removals FROM events.repository_ci_queue_times(" + repositoryCIDay + ") ORDER BY pull_request",
-			"7\t2026-12-10 11:40:00.000\t2026-12-10 12:21:02.000\t2462\t2\t1\n9\t2026-12-10 14:30:00.000\t2026-12-10 14:40:01.000\t601\t1\t0"},
+			"7\t2026-12-10 11:40:00.000\t2026-12-10 12:21:02.000\t2161.5\t2\t1\n9\t2026-12-10 14:30:00.000\t2026-12-10 14:40:01.000\t600\t1\t0"},
 		{"queue removals", "SELECT pull_request, removed_at, reason, merged_later FROM events.repository_ci_queue_removals(" + repositoryCIDay + ") ORDER BY removed_at",
 			"7\t2026-12-10 11:50:00.000\tCI_FAILURE\t1\n8\t2026-12-10 13:30:00.000\tMANUAL\t0"},
 		{"rework", "SELECT item, run_id, run_attempt, job_id, name, jobs, runner_minutes, timed_out, over_ten FROM events.repository_ci_rework(" + repositoryCIDay + ") ORDER BY item, run_id, job_id",
@@ -444,12 +453,35 @@ func TestRepositoryCIQueueReworkRunnerMinutesAndMerges(t *testing.T) {
 			t.Errorf("%s:\n%s\nwant:\n%s", check.name, got, check.want)
 		}
 	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, written_at) VALUES
+('github.q14', 'q14', 'e14', 'acme/widgets', 'pr', 'enqueued', 15, '2026-12-10 16:00:00', '{"action":"enqueued","number":15,"base_ref":"main","updated_at":"2026-12-10T15:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q15', 'q15', 'e15', 'acme/widgets', 'pr', 'dequeued', 15, '2026-12-10 16:20:00', '{"action":"dequeued","number":15,"base_ref":"main","reason":"MANUAL","updated_at":"2026-12-10T15:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q16', 'q16', 'e16', 'acme/widgets', 'pr', 'closed', 15, '2026-12-10 20:00:01', '{"action":"closed","number":15,"base_ref":"main","merged":"true","merged_at":"2026-12-10T20:00:00Z","updated_at":"2026-12-10T20:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3))`); err != nil {
+		t.Fatal(err)
+	}
+	queued := "SELECT pull_request, queue_seconds, entries, removals FROM events.repository_ci_queue_times(" + repositoryCIDay + ") WHERE pull_request IN (7, 15) ORDER BY pull_request"
+	const wantQueued = "7\t2161.5\t2\t1\n15\t1200\t1\t1"
+	if got := query(queued); got != wantQueued {
+		t.Errorf("queue times of a pull request taken again after a removal, and of one merged after its removal:\n%s\nwant:\n%s", got, wantQueued)
+	}
+	schema := store.Client(telemetrytest.Schema)
+	if err := schema.Exec(t.Context(), repositoryCIViewStatement(t, fmt.Sprintf("%d_repository_ci.up.sql", repositoryCIVersion), "repository_ci_queue_times")); err != nil {
+		t.Fatal(err)
+	}
+	if got := query(queued); got == wantQueued || got != "7\t2462\t2\t1\n15\t14400\t1\t1" {
+		t.Errorf("control: the queue timed from its first entry to its merge reads:\n%s\nwant 2462 s and 14400 s", got)
+	} else {
+		t.Log("control: the queue timed from its first entry to its merge gives pull request 7 2462 s, not 2161.5 s, and pull request 15 14400 s, not 1200 s")
+	}
+	if err := schema.Exec(t.Context(), repositoryCIViewStatement(t, "20261223233000_repository_ci_queue_time.up.sql", "repository_ci_queue_times")); err != nil {
+		t.Fatal(err)
+	}
 	replaceRepositoryCIView(t, store, "repository_ci_queue_moves", "received_at AS at", "parseDateTime64BestEffort(JSONExtractString(payload, 'updated_at'), 3, 'UTC') AS at")
 	timed := "SELECT queue_seconds FROM events.repository_ci_queue_times(" + repositoryCIDay + ") WHERE pull_request = 7"
 	if got := query(timed); got != "12062" {
 		t.Errorf("control: the queue timed by updated_at gives pull request 7 %s s, want 12062", got)
 	} else {
-		t.Log("control: the queue timed by updated_at gives pull request 7 12062 s, not 2462 s")
+		t.Log("control: the queue timed by updated_at gives pull request 7 12062 s, not 2161.5 s")
 	}
 }
 

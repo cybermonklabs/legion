@@ -123,6 +123,14 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
   }
   try {
     await sql("insert into people (email) values ('carol')");
+    await sql(
+      `insert into podview_metric_refreshes (metric, attempted_at, held_until)
+        values ('spend', now(), 'infinity'), ('turns', now(), 'infinity')
+        on conflict (metric) do update
+        set attempted_at = excluded.attempted_at, held_until = excluded.held_until`,
+      `insert into podview_metric_cache (metric, session_id, asked_at)
+        values ('spend', 'reset-probe', now())`
+    );
     await sql(...pairsStatements);
     await expectPairsOfTheLog("after a multi-row insert of session events", "2");
     await dateIssueBack(pairsIssue, "12 hours");
@@ -212,6 +220,16 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     expect(
       await sql("select count(*) from issue_task_progress_rules"),
       "the reset took the task counts' stamps"
+    ).toBe("0");
+    expect(
+      await sql(`select coalesce(string_agg(metric, ',' order by metric), '')
+        from podview_metric_refreshes
+        where attempted_at = '-infinity' and held_until = '-infinity'`),
+      "the reset cleared both refresh leases without removing the migration's rows"
+    ).toBe("spend,turns");
+    expect(
+      await sql("select count(*) from podview_metric_cache"),
+      "the reset took the cached pod metrics"
     ).toBe("0");
     expect(
       await tablesTheResetMisses(),

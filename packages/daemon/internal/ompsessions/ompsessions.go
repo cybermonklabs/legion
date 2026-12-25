@@ -23,10 +23,18 @@ import (
 )
 
 const (
-	StorageVariable = "OMP_SESSION_STORAGE"
-	DSNFileVariable = "OMP_SESSION_SQL_DSN_FILE"
-	SQLStorage      = "sql"
+	StorageVariable     = "OMP_SESSION_STORAGE"
+	DSNFileVariable     = "OMP_SESSION_SQL_DSN_FILE"
+	CreateTableVariable = "OMP_SESSION_SQL_CREATE_TABLE"
+	SQLStorage          = "sql"
 )
+
+func CreatesTables(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	return value != "0" && value != "false"
+}
+
+var sessionTables = [...]string{"omp_session_files", "omp_session_files_parts"}
 
 var createTables = []string{
 	"CREATE TABLE IF NOT EXISTS public.omp_session_files (path TEXT PRIMARY KEY, content TEXT NOT NULL, mtime_ms BIGINT NOT NULL, " +
@@ -210,8 +218,8 @@ func commitFailed(err error, closed bool) error {
 		"transaction committed is not known, and the client runs it no more", err, nil)
 }
 
-const notTables = "SELECT c.relname, c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
-	"WHERE n.nspname = 'public' AND c.relname IN ('omp_session_files', 'omp_session_files_parts') AND c.relkind <> 'r' ORDER BY c.relname"
+const sessionTableKinds = "SELECT c.relname, c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
+	"WHERE n.nspname = 'public' AND c.relname IN ('omp_session_files', 'omp_session_files_parts') ORDER BY c.relname"
 
 var relationKinds = map[string]string{
 	"v": "a view", "m": "a materialized view", "f": "a foreign table", "p": "a partitioned table",
@@ -219,42 +227,79 @@ var relationKinds = map[string]string{
 }
 
 func CreateTables(ctx context.Context, conn *Conn) error {
+	return EnsureTables(ctx, conn, true)
+}
+
+func EnsureTables(ctx context.Context, conn *Conn, create bool) error {
 	err := inTransaction(ctx, conn, false, func(p pinned) error {
-		for _, statement := range createTables {
-			if _, err := p.exec(ctx, statement); err != nil {
-				return err
-			}
-		}
-		rows, err := p.query(ctx, notTables)
+		present, err := sessionTablesPresent(ctx, p)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		var refused []string
-		for rows.Next() {
-			var name, kind string
-			if err := rows.Scan(&name, &kind); err != nil {
-				return err
+		var missing []string
+		for i, name := range sessionTables {
+			if !present[i] {
+				missing = append(missing, "public."+name)
 			}
-			what, ok := relationKinds[kind]
-			if !ok {
-				what = fmt.Sprintf("a relation of kind %q", kind)
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		if !create {
+			return fmt.Errorf("%s turns table creation off; the database owner must create %s",
+				CreateTableVariable, strings.Join(missing, " and "))
+		}
+		for i, statement := range createTables {
+			if !present[i] {
+				if _, err := p.exec(ctx, statement); err != nil {
+					return err
+				}
 			}
-			refused = append(refused, fmt.Sprintf("public.%s is %s, not a table", name, what))
 		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if len(refused) > 0 {
-			return fmt.Errorf("%s: another login made it in place of Oh My Pi's table, and Legion reads and writes no such "+
-				"relation", strings.Join(refused, "; "))
-		}
-		return nil
+		_, err = sessionTablesPresent(ctx, p)
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("create Oh My Pi's session tables: %w", err)
+		return fmt.Errorf("prepare Oh My Pi's session tables: %w", err)
 	}
 	return nil
+}
+
+func sessionTablesPresent(ctx context.Context, p pinned) ([len(sessionTables)]bool, error) {
+	var present [len(sessionTables)]bool
+	rows, err := p.query(ctx, sessionTableKinds)
+	if err != nil {
+		return present, err
+	}
+	defer rows.Close()
+	var refused []string
+	for rows.Next() {
+		var name, kind string
+		if err := rows.Scan(&name, &kind); err != nil {
+			return present, err
+		}
+		if kind == "r" {
+			for i, table := range sessionTables {
+				if name == table {
+					present[i] = true
+				}
+			}
+			continue
+		}
+		what, ok := relationKinds[kind]
+		if !ok {
+			what = fmt.Sprintf("a relation of kind %q", kind)
+		}
+		refused = append(refused, fmt.Sprintf("public.%s is %s, not a table", name, what))
+	}
+	if err := rows.Err(); err != nil {
+		return present, err
+	}
+	if len(refused) > 0 {
+		return present, fmt.Errorf("%s: another login made it in place of Oh My Pi's table, and Legion reads and writes no such "+
+			"relation", strings.Join(refused, "; "))
+	}
+	return present, nil
 }
 
 func ReadDSN(file string) (string, error) {

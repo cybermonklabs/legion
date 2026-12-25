@@ -1,25 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) over the pages whose text is
- * no record of the reference graph and still reads through the one renderer: a component's prose
- * on its project's Architecture page, and an issue's reason for touching no component, on the
- * Architecture page's Not architectural list and in the issue header's Components line. None of
- * these texts is a `TextSource`, so a `#id` in it names nothing, as each row of the list says
- * (`cannotCarry`), but the five other forms a text names a node by are read in it as every
- * stored text reads them (R6): each draws as its node's current name, the party as `@` and the
- * session's current name, and none is left as the characters written. Every host here is a page
- * a reader reads, not a link or a button, so each reference is a link there. A priority's
- * description is no row of this walk: the documents' editor draws it whole, and its closed row's
- * excerpt is the projection's, whose unit tests the list's `priority-description` row names
- * (`proof`).
- *
- * A person's page is walked here too: each of its rows draws a node by the first line of its
- * text, which is a record, so that line carries every form, a `#id` among them.
- *
- * Each row writes `readingText` where its page reads it from: into the component model file the
- * fake GitHub serves, whose body is the component's prose, into the issue's reason through the
- * API, and into comments a person writes through the API.
- *
- * @stack real each row reads a text the server stored and resolves - a component's prose that the
+/** @stack real each row reads a text the server stored and resolves - a component's prose that the
  * source sync read from the fake GitHub, a priority's description and an issue's reason for
  * touching no component written through the API, and the comments a person wrote, which their page
  * lists from the authored_by tuples the server wrote - and the server decides what each bare key,

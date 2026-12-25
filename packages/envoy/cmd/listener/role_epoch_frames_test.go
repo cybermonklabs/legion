@@ -507,6 +507,7 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 				})
 			}}
 		})
+		taken.observer.clock = heldToTheGiveUp(t)
 		post := keepFrameRoutes(t, taken.observer)
 
 		response := post("send", map[string]any{

@@ -166,6 +166,8 @@ func TestTheLoaderRefusesABaselineItsFilesRefuse(t *testing.T) {
 			want: []string{"migration 0003_c.up.sql line 2: -- pgmigrate:release is read only in a baseline's header"}},
 		"a baseline with no covers line": {files: withFile(craftedOrdinary(), "0004_baseline.up.sql", header+"select 1;\n"),
 			want: []string{"baseline 0004_baseline.up.sql line 4: want a covers line"}},
+		"a statement timeout declaration, which ExecBaseline does not apply": {files: withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "-- pgmigrate:statement-timeout 20m\nselect 1;\n")),
+			want: []string{"baseline 0004_baseline.up.sql line 7 declares a statement timeout, which ExecBaseline does not apply"}},
 		"a newer baseline that does not cover what an older one covers": {files: withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", good), "0005_baseline.up.sql", baselineText(covers[1:], "select 1;\n")),
 			want: []string{"baseline 0005_baseline.up.sql does not cover " + covers[0].Line() + " as the older baseline 0004_baseline.up.sql does"}},
 		"a newer baseline that pins another record of a file an older one covers": {files: withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", good), "0005_baseline.up.sql",

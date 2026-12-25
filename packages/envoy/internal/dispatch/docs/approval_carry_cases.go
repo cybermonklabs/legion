@@ -176,23 +176,33 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 		if !exists {
 			return node, false
 		}
-		now := checkMarksOf(node)
-		gainedSubject := !earlier.subject && now.subject
-		gainedProgram := !earlier.program && now.program
-		if !gainedSubject && !gainedProgram {
-			return node, false
-		}
-		shown := *node
-		shown.Attrs.Block = maps.Clone(node.Attrs.Block)
-		view := pmdoc.CheckOf(&shown)
-		if gainedSubject {
-			view.ClearSubject()
-		}
-		if gainedProgram {
-			view.ClearProgram()
-		}
-		return &shown, true
+		return withoutNewCheckMarks(node, earlier)
 	})
+}
+
+// CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
+func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
+	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
+	return approved.Equal(shown)
+}
+
+func withoutNewCheckMarks(node *pmdoc.Node, earlier checkMarks) (*pmdoc.Node, bool) {
+	now := checkMarksOf(node)
+	gainedSubject := !earlier.subject && now.subject
+	gainedProgram := !earlier.program && now.program
+	if !gainedSubject && !gainedProgram {
+		return node, false
+	}
+	shown := *node
+	shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+	view := pmdoc.CheckOf(&shown)
+	if gainedSubject {
+		view.ClearSubject()
+	}
+	if gainedProgram {
+		view.ClearProgram()
+	}
+	return &shown, true
 }
 
 type checkMarks struct {

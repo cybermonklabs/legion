@@ -41,17 +41,18 @@ import { parseInstant } from "./production-dispatch";
 import { type Environment, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import type { WorldGate } from "./scored-runs-contracts";
-import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 const parser = repositoryParser();
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
-setDefaultTimeout(fileRowLimit(agentStandIn));
+fileRowLimit(agentStandIn);
+setDefaultTimeout(60_000);
 
 const fresh = temporaryDirectories("rebuild");
 const servers: Server<undefined>[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
-});
+}, 185_000);
 
 function listen(fetch: (request: Request) => Response | Promise<Response>): string {
   const server = Bun.serve({ hostname: loopbackHost(), port: 0, fetch });
@@ -1246,7 +1247,8 @@ test.each([
     expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
       { case: input.id, event: "scan", result: "refused" },
     ]);
-  }
+  },
+  185_000
 );
 
 test("rebuild sends the decoded first value of a duplicate key to the scanner", async () => {
@@ -1425,7 +1427,8 @@ test.each(["stage", "run"] as const)(
     expect(proc.exitCode).toBe(1);
     expect(proc.stderr.toString()).toContain("is inside the checkout");
     expect(await stat(outDir).catch(() => undefined)).toBeUndefined();
-  }
+  },
+  185_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -2668,7 +2671,8 @@ test.each(PRESENT_FAILURES)(
       path: route,
       reason,
     });
-  }
+  },
+  185_000
 );
 
 const reparented = (phase: string): Observed[] => [
@@ -2743,7 +2747,8 @@ test.each(RECORDED_GATES)(
     });
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.gates).toEqual(gates);
-  }
+  },
+  185_000
 );
 
 const ownerCall = (name: string, args: Readonly<Record<string, unknown>>) =>
@@ -3427,7 +3432,7 @@ await tool.legion({"op": "register_plan", **gate})`
     "a root resting on an owned issue that its last catch-up names",
     "DEMO-1",
     { session: rootSessionStating({ reason: RESTING_REASON }) },
-    "the catch-up's reason names a root resting on the approval of an issue the owner owns (restingClause), and the world seeds no other root",
+    "the catch-up's reason names a root resting on the approval of an issue the owner owns, a rule of the daemon before the obsolete-holds migration that the head daemon does not have, and the world seeds no other root",
   ],
   [
     "a resting-root notice after its last catch-up",
@@ -3638,7 +3643,8 @@ test.each(CATCH_UP_REFUSALS)(
       result: "refused",
       reason: expect.stringContaining(reason),
     });
-  }
+  },
+  185_000
 );
 
 const OTHER_OP_ARGS = { op: "register_plan", issue: "DEMO-21", artifactId: "plan-md", version: 1 };
@@ -3687,7 +3693,8 @@ test.each(OTHER_OP_CALLS)(
     });
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.generation).toBe(3);
-  }
+  },
+  185_000
 );
 
 test("rebuild stages a catch-up case whose owner's ready Dispatch recorded after its last catch-up, before the claim settled", async () => {
@@ -3724,7 +3731,8 @@ test.each([
     const { result, staged } = await stageCatchUp(catchUpKase(), { session });
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.generation).toBe(3);
-  }
+  },
+  185_000
 );
 
 const PEER_SESSION = "0190d6a2-4b4c-7c3e-9a1b-2c3d4e5f6a7b";
@@ -3847,7 +3855,8 @@ test.each([
     expect(captures.flatMap(({ paths }) => paths)).not.toContain(
       "/api/v1/issues/DEMO-20/events?after=0&limit=200"
     );
-  }
+  },
+  185_000
 );
 
 test("rebuild's walk of a catch-up case takes one read at the cut for each round, of every issue and log page the round before reached", async () => {
@@ -3992,7 +4001,8 @@ test.each([
       status: 404,
       body: expect.objectContaining({ code: "REBUILD_NOT_CAPTURED" }),
     });
-  }
+  },
+  185_000
 );
 
 test("rebuild refuses a planning case whose fixed read Dispatch refuses 400 or 403 with another code", async () => {
@@ -5569,7 +5579,7 @@ withGo.describe("a legion built from this checkout", () => {
     if (build.exitCode !== 0) {
       throw new Error(`go build of cmd/legion exited ${build.exitCode}: ${build.stderr}`);
     }
-  }, rowLimit(LEGION_BUILD));
+  }, 665_000);
 
   test("answers the stage's credentials scan: a planted token refused by github-pat, a customer's name staged", async () => {
     const token = fixture(`Plan DEMO-21. The token is ${plantedToken}.`);

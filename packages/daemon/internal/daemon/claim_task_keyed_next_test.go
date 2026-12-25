@@ -1,5 +1,3 @@
-// The whole-daemon test that the Legion plugin's ask for its agent's task is answered the next
-// task of an agent of a key, on the tasks rig (tasksRig, tasks_rig_test.go).
 package daemon
 
 import (
@@ -15,20 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// v-silence-sweep's live scenario at the whole daemon (its v125, dispatch://INFRA-3570; R42): an
-// agent of key k works task x and then task y, which needs x, on one claim and in one session. Its
-// first work, x's step, comes in its start prompt, and it completes it; the plan its architect gave
-// then hands the same claim y's step, whose prompt reaches the session and which no turn takes, as
-// a delivery the session lost leaves it: the claim between turns, holding y's delivery
-// unconfirmed. The test holds that premise before it asks: a fixture that let a turn take y fails
-// there, not at the ask. The plugin then asks claims/task as it does between turns, and is answered
-// the stored request: y's task under y's delivery id (D3), with no launch.
-//
-// It fails where the route reads the claim's position from the entry the claim serves, which is
-// still x's (api's completionStanding, runOfServedEntry): x is complete, so y's pending delivery
-// does not match that position's phase (supervise.HoldsTaskOf), AskTask answers nothing, and the
-// route answers no task (D6). A single-node run of v-silence-sweep saw that answer, three asks
-// five minutes apart, for the agent whose next task's every send was lost.
 func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

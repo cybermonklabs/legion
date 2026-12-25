@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -375,6 +375,21 @@ type windowRunLoop struct {
 func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *windowRunLoop {
 	t.Helper()
 	leases := windowReconcileLeaseOf(t, r)
+	var readinessLeases, sweepLeases duty.Leases
+	if len(r.readiness) != 0 {
+		callers, err := r.pool.Leases()
+		if err != nil {
+			t.Fatal(err)
+		}
+		readinessLeases, err = callers.For(windowReadinessRepairLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sweepLeases, err = callers.For(windowReadinessSweepLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
 	r.clock = run.clock
 	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
@@ -382,7 +397,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.Run(ctx, leases, wake)
+		r.Run(ctx, leases, readinessLeases, sweepLeases, wake)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -491,15 +506,32 @@ type windowFirstBackend struct {
 
 func (b windowFirstBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, b.table) {
-		select {
-		case b.pids <- conn.PgConn().PID():
-		default:
-		}
+		b.handOn(conn)
 	}
 	return ctx
 }
 
 func (windowFirstBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b windowFirstBackend) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil && slices.ContainsFunc(data.Batch.QueuedQueries, func(q *pgx.QueuedQuery) bool {
+		return strings.Contains(q.SQL, b.table)
+	}) {
+		b.handOn(conn)
+	}
+	return ctx
+}
+
+func (windowFirstBackend) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (windowFirstBackend) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (b windowFirstBackend) handOn(conn *pgx.Conn) {
+	select {
+	case b.pids <- conn.PgConn().PID():
+	default:
+	}
+}
 
 type windowPauseEventWrite struct {
 	beforeWrite func()

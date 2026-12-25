@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -211,9 +211,9 @@ func (w *workflowRuntime) mergeStateWait() time.Duration {
 	return mergeStateLadderWait
 }
 
-func (w *workflowRuntime) ladderClock() legionclock.Clock {
+func (w *workflowRuntime) ladderClock() clock.Clock {
 	if w.mergeStateClock == nil {
-		return legionclock.Real()
+		return clock.Real()
 	}
 	return w.mergeStateClock
 }
@@ -252,7 +252,7 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, read pullRead) (re
 		return record.MergeStateUnread, false, nil, nil
 	}
 	pr := followed(current, pull)
-	fact, err := w.applyMergeabilityAnswer(ctx, github, current, pull, readAt, w.mergeabilityEventID(current, answeredAt))
+	fact, err := w.applyMergeabilityAnswer(ctx, current, pull, readAt, w.mergeabilityEventID(current, answeredAt))
 	if err != nil {
 		return fact.MergeState, answerIncomplete(fact), &pr, fmt.Errorf("%w: %w", errUnapplied, err)
 	}

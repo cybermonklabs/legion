@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type CIRecords interface {
@@ -169,6 +168,14 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 		return s.CheckRunsByApp
 	}
 	return s.CheckRuns
+}
+
+func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {
+	var s cistore.Summary
+	if err := json.Unmarshal(settlement, &s); err != nil {
+		return nil, err
+	}
+	return windowAppRuns(s), nil
 }
 
 func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
@@ -345,11 +352,11 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	return statuses
 }
 
-func recordLegacyWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
+func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -394,14 +401,14 @@ func recordLegacyWindowObservation(ctx context.Context, pool *store.Pool, repo s
 	return true, commitWindowObservation(ctx, tx, then)
 }
 
-func recordLegacyWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
+func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
 	}
 	settlement, err := decodeLegacyWindowSettlement(e.fields)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
 	var asked bool
 	var ask func(pgx.Tx) error
@@ -419,7 +426,7 @@ func recordLegacyWindowChecks(ctx context.Context, pool *store.Pool, e windowEnv
 			}
 		}
 	}
-	wrote, err := recordLegacyWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, ask)
+	wrote, err := recordLegacyWindowObservation(ctx, db, e.repo, number, e.p["sha"], settlement, ask)
 	return wrote || asked && err == nil, err
 }
 
