@@ -2,10 +2,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags odatrace
 
-# The tests intake_check_states_test runs; intake_test skips them and runs every other test.
 CHECK_STATES_TESTS = [
     "TestTheIntakeDecodesACheckStateChangedEvent",
 ]
+
+_SOURCE_WALK = ["TestTheVocabularyNamesEveryFactType"]
 
 go_library(
     name = "intake",
@@ -29,6 +30,7 @@ go_library(
         "linked_pull_requests.go",
         "own_write_ahead.go",
         "own_write_order.go",
+        "owners.go",
         "position.go",
         "rank.go",
         "reads.go",
@@ -44,9 +46,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
@@ -61,6 +63,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelock",
         "//packages/envoy/cicase",
+        "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
@@ -74,8 +77,6 @@ go_library(
     ],
 )
 
-# intake_test's data, which intake_check_states_test holds too, beside the check.state_changed
-# contract.
 _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_checks_settlement_any",
     "//packages/contracts:files_fixtures_github_envelopes_any",
@@ -164,6 +165,7 @@ go_test(
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",
         "own_write_asker_test.go",
+        "owners_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
         "position_test.go",
@@ -193,18 +195,11 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS),
+        anchored(CHECK_STATES_TESTS + _SOURCE_WALK),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_test.tsv",
     data = _INTAKE_TEST_DATA,  # keep
-    deadline = 300,  # keep
     embed = [":intake"],
-    # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since 55 of
-    # its pool tests run in parallel; the rows that need a server of their own start one in the test
-    # process (the consumer-lag row's nkey server, the refusal row's server announcing v2.10.29).
-    # Its Postgres is the target's postgres service, a server of its own
-    # (bazel/postgres/pg_server.sh), so it reads no server a job runs and Bazel may reuse its
-    # result; intake_check_states_test takes both services from it. The test binaries its tests
-    # start come from Bazel, named here.
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
@@ -216,22 +211,18 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    # Each shard starts its own services, so timing-sensitive cases stay serial in their binary.
     shard_count = 2,  # keep
     tags = ["x86_64"],  # keep
-    # forced-order.sh's run of this package compiles its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_intake_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
@@ -254,6 +245,8 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/listenerwire",
@@ -261,6 +254,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/subjectforms",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -271,12 +265,10 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
+        "@org_golang_x_tools//go/packages",
     ],
 )
 
-# The decode test a check names, under one name at every head, under race as the check asks (a part
-# does not take its base's race), and its one run in a CI run: intake_test skips it. Its data is
-# intake_test's and the check.state_changed contract, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "intake_check_states_test",
@@ -285,11 +277,35 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_check_states_test.tsv",
     data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
     race = "on",
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+go_test_part(
+    name = "intake_source_walk_test",
+    size = "small",
+    timeout = "short",
+    of = "intake_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = [
+        "//packages/daemon:tree",
+        "//packages/envoy:go_tree",
+    ],
+    deadline = 60,
+    env = {},
+    services = [],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
 # keep
 exports_files(
     [
@@ -301,7 +317,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -312,7 +327,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -323,7 +337,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -334,7 +347,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_dispatch_resolved_any",
@@ -345,7 +357,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_dispatch_readback_any",
@@ -356,7 +367,6 @@ filegroup(
     ],
 )
 
-# The files the Bun tests of //packages/contracts read by relative path, named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
@@ -366,4 +376,13 @@ filegroup(
         "testdata/dispatch/server-started.json",
     ],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
+        "consume.go",
+        "giveup.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

@@ -10,47 +10,33 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// edgeLiveCheck is how long after a token ends the edge listener closes a socket it opened: its
-// 20 s check of the token plus the 5 s its verifier keeps an answer (the relay socket's contract).
-const edgeLiveCheck = 25 * time.Second
+const edgeLiveCheck = 20*time.Second + oauthwire.MaxValidFor
 
-// TestARestrictedTokenEndsWithinTheBound holds the arithmetic of the bound on a removal from an
-// access list: the broker's cache of Dispatch's answer that a person sees the project, then the
-// restricted token's lifetime, then the edge listener's live check, end at most 325 seconds after
-// the removal. It holds with no revoke at all, since every trade is checked against Dispatch; the
-// revocation Dispatch pays after the removal commits only ends the person's tokens sooner.
-//
-// Control: RestrictedLifetime at five minutes, and the sum is 5m55s and the row fails naming it.
 // If this test fails because it is brittle, delete it.
 func TestARestrictedTokenEndsWithinTheBound(t *testing.T) {
 	t.Parallel()
-	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 325*time.Second {
-		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m25s",
+	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 328*time.Second {
+		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m28s",
 			projectaccess.CacheTTL, exchange.RestrictedLifetime, edgeLiveCheck, sum)
 	}
 }
 
-// oneProjectRule is what the refusal of a restricted member's trade that names no project, or
-// several, says.
 const oneProjectRule = "a restricted member's machine login names exactly one project"
 
-// machineTrade is a dev box session's trade of its machine login's token, asking for the projects
-// raw spells, with the key the machine logged in with.
 func (f *exchangeFixture) machineTrade(t *testing.T, machine, raw string, key *ecdsa.PrivateKey) (int, map[string]any) {
 	t.Helper()
 	return f.exchange(t, withProjects(exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), raw), key)
 }
 
-// tokensOf is how many access tokens the broker stores for the session named, read from their rows.
 func (f *exchangeFixture) tokensOf(t *testing.T, session string) int {
 	t.Helper()
 	var stored int
@@ -60,7 +46,6 @@ func (f *exchangeFixture) tokensOf(t *testing.T, session string) int {
 	return stored
 }
 
-// expiresIn is the expires_in of a token answer, in seconds, failing the test when there is none.
 func expiresIn(t *testing.T, body map[string]any) time.Duration {
 	t.Helper()
 	seconds, ok := body["expires_in"].(float64)
@@ -70,7 +55,6 @@ func expiresIn(t *testing.T, body map[string]any) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-// introspectedLifetime is how long the token has left by its introspection's exp, read now.
 func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.Duration {
 	t.Helper()
 	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
@@ -80,17 +64,6 @@ func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.
 	return time.Until(time.Unix(answer.ExpiresAt, 0))
 }
 
-// TestARestrictedMembersMachineTradeIsNamedToItsOneProject: a machine login whose approver Dispatch
-// calls a restricted member trades for a token of the named scope listing exactly the one project
-// it asked for, which Dispatch gives neither the person nor the approve scope; and the token lives
-// the lesser of exchange.RestrictedLifetime and BROKER_ACCESS_TOKEN_SECONDS, by its answer's
-// expires_in and by its introspection's exp alike. A trade asking for no project, or for two, is
-// refused naming the rule, and one asking for a project the person does not see is refused as
-// every trade is.
-//
-// Controls: mint the person scope in Set.Machine for every approver, and the first row fails
-// naming the scope; drop the lifetime cap with BROKER_ACCESS_TOKEN_SECONDS at 3600, and the
-// lifetime row fails naming the hour.
 // If this test fails because it is brittle, delete it.
 func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 	t.Parallel()
@@ -142,17 +115,6 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 	}
 }
 
-// TestARestrictedTokensLifetimeCountsFromItsProjectCheck: a restricted member's token lives at most
-// exchange.RestrictedLifetime from the moment the trade's check of its project against Dispatch
-// returned, not from its mint, so the bound on a removal (TestARestrictedTokenEndsWithinTheBound)
-// holds however long the trade's transaction takes after that check. The fake clock models five
-// seconds of waiting for the launcher credential's row lock after the check. The test sets the
-// clock back by five seconds before the trade and advances it by five seconds while holding the
-// lock. The token expires no later than the lifetime from the check, and its expires_in is the
-// lifetime less the wait.
-//
-// Control: exchangeGrant reading time.Now() for StartAccessLifetime, or calling it after
-// liveCredential returns, and the token expires about five seconds past the bound, named.
 func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 	t.Parallel()
 	const hold = 5 * time.Second
@@ -235,10 +197,6 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 	}
 }
 
-// TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope is the control the restricted rows
-// run beside: a full member's machine login, and one of a person Dispatch holds no row for, trade
-// as they always have, a token acting as its person that names the projects it asked for, none
-// or several, living the broker's own BROKER_ACCESS_TOKEN_SECONDS.
 // If this test fails because it is brittle, delete it.
 func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 	t.Parallel()
@@ -271,13 +229,6 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind: the trade of a
-// machine login asks Dispatch what kind of member its approver is before it decides the token's
-// scope. A refusal of the broker's own account token, and a member kind the broker does not know,
-// are refused server_error, and none of those trades stores a token. The outage itself, a trade
-// refused temporarily_unavailable while Dispatch cannot be asked whoever approved the login, is the
-// K3 table's cannot-be-reached cells (TestK3TradesByDispatchState) and
-// TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt.
 // If this test fails because it is brittle, delete it.
 func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind(t *testing.T) {
 	t.Parallel()

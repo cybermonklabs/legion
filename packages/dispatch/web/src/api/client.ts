@@ -21,6 +21,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
+  KNOWN_SESSIONS_MAX,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
@@ -38,7 +39,9 @@ import {
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_CAPABILITIES_HEADER,
   readGitHubSnippetMetadata,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
@@ -73,6 +76,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import type {
   Actor,
   Agent,
+  AgentPodRow,
   AgentStateRow,
   ArtifactVersionContent,
   ArtifactVersionText,
@@ -698,6 +702,8 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
     | { readonly file?: undefined; readonly uploadSource?: never }
   );
 
+/**
+ *  the field `delete_count`, which the form sends as the number's text. */
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
@@ -705,6 +711,7 @@ function artifactUploadBody(
     return {
       actor: input.actor,
       content: input.content,
+      delete_count: input.delete_count,
       name: input.name,
       precondition: input.precondition,
       summary: input.summary,
@@ -717,6 +724,9 @@ function artifactUploadBody(
   }
   if (input.precondition !== undefined) {
     form.set("precondition", JSON.stringify(input.precondition));
+  }
+  if (input.delete_count !== undefined) {
+    form.set("delete_count", String(input.delete_count));
   }
   if (input.actor !== undefined) {
     form.set("actor", JSON.stringify(input.actor));
@@ -812,6 +822,13 @@ export function xhrUpload(
     xhr.send(init.body as XMLHttpRequestBodyInit | null | undefined);
     return promise;
   };
+}
+
+function uploadFor(
+  init: RequestInit,
+  upload: UploadImplementation | undefined
+): UploadImplementation | undefined {
+  return init.body instanceof FormData ? upload : undefined;
 }
 
 const BODY_BYTES_PER_TASK = 512 * 1024;
@@ -989,20 +1006,31 @@ export class DispatchApiClient {
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
     const quiet = () => clearTimeout(timer);
-    const arrived = () => {
+    let movedAt = performance.now();
+    const moved = (at?: number) => {
+      const now = performance.now();
+      const when = at ?? now;
+      if (when < movedAt) return;
+      movedAt = when;
       quiet();
       if (!deadline.signal.aborted && caller?.aborted !== true) {
-        timer = setTimeout(() => deadline.abort(), limit);
+        timer = setTimeout(() => deadline.abort(), Math.max(0, when + limit - now));
       }
     };
+    const signal =
+      caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
+    const key =
+      uploadFor(init, this.upload) === undefined
+        ? null
+        : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
+    const asking =
+      key === null ? undefined : this.askReceived(key, limit, signal, () => movedAt, moved);
     try {
-      const signal =
-        caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
       return await readAnswer(
         await this.answered(
           path,
           { ...init, signal },
-          arrived,
+          moved,
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
@@ -1018,7 +1046,53 @@ export class DispatchApiClient {
       throw error;
     } finally {
       quiet();
+      asking?.abort();
     }
+  }
+
+  private askReceived(
+    key: string,
+    limit: number,
+    request: AbortSignal,
+    movedAt: () => number,
+    moved: (at: number) => void
+  ): AbortController {
+    const stop = new AbortController();
+    const asking = AbortSignal.any([request, stop.signal]);
+    const everyMs = limit / 4;
+    const path = routeUrl("/api/v1/request-keys/{key}/received", { key });
+    void (async () => {
+      let earlier: { readonly received: number; readonly at: number } | undefined;
+      for (;;) {
+        try {
+          await sleep(everyMs, asking);
+        } catch {
+          return;
+        }
+        if (performance.now() - movedAt() < everyMs) continue;
+        const at = performance.now();
+        let received: number | undefined;
+        try {
+          const response = await this.fetchImpl(path, {
+            credentials: "same-origin",
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
+          });
+          if (response.ok) {
+            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
+              await response.json();
+            received = answer.received;
+          }
+        } catch {
+          received = undefined;
+        }
+        if (asking.aborted) return;
+        if (received === undefined) continue;
+        if (earlier !== undefined && received > earlier.received) moved(earlier.at);
+        earlier = { received, at };
+      }
+    })();
+    return stop;
   }
 
   private answered(
@@ -1038,6 +1112,7 @@ export class DispatchApiClient {
         ...new Headers(init.headers),
         ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
+        [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITY_DOCUMENT_DELETE],
       ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
@@ -1051,10 +1126,11 @@ export class DispatchApiClient {
         const header = timing?.attempt();
         const outgoing: RequestInit =
           header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
+        const upload = uploadFor(outgoing, this.upload);
         answer =
-          outgoing.body instanceof FormData && this.upload !== undefined
-            ? await this.upload(path, outgoing, progress)
-            : await this.fetchImpl(path, outgoing);
+          upload === undefined
+            ? await this.fetchImpl(path, outgoing)
+            : await upload(path, outgoing, progress);
       } catch (error) {
         endRead(observed, 0);
         if (init.signal?.aborted === true) throw error;
@@ -1188,11 +1264,11 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
-    options?: { trees?: boolean }
+    options?: { signal?: AbortSignal; trees?: boolean }
   ): Promise<Json200<Op<P, "get">>> {
     return this.exchange(
       routeUrl(pattern, params, query),
-      {},
+      options?.signal === undefined ? {} : { signal: options.signal },
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       undefined,
@@ -1257,6 +1333,43 @@ export class DispatchApiClient {
 
   listProjects() {
     return this.read("/api/v1/projects", {});
+  }
+
+  getProjectAccess(project: string) {
+    return this.read("/api/v2/projects/{key}/access", { key: project });
+  }
+
+  putProjectAccess(
+    project: string,
+    input: Body<"/api/v2/projects/{key}/access", "put">,
+    bounds: WriteBounds
+  ) {
+    return this.put("/api/v2/projects/{key}/access", { key: project }, input, bounds);
+  }
+
+  addProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
+    return this.put(
+      "/api/v2/projects/{key}/access/persons/{email}",
+      { key: project, email },
+      undefined,
+      bounds
+    );
+  }
+
+  removeProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
+    return this.remove(
+      "/api/v2/projects/{key}/access/persons/{email}",
+      { key: project, email },
+      bounds
+    );
+  }
+
+  listMembers(query: Query<"/api/v2/members", "get"> = {}) {
+    return this.read("/api/v2/members", {}, query);
+  }
+
+  putMember(email: string, input: Body<"/api/v2/members/{email}", "put">, bounds: WriteBounds) {
+    return this.put("/api/v2/members/{email}", { email }, input, bounds);
   }
 
   createProject(input: Body<"/api/v1/projects", "post">, bounds: WriteBounds) {
@@ -1397,8 +1510,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  getIssue(key: string) {
-    return this.read("/api/v1/issues/{key}", { key });
+  getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
+    return this.read("/api/v1/issues/{key}", { key }, query);
   }
 
   getIssueMap(key: string) {
@@ -1456,6 +1569,10 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }
 
+  getProjectLabels(key: string) {
+    return this.read("/api/v2/projects/{key}/labels", { key });
+  }
+
   getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
     return this.read(
       "/api/v2/projects/{key}/delivery",
@@ -1508,6 +1625,19 @@ export class DispatchApiClient {
     return statesOfList(await this.listAgents(), sessions, roles);
   }
 
+  async listAgentPods(sessions: readonly string[]): Promise<AgentPodRow[]> {
+    const rows: AgentPodRow[] = [];
+    for (let start = 0; start < sessions.length; start += KNOWN_SESSIONS_MAX) {
+      const page = await this.read(
+        "/api/v1/agents/pods",
+        {},
+        { id: sessions.slice(start, start + KNOWN_SESSIONS_MAX) }
+      );
+      rows.push(...(page.items ?? []));
+    }
+    return rows;
+  }
+
   getKnownSessions(sessions: readonly string[]) {
     return this.read("/api/v1/agents/known", {}, { id: [...sessions] });
   }
@@ -1518,9 +1648,19 @@ export class DispatchApiClient {
 
   async listIssueAsks(
     key: string,
-    state: "all" | "open" | "answered" = "all"
+    state: "all" | "open" | "answered" = "all",
+    document?: string,
+    withOpen = false
   ): Promise<IssueAskRow[]> {
-    const answer = await this.read("/api/v1/issues/{key}/asks", { key }, { state });
+    const answer = await this.read(
+      "/api/v1/issues/{key}/asks",
+      { key },
+      {
+        state,
+        document,
+        include_issue_open: withOpen ? "1" : undefined,
+      }
+    );
     return Array.isArray(answer) ? answer : (answer.threads ?? []);
   }
 
@@ -1562,17 +1702,25 @@ export class DispatchApiClient {
     return this.send(declineAskRequest(id, input), bounds);
   }
 
-  rewriteAsk(id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> {
-    const { method, path } = writeRequest("post", "/api/v1/asks/{id}/rewrites", { id });
-    return this.send<AskRewriteAnswer>({ method, path }, bounds);
+  rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
+    const { body, method, path } =
+      instructions === undefined
+        ? writeRequest("post", "/api/v1/asks/{id}/rewrites", { id })
+        : writeRequest("post", "/api/v1/asks/{id}/instructed-rewrites", { id }, { instructions });
+    return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
   defineWords(input: Body<"/api/v1/definitions", "post">, bounds: WriteBounds) {
     return this.post("/api/v1/definitions", {}, input, bounds);
   }
 
-  getDefinition(id: string) {
-    return this.read("/api/v1/definitions/{id}", { id });
+  getDefinition(id: string, signal?: AbortSignal) {
+    return this.read(
+      "/api/v1/definitions/{id}",
+      { id },
+      undefined,
+      signal ? { signal } : undefined
+    );
   }
 
   getAsk(id: string, press?: NamedPress) {
@@ -1630,12 +1778,14 @@ export class DispatchApiClient {
   async listCommentThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
-    whole?: (comments: CommentWithTrees[]) => CommentThreadPage
+    whole?: (comments: CommentWithTrees[]) => CommentThreadPage,
+    signal?: AbortSignal
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { ...query, order: "activity" }
+      { ...query, order: "activity" },
+      { signal }
     );
     if (!Array.isArray(answer)) return answer;
     if (whole === undefined) throw notOfferedYetError();
@@ -1820,6 +1970,18 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
   }
 
+  getIssueArtifact(key: string, slug: string) {
+    return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
+  }
+
+  listArtifactVersions(id: string, offset: number) {
+    return this.read(
+      "/api/v2/artifacts/{id}/versions",
+      { id },
+      { limit: 50, offset, sort: "-number" }
+    );
+  }
+
   listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
     return this.read("/api/v1/projects/{key}/artifacts", { key }, query);
   }
@@ -1900,11 +2062,15 @@ export class DispatchApiClient {
     );
   }
 
-  rebuildArtifact(id: string, markdown: string | undefined, bounds: WriteBounds) {
+  rebuildArtifact(
+    id: string,
+    source: { readonly markdown: string; readonly deleteCount: number | undefined } | undefined,
+    bounds: WriteBounds
+  ) {
     return this.post(
       "/api/v1/artifacts/{id}/rebuild",
       { id },
-      markdown === undefined ? {} : { markdown },
+      source === undefined ? {} : { delete_count: source.deleteCount, markdown: source.markdown },
       bounds
     );
   }
@@ -1913,8 +2079,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}/blocks", { id });
   }
 
-  getIssueDecisions(key: string) {
-    return this.read("/api/v1/issues/{key}/decisions", { key });
+  getIssueDecisions(key: string, view?: "spec-marks") {
+    return this.read("/api/v1/issues/{key}/decisions", { key }, { view });
   }
 
   keepDecision(id: string, blockId: string, textSha256: string, bounds: WriteBounds) {
@@ -2071,8 +2237,12 @@ export class DispatchApiClient {
     }
   }
 
-  getReferences(reference: string, options: { kind?: string } = {}) {
-    return this.read("/api/v1/references", {}, { kind: options.kind, to: reference });
+  getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {
+    return this.read(
+      "/api/v1/references",
+      {},
+      { kind: options.kind, to: reference, view: options.view }
+    );
   }
 
   getGitHubSnippet(
@@ -2200,16 +2370,33 @@ export class DispatchApiClient {
     return user;
   }
 
-  async whoAmIScopes(): Promise<string[]> {
-    const whoami = await this.read("/api/v1/whoami", {});
-    return whoami.scopes ?? [];
+  getMe() {
+    return this.read("/api/v2/me", {});
+  }
+
+  getPushPublicKey() {
+    return this.read("/api/v2/me/push", {});
+  }
+
+  postPushSubscription(input: Body<"/api/v2/me/push-subscriptions", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/me/push-subscriptions", {}, input, bounds);
+  }
+
+  deletePushSubscription(id: string, bounds: WriteBounds) {
+    return this.remove("/api/v2/me/push-subscriptions/{id}", { id }, bounds);
   }
 
   logout(): Promise<{ ok: true }> {
     return this.json<{ ok: true }>("/auth/logout", { method: "POST" });
   }
 
-  githubRest(path: string, init: { readonly signal?: AbortSignal } = {}): Promise<Response> {
+  githubRest(
+    path: string,
+    init: {
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly signal?: AbortSignal;
+    } = {}
+  ): Promise<Response> {
     return this.response(`/api/github/rest/${path.replace(/^\/+/, "")}`, init);
   }
 

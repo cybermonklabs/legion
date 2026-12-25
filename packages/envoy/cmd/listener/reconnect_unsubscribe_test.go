@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -65,16 +65,8 @@ func TestAnUnsubscribeThroughANATSReconnectFailsByName(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 	t.Parallel()
-	for _, bound := range []struct {
-		name string
-		end  time.Duration
-	}{
-		{"reconnect refusals", sendRequestBudget},
-		{"registration including the final known-session record", sendRequestBudget + knownRecordWriteTimeout},
-	} {
-		if bound.end >= contracts.ListenerCallTimeout {
-			t.Errorf("%s can take %s, want less than the client's %s attempt", bound.name, bound.end, contracts.ListenerCallTimeout)
-		}
+	if end := sendRequestBudget + knownRecordWriteTimeout; end >= contracts.ListenerCallTimeout {
+		t.Errorf("registration including the final known-session record can take %s, want less than the client's %s attempt", end, contracts.ListenerCallTimeout)
 	}
 }
 
@@ -273,9 +265,9 @@ func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 		t.Fatalf("the first attempt answered %d %s (Retry-After %q), want 503 naming %q with Retry-After 1",
 			first.Code, first.Body.String(), first.Header().Get("Retry-After"), reconnectingReason)
 	}
-	if gone := get(); gone.Code != http.StatusNotFound {
-		t.Fatalf("GET /v1/interests/%s after the first attempt answered %d %s, want 404: that attempt deleted the record",
-			sessionID, gone.Code, gone.Body.String())
+	if emptied := get(); emptied.Code != http.StatusOK || !strings.Contains(emptied.Body.String(), `"topics":[]`) {
+		t.Fatalf("GET /v1/interests/%s after the first attempt answered %d %s, want 200 with topics []: that attempt emptied the record",
+			sessionID, emptied.Code, emptied.Body.String())
 	}
 	rig.restore(t, sessionID)
 
@@ -290,11 +282,11 @@ func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 	if err := json.Unmarshal(retry.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the retry's answer %s: %v", retry.Body.String(), err)
 	}
-	if answer.Removed == nil || len(answer.Removed) != 0 {
-		t.Errorf("the retry answered removed %v (%s), want the empty list: no topic left a record in that request",
-			answer.Removed, retry.Body.String())
+	if !slices.Equal(answer.Removed, record.Topics) {
+		t.Errorf("the retry answered removed %v (%s), want the topics it named, %v: the record holds none of them",
+			answer.Removed, retry.Body.String(), record.Topics)
 	}
-	if gone := get(); gone.Code != http.StatusNotFound {
-		t.Errorf("GET /v1/interests/%s after the retry answered %d %s, want 404", sessionID, gone.Code, gone.Body.String())
+	if emptied := get(); emptied.Code != http.StatusOK || !strings.Contains(emptied.Body.String(), `"topics":[]`) {
+		t.Errorf("GET /v1/interests/%s after the retry answered %d %s, want 200 with topics []", sessionID, emptied.Code, emptied.Body.String())
 	}
 }

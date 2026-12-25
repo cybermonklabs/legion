@@ -60,8 +60,8 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 	}
 }
 
-// A plan role completes its step without a handoff report, even when its type is testing.
 func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	one := 1
 	for _, tc := range []struct {
@@ -123,8 +123,6 @@ func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	}
 }
 
-// An unread step task backs a completion only for the role at that task's current place.
-// A second role of the plan cannot complete the checker's step merely because both run as step.
 func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -162,8 +160,6 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 	}
 }
 
-// A keyed implementer claim can run a custom step. Its completion follows the stored run's
-// custom role for every configured type: commit and pass/fail verdict, with no handoff record.
 func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

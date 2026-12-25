@@ -26,6 +26,7 @@ function directive(raw: string, text: string): boolean {
   return (
     raw.startsWith("/*!") ||
     text.includes("kept for one release: ") ||
+    text.trimEnd() === "If this test fails because it is brittle, delete it." ||
     (raw.startsWith("///") &&
       hasPrefix(text, ["<reference ", "<amd-module ", "<amd-dependency "])) ||
     hasPrefix(text, [
@@ -151,33 +152,6 @@ function pragmaStarts(tree: ts.SourceFile): Set<number> {
   return starts;
 }
 
-const e2eDirectory = "packages/dispatch/e2e";
-
-async function browserReasonLines(paths: readonly string[]): Promise<Map<string, number[]>> {
-  const reasons = new Map<string, number[]>();
-  if (!paths.some((path) => path.startsWith(`${e2eDirectory}/`))) return reasons;
-  const { suiteFiles, waitsOfFiles } = await import(
-    `${process.cwd()}/${e2eDirectory}/fixed-waits.ts`
-  );
-  const { probesOfFiles } = await import(`${process.cwd()}/${e2eDirectory}/zero-wait-probes.ts`);
-  const files: string[] = suiteFiles(e2eDirectory);
-  const add = ({ file, line, reason }: { file: string; line: number; reason: string }) => {
-    if (!reason) return;
-    const path = `${e2eDirectory}/${file}`;
-    const kept = reasons.get(path);
-    if (kept) kept.push(line - 1);
-    else reasons.set(path, [line - 1]);
-  };
-  const selected = new Set(paths);
-  for (const site of [
-    ...waitsOfFiles(e2eDirectory, files),
-    ...probesOfFiles(e2eDirectory, files),
-  ]) {
-    if (selected.has(`${e2eDirectory}/${site.file}`)) add(site);
-  }
-  return reasons;
-}
-
 type CloneLines = readonly [first: number, last: number];
 
 const cloneRoots = ["packages/dispatch/web/src", "packages/proof-editor/src"];
@@ -283,7 +257,6 @@ async function cloneCommentLines(paths: readonly string[]): Promise<Map<string, 
 export function stripJS(
   path: string,
   source: string,
-  browserReasons: readonly number[] = [],
   cloneLines: readonly CloneLines[] = []
 ): string {
   const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
@@ -304,7 +277,6 @@ export function stripJS(
   const js = [".js", ".jsx", ".mjs", ".cjs"].some((ext) => path.endsWith(ext));
   const keepsDoc = pragmaStarts(tree);
   const reasonLines = new Map<number, number>();
-  for (const line of browserReasons) reasonLines.set(line, 1);
   const checksFireEvent = path.startsWith("packages/dispatch/web/src/");
   const checksReaderPlace =
     (checksFireEvent || path.startsWith("packages/proof-editor/src/")) &&
@@ -397,15 +369,6 @@ export function stripJS(
       const prefix = source.slice(lines[startLine], comment.start).trim();
       if (prefix === "" || prefix === "{") {
         comment.keep = true;
-        if (browserReasons.includes(line)) {
-          for (let previous = i - 1; previous >= 0; previous--) {
-            const before = comments[previous];
-            const after = comments[previous + 1];
-            const gap = source.slice(before.end, after.start);
-            if (gap.trim() !== "" || gap.indexOf("\n") !== gap.lastIndexOf("\n")) break;
-            before.keep = true;
-          }
-        }
         break;
       }
     }
@@ -541,7 +504,6 @@ async function scanFiles() {
   ) {
     throw new Error("expected lists of script and shell paths");
   }
-  const browserReasons = await browserReasonLines(input.scripts);
   const cloneLines = await cloneCommentLines(input.scripts);
   const changes = new Map<string, string>();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -552,7 +514,7 @@ async function scanFiles() {
       if (input.shell.includes(path)) {
         shell.set(path, await shellCommentRanges(source));
       } else {
-        const rewritten = stripJS(path, source, browserReasons.get(path), cloneLines.get(path));
+        const rewritten = stripJS(path, source, cloneLines.get(path));
         if (source !== rewritten) changes.set(path, rewritten);
       }
     } catch (err) {

@@ -9,8 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -42,7 +42,7 @@ func newRewriteRig(t *testing.T) rewriteRig {
 	bucketWarned = known.watch() == nil
 	requireKnownBucket(t, known, logs)
 	record := KnownSession{SessionID: "ses_known_rewritten", Topics: kvchunktest.Topics("rewritten", 400)}
-	if err := known.RecordWithin(testwait.Context(t), record, nil); err != nil {
+	if err := register(t, known, record); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	row, ok := known.cached(record.SessionID)
@@ -128,7 +128,7 @@ func TestAKnownSessionRecordOfAbout1Point2MBIsStoredInTwoChunksAndAnsweredWholeA
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
 	}
 	const sessionID = "ses_known_large"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: topics}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: topics}); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	row, ok := known.cached(sessionID)

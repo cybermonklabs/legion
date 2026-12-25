@@ -31,13 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The periodic turn re-reads from Dispatch exactly the issues something is waiting on, and
-// nothing else: the unfinished blockers of the roots on the waiting line and of the children a
-// blocker holds at phase.Admitted, each asked for once however many issues name it. A blocker the
-// mirror already shows done is asked for nothing, and neither is an issue nothing waits on.
-//
-// This fake serves none of them, so every one of those reads answers not-found — an issue
-// Dispatch no longer serves is no error, and the tick is applied all the same.
 func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -65,8 +58,6 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	}
 }
 
-// Nothing waiting is almost every turn, and it reads nothing from Dispatch at all: the mirror
-// alone answers, and the tick applied is the tick as it always was.
 func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -87,12 +78,6 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 	}
 }
 
-// The backstop the turn exists for: the event closing a blocker never arrived, so the mirror
-// still shows it open and the root it holds has stood on the waiting line. The turn re-reads that
-// blocker, and the mirror handler writes what Dispatch answered ahead of the handlers that judge in
-// the same transaction: the judgement sees the root start to wait for a slot, and the decision read
-// while it was held back still ranks it, so the turn admits the root and asks for a fresh read for
-// the slots reading.
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -141,9 +126,6 @@ func tickRankUnread(t *testing.T, pool *store.Pool) string {
 	return state.Unread.Reason
 }
 
-// A failed read never skips the tick: the tick is also the controller's daily-report wake and the
-// only wake a tree waiting on a refused root claim gets, so the turn logs the failure and applies
-// the tick with what it has — here nothing, which leaves the blocked root exactly where it was.
 func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -164,9 +146,6 @@ func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T)
 	}
 }
 
-// The fan-out is bounded on both sides: up to blockers.ReadFanout distinct blocker keys are read
-// one at a time, and above it the project is listed once instead — one request rather than the
-// twenty-six single reads the waiting set would otherwise ask for.
 func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T) {
 	t.Parallel()
 	t.Run("at the bound, one read per key", func(t *testing.T) {
@@ -205,8 +184,6 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 	})
 }
 
-// The turn's re-read carries the claim Dispatch shows on each issue it reads, by a single read
-// and by the listing alike, and the mirror writes it.
 func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 	t.Parallel()
 	t.Run("a single read", func(t *testing.T) {
@@ -277,9 +254,6 @@ func (d *tickDispatch) ListIssues(context.Context, string, []string) ([]dispatch
 	return d.summaries, nil
 }
 
-// ListChildren answers the children of parent among the summaries, as Dispatch's list of an
-// issue's children in every project would: the turn's list of a parent's children
-// (workflowRuntime.readObserved), counted by no listing.
 func (d *tickDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -332,12 +306,12 @@ func (d *tickDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.A
 func (d *tickDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *tickDispatch) PostMessage(context.Context, string, string, string) error { return nil }
+func (d *tickDispatch) PostComment(context.Context, string, string, string) error { return nil }
 func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
 func (d *tickDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *tickDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *tickDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -531,8 +505,6 @@ func tickNotices(t *testing.T, pool *store.Pool) int {
 	return notices
 }
 
-// Source recovery selects the newest actual status change, not the newest author or event, and
-// recovers links through the native decoder before the observation can advance the shared fence.
 func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, by, status, changed string, fields map[string]any) json.RawMessage {
@@ -617,8 +589,6 @@ func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) 
 	}
 }
 
-// This recovery is a todo-only read, not a widening of every controller observation into a
-// workflow action. The current phase, open change and DispatchStatus do not narrow eligibility.
 func TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

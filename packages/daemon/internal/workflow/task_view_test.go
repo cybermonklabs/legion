@@ -10,10 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 type planTask struct {
@@ -115,7 +116,6 @@ func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task st
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
-	joinsEnd(t, pool, engine, key)
 }
 
 func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[string]record.PlanTask {
@@ -141,12 +141,6 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// A's last-step pass queues C's join in the same transaction, before A is attested. C starts
-// testing only when its join ends. Even a verified head and A's own approved review leave A
-// passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
-// failing attestation of A by C, through the return of an attestation failure (returnAttested),
-// leaves A done and starts nothing of it.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -189,13 +183,9 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		}
 		tasks := tasksIn(stored)
 		assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
-		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitJoin)
-		queued, err := engine.store.TaskBranchQueued(ctx, tx, root.Key, root.Generation, "c", tasks["c"].JoinAttempt)
-		if err != nil {
-			return err
-		}
-		if !queued {
-			t.Fatal("A's pass did not queue C's join in its own transaction")
+		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
+		if got := tasks["c"].JoinedInputs["a"]; got != "head-a" {
+			t.Fatalf("A's pass pinned C's input at %q in its own transaction; want head-a", got)
 		}
 		evidence, err := engine.store.Attestations(ctx, tx, root.Key, root.Generation)
 		if err != nil {
@@ -208,23 +198,25 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	})
 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
-	assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 0 {
-		t.Fatalf("C's tester started before its join ended: %+v", starts)
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 1 {
+		t.Fatalf("C's tester starts = %+v; want one after A's last-step pass", starts)
 	}
 	proveTaskHead(t, pool, engine, root.Key, "a")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
-
-	joinEnds(t, pool, engine, root.Key, "c")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
 	assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 1 {
-		t.Fatalf("C's tester starts after TaskJoined = %+v, want one", starts)
+		t.Fatalf("C's tester starts after A's ancestry read = %+v, want the same single start", starts)
 	}
 	deliverStart(t, pool, root.Key, "c", claim.RoleTester)
-	mustTake(t, "C's passing attestation of A", f.complete("c", claim.RoleTester, "tester", "pass", "c-tested-a"))
+	passed := completedBy(t, root.Key, claim.RoleTester, "tester", "c", "pass")
+	passed.Commit, passed.HandoffRecord = "head-c", "c-tested-a"
+	passed.Entry = taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleTester).Entry.Entry
+	passed.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: passed.Entry,
+		Head: "head-c", Inputs: map[string]string{"a": "head-a"}}
+	mustTake(t, "C's passing attestation of A", completeRaw(t, pool, engine, "c-tested-a", passed))
 
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
@@ -281,17 +273,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	}
 }
 
-// A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
-// status: with task a at its implementer's step, with its own pull request, and task b at its
-// review, which holds the issue's branch and #42, b's review that requests changes takes b back to
-// its implementer and writes the issue in implementing with the status in_progress, over the
-// needs_review it showed; and a's implementation that passes takes a to its review and leaves the
-// issue in implementing, where b now stands, writing no needs_review.
-//
-// The fault it catches is the issue that takes one task's phase as its own (its control:
-// Engine.arrive writing the issue at the moving task's own standing, TaskScope.standing, in place
-// of where its tasks put it, tasksStanding, at its putScopeAt call, under which the issue reads
-// reviewing, a's phase, after a's move).
 func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -331,15 +312,6 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	}
 }
 
-// A move of the one task of a plan of one writes the issue in the phase its task puts it in, with
-// that phase's Dispatch status, as a move of one task of several does: with task a, `implementer
-// reviewer`, at its review with the issue's pull request #42, a's review that requests changes
-// takes a back to its implementer and writes the issue in implementing with the status in_progress,
-// over the needs_review it showed, in one row; and a's implementation that passes takes a to its
-// review and writes the issue in reviewing with needs_review, in one row more.
-//
-// It is the twin of TestAWriteOfAViewWritesTheIssuesDerivedPhase on a plan of one task: the same
-// move, the same derived phase and one status row for each move.
 func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -371,10 +343,6 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	}
 }
 
-// A conflict of task b is classified at b's testing step, including a hold from that step, even
-// while task a keeps the aggregate issue in implementing. The daemon's head-check read uses that
-// same standing. No task-view issue copy is needed for either decision.
-// Tasks a and b run independently; task c needs both and waits to merge their work.
 func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
@@ -407,7 +375,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 			if held {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					records := record.NewStore()
-					return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), record.HoldEscalated)
+					return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), record.HoldEscalated)
 				})
 			}
 			standAsRows(t, pool, root.Key)
@@ -418,10 +386,11 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
 			seedPR(t, pool, pr)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				at, hold, reviewerRuns, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
+				scope, ok, err := engine.issueOfPullRequest(ctx, tx, pr)
 				if err != nil {
 					return err
 				}
+				at, hold := scope.standing()
 				want := phase.Testing
 				if held {
 					want = phase.Held
@@ -429,24 +398,17 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				if !ok || at != want || (hold != nil) != held || (held && hold.From != phase.Testing) {
 					t.Fatalf("the pull request's task stands in %s with %+v (%t), want %s from its testing step", at, hold, ok, want)
 				}
-				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, nil, pr) {
-					t.Fatal("the testing round requested head checks, want it to continue without them")
-				}
 				return nil
 			})
-			applyRefusingNothing(t, pool, engine, conflictingRead(&record.BaseRules{Strict: true}))
-			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got != nil {
-				t.Fatalf("the conflict asked for %+v, want no merge while task b's testing round stands", got)
+			applyRefusingNothing(t, pool, engine, conflictingRead())
+			pr = ownTaskPullRequest(t, pool, "b")
+			if got := pr.ConflictNotice; got == nil || got.Phase != phase.Testing || got.Owner != agentClaim(t, root.Key, "tester") {
+				t.Fatalf("conflict notice = %+v, want one addressed to b's tester", got)
 			}
-			pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer,
-				Phase: phase.Testing, Why: record.ConflictRequiresCurrent, AskedAt: firstConflictRead}
-			seedPR(t, pool, pr)
-			onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				return engine.mergeForwardOnEntry(ctx, tx, s)
-			})
-			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got == nil || !got.Withdrawn {
-				t.Fatalf("the testing entry kept %+v, want the implementer's earlier ask withdrawn", got)
-			}
+			assertRoleMessages(t, pool, root.Key, []record.RoleMessage{{
+				Role: string(agentClaim(t, root.Key, "tester")), Body: record.ConflictNotice(&pr),
+			}})
+			assertPhase(t, pool, phase.Implementing)
 		})
 	}
 }

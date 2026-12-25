@@ -85,15 +85,14 @@ func appliedFactKinds(t *testing.T) []string {
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
-			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
+			ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
-			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
+			OlderPluginTask OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
-			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff StackedCarryReadDone TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
-			WorkerBackgroundStalled WorkerSilent`,
+			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
+			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
 			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
@@ -137,7 +136,7 @@ var stepPlaces = map[phase.Phase]record.StepPlace{
 }
 
 func standsAt(issue record.Issue) (record.StepPlace, bool) {
-	if issue.Hold != nil && (issue.Hold.Reason == record.HoldTaskStopped || issue.Hold.Reason == record.HoldForChildren) {
+	if issue.Hold != nil && issue.Hold.Reason == record.HoldTaskStopped {
 		return record.StepPlace{}, false
 	}
 	place, ok := stepPlaces[record.StandsAt(issue)]
@@ -211,10 +210,6 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 	})
 }
 
-// The end of a step's run reads what the fact changed and no other issue's runs: a fact that takes
-// one issue out of its step makes as many statements reading as many rows with 200 runs open in
-// the store, each of an issue of its own tree standing in its step, as with 2. The fact ends the
-// one run it should, so the measure is of a settle that ran.
 func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 	t.Parallel()
 	type cost struct{ statements, rows int64 }
@@ -283,15 +278,6 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 }
 
 // If this test fails because it is brittle, delete it.
-// Every way out of a step ends its run, whatever fact takes the issue out and whatever writes it:
-// the end follows from the record at the one point every fact passes, not from a call each way
-// out must remember. For each kind of fact the workflow and admission apply, on a tree whose
-// issues each run a step, no run is left open where its issue no longer stands, nor in a tree whose
-// run is over, but for a merge that can still land there. Each row that takes an issue out says
-// which, and the row fails when the fact did not take it out, so a row cannot quietly stop testing
-// its way out. A row whose fact is no way out, though it acts on an issue standing in a step, says
-// which issue it keeps there, and fails when that issue's step moved or its run ended. A kind of
-// fact the table has no row for fails by name.
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -349,19 +335,19 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
 		"LingerExpired": {{name: "the linger's close stops a merge that can no longer land", arrange: parked, source: "timer",
 			fact: intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
-		"PullRequestMergeability": {{name: "a confirmed conflict asks the merge forward and keeps the step", arrange: conflictReadOfAwaiting,
+		"PullRequestMergeability": {{name: "a second conflict read confirms the head and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "github", fact: intake.PullRequestMergeability{Repo: "acme/widgets", Number: 5, Base: "main", HeadSHA: "head-5",
-				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow,
-				Rules: &record.BaseRules{Required: []string{"ci"}}}, keeps: awaiting, then: func(t *testing.T, pr record.PullRequest) {
-				if pr.MergeForward == nil || pr.MergeForward.Head != "head-5" || pr.MergeForward.Phase != phase.Merging {
-					t.Fatalf("the merge forward of %s = %+v, want one asked of head-5 in merging", awaiting, pr.MergeForward)
+				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow}, keeps: awaiting,
+			then: func(t *testing.T, pr record.PullRequest) {
+				if pr.ConflictingHead != "head-5" || pr.ConflictRead != nil {
+					t.Fatalf("%s's confirmed head = %q, first read = %+v; want head-5 confirmed and no first read pending", awaiting, pr.ConflictingHead, pr.ConflictRead)
 				}
 			}}},
 		"ConflictConfirmDone": {{name: "a second read that answers no state releases the first and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "outbox", fact: intake.ConflictConfirmDone{Issue: awaiting, Repo: "acme/widgets", Number: 5, Head: "head-5", FirstReadAt: awaitingFirstRead}, keeps: awaiting,
 			then: func(t *testing.T, pr record.PullRequest) {
-				if pr.ConflictRead != nil || pr.MergeForward != nil {
-					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
+				if pr.ConflictRead != nil || pr.ConflictingHead != "" {
+					t.Fatalf("%s's first read = %+v, confirmed head = %q; want the first read released without confirming a conflict", awaiting, pr.ConflictRead, pr.ConflictingHead)
 				}
 			}}},
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
@@ -388,6 +374,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	for _, kind := range kinds {
 		for _, tc := range moves[kind] {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				pool, admission, engine := seedFinishingTree(t)
 				tc.arrange(t, pool, admission, engine)
 				var before, kept, risen record.Issue
@@ -446,6 +433,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
+		t.Parallel()
 		pool, admission, engine := seedFinishingTree(t)
 		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
@@ -466,11 +454,12 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
-		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
-		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
+		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
+		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
-		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
+		intake.ListenerWake{}, intake.PodBackstopDue{},
+		intake.OlderPluginTask{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},
 		intake.TaskConfirmed{},

@@ -110,10 +110,6 @@ func stating(contract int) http.Header {
 	return http.Header{pluginContractHeader: {strconv.Itoa(contract)}}
 }
 
-// R1: a fresh session of a failed tester whose issue stands in testing, a phase that keeps an
-// admission slot, while the issue holds none, queues the phase's start behind that slot and runs
-// nothing. Both doors name the wait, the claim stays failed with no session, and a caller at the
-// base contract reads no sentence, as before.
 func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -151,8 +147,6 @@ func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	}
 }
 
-// R1: the plain `legion claims retry` of a failed tester whose issue holds no slot answers 202, as
-// it did, and names the wait, with the claim still failed on the session it recorded.
 func TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	t.Parallel()
 	h, _ := freshSessionWorkflow(t)
@@ -173,10 +167,6 @@ func TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	}
 }
 
-// R1: the controller's own plain retry, through the agent door, of a failed tester whose issue
-// holds no slot answers 202 with the claim's state still failed and the wait named in
-// phaseNotRestarted; where the issue holds its slot it names none, and a caller below the new
-// contract is served the answer without the key.
 func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	t.Parallel()
 	t.Run("the issue holds no slot", func(t *testing.T) {
@@ -319,7 +309,6 @@ func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
 	}
 }
 
-// R1: the wait names the issues the issue waits on, read from the mirror of Dispatch.
 func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -373,8 +362,6 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 	})
 }
 
-// R1: a suspended worker runs again at once, in a new session, and only its phase's task waits
-// for the slot; the sentence says both.
 func TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -399,7 +386,6 @@ func TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *test
 	}
 }
 
-// R1: where the issue holds its slot the start is claimable at once, and no sentence is written.
 func TestAFreshSessionOfAWorkerWhoseIssueHoldsItsSlotNamesNoWait(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -426,25 +412,21 @@ func refusedAfterTheForget(token claim.Token, session, refusal string, state sup
 		refusal + ". It is " + string(state) + " now, with no session recorded; `read_state` (`legion claims list`) shows its state"
 }
 
-// R2: once the fresh session has left the session behind, the workflow's refusal of the restart
-// changes nothing of that: the claim has changed, so both doors answer 200 with the refusal, and
-// the claim stays retired with no session. It takes the place of
-// TestTheOperatorsRefusedFreshSessionRetryHasAlreadyForgottenTheSession, which held the 409.
 func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			facts := &heldRetrier{lingers: true}
+			const reason = "the worker's step is no longer current"
+			facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: reason}}
 			h, token := stoppedImplementer(t, facts)
-			heldIssue(t, h, phase.Implementing)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
 			}
-			want := refusedAfterTheForget(token, "ses_implementer", "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+
-				string(token)+": its tree lingers, and a lingering tree's members stay where they stood", supervise.StateRetired)
+			wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: token, FreshSession: true})
+			want := refusedAfterTheForget(token, "ses_implementer", reason, supervise.StateRetired)
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
@@ -465,10 +447,6 @@ func (r *failingRestarter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fac
 	return result, err
 }
 
-// R2 names refusals: a failure of the daemon's own after the forget is none, so the restart the
-// store did not take stays a 500 at both doors, and its error says the session was left behind,
-// since the claim changed. Answered 200 as "its start was refused", the caller would read a start
-// the workflow refused where the daemon only failed to record it.
 func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -510,9 +488,6 @@ func failedRoot(t *testing.T, h *harness) claim.Token {
 	return architectToken
 }
 
-// R2: the machine's own refusal of the retry that would start a failed architect, met after the
-// fresh session left its session behind, is answered as the workflow's refusal is: 200 at both
-// doors with the refusal in the sentence, and the claim failed with no session.
 func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -541,11 +516,6 @@ func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	}
 }
 
-// R2: a claim suspended before the request is not stopped by the fresh session, only left without
-// its session, and then its resume is the start: once the forget ran, the machine's refusal of that
-// resume is answered as the other refusals after the forget are, 200 at both doors with the refusal
-// in the sentence, and the claim stays suspended with no session. The suspension is the
-// controller's, which both doors may lift (agentDoor refuses the controller the operator's).
 func TestAResumeRefusedAfterTheForgetOnASuspendedClaimAnswersTheRefusal(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -574,9 +544,6 @@ func TestAResumeRefusedAfterTheForgetOnASuspendedClaimAnswersTheRefusal(t *testi
 	}
 }
 
-// R3: a caller below the contract that changed these answers is answered as before: no sentence
-// for a start that waits for a slot, and the refusal itself, as an error, for a start refused after
-// the forget. A caller at this daemon's own contract gets the new answers.
 func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -597,14 +564,16 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				}
 			})
 			t.Run(door.name+": a restart refused after the forget, stating "+strconv.Itoa(contract), func(t *testing.T) {
-				facts := &heldRetrier{lingers: true}
+				const refusal = "the worker's step is no longer current"
+				facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: refusal}}
 				h, token := stoppedImplementer(t, facts)
-				heldIssue(t, h, phase.Implementing)
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, stating(contract))
 
-				refusal := "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched " + string(token) +
-					": its tree lingers, and a lingering tree's members stay where they stood"
+				wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: token, FreshSession: true})
+				if after := h.stored(token); after.State != supervise.StateRetired || after.Session != "" || after.SessionFile != "" {
+					t.Errorf("refused restart left the claim %s recording session %q (%q)", after.State, after.Session, after.SessionFile)
+				}
 				if contract == slotBaseContract() {
 					wantRefusal(t, recorder, http.StatusConflict, refusal)
 					return
@@ -670,9 +639,6 @@ func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before
 	return got
 }
 
-// R4: the operator's retry of a failed architect is the machine's own, and answers once the
-// claim is written launching, while its start still hangs; the claim reaches ready once the start
-// ends. At main the route waits in Machine.Handle for the whole start.
 func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -693,7 +659,6 @@ func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	}
 }
 
-// R4: the operator's resume of a suspended architect answers once the claim is written launching.
 func TestAResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -720,10 +685,6 @@ func TestAResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	}
 }
 
-// R4: the controller's own resume_agent, through the agent door, of an architect it suspended
-// answers once the claim is written launching, 202, while its start still hangs; the claim
-// reaches ready once the start ends. Posted through Machine.Handle, the door would wait out the
-// whole start, as the operator's resume did before this change.
 func TestTheControllersResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -748,9 +709,6 @@ func TestTheControllersResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *te
 	}
 }
 
-// R4: a fresh session of an architect answers once the claim is written launching, through both
-// doors and both of its starts: the retry of a failed one, and the resume of an idle one the
-// request suspended itself.
 func TestAFreshSessionOfAnArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	t.Parallel()
 	idle := freshSessionCaseNamed(t, "an idle root architect")
@@ -793,10 +751,6 @@ func TestAFreshSessionOfAnArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	}
 }
 
-// R4: an operator's task for a suspended claim revives it (supervise's deliverResuming), and the
-// deliver is answered once the claim is written launching, 202, as the resume is, while the start
-// hangs; the claim reaches ready once the start ends, holding the task. At main the route waited
-// in Machine.Handle for the whole start.
 func TestAnOperatorsDeliverToASuspendedClaimAnswersWhileItsStartRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -826,9 +780,6 @@ func TestAnOperatorsDeliverToASuspendedClaimAnswersWhileItsStartRuns(t *testing.
 	}
 }
 
-// R4: a start that fails after the route answered leaves its failure in the claim's state, which
-// `legion claims list` reads: the answer said the start was under way, and the state says how it
-// ended.
 func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

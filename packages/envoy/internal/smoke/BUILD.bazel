@@ -20,6 +20,7 @@ go_test(
         "rdsbundle_test.go",
     ],
     args = ["-test.v"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/smoke/smoke_test.tsv",
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy:smoke_image_notices",  # keep
@@ -37,8 +38,6 @@ go_test(
         _NATS_IMAGE,
         _SMOKE_IMAGE,
     ],
-    # Every test file of the package is //go:build smoke, so the target is the smoke build of
-    # them (go_test's tagged): without the tag it holds no test.
     tagged = "smoke",  # keep
     tags = [
         "requires-docker",

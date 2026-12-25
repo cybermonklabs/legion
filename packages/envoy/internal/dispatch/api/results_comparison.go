@@ -27,11 +27,9 @@ func (s *server) resultsNow() time.Time {
 	return time.Now()
 }
 
-// refuseUnknownCommit takes the commit to be that repository's; results_linked.go) is walked
 type comparisonReader struct {
-	server *server
-	words  checkWordsMemo
-	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
+	server            *server
+	words             checkWordsMemo
 	readOnly          bool
 	at                string
 	repos             map[string]repositoryAnswer
@@ -45,10 +43,12 @@ type comparisonReader struct {
 	linkedBases       map[[3]string]comparison
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[[2]string]mergeSet
+	afterMerges       map[[2]string]afterMergeSelection
+	landingSets       map[[2]string]mergeSet
 	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]delivery.HoldAnswer
 	readThroughs      map[[3]string]struct{}
-	commits           map[[3]string]delivery.BranchAnswer
+	commits           map[[3]string]comparedBranchCommit
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
 	fills             *mergeTimeFills
@@ -76,7 +76,7 @@ const noCommitNamed = ""
 
 type comparison struct {
 	bases        []model.CheckBasis
-	merges       []mergeAnswer
+	branchMerge  mergeAnswer
 	linked       []model.CheckBasis
 	reason       string
 	unread       string
@@ -125,9 +125,17 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
-func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
+type comparedBranchCommit struct {
+	answer delivery.BranchAnswer
+	stored delivery.StoredBranchObservation
+}
+
+type readOnlyCheckDiscoveryKey struct{}
+
+func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
+		server: s, readOnly: ctx.Value(readOnlyCheckDiscoveryKey{}) == true || readOnlyCredential(ctx) != nil,
+		at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
@@ -136,10 +144,12 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		linkedBases:    map[[3]string]comparison{},
 		linkedMerges:   map[string]linkedMergesAnswer{},
 		mergeSets:      map[[2]string]mergeSet{},
+		afterMerges:    map[[2]string]afterMergeSelection{},
+		landingSets:    map[[2]string]mergeSet{},
 		merges:         map[[3]string]mergeAnswer{},
 		holdAnswers:    map[[3]string]delivery.HoldAnswer{},
 		readThroughs:   map[[3]string]struct{}{},
-		commits:        map[[3]string]delivery.BranchAnswer{},
+		commits:        map[[3]string]comparedBranchCommit{},
 		fills:          &mergeTimeFills{},
 		askedPulls:     map[[2]string]bool{},
 		spellings:      map[string]string{},
@@ -154,6 +164,9 @@ const noMergedBranch = ""
 const noDefaultBranchNamed = ""
 
 func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
+		check.Repo = *repo
+	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
@@ -176,7 +189,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	c.branchFetches = nil
 	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
 		compared.unread != "" || compared.mergeUnread != "" ||
-		len(compared.bases) != 1 || compared.merges[0].state == mergeAbsent {
+		len(compared.bases) != 1 || compared.branchMerge.state == mergeAbsent {
 		return
 	}
 	own := c.repos[check.IssueKey]
@@ -274,6 +287,8 @@ func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.linkedBases)
 	clear(c.linkedMerges)
 	clear(c.mergeSets)
+	clear(c.afterMerges)
+	clear(c.landingSets)
 	clear(c.merges)
 	c.headGeneration = c.fills.generation
 }
@@ -290,51 +305,113 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 		if !strings.EqualFold(scope, *repo) {
 			return c.linkedBranchBases(ctx, check, scope)
 		}
-		set := c.mergesIn(ctx, check.IssueKey, *repo, false)
-		if !set.read {
-			return noBases(model.ReasonReadFailed)
-		}
-		merged := len(set.pulls) > 0
-		missed := !merged && c.discoveryFailedFor(check.IssueKey, scope)
-		var compared comparison
-		switch {
-		case !merged && check.When == checkWhenAfterMerge && missed:
-			compared = noBases(model.ReasonReadFailed)
-		case !merged && check.When == checkWhenAfterMerge:
-			compared = noBases(model.ReasonNotMerged)
-		default:
-			compared = c.branchesIn(ctx, check, *repo, false, merged)
-			if len(compared.bases) == 0 {
-				compared = noBases(c.nothingReason(ctx, check.IssueKey))
-			}
-		}
-		if missed {
-			compared.mergeUnread = model.ReasonReadFailed
-		}
-		return compared
+		return c.repositoryBranchBases(ctx, check, *repo, false)
+	}
+	if check.When == checkWhenAfterMerge {
+		return c.afterMergeBases(ctx, check, *repo)
 	}
 	own := c.mergesIn(ctx, check.IssueKey, *repo, false)
-	linked := c.linkedMerged(ctx, check.IssueKey)
+	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
 	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
-	var compared comparison
-	switch {
-	case !merged && check.When == checkWhenAfterMerge && missed:
-		compared = noBases(model.ReasonReadFailed)
-	case !merged && check.When == checkWhenAfterMerge:
-		compared = noBases(model.ReasonNotMerged)
-	default:
-		compared = c.branchesIn(ctx, check, *repo, false, merged)
-		if len(compared.bases) == 0 {
-			compared = noBases(c.nothingReason(ctx, check.IssueKey))
-			break
-		}
+	compared := c.branchesIn(ctx, check, *repo, false, merged)
+	if len(compared.bases) == 0 {
+		compared = noBases(c.nothingReason(ctx, check.IssueKey))
+	} else {
 		for _, repo := range linked.repos {
 			compared.linked = append(compared.linked, c.linkedBranchBases(ctx, check, repo).bases...)
 		}
+	}
+	if missed {
+		compared.mergeUnread = model.ReasonReadFailed
+	}
+	return compared
+}
+
+func (c *comparisonReader) afterMergeBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
+	own := c.afterMergeIn(ctx, check.IssueKey, repo, false)
+	if own.storeFailed {
+		return noBases(model.ReasonReadFailed)
+	}
+	compared := own.comparison()
+	known, unread := own.merge.state == mergeHeld, own.unread
+	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
+	for _, name := range linked.repos {
+		branch := c.linkedBranchBases(ctx, check, name)
+		known = known || branch.branchMerge.state == mergeHeld
+		compared.linked = append(compared.linked, branch.bases...)
+		if branch.reason == model.ReasonReadFailed || unread == "" && branch.reason == model.ReasonRepositoryUnreadable {
+			unread = branch.reason
+		}
+	}
+	if !known && !linked.read {
+		return noBases(model.ReasonReadFailed)
+	}
+	missed := !known && c.discoveryFailedFor(check.IssueKey, "")
+	if len(compared.bases) == 0 && len(compared.linked) == 0 {
+		reason := cmp.Or(unread, model.ReasonNotMerged)
+		if missed {
+			reason = model.ReasonReadFailed
+		}
+		compared.reason = reason
+	} else {
+		compared.reason = ""
+		if own.merge.state == mergeAbsent {
+			branch, read := c.defaultBranchIn(ctx, repo)
+			if branch != noDefaultBranchNamed {
+				compared.bases = branchComparison(branch, own.merge).bases
+				compared.branchMerge = own.merge
+			} else {
+				compared.unread = branchReadReason(read)
+			}
+		} else {
+			compared.unread = own.unread
+		}
+		if c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
+			compared.unread = model.ReasonReadFailed
+		}
+	}
+	if missed {
+		compared.mergeUnread = model.ReasonReadFailed
+	}
+	return compared
+}
+
+func (selection afterMergeSelection) comparison() comparison {
+	if selection.branch == noDefaultBranchNamed || selection.merge.state == mergeAbsent {
+		return noBases(cmp.Or(selection.unread, model.ReasonNotMerged))
+	}
+	return branchComparison(selection.branch, selection.merge)
+}
+
+func (c *comparisonReader) repositoryBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string, linked bool) comparison {
+	if check.When == checkWhenAfterMerge {
+		selection := c.afterMergeIn(ctx, check.IssueKey, repo, linked)
+		compared := selection.comparison()
+		if c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
+			if len(compared.bases) == 0 {
+				compared.reason = model.ReasonReadFailed
+			} else {
+				compared.unread = model.ReasonReadFailed
+			}
+			if selection.merge.state != mergeHeld {
+				compared.mergeUnread = model.ReasonReadFailed
+			}
+		}
+		return compared
+	}
+	set := c.mergesIn(ctx, check.IssueKey, repo, linked)
+	if !set.read {
+		return noBases(model.ReasonReadFailed)
+	}
+	merged := len(set.pulls) > 0
+	missed := !merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo))
+	compared := c.branchesIn(ctx, check, repo, linked, merged)
+	if len(compared.bases) == 0 && compared.reason == "" {
+		compared = noBases(c.branchNothingReason(ctx, repo))
 	}
 	if missed {
 		compared.mergeUnread = model.ReasonReadFailed
@@ -348,49 +425,33 @@ func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 		return noBases(model.ReasonReadFailed)
 	}
 	defaultBranch, _ := c.defaultBranchIn(ctx, repo)
-	compared := comparison{bases: []model.CheckBasis{}}
-	if merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
-		compared.unread = model.ReasonReadFailed
+	if defaultBranch == noDefaultBranchNamed {
+		return comparison{}
 	}
-	add := func(branch string, merge mergeAnswer) {
-		if branch == "" || slices.ContainsFunc(compared.bases, func(b model.CheckBasis) bool { return b.Branch == branch }) {
-			return
-		}
-		basis := model.CheckBasis{Kind: model.CheckBasisBranch, Branch: branch}
-		if linked {
-			basis.Repo = repo
-		}
-		if merge.state == mergeHeld {
-			basis.MergeCommit = merge.commit
-		}
-		compared.bases = append(compared.bases, basis)
-		compared.merges = append(compared.merges, merge)
-	}
+	missed := merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo))
+	merge := mergeAnswer{state: mergeAbsent}
 	switch {
 	case !merged:
-		add(defaultBranch, mergeAnswer{state: mergeNotAsked})
+		merge.state = mergeNotAsked
 	case len(set.pulls) == 0:
-		add(defaultBranch, mergeAnswer{state: mergeAbsent})
-	case !set.ordered:
-		if check.When == checkWhenAfterMerge {
-			for _, pull := range set.pulls {
-				add(pull.BaseRef, mergeAnswer{state: mergeUnknown})
-			}
-		}
-		add(defaultBranch, mergeAnswer{state: mergeUnknown})
 	default:
-		if check.When == checkWhenAfterMerge {
-			branch := set.pulls[0].BaseRef
-			add(branch, c.mergeOn(ctx, check.IssueKey, repo, branch, linked))
-		}
-		if defaultBranch != "" {
-			merge := c.mergeOn(ctx, check.IssueKey, repo, defaultBranch, linked)
-			if check.When != checkWhenAfterMerge || merge.state != mergeAbsent {
-				add(defaultBranch, merge)
-			}
-		}
+		merge = c.mergeOn(ctx, check.IssueKey, repo, defaultBranch, linked)
+	}
+	compared := branchComparison(defaultBranch, merge)
+	if linked {
+		compared.bases[0].Repo = repo
+	}
+	if missed {
+		compared.unread = model.ReasonReadFailed
 	}
 	return compared
+}
+
+func branchComparison(branch string, merge mergeAnswer) comparison {
+	return comparison{
+		bases:       []model.CheckBasis{{Kind: model.CheckBasisBranch, Branch: branch, MergeCommit: merge.commit}},
+		branchMerge: merge,
+	}
 }
 
 func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) string {
@@ -401,7 +462,16 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 	if repo == nil {
 		return model.ReasonNoPullRequestOrBranch
 	}
-	switch _, read := c.defaultBranchIn(ctx, *repo); read {
+	return c.branchNothingReason(ctx, *repo)
+}
+
+func (c *comparisonReader) branchNothingReason(ctx context.Context, repo string) string {
+	_, read := c.defaultBranchIn(ctx, repo)
+	return branchReadReason(read)
+}
+
+func branchReadReason(read delivery.RepositoryRead) string {
+	switch read {
 	case delivery.RepositoryUnseen:
 		return model.ReasonRepositoryUnreadable
 	case delivery.RepositoryReadFailed:
@@ -728,6 +798,9 @@ func (c *comparisonReader) onNamedBranch(
 			!slices.ContainsFunc(compared.linked, namesRepository)
 		compared = c.linkedBranchBases(ctx, check, owner.linked)
 		if len(compared.bases) == 0 {
+			if compared.reason == model.ReasonNotMerged {
+				return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
+			}
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.named}
 		}
 		walked, named = owner.linked, owner.named
@@ -735,42 +808,39 @@ func (c *comparisonReader) onNamedBranch(
 	if compared.unread != "" {
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread, Repo: named}
 	}
-	defaultBranch, read := c.defaultBranchIn(ctx, walked)
-	unknown, asked := false, false
-	answer := delivery.BranchDoesNotCarry
-	for index, basis := range compared.bases {
-		merge := compared.merges[index]
-		if merge.state == mergeAbsent {
-			continue
-		}
-		asked = true
-		answer = c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
-		if answer == delivery.BranchCarries {
-			switch merge.state {
-			case mergeUnknown:
-				unknown = true
-				continue
-			case mergeHeld:
-				switch c.holds(ctx, walked, result.CommitSHA, merge.commit) {
-				case delivery.DoesNotHold:
-					answer = delivery.BranchDoesNotCarry
-					continue
-				case delivery.HoldUnknown:
-					unknown = true
-					continue
-				}
-			}
-			carried := basis
-			if rowNamed {
-				carried.Repo = named
-			}
-			return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: &carried}
-		}
-		unknown = unknown || answer == delivery.BranchUnknown
+	merge := compared.branchMerge
+	if len(compared.bases) == 0 || merge.state == mergeAbsent {
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: named}
 	}
-	if asked && (unknown || answer == delivery.BranchUnseen || defaultBranch == noDefaultBranchNamed) {
+	defaultBranch, read := c.defaultBranchIn(ctx, walked)
+	basis := compared.bases[0]
+	answer := c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
+	if check.When == checkWhenAfterMerge && read == delivery.RepositoryUnseen &&
+		answer == delivery.BranchUnknown && merge.state != mergeUnknown {
+		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: named}
+	}
+	if answer == delivery.BranchCarries {
+		switch merge.state {
+		case mergeUnknown:
+			answer = delivery.BranchUnknown
+		case mergeHeld:
+			switch c.holds(ctx, walked, result.CommitSHA, merge.commit) {
+			case delivery.DoesNotHold:
+				answer = delivery.BranchDoesNotCarry
+			case delivery.HoldUnknown:
+				answer = delivery.BranchUnknown
+			}
+		}
+		if answer == delivery.BranchCarries {
+			if rowNamed {
+				basis.Repo = named
+			}
+			return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: &basis}
+		}
+	}
+	if answer == delivery.BranchUnknown || answer == delivery.BranchUnseen || defaultBranch == noDefaultBranchNamed {
 		reason := model.ReasonReadFailed
-		if read == delivery.RepositoryUnseen && !unknown {
+		if read == delivery.RepositoryUnseen && answer != delivery.BranchUnknown {
 			reason = model.ReasonRepositoryUnreadable
 		}
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason, Repo: named}
@@ -1033,9 +1103,9 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	repo, answered := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
-	c.repos[issueKey] = repositoryAnswer{repo: repo, answered: answered}
-	return repo, answered
+	answer := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
+	c.repos[issueKey] = answer
+	return answer.repo, answer.answered
 }
 
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
@@ -1055,17 +1125,17 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
-	if answer, memoized := c.commits[memo]; memoized {
-		return answer
+	if compared, memoized := c.commits[memo]; memoized {
+		return compared.answer
 	}
 	var carry *delivery.BranchCarry
 	if c.readOnly {
 		carry = &c.carried
 	}
-	answer := c.server.branches.ApplyCommitOnBranch(
+	answer, stored := c.server.branches.ObserveCommitOnBranch(
 		ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
 		carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
-	c.commits[memo] = answer
+	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
 	return answer
 }

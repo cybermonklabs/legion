@@ -23,9 +23,10 @@ import {
 } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
@@ -66,6 +67,7 @@ import {
   stubViewport,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -140,9 +142,12 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["issue", issue.key, "full"], issue);
   queryClient.setQueryData(["inbox"], asks);
   queryClient.setQueryData(["asks", issue.key], asks);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
   queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
   queryClient.setQueryData(["comments", issue.key], comments);
   return queryClient;
 }
@@ -375,7 +380,9 @@ for (const site of ["Details", "phone review sheet"] as const) {
       const artifact = { ...specArtifact, issue_key: null, primary: false };
       const item = phone ? { ...comment, issue_key: null } : comment;
       const read = Promise.withResolvers<Comment[]>();
-      const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
+      const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+        commentThreadPage(await read.promise)
+      );
       const listArtifactComments = spyOn(api, "listArtifactComments").mockImplementation(
         () => read.promise
       );
@@ -532,7 +539,9 @@ for (const { linked, site, title } of lateLandings) {
     const phone = site === "phone";
     const user = userEvent.setup();
     const read = Promise.withResolvers<Comment[]>();
-    const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
+    const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage(await read.promise)
+    );
     const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
@@ -816,7 +825,9 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(
+    commentThreadPage([comment])
+  );
   const restoreRects = stubRects(() => 900);
   const scrollTo = stubScrollTo();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -1302,10 +1313,12 @@ async function closeFixture(
   const viewport = closeViewport();
   const client = landingClient([comment]);
   if (filtered) {
+    const blockComments = [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }];
     client.setQueryData(
-      ["comments", issue.key],
-      [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }]
+      issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+      blockComments
     );
+    client.setQueryData(["comments", issue.key], blockComments);
   }
   if (projectDocument) {
     client.setQueryData(["artifact-ref", "CORE/spec"], { ...specArtifact, issue_key: null });
@@ -1317,8 +1330,11 @@ async function closeFixture(
   }
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
+  client.setQueryData(["issue", "CORE-2", "full"], { ...issue, key: "CORE-2" });
+  client.setQueryData(issueMarginCommentsKey("CORE-2", issue.primary_artifact_id), []);
   client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
+  client.setQueryData(issueDocumentAsksQuery("CORE-2", specArtifact.id).queryKey, []);
   const controls: CloseControls = {};
   const user = userEvent.setup();
   const view = render(
@@ -1484,8 +1500,17 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
     const fixture = await closeFixture("Thread", { filtered: cause === "block filter" });
     try {
       act(() => {
-        if (cause === "comments read") fixture.client.setQueryData(["comments", issue.key], []);
-        else if (cause === "visible document") {
+        if (cause === "comments read") {
+          fixture.client.setQueryData(
+            issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+            []
+          );
+        } else if (cause === "visible document") {
+          fixture.client.setQueryData(issueMarginCommentsKey(issue.key, "replacement-spec"), []);
+          fixture.client.setQueryData(
+            issueDocumentAsksQuery(issue.key, "replacement-spec").queryKey,
+            []
+          );
           fixture.client.setQueryData(["issue", issue.key], {
             ...issue,
             artifacts: [{ ...specArtifact, id: "replacement-spec" }],
@@ -1493,7 +1518,7 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
           });
         } else {
           fixture.client.setQueryData(
-            ["comments", issue.key],
+            issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
             [{ ...comment, anchor: { ...comment.anchor, block_id: "other-block" } }]
           );
         }

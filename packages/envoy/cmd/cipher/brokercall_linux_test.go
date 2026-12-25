@@ -16,24 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown: the broker makes the enrollment
-// at once, and its answer never reaches the helper: the transport holds it until the helper's
-// bound ends the call. `enroll --helper` exits 1 naming ENROLL_OUTCOME_UNKNOWN and saying the
-// outcome is unknown, and writes no enrollment file, while the broker holds the row. The helper's
-// two clocks are fakes the row moves. On the broker's, the helper's first poll of the machine
-// login waits exactly the device authorization's 5 s interval. On the op's, the enroll arms its
-// bound at exactly 20 s, the helper's timer at 21 s and the connection's deadline at 25 s, gives
-// no answer before the row moves that clock, and answers once the row moves it to the bound
-// alone. The answer is the one the bound's end of the request gives (requestReach.settle): its
-// cause says the request may have reached the broker, not the cause the helper's timer would
-// give. The same command again, answered at once, exits 0 with that row's id, and the broker
-// still holds that one live row.
 func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T) {
 	t.Parallel()
 	const (
@@ -126,10 +114,6 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	}
 }
 
-// hangUpHelper listens at a socket of its own and, for each connection, reads the request line
-// and hangs up with no answer, as a helper from before the broker-call bound did when the broker
-// answered after its 5 s deadline: its write of the answer failed, and it closed the connection
-// without one. silentHelperAt is another fake: it keeps the connection open.
 func hangUpHelper(t *testing.T) string {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
@@ -151,10 +135,6 @@ func hangUpHelper(t *testing.T) string {
 	return sock
 }
 
-// TestEnrollAndUnenrollSayTheOutcomeIsUnknownWhenTheHelperGivesNoAnswer: a helper that takes the
-// request and closes without an answer leaves the client not knowing what the broker did. `enroll
-// --helper` exits 1 saying it is not known if the broker made the enrollment, and `unenroll
-// --helper` exits 1 saying it is not known if the broker revoked it.
 func TestEnrollAndUnenrollSayTheOutcomeIsUnknownWhenTheHelperGivesNoAnswer(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -171,10 +151,6 @@ func TestEnrollAndUnenrollSayTheOutcomeIsUnknownWhenTheHelperGivesNoAnswer(t *te
 	}
 }
 
-// TestEnrollNamesTheEnrollmentWhenItCannotRecordIt: the helper answers that the broker made
-// enr-13, and the key directory's enrollment path is a directory, so the command cannot record
-// it. `enroll --helper` exits 1 naming enr-13 and the key directory by its variable - never its
-// path, since it holds key.pem - and prints no id.
 func TestEnrollNamesTheEnrollmentWhenItCannotRecordIt(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -192,13 +168,6 @@ func TestEnrollNamesTheEnrollmentWhenItCannotRecordIt(t *testing.T) {
 	}
 }
 
-// TestEnrollMakesItsKeyDirectoryBeforeItAsksTheHelper holds plan D4: `enroll --helper` makes
-// AGENT_SECRETS_KEY_DIR before it asks the helper, so a key directory it cannot make fails before
-// the broker could enroll. The key dir is a path under an existing regular file, so MkdirAll cannot
-// make it; the command exits 1 naming AGENT_SECRETS_KEY_DIR and not the path (the directory holds
-// key.pem), and the fake helper — which would answer OK — receives no request. If the order went
-// back, a key dir that cannot be made would exit 1 after the broker enrolled, with no id: an R2
-// violation.
 func TestEnrollMakesItsKeyDirectoryBeforeItAsksTheHelper(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

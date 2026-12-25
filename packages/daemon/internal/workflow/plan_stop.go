@@ -27,7 +27,8 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 	}
 	passed := s.walk.State == record.TaskPassed
-	from, waited := s.standsAt(), s.walk.Wait
+	at, waited := s.standsAt(), s.walk.Wait
+	from := at
 	if passed {
 		from = s.workPhase()
 	}
@@ -43,7 +44,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 		return e.endStoppedRun(ctx, tx, s, step)
 	}
-	if s.placedAt() != from {
+	if at != from {
 		place, ok := s.walk.PlaceOf(from)
 		if !ok {
 			return nil, fmt.Errorf("stop task %s of %s: its line %v holds no place of %s", s.walk.Task, s.issue.Key, s.walk.Line, from)
@@ -105,17 +106,6 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	return nil, endStopped()
 }
 
-// StoppedStepRole is the role whose process the stop of task, a task of issue's run, stopped
-// (stopTask's step_stop): the role that works the step the task stands at while it stands stopped
-// (record.Store.StoppedStep of that task, read in tx on s, since a stopped task's step is no
-// running step), and for task "" the step of the first stopped task while a task-stopped hold holds
-// the issue, at step the role of the plan that runs it, and no role for a task that is not
-// stopped, for a stop at no act, and for a stop at accepting, whose architect is the owner itself
-// and runs no process of Legion's for the step. That role starts again only when its task does: a
-// later version of the plan that starts the task again, or a person's todo on a stopped root,
-// clears the hold in the same write that queues the role's start (startAtFirstStep), and every
-// other start of that role while the hold stands finishes without acting where every start of a
-// role is run (the daemon outbox's start, which asks it for task "").
 func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, task string) (claim.Role, error) {
 	stopped, ok, err := s.StoppedStep(ctx, tx, issue, task)
 	if err != nil || !ok || stopped.Role == claim.RoleArchitect {
@@ -148,21 +138,6 @@ func stopRefusal(s TaskScope) *intake.Refusal {
 			issue.Key, task)).Refusal
 	}
 	return nil
-}
-
-func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
-	issue, w, at := s.issue, s.walk, s.at()
-	place, _ := w.placeIn(at)
-	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
-	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
-	refusal, err := e.stopTask(ctx, tx, s, why, said, end, false)
-	if err != nil {
-		return err
-	}
-	if refusal != nil {
-		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: at, Reason: said})
 }
 
 func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskStopped) (intake.Result, error) {
@@ -377,7 +352,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	return e.mergeForwardOnEntry(ctx, tx, s)
+	return e.pullRequestOnEntry(ctx, tx, s)
 }
 
 func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {

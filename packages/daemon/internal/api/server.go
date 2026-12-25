@@ -40,7 +40,6 @@ const readHeaderTimeout = 10 * time.Second
 
 const stateReadBound = 60 * time.Second
 
-// Options are what the routes answer from.
 type Options struct {
 	State                   StateSource
 	StateTransactions       store.TxPool
@@ -64,6 +63,7 @@ type Options struct {
 	ControllerRepository    func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills        func() []RepositorySkillFile
 	ControllerLaunched      bool
+	ControllerRegistered    func(ctx context.Context, c supervise.Claim)
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c supervise.Claim) bool
 	Backend                 func(role claim.Role) runtime.Backend
@@ -107,6 +107,7 @@ type Options struct {
 	AfterSignOffStatusWrite func(ctx context.Context, issue string)
 	AcceptanceRetryWait     time.Duration
 	Acceptance              AcceptanceJudge
+	ClaimTasks              ClaimTaskReader
 	Completions             workflowcore.CompletionRunner
 	IssueLocks              *issuelock.Locks
 	StatusWriteRead         func(ctx context.Context, route, issue string)
@@ -116,11 +117,6 @@ type Options struct {
 	IssuePods               runtime.IssuePodReader
 }
 
-// TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
-// an operator root opens its tree's lifecycle before its claim is stored, and the tree's close
-// reserves the tree's cleanup, then finishes it once every claim of the tree has retired. The
-// open's created runs in the open's own transaction where it created the tree's row, and is where
-// the tree's experiments are drawn (store.Store.OpenOperatorTreeLifecycle).
 type TreeLifecycles interface {
 	OpenOperatorTreeLifecycle(ctx context.Context, project, tree string,
 		created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error)
@@ -128,27 +124,14 @@ type TreeLifecycles interface {
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
 }
 
-// ReleaseRecordStore is the store's idle-release records (store.Store) as the claim route reads
-// them: every release, resume and hold of the project recorded at or after a time.
 type ReleaseRecordStore interface {
 	PodReleaseRecords(ctx context.Context, project string, since time.Time) (store.PodReleaseRecords, error)
 }
 
-// ClaimActivityStore is the store's write of a session's activity report (store.Store) as the
-// claim route makes it: the report lives on the claim's row and nowhere in the claim's machine,
-// so the route reaches it here rather than through the daemon's pool. It writes only onto the
-// launch generation names and answers whether the store holds the claim at that launch at all;
-// a report older than the one recorded is dropped and still answers true.
 type ClaimActivityStore interface {
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 }
 
-// AcceptanceJudge is the workflow's judgement of the two acts that accept or close an issue
-// (workflow.Engine's SignOffRefusal and CloseRootRefusal), each read in the transaction it is
-// handed and never written: the refusal the act's fact meets as the daemon records the issue now,
-// nil where it is taken, the fences of the architect's request (its claim, generation and run)
-// among it. SignOffRefusal also says whether the sign-off accepts the issue: only such a sign-off
-// writes retro in Dispatch ahead of its fact.
 type AcceptanceJudge interface {
 	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
 	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
@@ -180,6 +163,7 @@ type server struct {
 	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills          func() []RepositorySkillFile
 	controllerLaunched        bool
+	controllerRegistered      func(ctx context.Context, c supervise.Claim)
 	pluginRelaunchable        bool
 	noPluginInstall           func(c supervise.Claim) bool
 	backend                   func(role claim.Role) runtime.Backend
@@ -217,6 +201,7 @@ type server struct {
 	statusWriteRead           func(ctx context.Context, route, issue string)
 	acceptanceRetryWait       time.Duration
 	acceptance                AcceptanceJudge
+	claimTasks                ClaimTaskReader
 	completions               workflowcore.CompletionRunner
 	issueLocks                *issuelock.Locks
 	reviewSubmissions         issuelock.Locks
@@ -236,14 +221,6 @@ type server struct {
 	beforeFreshSessionResume  func()
 }
 
-// NewServer builds the daemon's HTTP server on bind:port, the configured address: every interface
-// only when bind is 0.0.0.0 or ::, as a daemon that runs as a pod binds. The caller owns its
-// lifecycle (ListenAndServe, Shutdown).
-//
-// Three audiences, three kinds of route: the state, which the operator, a registered session and
-// Dispatch's read-only bearer read (stateReader); the claim lifecycle an agent's plugin drives
-// (register, ready, exit), authenticated by its pane's boot token and then by the secret its
-// registration was issued; and the operator's spawn surface, authenticated by the operator bearer.
 func NewServer(bind string, port int, opts Options) *http.Server {
 	serving := opts.Serving
 	if serving == nil {
@@ -282,6 +259,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
+		controllerRegistered:     opts.ControllerRegistered,
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
@@ -318,6 +296,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
+		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
@@ -408,6 +387,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
 		{"POST /legion/v1/claims/owed", s.claimOwed},
+		{"POST /legion/v1/claims/task", s.claimTask},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},
@@ -431,7 +411,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
-		{"POST /legion/v1/phase/retry", s.phaseRetry},
+		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
 		{"POST /legion/v1/stall/stopped", s.stallStopped},
 		{"POST /legion/v1/signoff", s.signOff},
@@ -509,21 +489,15 @@ func (s *server) decision(r *http.Request, token claim.Token) (context.Context, 
 	}
 }
 
-// RouteDecisions is the claims whose decisions an API route is running now (server.decision).
-// The daemon's stop keeps the worker stream connections of these claims open through the API's
-// drain and closes every other one: a route's suspension or stop sends its process the shutdown
-// frame over that connection.
 type RouteDecisions struct {
 	mu     sync.Mutex
 	claims map[claim.Token]int
 }
 
-// NewRouteDecisions is a set no route has recorded a claim in yet.
 func NewRouteDecisions() *RouteDecisions {
 	return &RouteDecisions{claims: map[claim.Token]int{}}
 }
 
-// Holds is whether a route is running a decision of token's claim now.
 func (d *RouteDecisions) Holds(token claim.Token) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -610,10 +584,6 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	return nil
 }
 
-// Health is the body of `GET /healthz`: that the daemon answered, and the project it serves, so
-// a caller that reached a daemon learns which project it reached rather than only that something
-// is listening. The controller's boot check reads the project here, where it read
-// `state.daemon.project` and paid for the whole state to learn one word.
 type Health struct {
 	Status  string `json:"status"`
 	Project string `json:"project"`

@@ -1,34 +1,10 @@
 //go:build e2e
 
-// What the five live proofs that drive real Oh My Pi panes share below the daemon: the constants
-// each reads off the daemon, the run each one is (liveAgentProof) with its reads of a claim, of a
-// pane and of the daemon's own log, the `legion` binary, the plugins and the pane listener a run
-// builds before the daemon boots, the model stand-in each pane talks to, the
-// provider answers those stand-ins write, the overlay writers that point a pane at one, and the
-// log handler those reads of the daemon's own decisions go through. The five are
-// provider_error_retry_live_test.go, the driver of scripts/e2e/provider-error-retry.sh,
-// claim_compaction_live_test.go, the driver of scripts/e2e/claim-compaction.sh,
-// role_prompt_rule_live_test.go, the driver of scripts/e2e/role-prompt-rule.sh,
-// late_completion_live_test.go, the driver of scripts/e2e/late-completion.sh, and
-// busy_relaunch_live_test.go, the driver of scripts/e2e/busy-relaunch-delivery.sh. What belongs
-// to one proof stays in that proof's own file: its issues and their seed, its steps, and the Oh
-// My Pi profile and operator overlay its panes run under.
-//
-// A stand-in's handler belongs to the proof that decides an answer with it. Four have one: the
-// retry proof's three stand-ins answer by the provider name each is given in the run's
-// models.yml, the compaction proof's four answer by what the step before them set, a turn's
-// request apart from a compaction's summary request, the late-completion proof's two answer the
-// turn a step armed with a call of the `legion` tool and that tool's result with a line of prose,
-// and the busy-relaunch proof's five answer what a step scripted in front of the compaction
-// proof's paneStandin (scriptedStandin). The prompt-rule proof decides nothing by an answer and
-// writes no handler of its own: its two stand-ins are paneStandin at its default, which answers
-// every turn alike. What every proof holds in common is here: the HTTP server, the bodies they
-// were sent, and the answers they write — the overloaded status, a refused request, and the
-// Messages stream of one block, the text of a turn that ends or a tool call, which the
-// late-completion and busy-relaunch proofs make (streamAnthropicToolUse).
 package daemon
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,6 +155,13 @@ const (
 	proofLegionEnv   = "LEGION_E2E_LEGION_BINARY"
 )
 
+func proofPluginsDir() string {
+	if runfile := os.Getenv("LEGION_TEST_CHAIN_PLUGINS"); runfile != "" {
+		return filepath.Join(os.Getenv("TEST_SRCDIR"), runfile)
+	}
+	return ""
+}
+
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -203,20 +186,29 @@ func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
 	binary := filepath.Join(work, "legion")
 	if prebuilt := os.Getenv(proofLegionEnv); prebuilt != "" {
-		body, err := os.ReadFile(prebuilt)
-		if err != nil {
-			t.Fatalf("%s names %s, which cannot be read: %v", proofLegionEnv, prebuilt, err)
+		if proofPluginsDir() != "" {
+			return prebuilt
 		}
-		if err := testexec.WriteFile(binary, body, 0o755); err != nil {
-			t.Fatalf("copy %s to %s: %v", prebuilt, binary, err)
+		for name, from := range map[string]string{"legion": prebuilt, "legiond": filepath.Join(filepath.Dir(prebuilt), "legiond")} {
+			body, err := os.ReadFile(from)
+			if err != nil {
+				t.Fatalf("%s names %s, whose %s cannot be read: %v", proofLegionEnv, prebuilt, from, err)
+			}
+			if err := testexec.WriteFile(filepath.Join(work, name), body, 0o755); err != nil {
+				t.Fatalf("copy %s to %s: %v", from, filepath.Join(work, name), err)
+			}
 		}
 		return binary
 	}
-	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
-	build.Dir = filepath.Join(root, "packages", "daemon")
-	build.Env = append(os.Environ(), "GOFLAGS=")
-	if _, err := testgo.Output(build); err != nil {
-		t.Fatalf("build legion from %s: %v", build.Dir, err)
+	for _, build := range []*exec.Cmd{
+		exec.Command("go", "build", "-o", binary, "./cmd/legion"),
+		exec.Command("go", "build", "-o", filepath.Join(work, "legiond"), "./cmd/legiond"),
+	} {
+		build.Dir = filepath.Join(root, "packages", "daemon")
+		build.Env = append(os.Environ(), "GOFLAGS=")
+		if _, err := testgo.Output(build); err != nil {
+			t.Fatalf("%v from %s: %v", build.Args, build.Dir, err)
+		}
 	}
 	return binary
 }
@@ -233,25 +225,29 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
 	testbin.OMPHome(t, omp, home)
+	plugins := proofPluginsDir()
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
-		packed := filepath.Join(work, "pack-"+pkg)
-		pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
-		pack.Dir = root
-		tarball, err := pack.Output()
-		if err != nil {
-			var exited *exec.ExitError
-			if errors.As(err, &exited) {
-				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+		tarball := filepath.Join(plugins, pkg+".tgz")
+		if plugins == "" {
+			packed := filepath.Join(work, "pack-"+pkg)
+			pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
+			pack.Dir = root
+			out, err := pack.Output()
+			if err != nil {
+				var exited *exec.ExitError
+				if errors.As(err, &exited) {
+					t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+				}
+				t.Fatalf("pack %s: %v", pkg, err)
 			}
-			t.Fatalf("pack %s: %v", pkg, err)
+			tarball = strings.TrimSpace(string(out))
 		}
 		dest := filepath.Join(work, pkg)
 		if err := os.MkdirAll(dest, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		unpack := exec.Command("tar", "xzf", strings.TrimSpace(string(tarball)), "-C", dest, "--strip-components=1")
-		if out, err := unpack.CombinedOutput(); err != nil {
-			t.Fatalf("unpack %s: %v\n%s", pkg, err, out)
+		if err := untarStripped(tarball, dest); err != nil {
+			t.Fatalf("unpack %s: %v", pkg, err)
 		}
 		install := exec.Command(omp, "plugin", "install", dest)
 		install.Dir = dest
@@ -286,6 +282,65 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		t.Fatalf("the profile %s has %v enabled, want this checkout's pi-envoy and pi-legion", profile, installed)
 	}
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
+}
+
+func untarStripped(tarball, dest string) error {
+	f, err := os.Open(tarball)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	r := tar.NewReader(gz)
+	for {
+		h, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, rest, ok := strings.Cut(h.Name, "/")
+		if !ok || rest == "" {
+			continue
+		}
+		target := filepath.Join(dest, filepath.FromSlash(rest))
+		if !strings.HasPrefix(target, filepath.Clean(dest)+string(os.PathSeparator)) {
+			return fmt.Errorf("%s names a path outside %s", h.Name, dest)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(h.Mode)&0o777|0o600)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, r); err != nil {
+				out.Close()
+				return err
+			}
+			if err := out.Close(); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if err := os.Symlink(h.Linkname, target); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 func newPaneListener(t *testing.T) string {

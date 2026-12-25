@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -169,17 +168,6 @@ func noticeReasons(t *testing.T, pool *store.Pool, kind string) []string {
 	return reasons
 }
 
-// GitHub sends no event when it computes a pull request's mergeability, so a head that starts
-// conflicting with its base - someone merged another pull request into it - is learned only from
-// the daemon's own read of /pulls/{number}. The read applies what it found, and the issue keeps
-// its phase whatever that is (dispatch://INFRA-4374 R1). The first read that finds the head
-// conflicting records itself, queues the read that confirms it a minute later
-// (record.ConflictConfirm) and acts on nothing (R2). A read that finds `mergeable` still null -
-// GitHub has not computed it yet - or true records only that. The read must apply the fact and
-// decide even when it only confirms what is already stored: a conflict can be confirmed while the
-// issue is still in testing or reviewing, where it needed no merge yet, and the first read after
-// the issue reaches merging has to ask for the merge forward then, with no change in the GitHub
-// answer to key off.
 func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -188,12 +176,11 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 		held         string
 		mergeability record.Mergeability
 		firstRead    bool
-		asked        bool
 	}{
-		{"conflicting", "false", "", record.MergeabilityConflicting, true, false},
-		{"not yet computed", "null", "", record.MergeabilityUnknown, false, false},
-		{"mergeable", "true", "", record.MergeabilityMergeable, false, false},
-		{"conflict already recorded", "false", "code", record.MergeabilityConflicting, false, true},
+		{"conflicting", "false", "", record.MergeabilityConflicting, true},
+		{"not yet computed", "null", "", record.MergeabilityUnknown, false},
+		{"mergeable", "true", "", record.MergeabilityMergeable, false},
+		{"conflict already recorded", "false", "code", record.MergeabilityConflicting, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -225,35 +212,16 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 				t.Fatalf("after the read the record holds first read %+v and the outbox %d second reads, want a first read %t and %d second reads",
 					pr.ConflictRead, confirms, tc.firstRead, wantConfirms)
 			}
-			asked := pr.MergeForward != nil && pr.MergeForward.Head == "code" && pr.MergeForward.Phase == phase.Merging
-			if asked != tc.asked {
-				t.Fatalf("after the read the record's merge forward is %+v, want one asked of code in merging %t", pr.MergeForward, tc.asked)
+			if pr.ConflictingHead != tc.held {
+				t.Fatalf("confirmed conflict = %q, want %q", pr.ConflictingHead, tc.held)
 			}
-			reasons := noticeReasons(t, pool, "checks-red")
-			if !tc.asked {
-				if len(reasons) != 0 {
-					t.Fatalf("checks-red notices %q, want none: nothing was acted on", reasons)
-				}
-				return
-			}
-			if want := "the issue stays in merging"; len(reasons) != 1 || !strings.Contains(reasons[0], want) {
-				t.Fatalf("checks-red notices %q, want one saying %q", reasons, want)
+			if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 0 {
+				t.Fatalf("checks-red notices %q, want none from a mergeability read", reasons)
 			}
 		})
 	}
 }
 
-// The same one read carries GitHub's merge state for the head, which is the answer the spec's
-// mergeable is written in: clean, unstable or has_hooks, and never blocked. The daemon records
-// GitHub's own spelling, since the tri-state mergeability it decodes from the same response
-// cannot tell the two apart - a head GitHub holds on a check or a review the repository requires
-// answers `mergeable: true` exactly as a clean one does - and recording it moves no issue: what
-// the merge state decides is a later change's.
-//
-// It records when that answer was in hand with it (record.PullRequest.StateReadAt), from the
-// reader's own clock, and the next read moves the stamp although it answers the very same state:
-// what the column records is the read, so a head read a minute ago reads differently from one
-// nothing has read for a day (applyMergeability).
 func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -263,6 +231,7 @@ func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 		mergeable bool
 	}{
 		{"blocked on what the repository requires", "blocked", record.MergeStateBlocked, false},
+		{"behind", "behind", record.MergeStateBehind, true},
 		{"clean", "clean", record.MergeStateClean, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -309,13 +278,6 @@ func mergeabilityFacts(facts *outboxFactHandler) []intake.PullRequestMergeabilit
 	return reads
 }
 
-// A read of a pull request carries the base commit GitHub's answer names, which the workflow logs
-// with the read (workflow.MergeStateReadLine): the per-issue read's GET /pulls/{number} applies its
-// `base.sha` on the mergeability fact beside the base branch, whatever GitHub answered - clean,
-// conflicting, or not computed yet. A REST answer of a
-// `blocked`, MERGEABLE head is replaced by the GraphQL answer the read asks next
-// (readWholeAnswer), so its fact carries that answer's `baseRefOid`, here a newer base commit than
-// the REST answer named.
 func TestAPullRequestReadCarriesTheBaseCommitGitHubNames(t *testing.T) {
 	t.Parallel()
 	blocked := func(base string) pullAnswer {

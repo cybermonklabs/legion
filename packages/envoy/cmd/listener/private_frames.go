@@ -9,10 +9,12 @@ package main
 //
 // The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
 // BrokerToken and CredentialAt), which every registration and every role claim that lands with a
-// broker token writes, never from memory of this replica: one task relays every session consumer of
-// a machine id, and the registration may have reached another replica, or this one before a
-// restart. The replica reads that entry from its session cache, so a credential another replica
-// writes takes effect here once the cache's watcher delivers it.
+// broker token writes, and which a registration refused for a private project's topic over a
+// missing interest row narrows to the projects its token names (dropRefusedStored), never from
+// memory of this replica: one task relays every session consumer of a machine id, and the
+// registration may have reached another replica, or this one before a restart. The replica reads
+// that entry from its session cache, so a credential another replica writes takes effect here once
+// the cache's watcher delivers it.
 
 import (
 	"encoding/json"
@@ -45,7 +47,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return framePasses()
 		}
 	}
-	named, unread := privateFrameProjects(sessionID, msg)
+	named, unread, issue := privateFrameProjects(sessionID, msg)
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
@@ -74,26 +76,49 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	return framePasses()
+	if issue.event == nil || (readable && len(private) == 0) {
+		return framePasses()
+	}
+	pending := false
+	verdict := issue.project(msg.Data, func(project string) bool {
+		if slices.Contains(scope.projects, project) {
+			return true
+		}
+		if readable && !slices.Contains(private, project) {
+			return true
+		}
+		if !readable || !scope.known {
+			pending = true
+		}
+		return false
+	}, func() bool {
+		return readable && scope.known && !slices.ContainsFunc(private, func(project string) bool {
+			return !slices.Contains(scope.projects, project)
+		})
+	})
+	if pending && verdict.action == framePass {
+		return frameGivesBack()
+	}
+	return verdict
 }
 
-func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string) {
+func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string, issue dispatchProjectableFrame) {
 	topic, _, err := exactFrameTopic(msg.Data)
 	if err != nil {
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	}
 	if strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix) {
 		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
-			return nil, frameKeyWithheld(err).reason
+			return nil, frameKeyWithheld(err).reason, issue
 		}
 		frame, err := readRoleFrame(msg.Data)
 		if err != nil {
-			return nil, withheldFrameUnread
+			return nil, withheldFrameUnread, issue
 		}
 		topic, topicErr := fieldText("topic", frame.topic)
 		mark, markErr := fieldText("role", frame.mark)
 		if topicErr != nil || markErr != nil {
-			return nil, withheldFrameUnread
+			return nil, withheldFrameUnread, issue
 		}
 		if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			named = topicNamedProjects(topic)
@@ -112,39 +137,45 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	}
 	source, _, err := exactFrameField(msg.Data, "source")
 	if err != nil {
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	}
 	if source != "dispatch" {
-		return named, ""
+		return named, "", issue
 	}
 	event, delivery, err := dispatchFrameEvent(msg.Data)
 	switch {
 	case err != nil:
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	case event == nil:
 		if dispatchAnnouncement(msg.Subject, topic, msg.Data) {
-			return named, ""
+			return named, "", issue
 		}
-		return nil, withheldDispatchProjectUnread
+		return nil, withheldDispatchProjectUnread, issue
 	}
-	project, placed := dispatchEventProject(event)
+	project, child, placed, err := dispatchEventProjects(event)
+	if err != nil {
+		return nil, frameKeyWithheld(err).reason, issue
+	}
 	switch {
 	case project != "":
 		if project != contracts.NoProject {
 			named = append(named, project)
 		}
-		return named, ""
+		if child != "" {
+			named = append(named, child)
+		}
+		return named, "", dispatchProjectableFrame{event: event, delivery: delivery}
 	case placed || delivery == nil:
-		return nil, withheldDispatchProjectUnread
+		return nil, withheldDispatchProjectUnread, issue
 	}
 	direct, err := dispatchDirectMessage(event, delivery, sessionID)
 	switch {
 	case err != nil:
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	case !direct || !sessionsOwnAgentSubject(sessionID, msg.Subject):
-		return nil, withheldDispatchProjectUnread
+		return nil, withheldDispatchProjectUnread, issue
 	}
-	return named, ""
+	return named, "", issue
 }
 
 func dispatchAnnouncement(subject, topic string, data []byte) bool {

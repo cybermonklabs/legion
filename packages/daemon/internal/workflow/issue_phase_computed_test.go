@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func writtenOver(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.Issue {
@@ -77,33 +78,13 @@ func servedIssue(t *testing.T, pool *pgxpool.Pool, key string) api.Issue {
 	return issue
 }
 
-// The read of an issue serves a step role exactly where the one function of where an issue stands
-// puts it at step, held from step or not (derivedStanding, whose answer standAsRows writes as the
-// copy of the phase): the read computes that gate from the plan rows (record's standsAtStepSQL,
-// the SQL statement of that function's step half), and each standing below of tasks a and b, each
-// on the steps `implementer checker` (a on `planner checker` where it plans), holds the two to one
-// answer. Two tasks of one rank are taken in the order the plan's read gives them (record's Plan),
-// the database's order of their ids: the ids fix-ui and fixture sort fixture first in the en_US
-// order the test databases and CI's sort text in, and fix-ui first in byte order. The owner of the
-// wait on open children, whose start the wait holds (record.Issue.WaitHolds), counts as no task:
-// running alone it stands the issue in awaiting_children, and beside b at its checker's step the
-// issue stands where b stands. A task at its retro or its merge ranks after b's step, as the
-// function ranks it. A hold of no phase the record knows, which the table holds to a task at no act
-// (plan_tasks_hold_origin_unknown_check), stands the issue held from no phase, at no step. Where a
-// needs nothing, task z, needing a and b and never started, is the plan's one task that no task
-// needs, as intake requires (record.HoldPlanSinks); it runs no step, so no case reads it. The
-// fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
-// tie of rank in another order than the plan's read, that reads a held or stopped task while another
-// task runs, a hold for the children as a hold from step, or the owner of the wait on open children
-// as a task that stands where its row puts it (each its own case's control: the case reads checker
-// where the function puts the issue at another phase, or none where it puts the issue at step).
 func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 	t.Parallel()
 	checker, implementer := stepPlace(2), stepPlace(1)
 	type taskOf func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error
 	hold := func(reason record.HoldReason) taskOf {
-		return func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
-			return records.HoldTask(ctx, tx, task, reason)
+		return func(ctx context.Context, tx pgx.Tx, _ record.Store, task record.TaskID) error {
+			return recordtest.SeedHeldTask(ctx, tx, task, reason)
 		}
 	}
 	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
@@ -138,7 +119,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		{name: "fixture at its checker's step beside fix-ui implementing", ids: [2]string{"fix-ui", "fixture"}, a: implementer, b: checker,
 			at: phase.Step, want: "checker"},
 		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
-		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
 		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
 		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
 		{name: "a, the owner of the children wait, at its checker's step running alone", a: checker, waits: phase.Step, at: phase.AwaitingChildren},

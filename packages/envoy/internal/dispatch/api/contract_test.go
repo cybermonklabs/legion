@@ -31,6 +31,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	brokerapi "github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -50,8 +52,6 @@ import (
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -127,12 +127,12 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	provider := ciphertest.NewOAuthProvider(t, brokerStore, issuer)
 	if len(introspection) != 0 {
 		oauthStore := oauthstore.New(brokerStore.Pool)
-		secret, err := oauthStore.Secret(t.Context())
+		_, err := oauthStore.Secret(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		provider, err = oauth.New(oauth.Config{
-			Secret: secret, DeviceLifetime: ciphertest.DeviceLifetime, AccessLifetime: 15 * time.Minute,
+			DeviceLifetime: ciphertest.DeviceLifetime, AccessLifetime: 15 * time.Minute,
 			RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: ciphertest.MachineLoginURL,
 			ProofSkew: time.Minute, DispatchSignIn: true,
 		}, oauthStore)

@@ -28,16 +28,13 @@ const (
 	carriedHeldClosing   = " No worker works that phase, so the daemon starts none for it."
 	carriedMergedClosing = " Its pull request has merged, so the daemon starts no worker for that phase. The root moves into " +
 		"verifying, where it waits for its checks and the rest of its tree before the daemon closes it."
-	carriedStackedClosing = " Pull request #42 merged into `legion/LEGION-300`, so the daemon starts no worker for that phase. " +
-		"This merge closes nothing and moves no phase, so the root stays in merging. " +
-		"A person closes the root issue. `close_root` refuses it once its phase has started."
 	gateStandingClosing  = " Its own first phase starts only once its design gate opens."
 	readmittedClosing    = " Its own first phase starts only once its design gate opens again."
 	gateOpenInstructions = "Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands."
 )
 
 var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carriedHeldClosing, carriedMergedClosing,
-	carriedStackedClosing, gateStandingClosing, readmittedClosing}
+	gateStandingClosing, readmittedClosing}
 
 func openGateClosing(t *testing.T, task string) string {
 	t.Helper()
@@ -636,13 +633,13 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 	for _, tc := range []struct {
 		name     string
 		state    record.PullRequestState
-		stacked  bool
+		base     string
 		finished bool
 		closing  string
 	}{
-		{"a pull request that has merged", record.PullRequestMerged, false, true, carriedMergedClosing},
-		{"a pull request that merged into another issue's branch", record.PullRequestMerged, true, true, carriedStackedClosing},
-		{"a pull request still open", record.PullRequestOpen, false, false, carriedClosing},
+		{"a pull request that has merged", record.PullRequestMerged, "main", true, carriedMergedClosing},
+		{"a pull request that merged into another issue's branch", record.PullRequestMerged, "legion/LEGION-300", true, carriedMergedClosing},
+		{"a pull request still open", record.PullRequestOpen, "main", false, carriedClosing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -654,10 +651,7 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 			})
 			pr := record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}}
-			if tc.stacked {
-				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
-			}
+				Branch: "legion/" + root.Key, Base: tc.base, HeadSHA: "head", Failing: []string{}}
 			seedPR(t, pool, pr)
 			stored := storedIssue(t, pool, root.Key)
 			var start ArchitectStart
@@ -675,10 +669,6 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			task := ArchitectStartTask(start)
 			if !strings.HasSuffix(task, tc.closing) {
 				t.Fatalf("the architect's start task = %q, want it to end %q", task, tc.closing)
-			}
-			if tc.stacked && strings.Contains(task, "verifying") {
-				t.Fatalf("the architect's start task = %q; it says the root moves into verifying, which a merge into another issue's "+
-					"branch never moves it to", task)
 			}
 		})
 	}
@@ -792,61 +782,6 @@ func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
 				t.Fatalf("the architect's start task =\n%q\nwant\n%q", got, want)
 			}
 		})
-	}
-}
-
-const restingOnTheRoot = "These roots rest on the approval of LEGION-208 and are still in the workflow: LEGION-300 (its spec step, in implementing). " +
-	"The daemon refuses the sign-off and the close of LEGION-208, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-	"Each root's own architect, or a person, moves it."
-
-func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
-	t.Parallel()
-	for _, label := range append(slices.Clone(shapeLabels), ArchitectDecompositionLabel) {
-		if strings.Contains(restingOnTheRoot, label) {
-			t.Fatalf("the resting roots' text carries the label %q, so a task would carry a shape's label it is not of", label)
-		}
-	}
-	for _, tc := range []struct {
-		name  string
-		start ArchitectStart
-	}{
-		{"a tree nobody has architected", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}}},
-		{"a root a hand-over carried in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Gate: record.TreeGate{Steps: specGated}}},
-		{"a root that holds design gate rows", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}}},
-		{"a root whose design gate is open", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}}},
-		{"a tree that ran at an earlier generation", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1}},
-		{"a root past admitted under its own power", ArchitectStart{Root: rootAt(phase.Planning), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}, Served: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bare := ArchitectStartTask(tc.start)
-			then := func(lead string) string {
-				if bare == "" {
-					return lead
-				}
-				return lead + "\n\n" + bare
-			}
-			tc.start.Resting = restingOnTheRoot
-			task := ArchitectStartTask(tc.start)
-			if want := then(restingOnTheRoot); task != want {
-				t.Fatalf("the architect's start task =\n%q\nwant\n%q", task, want)
-			}
-			decided := tc.start
-			decided.Decided = decidedOnTheTree
-			if got, want := ArchitectStartTask(decided), then(decidedOnTheTree+"\n\n"+restingOnTheRoot); got != want {
-				t.Fatalf("the architect's start task with a decision =\n%q\nwant\n%q", got, want)
-			}
-			if got, want := NarrowRootTask(tc.start, heldEntry, ""), then(restingOnTheRoot); got != want {
-				t.Fatalf("the held task of an entry narrowed of every decision =\n%q\nwant\n%q", got, want)
-			}
-		})
-	}
-	held := ArchitectStart{Root: admittedRoot(), Resting: restingOnTheRoot}
-	if got := NarrowRootTask(held, 0, ""); got != restingOnTheRoot {
-		t.Fatalf("the held task of no entry narrowed of every decision = %q, want the resting roots alone %q", got, restingOnTheRoot)
-	}
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", childDecision())
-	if got, want := NarrowRootTask(held, 0, decided), decided+"\n\n"+restingOnTheRoot; got != want {
-		t.Fatalf("the held task of no entry narrowed to one decision = %q, want %q", got, want)
 	}
 }
 

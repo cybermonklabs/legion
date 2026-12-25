@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -27,11 +27,12 @@ import (
 )
 
 type pastResultsGitHub struct {
-	t     *testing.T
-	shut  atomic.Bool
-	asked atomic.Int64
-	mu    sync.Mutex
-	pulls func(repo, sha string) string
+	t      *testing.T
+	shut   atomic.Bool
+	asked  atomic.Int64
+	mu     sync.Mutex
+	pulls  func(repo, sha string) string
+	record *ciRecordRig
 }
 
 func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
@@ -78,13 +79,11 @@ func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"behind"}`)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
-		body, _ := json.Marshal(map[string]any{"total_count": 1, "check_runs": []any{completedRun(81, ciCheckRun, "success")}})
-		_, _ = w.Write(body)
-	})
+	github.record = newCIRecordRig(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
+		ciRecord:      github.record,
 	})
 	return handler, github, served
 }
@@ -111,6 +110,8 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	github.mu.Lock()
 	github.pulls = openPullAt(91, issue.Key)
 	github.mu.Unlock()
+	deliverCIRuns(t, github.record, "acme/widgets", headCommit, []map[string]any{completedRun(81, ciCheckRun, "success")})
+	deliverCIRuns(t, github.record, "acme/widgets", newHeadCommit, []map[string]any{completedRun(82, ciCheckRun, "success")})
 	cut := settledResultsCut(t, database, served)
 
 	results := "/api/v1/issues/" + issue.Key + "/results"
@@ -139,7 +140,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, contracts.DispatchAsOfHeader,
 			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
 	}
-	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands," +
+	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency," +
 		"/checks/*/sha256,/checks/*/version"
 	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != absent {
@@ -155,7 +156,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut holds %d checks, want k1, k2 and c1: %s", len(answer.Checks), response.Body.String())
 	}
 	for _, check := range answer.Checks {
-		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256"} {
+		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
 			if value, given := check[member]; given {
 				t.Errorf("check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
 			}
@@ -197,7 +198,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RSPC", "acme/widgets", "Respelled at a cut")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
@@ -271,7 +272,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RIDX", "acme/widgets", "Re-indexed in place")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
@@ -346,7 +347,7 @@ const indexedAfterTheCutBlockBound = 20
 func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.deferBlockIndexBlocks = indexedAfterTheCutBlockBound
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
@@ -387,6 +388,73 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 			now.Version, now.SHA256, number, pass.CheckSHA256)
 	}
 	requireLeftOut(t, fmt.Sprintf("after the reconciliation indexed version %d", number))
+}
+
+func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
+	t.Parallel()
+	const (
+		project = "RAPV"
+		v1Words = "The command exits successfully."
+		v2Words = "The command exits successfully and prints a receipt."
+		added   = "The receipt identifies the command."
+	)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, project, "Results at the approval cut", "A spec\n")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
+	owner := "/api/v1/issues/" + issue.Key
+	document := uploadDocument(t, handler, owner, "verification.md", checkStatesBlock("k1", ciCheckOrdinary, v1Words)).Artifact.ID
+	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
+	approveVersion(t, handler, document, "alice", 1)
+	record := func(verdict, commit string) string {
+		t.Helper()
+		response := recordResult(t, handler, issue.Key, resultBody("k1", verdict, commit, nil))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record %s for k1: status=%d body=%s", verdict, response.Code, response.Body.String())
+		}
+		return decodeBody[recordedResult](t, response).Result.ID
+	}
+	pass := record("pass", headCommit)
+	firstApproval := settledResultsCut(t, database, served)
+
+	uploadDocument(t, handler, owner, "verification.md", checkStatesBlock("k1", ciCheckOrdinary, v2Words)+"\n"+
+		checkStatesBlock("k2", ciCheckOrdinary, added))
+	draft := settledResultsCut(t, database, served)
+	approveVersion(t, handler, document, "alice", 2)
+	fail := record("fail", newHeadCommit)
+	secondApproval := settledResultsCut(t, database, served)
+
+	publishGatedSteps(t, handler, project, []string{})
+	for _, stage := range []struct {
+		name      string
+		cut       asof.Cut
+		checks    map[string]string
+		resultIDs map[string]bool
+	}{
+		{"before drafting v2", firstApproval, map[string]string{"k1": v1Words}, map[string]bool{pass: true}},
+		{"after drafting v2 before approving it", draft, map[string]string{"k1": v1Words}, map[string]bool{pass: true}},
+		{"after approving v2", secondApproval, map[string]string{"k1": v2Words, "k2": added}, map[string]bool{pass: true, fail: true}},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			checks, absent := readChecksAtTheCut(t, handler, owner+"/results", stage.cut)
+			words := make(map[string]string, len(checks))
+			for id, check := range checks {
+				words[id], _ = check.members["text"].(string)
+				requireTheDigestLeftOut(t, stage.name, check, absent)
+			}
+			if !maps.Equal(words, stage.checks) {
+				t.Errorf("checks at the cut = %v, want %v", words, stage.checks)
+			}
+			k1 := checks["k1"]
+			resultIDs := make(map[string]bool, len(k1.results))
+			for _, result := range k1.results {
+				id, _ := result["id"].(string)
+				resultIDs[id] = true
+			}
+			if len(k1.results) != len(stage.resultIDs) || !maps.Equal(resultIDs, stage.resultIDs) {
+				t.Errorf("k1 results at the cut = %v, want IDs %v", resultIDs, stage.resultIDs)
+			}
+		})
+	}
 }
 
 type checkReadAtTheCut struct {
@@ -453,10 +521,7 @@ func requireTheDigestLeftOut(t *testing.T, when string, check checkReadAtTheCut,
 
 func settlePendingDocuments(t *testing.T, database *store.Store, served *server) {
 	t.Helper()
-	documents, ok := served.deps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatalf("document service is %T, want *docs.Service", served.deps.Docs)
-	}
+	documents := routedDocuments(t, served)
 	owed := pendingSettlementIDs(t, database)
 	for _, id := range owed {
 		documents.SettleNow(id)

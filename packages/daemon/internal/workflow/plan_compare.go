@@ -50,13 +50,12 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 				return refusal, err
 			}
 		}
-		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
-			return intake.PlanRefused(given.unattested), nil
+		if refused := plan.PreparationRefusals(fact.Plan, nil, ""); len(refused) > 0 {
+			return intake.PlanRefused(refused), nil
 		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
-		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		if !given.recorded && judged != nil && !slices.Contains(given.stored.Version.Givers(), fact.GivenBy) {
 			return e.firstPlanRefusal(ctx, tx, fact, judged, &work)
 		}
@@ -123,26 +122,14 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	stored := given.stored.StepTypes()
-	kept := plan.StepTypes{}
-	for task, types := range stored {
-		if _, found := slices.BinarySearch(given.taskDiff.Changed, task); !found || slices.Contains(given.textOnly, task) {
-			kept[task] = types
-		}
-	}
-	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
-	given.warned = warned
 	refused = append(refused, mergeMovedFromRunning(given.stored, fact.Plan, refused)...)
 	refused = append(refused, mergeMovedToPassed(given.stored, fact.Plan, refused)...)
 	if given.issue != nil {
-		moved, err := e.startedTasksMoved(*given.issue, *fact, *given, refused)
-		if err != nil {
-			return nil, err
-		}
-		refused = append(refused, moved...)
+		refused = append(refused, e.startedTasksMoved(*fact, *given, refused)...)
 	}
-	if refused = append(refused, unattested...); len(refused) > 0 {
-		given.unattested = unattested
+	previousMerge, _ := given.stored.MergingTask()
+	refused = append(refused, plan.PreparationRefusals(fact.Plan, given.changed, previousMerge)...)
+	if len(refused) > 0 {
 		return intake.PlanRefused(refused), nil
 	}
 	return nil, nil
@@ -206,7 +193,7 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 	return plan.RunningChange(held, kept, task.Task) == nil
 }
 
-func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {
+func (e *Engine) startedTasksMoved(fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) []plan.Refusal {
 	var started []record.PlanTask
 	for _, task := range given.stored.Tasks {
 		if (task.State.RunningOrHeld() || task.State == record.TaskPassed) && !slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
@@ -214,43 +201,24 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		}
 	}
 	if len(started) == 0 {
-		return nil, nil
+		return nil
 	}
-	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
-	next := record.StoredPlan{Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
-	for i, task := range next.Tasks {
-		if before, ok := given.stored.TaskOf(task.Task); ok {
-			next.Tasks[i].Branch = before.Branch
-		}
-	}
+	_, _, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	byTask := make(map[string][]record.PlanStep, len(started))
 	for _, step := range steps {
-		next.Steps[step.Task] = append(next.Steps[step.Task], step)
+		byTask[step.Task] = append(byTask[step.Task], step)
 	}
 	var reasons []plan.Refusal
 	for _, task := range started {
-		before, err := given.stored.BaseOf(issue, task.Task)
-		if err != nil {
-			return nil, err
-		}
-		after, err := next.BaseOf(issue, task.Task)
-		if err != nil {
-			return nil, err
-		}
-		if before != after {
-			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
-				"task %s has started on the base %s, and this version would base it on %s: stop it with stop_task before you change its base.",
-				task.Task, before, after)})
-			continue
-		}
 		from, _ := record.StepOfPlace(given.stored.Steps[task.Task], task.Place)
-		to, _ := record.StepOfPlace(next.Steps[task.Task], task.Place)
+		to, _ := record.StepOfPlace(byTask[task.Task], task.Place)
 		if from.Agent != to.Agent {
 			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
 				"task %s runs its %s as the agent %s, and this version would run it as the agent %s: stop it with stop_task before you change which agent runs it.",
 				task.Task, placeWords(task.Place), from.Agent, to.Agent)})
 		}
 	}
-	return reasons, nil
+	return reasons
 }
 
 func sameVersion(held record.PlanVersion, next plan.Plan) bool {

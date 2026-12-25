@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,8 +13,9 @@ import (
 )
 
 type PullRequestKey struct {
-	Repo   string
-	Number int
+	Repo         string
+	Number       int
+	RecheckClock time.Time
 }
 
 func keyOf(pr record.PullRequest) PullRequestKey {
@@ -28,6 +30,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 	if err != nil {
 		return intake.Result{}, err
 	}
+	appliedAt := e.now()
 	var owed []BaseRead
 	for _, pr := range open {
 		if pr.BaseMoved == fact.After {
@@ -40,13 +43,13 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		if own == nil {
 			continue
 		}
-		if err := e.store.SetPullRequestBaseMoved(ctx, tx, own.Repo, own.Number, fact.After); err != nil {
+		if err := e.store.SetPullRequestBaseMoved(ctx, tx, own.Repo, own.Number, fact.After, appliedAt); err != nil {
 			return intake.Result{}, err
 		}
 		if e.cfg.ReadBaseMergeStates == nil {
 			continue
 		}
-		read, issue, err := e.mergeStateOwed(ctx, tx, own, causeMove)
+		read, issue, err := e.mergeStateOwed(ctx, tx, own, true)
 		if err != nil {
 			return intake.Result{}, err
 		}

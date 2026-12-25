@@ -46,9 +46,6 @@ func (p *pullRequestHead) read(context.Context, string, claim.Role, claim.Token)
 	return p.head, nil
 }
 
-// A reviewer process can outlive its round. If the pull request head moves,
-// the supervisor starts a process at the new head before it sends the next
-// round. The first process never receives that round.
 func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -159,8 +156,6 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	}
 }
 
-// A reviewer's claim outlives its step. In merging, a merge-forward request starts a turn at
-// the old launch head; its end must relaunch the same session with the issue's new head and base.
 func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	t.Parallel()
 	const first = "1111111111111111111111111111111111111111"
@@ -191,6 +186,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		RefreshGate:    supervise.NewRefreshGate(0),
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
@@ -261,21 +257,12 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 	return spec, err
 }
 
-// A message the daemon holds for a reviewer — a merge forward's hold or landed message — reaches
-// the reviewer's session through Envoy, not through a send of the reviewer's machine, so it is held
-// to the same rule as a task: while the process the reviewer runs was launched at another head than
-// the one its record holds, the row publishes nothing and waits, the reviewer is started again at
-// the record's head, and the row publishes once that process is ready. The reviewer here is
-// re-adopted from a row that records no launch head, as an earlier release's launch leaves it
-// (supervise.Claim.ReviewLaunchHead), so it is started again too. A review role the issue's plan
-// defines is held to the same rule: its process stands at the old head, and it is started again at
-// the record's head before the row publishes.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
 }
 
-func TestHeldLandedMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
+func TestHeldRoleMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
@@ -316,11 +303,6 @@ func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) boo
 	return reviews
 }
 
-// A message the daemon holds for a role the issue's plan defines is fenced by the plan's type,
-// which the caller reads for the message's issue through the daemon's reader
-// (supervise.Deps.RoleCommits, heldMessage.reviews): the plan's critic of type review is held as a
-// review role is, its process at the old head started again at the record's head before the row
-// publishes, and the plan's critic of type testing is told at once, its process left as it is.
 func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan's review role", func(t *testing.T) {
@@ -329,7 +311,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 	t.Run("the plan's testing role", func(t *testing.T) {
 		t.Parallel()
-		h := newHeldLanding(t, "critic", planCriticCommits(stepplan.TypeTesting))
+		h := newHeldReviewMessage(t, "critic", planCriticCommits(stepplan.TypeTesting))
 		if err := h.attempt(); err != nil {
 			t.Fatalf("the attempt to the plan's testing critic = %v, want the message published at once", err)
 		}
@@ -342,7 +324,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 }
 
-type heldLanding struct {
+type heldReviewMessage struct {
 	sup       *supervisor
 	rt        *fake.Runtime
 	publisher *holderPublisher
@@ -365,7 +347,7 @@ func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role cla
 	}
 }
 
-func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldLanding {
+func newHeldReviewMessage(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldReviewMessage {
 	t.Helper()
 	at := phase.Reviewing
 	if role != claim.RoleReviewer {
@@ -408,14 +390,13 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 
-	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-		Base: "main", Phase: at, PullRequest: 86}
+	payload := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
 	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
-	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
-		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
+	held := heldMessage{issue: issue, token: token, role: role, what: "the review message of LEGION-208",
+		message: payload.Body, attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
-	return heldLanding{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
+	return heldReviewMessage{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
 		attempt: func() error {
 			t.Helper()
 			err := runner.deliverHeld(ctx, row, held)
@@ -426,7 +407,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 
 func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
 	t.Helper()
-	h := newHeldLanding(t, role, commits)
+	h := newHeldReviewMessage(t, role, commits)
 	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the first attempt = %v, want a wait for the reviewer at sha-2", err)
 	}

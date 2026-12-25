@@ -148,8 +148,12 @@ def _bun_install_impl(rctx):
     rctx.delete(home)
 
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
-    rctx.file("BUILD.bazel", """exports_files(["package.json", "workspaces.txt"], visibility = ["//visibility:public"])
-""")
+    exported = ["package.json", "workspaces.txt"]
+    for file in rctx.attr.export_files:
+        if not rctx.path(file).exists:
+            fail("pinned Bun install is missing " + file)
+        exported.append(file)
+    rctx.file("BUILD.bazel", 'exports_files(%s, visibility = ["//visibility:public"])\n' % repr(exported))
 
 def _normalize(path):
     parts = []
@@ -164,6 +168,7 @@ bun_install = repository_rule(
     implementation = _bun_install_impl,
     attrs = {
         "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
+        "export_files": attr.string_list(doc = "Specific installed files that a separate Bazel action reads."),
         "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest: //:package.json for the workspace."),
         "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
     },

@@ -16,22 +16,31 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
-	code, message := apicode.RestrictedMember, ""
-	if route.Sight == sightPath {
-		notFound, noun := sightNotFound(route)
-		code, message = notFound, noun+" not found"
-	}
-	name, status, _ := codePair(route.Version, code)
 	refusal := gateRefusalOf(response)
-	return response.Code == status && refusal.Code == name && (message == "" || refusal.Error == message)
+	restricted, forbidden, _ := codePair(route.Version, apicode.RestrictedMember)
+	if route.Sight == sightProjectSettings && response.Code == forbidden && refusal.Code == restricted {
+		return true
+	}
+	if route.Sight == sightPath || route.Sight == sightProjectSettings {
+		notFound, noun := sightNotFound(route)
+		name, status, _ := codePair(route.Version, notFound)
+		return response.Code == status && refusal.Code == name && refusal.Error == noun+" not found"
+	}
+	return response.Code == forbidden && refusal.Code == restricted
 }
 
 func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
+	case sightProjectSettings:
+		if login == sightRestricted {
+			return true
+		}
+		fallthrough
 	case sightPath:
 		if route.ProjectOf == projectPathSession {
 			return hiddenPrivate || login == sightRestricted
@@ -104,6 +113,11 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
 						}
+					case refused && route.Sight == sightProjectSettings && login == sightRestricted:
+						if runs != 0 || response.Code != http.StatusForbidden || gateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
+							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
+								name, path, login, runs, response.Code, response.Body.String())
+						}
 					case refused:
 						if runs != 0 || !refusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want the gate's own answer",
@@ -140,6 +154,24 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Run("HIDDEN private", func(t *testing.T) { walk(t, true) })
 	fixture.hiddenNoLonger(t)
 	t.Run("no project private", func(t *testing.T) { walk(t, false) })
+}
+
+func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	path := "/api/v2/projects/" + f.hidden.key + "/issues?limit=1"
+	visible := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl)
+	if visible.Code != http.StatusOK {
+		t.Fatalf("private project member read: %d %s", visible.Code, visible.Body.String())
+	}
+	answer := decodeBody[page[displaymodel.IssueSummary]](t, visible)
+	if answer.Total < 2 || len(answer.Items) != 1 {
+		t.Fatalf("private project member read returned %d cards, total %d; want one card and at least two matches", len(answer.Items), answer.Total)
+	}
+	hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightOutsider)
+	if hidden.Code != http.StatusNotFound || strings.Contains(hidden.Body.String(), `"items"`) || strings.Contains(hidden.Body.String(), `"total"`) {
+		t.Fatalf("private project on a full outsider's Board: %d %s; want 404 without cards or count", hidden.Code, hidden.Body.String())
+	}
 }
 
 // TestAWriteToAHiddenRowAnswersAsMissing: sightOutsider's cookie and personal token, comment on
@@ -345,6 +377,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
 	}
+	privacyReach := func(pattern string) apiRoute {
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
+			PrivacyStoresReach: true, Versions: onlyV2})[0]
+	}
 	for _, rule := range []struct {
 		name          string
 		breaks, keeps apiRoute
@@ -370,6 +406,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
+		{"a privacy store reaches only privacy-state routes", privacyReach("/projects/{key}/issues"),
+			privacyReach(projectPrivacyStatePattern), "PrivacyStoresReach is permitted only"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)

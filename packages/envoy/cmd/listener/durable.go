@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -79,9 +79,16 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 		errListenerDurableRefused, consumer, strings.Join(settings, " and "), without)
 }
 
-func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, err := durableInfo(ctx, client, consumer)
+func listenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
+	info, at, err := durableInfoWithTime(ctx, client, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
+		if acquisition != nil {
+			at, err := client.StreamInfoTime(bus.Stream)
+			if err != nil {
+				return nil, err
+			}
+			acquisition.readMissing(at)
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -90,18 +97,19 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
 		return nil, err
 	}
+	acquisition.read(info, at, client.SubSubject())
 	return info, nil
 }
 
-func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
+func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(ctx, client, consumer, subjects)
+		physical, err := ensureFreshDurable(ctx, client, consumer, subjects, acquisition)
 		if err != nil {
 			return nil, err
 		}
 		consumer = physical
-	} else if err := ensureFixedDurable(ctx, client, consumer, subjects); err != nil {
+	} else if err := ensureFixedDurable(ctx, client, consumer, subjects, acquisition); err != nil {
 		return nil, err
 	} else if err := client.MarkerUnread(); err != nil {
 		return nil, err
@@ -117,10 +125,10 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 	)
 }
 
-func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) error {
+func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {
 	attempt := make(chan error, 1)
 	go func() {
-		_, err := startListenerSubscription(ctx, client, consumer, handler)
+		_, err := startListenerSubscription(ctx, client, consumer, handler, acquisition)
 		attempt <- err
 	}()
 	var err error
@@ -134,8 +142,8 @@ func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, co
 	return err
 }
 
-func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string) error {
-	info, err := listenerDurable(ctx, client, consumer)
+func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string, acquisition *bindAcquisition) error {
+	info, err := listenerDurable(ctx, client, consumer, acquisition)
 	switch {
 	case err != nil:
 		return err
@@ -190,8 +198,22 @@ type durableBind struct {
 	waited   time.Duration
 }
 
-func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
+func bindStartupListenerDurable(ctx context.Context, clk clock.Clock, d *listenerDeps, handler nats.MsgHandler, logger *logging.Logger, acquisition *bindAcquisition) (durableBind, error) {
+	var mayStartDeadline func() bool
+	if d.ciStore != nil {
+		mayStartDeadline = func() bool { return d.ciStore.CacheServable() || d.ciStore.WatchErr() != nil }
+	}
+	return bindListenerDurableWithBudgetGate(ctx, clk, d.client, d.consumer, handler, logger, listenerDurableBindInterval, durableBindDeadline, mayStartDeadline, acquisition)
+}
+
+func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, acquisition *bindAcquisition) (durableBind, error) {
+	return bindListenerDurableWithBudgetGate(ctx, clk, client, consumer, handler, logger, interval, deadline, nil, acquisition)
+}
+
+func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, mayStartDeadline func() bool, acquisition *bindAcquisition) (durableBind, error) {
 	start := clk.Now()
+	deadlineStarted := mayStartDeadline == nil || mayStartDeadline()
+	deadlineAt := start.Add(deadline)
 	var bind durableBind
 	var sentinel string
 	sentinelChanged := func(err error) {
@@ -210,6 +232,7 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 		sentinel = reason
 	}
 	bound := func(autoResubscribe bool) (durableBind, error) {
+		acquisition.bound(client.SubSubject())
 		sentinelChanged(nil)
 		logger.Info("durable bound",
 			slog.Int("attempts", bind.attempts),
@@ -225,8 +248,9 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 			return bind, err
 		}
 		bind.attempts++
-		err := startListenerSubscriptionWithin(ctx, client, consumer, handler)
-		bind.waited = clk.Now().Sub(start)
+		err := startListenerSubscriptionWithin(ctx, client, consumer, handler, acquisition)
+		now := clk.Now()
+		bind.waited = now.Sub(start)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return bind, ctxErr
 		}
@@ -237,17 +261,26 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 		if durableRefused(err) {
 			return bind, err
 		}
-		if bind.waited >= deadline {
-			return bind, fmt.Errorf("%w after %d attempts in %s: %w", errListenerDurableBindExhausted, bind.attempts, bind.waited.Round(time.Millisecond), err)
+		if !deadlineStarted && mayStartDeadline() {
+			deadlineStarted = true
+			deadlineAt = now.Add(deadline)
 		}
-		wait := min(interval, deadline-bind.waited)
-		if logged.IsZero() || clk.Now().Sub(logged) >= durableBindLogEvery {
-			logged = clk.Now()
+		wait := interval
+		if deadlineStarted {
+			left := deadlineAt.Sub(now)
+			if left <= 0 {
+				return bind, fmt.Errorf("%w after %d attempts in %s: %w", errListenerDurableBindExhausted, bind.attempts, bind.waited.Round(time.Millisecond), err)
+			}
+			wait = min(wait, left)
+		}
+		if logged.IsZero() || now.Sub(logged) >= durableBindLogEvery {
+			logged = now
 			logger.Warn("subscribe failed, retrying",
 				slog.String("error", err.Error()),
 				slog.Int("attempt", bind.attempts),
 				slog.String("retry_in", wait.String()),
 				slog.String("deadline", deadline.String()),
+				slog.Bool("deadline_started", deadlineStarted),
 			)
 		}
 		if err := clk.Sleep(ctx, wait); err != nil {
@@ -395,13 +428,15 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 //
 // Every other copy is acknowledged with no count when the cached interest row names another
 // listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
-// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it.
+// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it. A row
+// with no topics, which an emptying removal leaves, names no listener (store.Interest.Owner).
 func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if heldForConsumer {
 		return durableHoldForConsumer, 0
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)
-	ours := !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID
+	owner := interest.Owner()
+	ours := !cached || owner == "" || owner == cfg.machineID
 	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
 		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
 			return durableHoldForConsumer, 0

@@ -227,9 +227,6 @@ func assertEnd(t *testing.T, w record.StepRecord, kind string, step int, generat
 	}
 }
 
-// A record's start and its end are two writes, maybe made by two daemons with a restart between
-// them, and they meet in one record only when both compute one id. The count of starts is what
-// carries it: a row of the store, raised by the start and read unchanged by the end.
 func TestTheStartAndTheEndOfARunShareAnIDAcrossARestart(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, between func(pool *pgxpool.Pool)) (start, end record.StepRecord, pool *pgxpool.Pool) {
@@ -263,12 +260,6 @@ func TestTheStartAndTheEndOfARunShareAnIDAcrossARestart(t *testing.T) {
 	})
 }
 
-// The end of a run writes again the moment its start wrote, so the record's start is one moment
-// whichever of the two writes reaches Dispatch first: the start is stamped to the microsecond,
-// the precision the count of starts keeps it at, and the end, written by another engine after a
-// restart, carries that moment and its own later one. The two engines' clocks differ and read
-// nanoseconds, so an end that wrote its own moment as the start, or a start finer than what its
-// end reads back, shows here.
 func TestAnEndWritesTheMomentItsStartWrote(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -289,9 +280,6 @@ func TestAnEndWritesTheMomentItsStartWrote(t *testing.T) {
 	}
 }
 
-// A review's request for changes ends the review failed, naming the implementation step it sends
-// the work back to, and starts the implementer again: a second start of step 2, which is another
-// record than the first.
 func TestAFailedReviewEndsFailedAndStartsTheImplementerAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -319,10 +307,6 @@ func TestAFailedReviewEndsFailedAndStartsTheImplementerAgain(t *testing.T) {
 	}
 }
 
-// A move back to the retro returns the work to place 0, the retro's: the end of the merge it
-// interrupts is failed, its merger having asked for the move, and names returned_to 0, present in
-// the row the outbox holds, where the forward end of the retro before it names none. A 0 left out
-// would read as a return to nowhere.
 func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -353,26 +337,18 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	}
 }
 
-// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the merge forward
-// keeps the phase, so the step the issue stands in neither ends nor starts again, and its run goes
-// on through the merge.
 func TestAConflictEndsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-	confirmsConflict(t, pool, requiresCurrent)
-	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Phase != phase.Implementing {
-		t.Fatalf("the merge forward = %+v, want one asked with the issue in implementing", asked)
+	confirmsConflict(t, pool)
+	if got := recordedPR(t, pool, "LEGION-208").ConflictingHead; got != conflictHead {
+		t.Fatalf("confirmed conflict at %q, want %s", got, conflictHead)
 	}
 	if writes := stepWrites(t, pool, "LEGION-208"); len(writes) != 0 {
 		t.Fatalf("step rows = %+v, want none: a confirmed conflict ends no step and starts none", writes)
 	}
 }
 
-// One run of a step gets one end, however many writes end it: a second end of the same run, in
-// the same transaction or a later one, finds the first end's mark in the store and queues nothing,
-// and so does a second end of a step that started under the release before. The promotion's start
-// of a step whose run is open writes nothing either (StartStepRecord), since that run goes on; a
-// start once the run ended opens the next run, whose end is queued again.
 func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -431,8 +407,6 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	}
 }
 
-// Admission records both members on their own scopes. A numbered follower must not fall back
-// to its plain role claim, and another promotion must not duplicate either open record.
 func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
 	t.Parallel()
 	for _, joined := range []struct {
@@ -499,14 +473,6 @@ func seedLaunch(t *testing.T, pool *pgxpool.Pool, agent string, generation uint6
 	}
 }
 
-// The end of a step carries the session and the model the daemon reads of its agent at that end,
-// one read's pair, the role profile of the agent's launch, as the launch's claim_launches row names
-// it, and the handoff record the ending role's completion named; the start carries none of them,
-// since Dispatch keeps the first value it is given of each field and only the end names the model.
-// This run's start counted nothing of its agent, so its end names the profile of the agent's latest
-// launch, whatever the daemon's read of the agent names. A daemon that reads no agent writes no
-// session and no model. An agent whose latest launch names no profile, one of the release before,
-// and an agent with no launch row, are written with none rather than a guess.
 func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -587,14 +553,6 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	}
 }
 
-// The report of a step whose role writes a handoff is the handoff its role's completion named, whichever of that completion
-// and the review event lands first: an event that decides the round first ends the review before
-// the reviewer completes, and the completion then names its handoff on that ended run's record,
-// so one write of the run carries it. That write is the run's: its id, its role, its type, its
-// agent and its generation, for a review this release started and counted (count 1) as for one
-// that ran at the upgrade (count 0), whose end the store gave the count. The review's handoff is
-// the review's alone: the sign-off that ends accepting passes the reviewer's row, and the record
-// of acceptance names no report.
 func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 	t.Parallel()
 	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
@@ -704,11 +662,6 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 	}
 }
 
-// Two starts of a step raise no phase entry: accepting, whose role is the architect that owns the
-// issue (here the tree's: the root is its own architect's), and merging on a pull request GitHub
-// already merged, where no merger starts. Each still writes its start. The merge runs no step, so
-// the store holds no run of it, and its record is written whole at the move: its start and its end,
-// passed, under no agent.
 func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 	t.Parallel()
 	t.Run("accepting", func(t *testing.T) {
@@ -768,20 +721,6 @@ func assertMadeMergePullRequest(t *testing.T, start, end record.StepRecord) {
 	}
 }
 
-// The acceptance of a child is its own architect's, the owner of its acceptance by rule
-// (record.OwnerClaim), whatever architect runs now: the record of step 5 names the child's own
-// architect at the start the review's approval writes and at the end the root's sign-off writes,
-// and the end names the session and the model the daemon reads of that token (the start names
-// neither: startStep); so does the end of a run of accepting the release before started, which no
-// start counted. The one owner-step of the start is queued on the child's key, which the daemon's
-// executor sends to the child's own architect alone (noticeArchitect) and holds for that claim,
-// with the run it tells and the task of the acceptance. The root's architect keeps its two acts on
-// the child in accepting: its sign_off is taken, and so is its request_backward_move. This holds
-// for each state of the child's own claim: it holds its role, it failed, it has no claim, and the
-// operator suspended it.
-//
-// The control: Engine.startAgent's phase.Accepting case answering the tree's architect, in place of
-// record.OwnerClaim(issue), makes the record name the root's architect in the last three cases.
 func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	t.Parallel()
 	tree, own := treeRoleToken(t, "LEGION-208", claim.RoleArchitect), treeRoleToken(t, "LEGION-209", claim.RoleArchitect)
@@ -876,9 +815,6 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	}
 }
 
-// A step running when this release deploys has no count of starts and no record in Dispatch. Its
-// end still writes one record: the count 0, every identity field, and its start from the role's
-// entry, which the release before raised on its row, so the route makes the node.
 func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -900,17 +836,6 @@ func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 	}
 }
 
-// A merge that ran under the release before ends with the claim and the moment its start would
-// have named, and its merger's entry names the moment only when this visit to merging raised it.
-// One whose merger this visit started ends under that merger, at its entry, which the move into
-// merging raised (enter) after the retro's completion that brought the issue to merging, or at its
-// very moment where the clock gave the two one reading. A merge GitHub had made when that
-// completion brought the issue to merging started no merger, so the entry its merger still holds
-// is an earlier visit's, raised before that completion: that merge runs no step, so the boot opens
-// no run of it and writes its record whole, as the move into merging does (recordMadeMerge): its
-// start and its end at the count 1, passed, under no agent. The release before left each root
-// waiting in merging on a child, and the boot's sweep takes the merge (sweepMerged): the root
-// waits in verifying, and the move ends the merge's run where it has one.
 func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 	t.Parallel()
 	retroCompleted := stepClock.Add(-2 * time.Hour)
@@ -971,10 +896,6 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 	}
 }
 
-// An issue at admitted runs no step: the architect works that phase, and the task's first step is
-// planning. So an end and a start of the step an issue at admitted stands in write nothing, and the
-// opening of its gate (StartFirstPhase) writes the start of planning and no end: startAgent and
-// upgradedStart are never asked there, and endOfTransition's answer is read by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

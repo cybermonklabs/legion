@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -157,11 +155,18 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(terminal))
 	}
 	for _, c := range unapplied {
+		if w.heldBack(terminalFact(c, c.State)) {
+			continue
+		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyTerminal(fact, c, c.State)
+		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
-		if err != nil {
+		if ends {
 			return err
+		}
+		if err != nil {
+			w.terminalUnapplied(ctx, c, c.State, err)
 		}
 	}
 	return nil
@@ -175,7 +180,7 @@ const (
 )
 
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
-	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error {
+	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, "apply its boot", func(ctx context.Context) error {
 		if err := w.booted(ctx, bootID); err != nil {
 			return err
 		}
@@ -183,14 +188,14 @@ func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 	})
 }
 
-func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, apply func(context.Context) error) {
+func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, what string, apply func(context.Context) error) {
 	wait := first
 	for attempt := 1; ; attempt++ {
 		err := apply(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+		log.Error("legion daemon could not "+what+"; retrying", "attempt", attempt, "retryIn", wait, "error", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -250,9 +255,7 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	if err != nil {
 		return err
 	}
-	if _, err = w.runner.DeliverPoint(ctx, point); errors.Is(err, corerun.ErrPointHeld) {
-		return fmt.Errorf("%w: %w", wait.ErrWaiting, err)
-	}
+	_, err = w.runner.DeliverPoint(ctx, point)
 	return err
 }
 
@@ -260,16 +263,6 @@ func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) 
 	adapter := workflowcore.New(w.records, engine)
 	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
 	return workflowcore.NewEvents(w.runner, adapter)
-}
-
-// CensusCore is the workflow core of a census's engine (CensusRead.Engine, workflow.CoreDoor): the
-// adapter over the engine's store and writes, and the core's runner over pool on the engine's
-// clock, as workflowCore builds the daemon's.
-func CensusCore(pool *store.Pool) workflow.CoreDoor {
-	return func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
-		adapter := workflowcore.New(records, engine)
-		return workflowcore.NewEvents(workflowcore.Runner(pool, adapter).WithClock(engine), adapter)
-	}
 }
 
 func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {

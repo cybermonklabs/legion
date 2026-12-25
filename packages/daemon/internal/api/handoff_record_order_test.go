@@ -29,10 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A tester's fail that names a step its task cannot return to is refused RETURN_REFUSED, its key
-// spent, and Dispatch takes no record of its report. The same fail without returnTo, a new key, is
-// taken, and Dispatch holds that completion's record alone, which the tester's row names.
 func TestARefusedReturnWritesNoHandoffRecord(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
 	written := tester.report("test", 1)
@@ -55,12 +53,8 @@ func TestARefusedReturnWritesNoHandoffRecord(t *testing.T) {
 	}
 }
 
-// A tester's completion of the testing entry behind the one the phase is on (the scenario of
-// TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases) is refused HANDOFF_STALE_ENTRY, its key
-// unspent, with the words it always had, and Dispatch takes no record of its report, nor when the
-// same call is made again and judged again. The new entry's completion, a report of its own, is
-// taken, and Dispatch holds its record alone, which the tester's row names.
 func TestAStaleEntrysRefusalWritesNoHandoffRecord(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
 	enterTestingAgain(t, h, engine, implementer)
@@ -91,9 +85,8 @@ func TestAStaleEntrysRefusalWritesNoHandoffRecord(t *testing.T) {
 	}
 }
 
-// The control of the two above: a completion the core takes writes its handoff record once, under
-// its key, and the core's row of the step names that record.
 func TestATakenCompletionWritesOneRecordItsRowNames(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, _, _ := newEntryHarness(t)
 	implementsWithPullRequest(t, h)
@@ -110,10 +103,8 @@ func TestATakenCompletionWritesOneRecordItsRowNames(t *testing.T) {
 	}
 }
 
-// A refusal the core spent (RETURN_REFUSED) marks its key processed, so the same completion sent
-// again is answered HANDOFF_ALREADY_RECORDED; that retry writes no record either, since none was
-// written for the refusal, and a write now would be the refused completion's first record.
 func TestARetryOfARefusalItsKeySpentWritesNoRecord(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
 	fail := func() HandoffCompleteRequest {
@@ -127,11 +118,8 @@ func TestARetryOfARefusalItsKeySpentWritesNoRecord(t *testing.T) {
 	}
 }
 
-// The same refused fail sent again with another report, under the key the core spent on its
-// refusal, is answered HANDOFF_ALREADY_RECORDED, as the identical retry is: no record holds that
-// key to tell the reports apart, since none was written for the refusal (answerKeyApplied). Dispatch
-// still holds no record.
 func TestAChangedRetryOfARefusalItsKeySpentIsAnsweredAlreadyRecorded(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
 	fail := func(report string) HandoffCompleteRequest {
@@ -145,12 +133,8 @@ func TestAChangedRetryOfARefusalItsKeySpentIsAnsweredAlreadyRecorded(t *testing.
 	}
 }
 
-// A tester's completion of the testing entry behind the one the phase is on is refused
-// HANDOFF_STALE_ENTRY, which leaves its key unspent, and the same call sent again with another
-// report is judged again: no record holds the key, so Dispatch has no first report to refuse it by
-// (HANDOFF_RETRY_CHANGED), and the core refuses it HANDOFF_STALE_ENTRY on its own. Dispatch still
-// holds no test record.
 func TestAChangedRetryOfAnUnspentRefusalIsJudgedAgain(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
 	enterTestingAgain(t, h, engine, implementer)
@@ -164,12 +148,8 @@ func TestAChangedRetryOfAnUnspentRefusalIsJudgedAgain(t *testing.T) {
 	}
 }
 
-// Two copies of one implementer completion share a key (the same commit, no verdict) and carry two
-// reports. The second copy is sent first, and while it reads GitHub the first copy is sent and
-// answered whole, after the second copy read its key as unapplied. One copy is taken and the other
-// is refused HANDOFF_RETRY_CHANGED, as a changed retry of a taken completion is, and Dispatch holds
-// one implement record.
 func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
@@ -247,13 +227,8 @@ func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
 	}
 }
 
-// The race the judgment leaves open: the core judges that it takes the tester's completion of the
-// testing entry it serves, and while Dispatch takes the record the tester's own move back and the
-// implementer's next round enter testing again. The apply that follows refuses the completion
-// HANDOFF_STALE_ENTRY, and the refusal names the record the route wrote and says that the workflow
-// did not take it; the route logs one line naming the issue and that record, so how often it
-// happens is counted.
 func TestARefusalAfterTheRecordNamesTheRecordAndLogsIt(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
 

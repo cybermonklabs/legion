@@ -12,13 +12,13 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/repocache",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
@@ -41,18 +41,14 @@ go_test(
         "server_test.go",
         "verified_test.go",
     ],
-    deadline = 300,  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/repocache/repocache_test.tsv",
     embed = [":repocache"],
-    # Separate processes run the Git and storage cases, which share state within one process.
     shards = 6,  # keep
-    # TestMain probes Git and jj; the tests also run stat and /bin/sh, but start no NATS server.
     tags = [
         "x86_64",
     ],  # keep
     tools = ["jj"],  # keep
     deps = [
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
@@ -63,5 +59,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
     ],
 )

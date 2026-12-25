@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,10 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -102,6 +103,69 @@ func ladders(w *workflowRuntime) (running, waiting int) {
 	return len(w.mergeStateRunning) + len(w.baseReads), queued + w.baseWake.waiting()
 }
 
+func ownLadders() []string {
+	dump := make([]byte, 1<<20)
+	n := runtime.Stack(dump, true)
+	for n == len(dump) {
+		dump = make([]byte, 2*len(dump))
+		n = runtime.Stack(dump, true)
+	}
+	traces := strings.Split(string(dump[:n]), "\n\n")
+	creators := make(map[string]string, len(traces))
+	for _, trace := range traces {
+		if id, creator := goroutineOf(trace); creator != "" {
+			creators[id] = creator
+		}
+	}
+	self, _ := goroutineOf(traces[0])
+	var own []string
+	for _, trace := range traces {
+		if !slices.ContainsFunc(ladderFrames, func(frame string) bool { return strings.Contains(trace, frame) }) {
+			continue
+		}
+		id, _ := goroutineOf(trace)
+		for range traces {
+			creator, created := creators[id]
+			if !created {
+				break
+			}
+			if creator == self {
+				own = append(own, trace)
+				break
+			}
+			id = creator
+		}
+	}
+	return own
+}
+
+var ladderFrames = []string{frameOf((*workflowRuntime).mergeStateLadder), frameOf((*workflowRuntime).baseLadder)}
+
+var (
+	traceGoroutine = regexp.MustCompile(`^goroutine (\d+) `)
+	traceCreator   = regexp.MustCompile(`(?m)^created by .* in goroutine (\d+)$`)
+)
+
+func goroutineOf(trace string) (id, creator string) {
+	if header := traceGoroutine.FindStringSubmatch(trace); header != nil {
+		id = header[1]
+	}
+	if created := traceCreator.FindStringSubmatch(trace); created != nil {
+		creator = created[1]
+	}
+	return id, creator
+}
+
+func laddersReturned(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int, bool) {
+		running := len(ownLadders())
+		return running, running == 0
+	})
+}
+
+var waitsInGate = regexp.MustCompile(`^goroutine \d+ \[select[,\]].*\n(?:runtime\..*\n\t.*\n)*` + regexp.QuoteMeta(frameOf((*queryGate).run)))
+
 func moveLadderTo(t *testing.T, ladder *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
 	waitForLadderTimer(t, ladder, what+", the one wait armed on the ladders' clock", at)
@@ -123,12 +187,18 @@ func (rig *readRig) endedWithNoRead(t *testing.T) {
 		return running == 0 && len(loggedLines(t, rig.logs.String(), followEndLine)) == 1
 	})
 	mark := rig.reads.Load()
-	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
+	laddersReturned(t, "the ladder of main's batch that followed the head to return")
 	if got := rig.reads.Load(); got > mark {
 		t.Fatalf("GitHub was read %d times, want no read after the %d before the reads after the ladder ended", got, mark)
 	}
 	if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none standing behind the end", waiting, running)
+	}
+	rig.w.mergeStateMu.Lock()
+	queued := len(rig.w.mergeStateQueued)
+	rig.w.mergeStateMu.Unlock()
+	if queued != 0 {
+		t.Fatalf("%d issues hold a request for a read, want none standing behind the end", queued)
 	}
 }
 
@@ -136,14 +206,10 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 	t.Parallel()
 	const retry = readRigWait
 
-	t.Run("unknown five times and then CONFLICTING is recorded and reaches R0's decision", func(t *testing.T) {
-		wholeAnswer := int32(mergeStateLadderReads + 3)
+	t.Run("unknown five times and then a conflict is confirmed", func(t *testing.T) {
 		rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
-			switch {
-			case read <= mergeStateLadderReads:
+			if read <= mergeStateLadderReads {
 				return unknownPull
-			case read == wholeAnswer:
-				return unavailablePull
 			}
 			return conflictingPull
 		})
@@ -175,14 +241,8 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 			t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 		}
-		if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen {
-			t.Fatalf("the record holds merge forward %+v, want one asked of code for %s: lint is required and green nowhere", asked, record.ConflictCheckNotGreen)
-		}
-		if asked := loggedLines(t, rig.logs.String(), "workflow: merge forward asked"); len(asked) != 1 {
-			t.Fatalf("the workflow logged %v, want one merge forward asked", asked)
-		}
-		if got := rig.reads.Load(); got != wholeAnswer {
-			t.Fatalf("GitHub was read %d times, want the ladder's, the one after it, and the second read with the whole answer it asked for", got)
+		if got := rig.reads.Load(); got != mergeStateLadderReads+2 {
+			t.Fatalf("GitHub was read %d times, want the ladder's %d, the follow read and the second read", got, mergeStateLadderReads)
 		}
 	})
 
@@ -273,9 +333,9 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 			t.Cleanup(release)
 			lastAttempt := rig.runSecondReadOut(t)
 			_, pr := capturePhase(t, rig.pool)
-			if _, _, found := secondReadRow(t, rig.pool); found || pr.ConflictRead != nil || pr.ConflictingHead != "" || pr.MergeForward != nil {
-				t.Fatalf("after the last attempt the row is queued %t, the first read is %+v, %q is held conflicting and the merge forward is %+v; want the first read released and nothing acted on",
-					found, pr.ConflictRead, pr.ConflictingHead, pr.MergeForward)
+			if _, _, found := secondReadRow(t, rig.pool); found || pr.ConflictRead != nil || pr.ConflictingHead != "" {
+				t.Fatalf("after the last attempt the row is queued %t, the first read is %+v, and %q is held conflicting; want the first read released without a confirmed conflict",
+					found, pr.ConflictRead, pr.ConflictingHead)
 			}
 
 			testwait.Eventually(t, "a read of the head after the second read", func() bool { return readAt.Load() != nil })
@@ -307,9 +367,6 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 			if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 				t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 			}
-			if pr.MergeForward != nil {
-				t.Fatalf("the record holds merge forward %+v, want none while testing: the only reason is a missing required check", pr.MergeForward)
-			}
 			testwait.Eventually(t, "the follow to end on GitHub's answer", func() bool {
 				running, waiting := ladders(rig.w)
 				return running == 0 && waiting == 0
@@ -335,7 +392,7 @@ func TestTheMergeStateFollowsGitHubAcrossARestart(t *testing.T) {
 		{name: "dirty queues none", answer: conflictingPull},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newReadRig(t, captureInTesting, func(read int32) pullAnswer {
+			rig := newReadRig(t, holdingUnknown(captureInTesting), func(read int32) pullAnswer {
 				if read == 1 {
 					return tc.answer
 				}
@@ -440,7 +497,12 @@ func TestNoMergeStateIsReadWithoutAnApprovalStanding(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...); err != nil {
 		t.Fatalf("apply the CI settlement: %v", err)
 	}
-	time.Sleep(20 * w.mergeStateRetry)
+	w.mergeStateMu.Lock()
+	queued, running, batches := len(w.mergeStateQueued), len(w.mergeStateRunning), len(w.baseReads)
+	w.mergeStateMu.Unlock()
+	if queued != 0 || running != 0 || batches != 0 {
+		t.Fatalf("after the settlement %d issues are queued for a read, %d ladders run and %d bases' batches stand, want none: no approval stands on the head", queued, running, batches)
+	}
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("GitHub was read %d times, want none: no approval stands on the head", got)
 	}
@@ -459,7 +521,7 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 		}
 		state := "clean"
 		if reads.Add(1) == 1 {
-			state = "behind"
+			state = "draft"
 			<-release
 		}
 		w.Write([]byte(`{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"` + state + `"}`))
@@ -515,6 +577,16 @@ func captureOnMain(at phase.Phase, status string) func(*testing.T, *store.Pool) 
 	}
 }
 
+func holdingUnknown(seed func(*testing.T, *store.Pool)) func(*testing.T, *store.Pool) {
+	return func(t *testing.T, pool *store.Pool) {
+		t.Helper()
+		seed(t, pool)
+		if _, err := pool.Exec(context.Background(), "update pull_requests set merge_state = 'unknown', mergeability = 'UNKNOWN' where issue = 'CAPTURE-1'"); err != nil {
+			t.Fatalf("record CAPTURE-1's merge state unknown: %v", err)
+		}
+	}
+}
+
 func forever(int32) pullAnswer { return unknownPull }
 
 func (rig *readRig) reading(t *testing.T) {
@@ -539,15 +611,7 @@ func (rig *readRig) readOnceMovingNothing(t *testing.T, why string) {
 func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability record.Mergeability, state record.MergeState, why string) {
 	t.Helper()
 	testwait.Eventually(t, "the reads of GitHub", func() bool { return rig.reads.Load() >= reads })
-	var running, waiting int
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
-		running, waiting = ladders(rig.w)
-		return running == 0 && waiting == 0 || rig.reads.Load() > reads
-	}) {
-		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads; the wait for them gave up at the end of testwait.Remaining",
-			waiting, running)
-	}
-	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
+	laddersReturned(t, "the ladders that made the reads to return")
 	if got := rig.reads.Load(); got != reads {
 		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", got, reads, why)
 	}
@@ -572,9 +636,8 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 		t.Fatalf("the record holds %s/%s with the base moved to %q, want GitHub's %s/%s recorded as the read's answer",
 			pr.Mergeability, pr.MergeState, pr.BaseMoved, mergeability, state)
 	}
-	if pr.ConflictRead != nil || pr.ConflictingHead != "" || pr.MergeForward != nil {
-		t.Fatalf("the record holds first read %+v, %q conflicting and merge forward %+v, want nothing acted on",
-			pr.ConflictRead, pr.ConflictingHead, pr.MergeForward)
+	if pr.ConflictRead != nil || pr.ConflictingHead != "" {
+		t.Fatalf("the record holds first read %+v and %q conflicting, want neither", pr.ConflictRead, pr.ConflictingHead)
 	}
 	if rows := outboxRowsOf(t, rig.pool, "CAPTURE-1"); rows != 0 {
 		t.Fatalf("the outbox holds %d rows of CAPTURE-1, want none: the reads moved nothing", rows)
@@ -585,23 +648,30 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, why string
+		start     bool
 		trigger   func(t *testing.T, rig *readRig)
 	}{
 		{name: "a base push", why: "a base push reads a merging head once", trigger: func(t *testing.T, rig *readRig) {
 			pushOntoMain(t, rig.pool, rig.w, "main-moved")
 		}},
-		{name: "the start read", why: "the start read of a merging head is its one read", trigger: func(_ *testing.T, rig *readRig) {
+		{name: "the start read", why: "the start read of a merging head is its one read", start: true, trigger: func(_ *testing.T, rig *readRig) {
 			rig.w.readIssuesAtStart(context.Background())
 		}},
 	} {
+		seed := func(at phase.Phase, status string) func(*testing.T, *store.Pool) {
+			if tc.start {
+				return holdingUnknown(captureOnMain(at, status))
+			}
+			return captureOnMain(at, status)
+		}
 		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), forever)
+			rig := newReadRig(t, seed(phase.Merging, "retro"), forever)
 			rig.reading(t)
 			tc.trigger(t, rig)
 			rig.readOnceMovingNothing(t, tc.why)
 		})
 		t.Run(tc.name+": reviewing climbs and follows", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), forever)
+			rig := newReadRig(t, seed(phase.Reviewing, "needs_review"), forever)
 			rig.reading(t)
 			tc.trigger(t, rig)
 			rig.climbedAndFollowed(t)
@@ -616,6 +686,7 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	mergeable := pullAnswer{body: `{"number":86,"state":"open",` + head + `,"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
 	for _, tc := range []struct {
 		name, why    string
+		start        bool
 		reads        int32
 		mergeability record.Mergeability
 		answer       func(read int32) pullAnswer
@@ -626,7 +697,7 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 			trigger: func(t *testing.T, rig *readRig) {
 				pushOntoMain(t, rig.pool, rig.w, "main-moved")
 			}},
-		{name: "the start read", why: "the start read of a merging head is its one read, with the whole answer's", reads: 2, mergeability: record.MergeabilityMergeable,
+		{name: "the start read", why: "the start read of a merging head is its one read, with the whole answer's", start: true, reads: 2, mergeability: record.MergeabilityMergeable,
 			answer: func(read int32) pullAnswer {
 				switch read {
 				case 1:
@@ -638,14 +709,20 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 			},
 			trigger: func(_ *testing.T, rig *readRig) { rig.w.readIssuesAtStart(context.Background()) }},
 	} {
+		seed := func(at phase.Phase, status string) func(*testing.T, *store.Pool) {
+			if tc.start {
+				return holdingUnknown(captureOnMain(at, status))
+			}
+			return captureOnMain(at, status)
+		}
 		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
+			rig := newReadRig(t, seed(phase.Merging, "retro"), tc.answer)
 			rig.reading(t)
 			tc.trigger(t, rig)
 			rig.readsMovingNothing(t, tc.reads, tc.mergeability, record.MergeStateBlocked, tc.why)
 		})
 		t.Run(tc.name+": reviewing climbs and follows", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), tc.answer)
+			rig := newReadRig(t, seed(phase.Reviewing, "needs_review"), tc.answer)
 			rig.reading(t)
 			tc.trigger(t, rig)
 			rig.climbedAndFollowed(t)
@@ -669,7 +746,7 @@ func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 		{name: "GitHub's rate limit", answer: forever, prepare: func(rig *readRig) { rig.refuseREST.Store(true) }},
 	} {
 		t.Run(tc.name+": merging reads once on its base and moves nothing", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
+			rig := newReadRig(t, holdingUnknown(captureOnMain(phase.Merging, "retro")), tc.answer)
 			tc.prepare(rig)
 			rig.reading(t)
 			rig.w.readIssuesAtStart(context.Background())
@@ -677,7 +754,7 @@ func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 				"the start read failed, and its base's batch made the one read of a merging head")
 		})
 		t.Run(tc.name+": reviewing follows on its base", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), tc.answer)
+			rig := newReadRig(t, holdingUnknown(captureOnMain(phase.Reviewing, "needs_review")), tc.answer)
 			tc.prepare(rig)
 			rig.reading(t)
 			rig.w.readIssuesAtStart(context.Background())
@@ -791,7 +868,7 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 			running, waiting := ladders(rig.w)
 			return rig.reads.Load() >= 2 && running == 0 && waiting == 0
 		})
-		time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
+		laddersReturned(t, "the ladder of main's batch that climbed to return")
 		if got := rig.reads.Load(); got != 2 {
 			t.Fatalf("GitHub was read %d times, want two: the climb's, the second made after the one read was asked, which answers it", got)
 		}
@@ -808,9 +885,7 @@ func TestAConditionalReadAnswered304LeavesTheRecordAsItWas(t *testing.T) {
 	asked := map[string][]string{}
 	served := map[string][]int{}
 	bodies := map[string]string{
-		"/repos/acme/widgets/pulls/86":            blocked,
-		"/repos/acme/widgets/rules/branches/main": `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]`,
-		"/repos/acme/widgets/branches/main":       `{"name":"main","protected":false}`,
+		"/repos/acme/widgets/pulls/86": blocked,
 	}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		body, ok := bodies[r.URL.Path]
@@ -860,26 +935,6 @@ func TestAConditionalReadAnswered304LeavesTheRecordAsItWas(t *testing.T) {
 			t.Fatalf("after the 304 the record holds %s/%s at %s on %q, read %s; want the %s/%s at %s on %q of the read before it, read no earlier than %s",
 				after.Mergeability, after.MergeState, after.HeadSHA, after.Base, after.StateReadAt,
 				first.Mergeability, first.MergeState, first.HeadSHA, first.Base, first.StateReadAt)
-		}
-	})
-
-	t.Run("a base's rules read again unchanged", func(t *testing.T) {
-		pool := isolatedOutboxPool(t)
-		w := readRuntime(pool, api, quietLogger())
-		acme := ghrepo.MustParse("acme/widgets")
-		github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(api, acme), Scope: implementScope(acme)}
-		pr := record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "code"}
-		first := w.readBaseRules(context.Background(), github, pr, "main")
-		again := w.readBaseRules(context.Background(), github, pr, "main")
-		if !slices.Equal(first.Required, []string{"lint"}) || !slices.Equal(again.Required, first.Required) || again.Strict != first.Strict || again.Unread != "" {
-			t.Fatalf("the rules read %+v and then %+v, want lint required both times", first, again)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		for _, path := range []string{"/repos/acme/widgets/rules/branches/main", "/repos/acme/widgets/branches/main"} {
-			if got := served[path]; len(got) < 2 || got[len(got)-1] != http.StatusNotModified {
-				t.Fatalf("GitHub answered %s with %v, want the second read answered 304", path, got)
-			}
 		}
 	})
 }

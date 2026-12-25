@@ -65,12 +65,13 @@ const maxEventIDs = 50
 
 type referencesV2Query struct {
 	pageQuery
-	To     string    `query:"to"`
-	From   string    `query:"from"`
-	Kind   []string  `query:"kind,comma"`
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	Sort   querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	To             string    `query:"to"`
+	From           string    `query:"from"`
+	Kind           []string  `query:"kind,comma"`
+	DependencyKind string    `query:"dependency_kind" enum:"build,runtime"`
+	After          *string   `query:"after"`
+	Before         *string   `query:"before"`
+	Sort           querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referencesV2 struct {
@@ -259,6 +260,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where := strings.Join(conditions, " and ")
+	if owner.IssueKey != nil {
+		visible, bound := childEventVisibility(ctx, arguments)
+		where, arguments = where+visible, bound
+	}
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
@@ -274,7 +279,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -284,6 +289,9 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
 		createdAt.UnixMicro(), lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -310,13 +318,17 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
-		return
-	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
-		return
+	_, limited := restrictedPersonViewer(r.Context())
+	var kept listAnswerKey
+	if !limited {
+		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept.etag = s.eventFeedV2ETag(lastSeq, createdAt, read, kept.sight, trees)
+		if answerNotModified(w, r, kept.etag) {
+			return
+		}
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
@@ -326,6 +338,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
+	if limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+		WriteJSON(w, http.StatusOK, events)
+		return
+	}
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -365,6 +382,9 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
+	if _, limited := restrictedPersonViewer(r.Context()); limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	WriteJSON(w, http.StatusOK, events)
 }
 
@@ -385,8 +405,8 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edgeQuery.Since = positions.after
-	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human)
+	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
 	}

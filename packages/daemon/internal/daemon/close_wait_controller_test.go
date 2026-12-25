@@ -122,7 +122,15 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	}
 	reportListener()
 	m, n := r.issues[0].key, r.issues[1].key
-	var dispatchMessages, launchMark int
+	var dispatchNotices, launchMark int
+	daemonNoticeCount := func(issue string) int {
+		t.Helper()
+		posted, err := r.daemonNotices(issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(posted)
+	}
 	var wake time.Time
 	merge := func(issue string, pull int, head, commit string) time.Time {
 		r.on(issue)
@@ -191,15 +199,11 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			clock.pass(check.BoundAt.Sub(clock.Now()))
 			reportListener()
 			bringDue(m, string(record.OutboxKindCheckBound))
-			testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
-				bringDue(m, string(record.OutboxKindSupervise))
-				var starts int
-				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
-				and (payload->>'checkLook')::int = 2`, m).Scan(&starts); err != nil {
-					t.Fatal(err)
-				}
-				return starts == 0 && readProductionCheck(t, pool, r.records, m).Looks == 2
+			testwait.Eventually(t, "the bound to open "+m+"'s last look", func() bool {
+				last := readProductionCheck(t, pool, r.records, m)
+				return last.Looks == 2 && last.LookOpen
 			})
+			bringDue(m, string(record.OutboxKindSupervise))
 			_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
 			endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
 			checker.endTurn()
@@ -212,12 +216,16 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 		launchMark = len(r.rt.Calls())
 	}
-	testwait.Eventually(t, "the daemon to finish notices from before the owner's exit", func() bool {
-		var notices int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice'`, m).Scan(&notices); err != nil {
+	testwait.Eventually(t, "the notice and worker lanes to finish "+m+"'s pre-exit messages", func() bool {
+		var drained bool
+		if err := pool.QueryRow(ctx, `select not exists (
+			select 1 from outbox where (kind = 'notice' and issue = $1)
+			or (kind = 'worker_event' and issue = $2
+				and payload->'events' @> jsonb_build_array(jsonb_build_object('issue', $1::text)))
+		)`, m, r.cfg.Project).Scan(&drained); err != nil {
 			t.Fatal(err)
 		}
-		return notices == 0
+		return drained
 	})
 	ended := 0
 	if production != "" && !open {
@@ -237,7 +245,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		return starts, controller, role, dispatch
 	}
 	startsMark, controllerMark, roleMark, dispatchMark := queuedFor()
-	dispatchMessages = r.daemonMessages(m)
+	dispatchNotices = daemonNoticeCount(m)
 	r.notices.mu.Lock()
 	messageMark := len(r.notices.accepted)
 	r.notices.mu.Unlock()
@@ -308,7 +316,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Errorf("%s: daemon queued a notice for %s after its owner's exit: %s: %s", when, m, notice.Kind, notice.Reason)
 		}
 		if starts, controller, role, dispatch := queuedFor(); starts != startsMark || controller != controllerMark || role != roleMark || dispatch != dispatchMark {
-			t.Errorf("%s: after its owner's exit the daemon queued for %s %d session starts, %d controller notices, %d role messages and %d Dispatch messages",
+			t.Errorf("%s: after its owner's exit the daemon queued for %s %d session starts, %d controller notices, %d role messages and %d Dispatch comments",
 				when, m, starts-startsMark, controller-controllerMark, role-roleMark, dispatch-dispatchMark)
 		}
 		for kind, count := range writtenKinds() {
@@ -346,8 +354,8 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 				t.Errorf("%s: Envoy got a message about the passive wait for %s: %+v", when, m, message)
 			}
 		}
-		if got := r.daemonMessages(m); got != dispatchMessages {
-			t.Errorf("%s: Dispatch recorded %d issue messages for %s, want unchanged at %d", when, got, m, dispatchMessages)
+		if got := daemonNoticeCount(m); got != dispatchNotices {
+			t.Errorf("%s: Dispatch recorded %d daemon comments for %s, want unchanged at %d", when, got, m, dispatchNotices)
 		}
 		for _, call := range r.rt.Calls()[launchMark:] {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == m {

@@ -20,6 +20,7 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-case-cap.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
         "//patches:rules_go-nogo-facts-decoder.patch",
         "//patches:rules_go-nogo-no-nolint.patch",
@@ -84,16 +85,7 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
-)
-
-downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
-
-downloader_registry(
-    name = "downloader_config_registry",
-    bazel_version = "//:.bazelversion",
 )
 
 go_module_proxy_repository(
@@ -113,8 +105,6 @@ go_module_proxy_repository(
     name = "go_module_proxy_graph",
     srcs = ["@@//:go_work"],
     graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -261,11 +251,21 @@ bun_toolchain(
     version_file = "//:.bun-version",
 )
 
+carry_typescript = use_repo_rule("//tools/moves/internal/tsbridge:dependencies.bzl", "carry_typescript")
+
+carry_typescript(
+    name = "carry_typescript",
+    bun = "@bun//:bun",
+    lock = "//tools/moves/internal/tsbridge:bun.lock",
+    manifest = "//tools/moves/internal/tsbridge:package.json",
+)
+
 bun_install = use_repo_rule("//bazel/bun:repositories.bzl", "bun_install")
 
 bun_install(
     name = "bun_deps",
     bun = "@bun//:bun",
+    export_files = ["node_modules/typescript/lib/typescript.js"],
     package_json = "//:package.json",
 )
 
@@ -328,7 +328,17 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
-proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+bun_checkout(
+    name = "codegraph_plugin_checkout",
+    install = "@codegraph_plugin_deps//:package.json",
+)
+
+bun_checkout(
+    name = "codegraph_cli_checkout",
+    install = "@codegraph_cli_deps//:package.json",
+)
+
+proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
 
@@ -372,7 +382,27 @@ deb_package(
     lock = "//bazel/deb:tmux.lock.json",
 )
 
+deb_package(
+    name = "wget",
+    executables = {"wget": "usr/bin/wget"},
+    lock = "//bazel/deb:wget.lock.json",
+)
+
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
+
+change_base(
+    name = "daemon_migrations_base",
+    archive = True,
+    paths = ["packages/daemon/internal/store/migrations/"],
+)
+
+change_base(
+    name = "design_lint_base",
+    paths = [
+        "packages/dispatch/web/src/",
+        "packages/proof-editor/src/",
+    ],
+)
 
 change_base(
     name = "dispatch_migrations_base",
@@ -391,26 +421,21 @@ change_base(
 )
 
 change_base(
-    name = "ci_images_base",
-    paths = [".github/ci-images.yaml"],
-)
-
-change_base(
     name = "pmdoc_base",
     archive = True,
     paths = [
         "packages/envoy/checknames/",
-        "packages/envoy/commitid/",
+        "packages/envoy/cievidence/",
+        "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
         "packages/envoy/httpoutage/",
         "packages/envoy/internal/alonetest/",
-        "packages/envoy/internal/cipher/oauthwire/",
         "packages/envoy/internal/contracts/",
         "packages/envoy/internal/cputest/",
+        "packages/envoy/internal/dispatch/blockwire/",
         "packages/envoy/internal/dispatch/bytelru/",
         "packages/envoy/internal/dispatch/memorybudget/",
-        "packages/envoy/internal/dispatch/model/",
         "packages/envoy/internal/dispatch/pmdoc/",
         "packages/envoy/internal/dispatch/text/",
         "packages/envoy/internal/fold/",
@@ -435,10 +460,7 @@ change_base(
 
 change_base(
     name = "sleep_rule_base",
-    paths = [
-        "packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json",
-        ".github/biome/bun-sleep-allowlist.json",
-    ],
+    paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
 
 testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
@@ -471,11 +493,73 @@ deb_package(
     lock = "//bazel/deb:zsh.lock.json",
 )
 
+deb_package(
+    name = "zstd",
+    executables = {"zstd": "usr/bin/zstd"},
+    lock = "//bazel/deb:zstd.lock.json",
+)
+
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
 
 dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
+)
+
+dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
+dispatch_release_sources.release(
+    name = "dispatch_base_release_source",
+    pin = "BASE_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_first_rollout_release_source",
+    pin = "FIRST_ROLLOUT_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_include_parent_release_source",
+    pin = "INCLUDE_PARENT_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_previous_release_source",
+    pin = "PREVIOUS_RELEASE_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_rank_first_release_source",
+    pin = "RANK_FIRST_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_retry_rollback_release_source",
+    pin = "RETRY_ROLLBACK_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_rollback_floor_release_source",
+    pin = "ROLLBACK_FLOOR_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_issue_create_source",
+    commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
+)
+dispatch_release_sources.release(
+    name = "dispatch_composed_source",
+    commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+)
+dispatch_release_sources.release(
+    name = "dispatch_owner_source",
+    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
+    include_pi_shared = True,
+)
+use_repo(
+    dispatch_release_sources,
+    "dispatch_base_release_source",
+    "dispatch_composed_source",
+    "dispatch_first_rollout_release_source",
+    "dispatch_include_parent_release_source",
+    "dispatch_issue_create_source",
+    "dispatch_owner_source",
+    "dispatch_previous_release_source",
+    "dispatch_rank_first_release_source",
+    "dispatch_retry_rollback_release_source",
+    "dispatch_rollback_floor_release_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")

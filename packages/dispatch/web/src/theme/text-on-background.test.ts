@@ -13,8 +13,8 @@ import {
 } from "@legion/design/checks";
 import * as ts from "typescript";
 
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
-import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import * as shellClasses from "./shell-classes";
 
 const EXEMPT_TEXT_IDENTIFIERS = new Set(["checkboxAccent", "disclosureButtonText"]);
@@ -131,6 +131,9 @@ function classifyComposite(value: string): { bg?: SwatchPair; text?: SwatchPair 
     const prop =
       colour?.property === "background-color" ? "bg" : colour?.property === "color" ? "text" : null;
     if (colour === undefined || prop === null) continue;
+    // Under forced colours the system draws every colour, so no contrast check reads one there;
+    // the page's colour judge (`shared-controls-fixture.tsx`) refuses any but a system colour.
+    if (colour.chain.split(":").includes("forced-colors")) continue;
     const [name, alpha] = colour.utility.replace(/^!|!$/g, "").slice(`${prop}-`.length).split("/");
     if (SWATCHLESS_COLOURS.has(name)) continue;
     const colors = TOKEN_COLORS[name];
@@ -225,6 +228,19 @@ test("refuses a bg-/text- colour utility that names no token of THEME_COLORS or 
       "bg-details-scrim text-transparent bg-backdrop/40 hover:bg-surface-muted text-sm bg-[linear-gradient(transparent,var(--color-page-paper)_8px)]"
     )
   ).toEqual({});
+});
+
+test("reads resting colors beside a forced-colors system color", () => {
+  expect(() =>
+    classifyComposite("bg-[#f6f6f6] text-[#ffffff] forced-colors:bg-[CanvasText]")
+  ).toThrow("names no token");
+  const paper = classes.PAGE_COLORS["page-paper"];
+  const paperOnPaper = { dark: paper.dark.name, light: paper.light.name };
+  expect(classifyComposite("bg-page-paper text-page-paper forced-colors:bg-[CanvasText]")).toEqual({
+    bg: paperOnPaper,
+    text: paperOnPaper,
+  });
+  expect(classifyComposite("forced-colors:bg-[CanvasText]")).toEqual({});
 });
 
 const registeredPairs = new Set(

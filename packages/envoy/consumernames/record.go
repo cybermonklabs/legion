@@ -20,6 +20,8 @@ const LogicalMetadataKey = "envoy.logical"
 
 const StreamIdentityMetadataKey = "envoy_stream_id"
 
+const NotificationStream = "ENVOY_NOTIFICATIONS"
+
 func StreamIdentity(info *jetstream.StreamInfo) string {
 	if info == nil {
 		return ""
@@ -218,7 +220,7 @@ type Store interface {
 
 type Server interface {
 	Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
-	Delete(ctx context.Context, name string) error
+	Delete(ctx context.Context, name string) (bool, error)
 }
 
 type Start struct {

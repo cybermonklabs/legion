@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,13 +38,17 @@ func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
 
 func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	t.Helper()
-	client := setupNATS(t)
+	return newKnownTouchRigOn(t, setupHeldNATS(t).Conn, ids...)
+}
+
+func newKnownTouchRigOn(t *testing.T, conn *nats.Conn, ids ...string) knownTouchRig {
+	t.Helper()
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
 	touches := KnownSessionTouches{Sessions: heartbeatingAt(clk, ids...), Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
-	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
+	known := openKnownOn(t, conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
 	timers.AwaitArmedAt(t, "the known store's hourly sweep", timers.Now().Add(time.Hour))
-	return knownTouchRig{known, clk, timers, rawKnown(t, client.Conn)}
+	return knownTouchRig{known, clk, timers, rawKnown(t, conn)}
 }
 
 func (r knownTouchRig) put(t *testing.T, record KnownSession) uint64 {
@@ -136,10 +141,10 @@ func TestTheSweepTouchesOnceAfterAStartAndThenEachHour(t *testing.T) {
 
 func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}, nil); err != nil {
+	if err := register(t, seed, KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -196,15 +201,15 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 
 func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}, nil); err != nil {
+	if err := register(t, seed, KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
-	raw, err := bus.OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bus.KnownSessionBucket)
+	raw, err := bus.OpenKeyValue(t.Context(), client.Conn, client.JS(), bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,8 +494,9 @@ func TestALiveSessionUnchangedForThirtyOneDaysKeepsItsKnownRecordAndPrincipal(t 
 // If this test fails because it is brittle, delete it.
 func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	t.Parallel()
-	r := newKnownTouchRig(t, "ses_touch_chunks")
-	topics := kvchunktest.Topics("daily", 4000)
+	conn := setupSessionBus(t, kvchunktest.SmallPayloadURL(t), bustest.Held(t)...).Conn
+	r := newKnownTouchRigOn(t, conn, "ses_touch_chunks")
+	topics := kvchunktest.Topics("daily", 250)
 	r.clock.set(r.clock.Now().Add(-25 * time.Hour))
 	if err := register(t, r.known, KnownSession{SessionID: "ses_touch_chunks", Topics: topics, Principal: "chunks@example.com"}); err != nil {
 		t.Fatal(err)

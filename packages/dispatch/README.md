@@ -41,6 +41,22 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+The issue page's Plan view uses `plan-filter/GanttChart.tsx` for its time chart; `gantt-keys.ts` holds its keys and `GanttTimeMarks.tsx` its axis words and time marks.
+`gantt-rows.ts` reads task estimates from the plan blocks and actual times from Legion's step records.
+`plan-order.ts` orders the rows and computes their bars and dependencies; `gantt-time.ts` lays out their shared time axis in the reader's time zone.
+The chart marks now and the issue's due date in the reader's time zone, with cards at phone widths.
+The due mark keeps its date label on phone cards.
+A retro runs independently of the merge: it neither ends a task nor reopens it.
+Only a work step started after a passed merge reopens the task.
+Once a stopped default run is replaced by an owner's plan, its old times no longer schedule the new plan's unstarted tasks.
+
+Ticks stand 1, 3, 6 or 12 hours, 1 or 7 days, or a whole multiple of 28 days apart.
+The axis draws at most one tick for each 48 px, and never more than 12.
+Long spans use the smallest 28-day multiple that fits this bound.
+The bound holds for every accepted due date, from year 1 through year 9999.
+A day starts at its first instant: where the clock skips midnight, the due mark and that day's dated tick stand where the jump ends.
+On the hour axes, a day start that falls on a whole local hour has a dated tick at every step, also where a clock change of part of an hour moves the hour grid off it; a day start off the whole hour, such as Kathmandu's 00:15 on 1 January 1986, has none.
+
 In the agent live view, a scrolled-back reader's line stays in place while rows above it arrive or change.
 Such rows include the ones a session writes above a waiting Send.
 The view turns off the browser's scroll anchoring and moves the scroll itself.
@@ -331,9 +347,12 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
-From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit tests
-in two targets. Run `//packages/dispatch:bun_test_web_inbox` for `Inbox.test.tsx` alone or
-`//packages/dispatch:bun_test_web_main` for the rest. Run the sign-out test separately with
+From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit suite.
+Bazel groups most tests by directory and gives each group only its imported files and the
+paths it reads from `web/test-reads.bzl`. For example, run
+`//packages/dispatch:bun_test_web_main_features_refs` for `web/src/features/refs`.
+The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` and
+`bun_test_web_inbox_send`). Run the sign-out case separately with
 `//packages/dispatch:bun_test_web_sign_out`.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
@@ -344,15 +363,16 @@ declarations only, under the ignored `.tsbuild/`, and an import of another progr
 that no reference allows fails. The clean comes first so that every run checks every file:
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
+The command also checks `web/tsconfig.scripts.json` with the native checker used in CI.
 
-CI checks the same four programs as four Bazel targets that run at once, one for each program
+CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
-`:typecheck_e2e`, each `bun x --bun tsc -p <program> --noEmit` on the pinned Bun). A program that
-references others reads their declarations, which `bun run typecheck:declarations` writes under
-`.tsbuild/` without checking them (`tsc -b --noCheck` over `web/tsconfig.test.json`, which
-references the app and the scripts). To check one program by hand, run
-`bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
-program you changed).
+`:typecheck_e2e`). A program that references others reads their declarations, which
+`bun run typecheck:declarations` writes under `.tsbuild/` without checking them
+(`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
+the scripts). To check the scripts locally, run `bun run typecheck:declarations`
+and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
+For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 
@@ -471,9 +491,9 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
 `e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
-A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
-machine with no container.
+Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
+container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
+comparisons and any newly captured baselines under its test outputs.
 
 `bun run e2e:layout` checks that issue tabs remain reachable and open their panels at narrow and
 wide widths, and that resizing an open Inbox approval raises no browser error. The Delivery and
@@ -816,6 +836,7 @@ one with no request.
 
 The whole-step time ends at the first visible draw, even if a live update draws it before the
 HTTP response arrives. A later response can confirm a draw measured before leaving the page.
+An issue comment sent from a document's margin is measured to its saved row in that margin.
 For a live-view Send, that draw is the person's own row once it names its stored message and is
 no longer held: a read that names the message while the write is still out does not end the step.
 Browser request time is the answering attempt's own: from that attempt's start until the browser
@@ -942,6 +963,15 @@ HTTPS link that a reader can open. Include no credentials, raw message text or r
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
 
 ### Page weight
+
+CI runs `//packages/dispatch:route_budget_test` against `//packages/dispatch:route_budget_web_dist`, which uses the production build inputs and adds only `--manifest`. The manifest is not shipped in the Envoy image.
+The test checks which chunks each route loads and reports the raw JavaScript bytes for each route, the entry and other chunks, plus the gzip-9 entry size. It compares raw bytes with `web/route-budgets.json`.
+To run the budget command from this directory on a build without test hooks:
+
+```sh
+env -u DISPATCH_TEST_HOOKS bun run build:web -- --manifest
+bun run check:bundle-budget
+```
 
 `bun run measure:page-weight` measures what each page of a `--manifest` build makes a browser download: its JavaScript, by file and by module, and the JSON of its first load.
 It reads production through `dispatch proxy`, which carries reads alone, and sends no write.

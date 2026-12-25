@@ -17,14 +17,16 @@ import (
 
 func TestHeadReadsTheCheckoutsHead(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 	testrepo.Git(t, x.dir, "update-ref", "refs/heads/move", move)
 	ws := filepath.Join(t.TempDir(), "ws")
 	testrepo.JJ(t, filepath.Dir(ws), "git", "clone", "--no-colocate", x.dir, ws)
 	testrepo.JJ(t, ws, "new", move)
+	gitDir := testrepo.JJ(t, ws, "git", "root")
+	testrepo.Git(t, ws, "--git-dir="+gitDir, "fetch", "-q", x.dir, "refs/heads/main:refs/remotes/origin/main")
 
 	report, err := check.Head(ctx, ws, "origin/main")
 	if err != nil {
@@ -36,8 +38,8 @@ func TestHeadReadsTheCheckoutsHead(t *testing.T) {
 }
 
 func TestMergedRangeChecksEachMoveAtItsOwnCommit(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 
 	empty, err := check.MergedRange(ctx, x.r, x.main, x.main)
@@ -63,8 +65,8 @@ func TestMergedRangeChecksEachMoveAtItsOwnCommit(t *testing.T) {
 }
 
 func TestMergedRangeRefusesBaseOutsideFirstParentLine(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	side := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{"README.md": "side\n"}), x.main)
 	move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
@@ -87,10 +89,11 @@ func TestMergedRangeRefusesBaseOutsideFirstParentLine(t *testing.T) {
 }
 
 func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("first-parent root before reaching the base", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		otherRoot := commitOn(t, x, x.main+"^{tree}")
 		head := commitOn(t, x, x.main+"^{tree}", x.main, otherRoot)
@@ -109,6 +112,7 @@ func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.
 	})
 
 	t.Run("complete root with an unrelated shallow boundary", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		otherRoot := commitOn(t, x, x.main+"^{tree}")
 		head := commitOn(t, x, x.main+"^{tree}", x.main, otherRoot)
@@ -128,6 +132,7 @@ func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.
 	})
 
 	t.Run("shallow first-parent boundary", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		first := commitOn(t, x, x.main+"^{tree}", x.main)
 		head := commitOn(t, x, first+"^{tree}", first, x.main)

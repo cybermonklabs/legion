@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/field_cut_test.go
-//
-// The cut of each field the caller wrote, on every line of the airlock: every line the proxy
-// writes fits one Cloud Logging entry whatever the caller sends, driven on the real proxy of the
-// rig, field by field.
 package proxy
 
 import (
@@ -22,10 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,10 +40,10 @@ import (
 //   - of a call's line (callFields), the method of a call whose grant read did not happen and the
 //     path of a call the proxy carried, and the route of a call to the GitHub API host, which
 //     keeps each segment of the path no rule makes a placeholder (githubRoute);
-//   - of a joined connection's line (watchCarried, through callFields), the method of an upgrade
+//   - of a joined connection's line (cutCarried, through callFields), the method of an upgrade
 //     whose entry allows any method (Allow nil) and the path of one under the allowed prefix,
 //     each joined and then closed by a grant that stopped carrying it;
-//   - of a cut call's line (watchCarried, through callFields), the method and the path of a call
+//   - of a cut call's line (cutCarried, through callFields), the method and the path of a call
 //     whose answer streams, under the same two entries, each cut by a grant that stopped
 //     carrying it;
 //   - of a tunnel's line (logTunnel, through dialFields), the host of a CONNECT whose name

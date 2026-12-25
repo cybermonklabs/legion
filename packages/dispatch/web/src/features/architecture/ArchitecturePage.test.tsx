@@ -21,8 +21,8 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
+  ArchitectureComponentRead,
   ArchitectureTree,
-  ArchitectureTreeComponent,
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
@@ -39,9 +39,10 @@ beforeAll(async () => {
 });
 
 function component(
-  overrides: Partial<ArchitectureTreeComponent> & { id: string }
-): ArchitectureTreeComponent {
+  overrides: Partial<ArchitectureComponentRead> & { id: string }
+): ArchitectureComponentRead {
   return {
+    dependencies: [],
     depends_on: [],
     done: 0,
     external: false,
@@ -109,6 +110,7 @@ function fixture(overrides: Partial<ArchitectureTree> = {}): ArchitectureTree {
         total: 3,
       }),
       component({
+        dependencies: [{ id: "server", kind: "runtime" }],
         depends_on: ["server"],
         done: 1,
         id: "web",
@@ -403,6 +405,78 @@ test("the details list open work first by status then activity, fold the done is
   }
 });
 
+function dependencyFixture(): ArchitectureTree {
+  const part = (id: string, title: string, overrides: Partial<ArchitectureComponentRead> = {}) =>
+    component({ id, parent: "app", title, ...overrides });
+  return fixture({
+    components: [
+      component({ id: "app", title: "App" }),
+      part("web", "Web", {
+        dependencies: [
+          { id: "contracts", kind: "build" },
+          { id: "docs", kind: null },
+          { id: "server", kind: "runtime" },
+        ],
+        depends_on: ["contracts", "docs", "server"],
+      }),
+      part("contracts", "Contracts"),
+      part("docs", "Docs"),
+      part("server", "Server"),
+    ],
+  });
+}
+
+function expectDependencyLinks(list: HTMLElement): void {
+  for (const [name, id] of [
+    ["Contracts", "contracts"],
+    ["Docs", "docs"],
+    ["Server", "server"],
+  ]) {
+    expect(within(list).getByRole("link", { name })).toHaveAttribute(
+      "href",
+      `/projects/CORE/architecture?component=${id}`
+    );
+  }
+}
+
+test("a component's details show each dependency with its kind, build or runtime, each a link to its component", async () => {
+  const tree = dependencyFixture();
+  const pane = renderPane(tree, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
+    expect(
+      within(dependsOn)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Contracts build", "Docs", "Server runtime"]);
+    expectDependencyLinks(dependsOn);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("an answer with no dependencies, from a Dispatch before the kinds, still links each component depended on", async () => {
+  const before: ArchitectureTree = JSON.parse(
+    JSON.stringify(dependencyFixture(), (key, value) =>
+      key === "dependencies" ? undefined : value
+    )
+  );
+  const pane = renderPane(before, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
+    expect(
+      within(dependsOn)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Contracts", "Docs", "Server"]);
+    expectDependencyLinks(dependsOn);
+  } finally {
+    pane.restore();
+  }
+});
+
 test("a component without prose shows the empty description", async () => {
   const pane = renderPane(fixture(), "?component=server");
   try {
@@ -453,9 +527,20 @@ test("a work row's chevron expands the issue's children in place, dimming those 
       ],
     } as never);
     await screen.findByTestId("work-CORE-2");
-    await user.click(screen.getByRole("button", { name: "Expand children of CORE-2" }));
+    const chevron = screen.getByRole("button", { name: "Expand children of CORE-2" });
+    expect(chevron.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
+    await user.click(chevron);
     const children = await screen.findByRole("list", { name: "Children of CORE-2" });
-    expect(pane.getIssue).toHaveBeenCalledWith("CORE-2");
+    expect(
+      screen
+        .getByRole("button", { name: "Collapse children of CORE-2" })
+        .querySelector("[data-icon]")
+        ?.getAttribute("data-icon")
+    ).toBe("chevron-down");
+    expect(pane.getIssue).toHaveBeenCalledWith("CORE-2", {
+      artifacts: "documents",
+      versions: "latest",
+    });
     const placements = within(children)
       .getAllByRole("listitem")
       .map((row) => row.getAttribute("data-placement"));

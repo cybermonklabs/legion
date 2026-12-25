@@ -19,15 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// claimStorage is the relfilenode of claims and of each of its indexes by name, as pg_class and
-// pg_index give them: the files that a build, a drop or a rebuild of an index of claims, or a
-// rewrite of the table, changes. A database without claims holds none.
 type claimStorage struct {
 	table   int64
 	indexes map[string]int64
 }
 
-// readClaimStorage reads claimStorage through q.
 func readClaimStorage(t *testing.T, ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) claimStorage {
@@ -59,8 +55,6 @@ func readClaimStorage(t *testing.T, ctx context.Context, q interface {
 	return storage
 }
 
-// changesTo is each change from s to after: an index of claims added or dropped, and claims or an
-// index of it whose relfilenode moved.
 func (s claimStorage) changesTo(after claimStorage) []string {
 	var changes []string
 	if s.table != after.table {
@@ -83,7 +77,6 @@ func (s claimStorage) changesTo(after claimStorage) []string {
 	return changes
 }
 
-// migrationsAtBase is the file name of each migration testdata/migrations-at-base.txt lists.
 func migrationsAtBase(t *testing.T) map[string]bool {
 	t.Helper()
 	text, err := os.ReadFile("testdata/migrations-at-base.txt")
@@ -97,33 +90,6 @@ func migrationsAtBase(t *testing.T) map[string]bool {
 	return names
 }
 
-// No migration after the base builds, drops or rebuilds an index of claims, or rewrites the table.
-// A migration runs in one transaction under the migration lock before the daemon serves
-// (Store.Migrate), so a create index there holds a share lock on claims, which stops every claim
-// write for as long as the build reads the table, and a drop, a reindex or a rewrite stops them
-// too. testdata/migrations-at-base.txt holds the file name of each migration of main at
-// b6a63ec1, one a line, written with
-//
-//	git ls-tree --name-only b6a63ec1 -- packages/daemon/internal/store/migrations/ | sed 's|.*/||' | grep '\.up\.sql$'
-//
-// Names mark the base, not versions, since a migration can merge after another of a higher
-// version. The test applies every embedded migration in version order to an empty database and,
-// for each one the file does not name, reads the indexes of claims from pg_index and the
-// relfilenode of claims and of each index from pg_class before and after it. It fails where the
-// migration adds or drops an index of claims, or moves a relfilenode, as a reindex or a rewrite of
-// the table does; an alter index ... set (deduplicate_items = off) does neither. It also fails a
-// name the file holds that no embedded migration has. A planted statement of each kind that
-// changes the storage, run on the migrated database in a transaction that rolls back, reads as a
-// change, and the alter as none.
-//
-// A change that adds an index of claims adds it to claimIndexes, which the daemon builds while it
-// serves (Store.BuildClaimIndexes), not to a migration. The file is written again, with the
-// command above at a later commit, only by a change that means a migration of its own to build,
-// drop or rebuild an index of claims, or to rewrite the table, and says why claim writes can wait
-// for it, or by a merge of main that brings such a migration. The base is b6a63ec1 because main's
-// migration 20261211045931_issues_lingering_roots builds claims_issue_lifecycle and says why claim
-// writes can wait for it: they wait within the migration step's own bound, and an operator may
-// build the index beforehand with create index concurrently, which the migration then skips.
 func TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -181,10 +147,6 @@ func TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone(t *testing.T) {
 	}
 }
 
-// queuedBehind runs write, which sends its statements on the backend writer, beside the open
-// transaction of the backend holder, and answers whether writer queued behind holder before write
-// returned, read from pg_blocking_pids through watch at testwait's pace, and the channel write's
-// answer comes on. A write that queued answers only once holder's transaction ends.
 func queuedBehind(t *testing.T, ctx context.Context, watch *pgxpool.Pool, holder, writer int32, what string, write func() error) (bool, <-chan error) {
 	t.Helper()
 	done := make(chan error, 1)
@@ -202,7 +164,6 @@ func queuedBehind(t *testing.T, ctx context.Context, watch *pgxpool.Pool, holder
 	return queued, done
 }
 
-// backendOf is the process id of the backend q sends its next statement on.
 func backendOf(t *testing.T, ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) int32 {
@@ -214,15 +175,6 @@ func backendOf(t *testing.T, ctx context.Context, q interface {
 	return pid
 }
 
-// The migration that turns deduplication off on claims_live and claims_issue builds, drops and
-// rebuilds nothing, and blocks no claim write. On a database that records every embedded migration
-// but it, its two statements run in a transaction left open, as pg.Pool.Migrate holds them until its
-// commit. While they stand, the store's insert of a claim and its move of another claim from ready
-// to working, on a connection of the store's own, commit, and that connection's backend never
-// queues behind the migration's (pg_blocking_pids). Once the migration commits, claims and each of
-// its indexes keep their relfilenode, and both indexes read deduplicate_items=off. The same insert
-// beside an open plain create index of claims, the lock a migration that built an index would hold,
-// queues behind it, so the test can fail.
 func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -242,13 +194,9 @@ func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testin
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	for _, migration := range all {
-		if migration.Version == claimsWithoutDeduplicationVersion {
-			continue
-		}
-		if _, err := st.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
+	baseline := slices.Delete(slices.Clone(all), at, at+1)
+	if _, err := st.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the baseline without deduplication: %v", err)
 	}
 	writer := meteredStore(t, dsn, nil)
 	writerBackend := backendOf(t, ctx, writer.pool)
@@ -339,8 +287,6 @@ func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testin
 	}
 }
 
-// claimIndexClone is a store on a clone of the migrated template of its own, and the clone's URL,
-// with claims_architect dropped, so that a call of BuildClaimIndexes on it builds the index.
 func claimIndexClone(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -356,9 +302,6 @@ func claimIndexClone(t *testing.T) (string, *Store) {
 	return dsn, st
 }
 
-// holdingSession is a connection of its own to dsn, as pgxpool parses it, named name, outside every
-// pool and without the idle bound Open gives a store's connections, so a transaction the test
-// holds open on it stays open for as long as a build waits for it.
 func holdingSession(t *testing.T, dsn, name string) *pgx.Conn {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(dsn)
@@ -368,9 +311,6 @@ func holdingSession(t *testing.T, dsn, name string) *pgx.Conn {
 	return sessionOn(t, config.ConnConfig, name)
 }
 
-// claimsArchitect is claims_architect as the catalog holds it: its oid and relfilenode, whether it
-// is valid (indisvalid, indisready and indislive) and its definition (pg_get_indexdef). found is
-// false where claims has no index of that name.
 type claimsArchitect struct {
 	found      bool
 	oid, file  int64
@@ -378,7 +318,6 @@ type claimsArchitect struct {
 	definition string
 }
 
-// readClaimsArchitect reads claims_architect in st's database.
 func readClaimsArchitect(t *testing.T, ctx context.Context, st *Store) claimsArchitect {
 	t.Helper()
 	index := claimsArchitect{found: true}
@@ -394,8 +333,6 @@ func readClaimsArchitect(t *testing.T, ctx context.Context, st *Store) claimsArc
 	return index
 }
 
-// requireClaimsArchitectBuilt fails t unless claims holds claims_architect, valid and of its
-// planned definition (plannedClaimIndexes), and answers it.
 func requireClaimsArchitectBuilt(t *testing.T, ctx context.Context, st *Store) claimsArchitect {
 	t.Helper()
 	index := readClaimsArchitect(t, ctx, st)
@@ -405,10 +342,6 @@ func requireClaimsArchitectBuilt(t *testing.T, ctx context.Context, st *Store) c
 	return index
 }
 
-// buildWaitingIn waits until the build of an index of claims stands in phase
-// (pg_stat_progress_create_index) and waits on the backend holder (pg_blocking_pids), and answers
-// the build's backend. It requires claims_architect in pg_index, not valid, as a build that has not
-// ended leaves it. A call of BuildClaimIndexes that answers on built first fails t with its answer.
 func buildWaitingIn(t *testing.T, ctx context.Context, st *Store, built <-chan error, phase string, holder int32) int32 {
 	t.Helper()
 	builder := testwait.Until(t, "the build of claims_architect to wait in the phase "+phase, func() (int32, bool) {
@@ -435,15 +368,6 @@ func buildWaitingIn(t *testing.T, ctx context.Context, st *Store, built <-chan e
 	return builder
 }
 
-// A build of claims_architect lets claim writes commit in each phase it waits in. A session of the
-// test's own keeps the build in each phase with an open transaction: an open write of a claim
-// keeps it waiting for writers before it builds, a second one, begun while the first stands,
-// waiting for writers before it validates, and a repeatable read snapshot taken before the second
-// commits, waiting for old snapshots. In each phase the store's insert of a claim and its move of
-// another claim from ready to working, on a connection of the store's own, commit, and that
-// connection's backend never queues behind the build's (pg_blocking_pids); pg_index holds
-// claims_architect, not valid. Once the last hold ends the call answers nil and the index is valid,
-// of its planned definition.
 func TestTheClaimIndexBuildLetsClaimWritesCommitWhileItWaits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -454,8 +378,6 @@ func TestTheClaimIndexBuildLetsClaimWritesCommitWhileItWaits(t *testing.T) {
 		c.Issue, c.Role, c.State = fmt.Sprintf("LEGION-%d", issue), role, state
 		return c
 	}
-	// held[i] is the claim the open write of phase i updates, ready[i] the claim the store moves
-	// to working in phase i, and inserted[i] the claim it inserts there.
 	var held, ready, inserted []supervise.Claim
 	for i := range phases {
 		held = append(held, claimOf(300+i, claim.RoleImplementer, supervise.StateIdle))
@@ -474,8 +396,6 @@ func TestTheClaimIndexBuildLetsClaimWritesCommitWhileItWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(watch.Close)
-	// hold opens the transaction that keeps the build in phase i, on a session of its own, and
-	// answers it with its backend.
 	hold := func(i int) (pgx.Tx, int32) {
 		session := holdingSession(t, dsn, "legion test: holds the claim index build")
 		options, statement, args := pgx.TxOptions{}, "update claims set generation = generation + 1 where token = $1", []any{string(held[i].Token)}
@@ -544,19 +464,6 @@ func TestTheClaimIndexBuildLetsClaimWritesCommitWhileItWaits(t *testing.T) {
 	}
 }
 
-// A build that stops before it ends leaves claims_architect INVALID, and the next call drops that
-// leftover and builds the index again, valid, without stopping claim writes. An open snapshot of
-// the test's own keeps the build waiting for old snapshots, the wait that lasts longest in
-// production, and the build is then stopped in each of three ways: pg_cancel_backend,
-// pg_terminate_backend, which a lost connection is to the server, and the end of the call's
-// context, which the daemon's stop gives, where pgx cancels the statement. Before the next call
-// the stopped build's backend has left pg_stat_activity: pgconn sends the cancel of an ended
-// context from a goroutine of its own, so the old backend can still hold the build's key when the
-// call returns. The next call starts while an open write of a claim stands, so its drop of the
-// leftover waits behind that write; while it waits, the store's insert of a claim and its move of
-// another claim from ready to working commit on a connection of the store's own, whose backend
-// never queues behind the rebuild's (pg_blocking_pids). A drop that is not concurrent takes a lock
-// those writes queue behind, so the test can fail.
 func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -649,15 +556,6 @@ func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 				if len(rebuilding) > 0 {
 					return 0, true
 				}
-				// pg_stat_activity answers a statement from one snapshot of every backend's state and
-				// query, taken when the statement first reads it, while pg_blocking_pids and the view's
-				// wait_event read the backend live. The rebuild runs short read-only transactions, each
-				// ended by commit, just before its drop, so the statement that finds it waiting can
-				// show it in a statement it has since left (#10021's merge group, run 49996574183, read
-				// "commit"). Its query is read in a statement of its own, while it still waits behind
-				// the claim write: that statement's snapshot is taken after it was seen waiting there,
-				// a wait it cannot leave while the write stands, so the snapshot shows the statement it
-				// waits in.
 				var pid int32
 				err := watch.QueryRow(ctx, `select pid from pg_stat_activity
 					where $1::int = any(pg_blocking_pids(pid)) and pid <> $2 order by pid limit 1`, holder, writerBackend).Scan(&pid)
@@ -723,13 +621,8 @@ func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 	}
 }
 
-// claimIndexBuildLock is main's value of the build's key, which pg.KeyClaimIndexBuild holds: a
-// foreign session takes it by value, as a build of another release does.
 const claimIndexBuildLock int64 = 0x434C41494D494458
 
-// While another session holds the build's key (claimIndexBuildLock), as a killed daemon's backend
-// that still builds does, a call builds nothing and answers ErrClaimIndexBuildHeld at once; once
-// that session lets the key go, the next call builds claims_architect.
 func TestBuildClaimIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -753,11 +646,6 @@ func TestBuildClaimIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testing
 	requireClaimsArchitectBuilt(t, ctx, st)
 }
 
-// A call keeps a valid claims_architect of its definition, the one an operator built by hand
-// included: the index keeps its oid and relfilenode. A relation of its name that is no such index
-// fails the call with ErrClaimIndexNameTaken, naming the relation and what differs, and the call
-// builds, drops and rebuilds nothing: a table of the name, an index of the name on another table,
-// and a valid index of claims of the name whose key, predicate, options or access method differ.
 func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *testing.T) {
 	t.Parallel()
 	t.Run("a valid claims_architect", func(t *testing.T) {
@@ -777,8 +665,7 @@ func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *
 	})
 	for _, tc := range []struct {
 		name, relation string
-		// differs is what the error names of the relation.
-		differs string
+		differs        string
 	}{
 		{"a table of its name", "create table claims_architect (tree text)", "table"},
 		{"an index of its name on another table", "create index claims_architect on issues (tree)", "issues"},
@@ -794,7 +681,6 @@ func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *
 			if _, err := st.pool.Exec(ctx, tc.relation); err != nil {
 				t.Fatal(err)
 			}
-			// relation is each relation named claims_architect, by its kind, oid and relfilenode.
 			relation := func() string {
 				rows, err := st.pool.Query(ctx, `select format('%s %s %s', relkind, oid, relfilenode) from pg_class where relname = 'claims_architect'`)
 				if err != nil {
@@ -818,15 +704,6 @@ func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *
 	}
 }
 
-// A build that ends in an error closes the connection it dialled, whichever error: the key that
-// another session holds (ErrClaimIndexBuildHeld), and a relation of the index's name
-// (ErrClaimIndexNameTaken). Once BuildClaimIndexes answers, class hold counts no connection, and
-// within letGoBound, well before the idle bound its session carries from the pool's configuration,
-// the server holds no backend on the database that was not there before the call.
-//
-// Control: close the build's connection only where BuildClaimIndexes answers nil: hold counts one
-// connection and the build's backend stays, and both rows fail. (Dropping the close outright fails
-// earlier, at the template's own build, which every clone waits on.)
 func TestAClaimIndexBuildThatFailsClosesItsConnection(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Exercise the grant on an embedded JetStream server, not a deployed hub.
 func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -172,11 +171,6 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	})
 }
 
-// A proof-frontier token is taken only from an issuer its entry names, as every Kubernetes
-// service's is, and an entry that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER
-// alone. The token of the issuer the entry takes is answered with the grant of the entry's
-// projects (natsgrant.ProofFrontier). The same account's token of the other issuer, another
-// cluster's ServiceAccount, is refused service_not_listed and never answered with that grant.
 func TestAProofFrontierTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	now := time.Now()

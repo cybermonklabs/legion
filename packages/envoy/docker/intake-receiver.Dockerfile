@@ -1,4 +1,4 @@
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 WORKDIR /src
 ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache git
@@ -11,7 +11,7 @@ COPY packages/envoy/checknames/*.go ./checknames/
 COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/consumernames/*.go ./consumernames/
 COPY packages/envoy/internal/buildversion/*.go ./internal/buildversion/
-COPY packages/envoy/internal/clock/*.go ./internal/clock/
+COPY packages/envoy/clock/*.go ./clock/
 COPY packages/envoy/internal/id/*.go ./internal/id/
 COPY packages/envoy/httpoutage/*.go ./httpoutage/
 COPY packages/envoy/listenerwire/*.go ./listenerwire/
@@ -36,6 +36,7 @@ COPY packages/envoy/natsurl/*.go ./natsurl/
 COPY packages/envoy/internal/oidc/*.go ./internal/oidc/
 COPY packages/envoy/internal/redirects/*.go ./internal/redirects/
 COPY packages/envoy/internal/serverwait/*.go ./internal/serverwait/
+COPY packages/envoy/internal/cipher/jws/*.go ./internal/cipher/jws/
 COPY packages/envoy/internal/cipherclient/*.go ./internal/cipherclient/
 COPY packages/envoy/natscred/*.go ./natscred/
 COPY packages/envoy/natsversion/*.go ./natsversion/
@@ -62,7 +63,7 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
       -o /out/envoy-intake-receiver ./cmd/intake-receiver
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 intake-receiver \

@@ -1,6 +1,7 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
-load("//bazel/go:defs.bzl", "anchored", "go_tagged_inner", "go_test_part")
+load("//bazel/bun:defs.bzl", "bun_output")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_tagged_inner", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _PLUGIN_PACK = [
@@ -36,6 +37,7 @@ def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
     go_test_part(
         name = "daemon_kept_property_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
         size = "medium",
         of = "daemon_test",
         args = [
@@ -97,7 +99,7 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    plugin_pack_data = native.glob(["testdata/**"]) + [
+    plugin_sources = [
         "//:bun.lock",
         "//:package.json",
         "//packages/cipher-client:tree",
@@ -117,13 +119,14 @@ def daemon_test_parts(daemon_test_env):
 
     go_test_part(
         name = "daemon_plugin_pack_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
         size = "medium",
         of = "daemon_test",
         args = [
             "-test.run",
             anchored(_PLUGIN_PACK),
         ],
-        data = plugin_pack_data,
+        data = native.glob(["testdata/**"]) + plugin_sources,
         deadline = 120,
         env = {},
         env_inherit = [],
@@ -145,6 +148,34 @@ def daemon_test_parts(daemon_test_env):
         tag = "e2e",
     )
 
+    bun_output(
+        name = "daemon_step_models_chain_plugins",
+        srcs = plugin_sources + [
+            "//:bazel_pins",
+            "//packages/claude-envoy:tree",
+        ],
+        command = [
+            "bash",
+            "-ec",
+            """
+for package in pi-envoy pi-legion; do
+    tarball=$(bash scripts/e2e/lib/pack-plugin.sh "$package" "$1/$package")
+    mv "$tarball" "$1/$package.tgz"
+    rmdir "$1/$package"
+done
+bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
+""",
+            "build-chain-plugins",
+        ],
+        tools = ["//bazel/tools:jq"],
+    )
+
+    caps = go_case_cap(
+        "daemon_step_models_chain_test",
+        {},
+        ["//bazel/go:wrapper.sh"],
+        "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_step_models_chain_test.tsv",
+    )
     with_tools_test(
         name = "daemon_step_models_chain_test",
         size = "medium",
@@ -154,13 +185,13 @@ def daemon_test_parts(daemon_test_env):
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = plugin_pack_data + [
+        data = caps.data + native.glob(["testdata/**"]) + plugin_sources + [
             ":daemon_step_models_chain_test_inner",
+            ":daemon_step_models_chain_plugins",
             ":test_files",
-            "//:bazel_pins",
             "//:go_work",
-            "//packages/claude-envoy:tree",
             "//packages/daemon/cmd/legion",
+            "//packages/daemon/cmd/legiond",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//scripts:e2e/step-models-check.sh",
             "//scripts/e2e/lib:dispatch-read.sh",
@@ -172,21 +203,21 @@ def daemon_test_parts(daemon_test_env):
             "LEGION_TEST_BUILD_BAZEL": "1",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
             "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
-        },
+            "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
+            "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)",
+        } | caps.env,
         services = [
             "nats_jetstream",
             "postgres",
         ],
-        tags = ["x86_64"],
+        tags = ["go-case-cap", "x86_64"],
         test = "step-models-chain-run.sh",
         tools = [
             "bun",
-            "bun_checkout",
             "claude",
             "jj",
             "jq",
             "omp",
-            "source_tree",
             "tmux",
         ],
     )

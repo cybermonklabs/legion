@@ -324,9 +324,9 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	hub, credential := startCalloutCILaneHub(t, machineID)
 	listener := startCILaneListener(t, hub.url, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
 
-	differences, owed, err := reconcile.Check(testwait.Context(t), hub.conn, []topology.Store{ciEventsRow(t)}, reconcile.FixedNames)
-	if err != nil || len(differences) != 0 || len(owed) != 0 {
-		t.Fatalf("the table's check of %s after the listener's start finds %v and owes %v (%v), want no difference", ciLaneStreamName, differences, owed, err)
+	differences, err := reconcile.Check(testwait.Context(t), hub.conn, []topology.Store{ciEventsRow(t)})
+	if err != nil || len(differences) != 0 {
+		t.Fatalf("the table's check of %s after the listener's start finds %v (%v), want no difference", ciLaneStreamName, differences, err)
 	}
 
 	sent := map[string][]byte{}
@@ -544,8 +544,6 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	queued := recordedDelivery(t, "workflow_job-queued")
 	requireDelivered(t, listener, "workflow_job", uuid.NewString(), queued)
 
-	// Keep exactly this publish from reaching the stream, without affecting the bus connection.
-	// The listener must send a response even if the stream never answers.
 	delivery := uuid.NewString()
 	held := proxy.Withhold("notifications.ci.scrubbed-login-2.Hello-World.workflow_job", delivery)
 	if status, answer := postSignedDelivery(t, listener, "workflow_job", delivery, queued); status != http.StatusServiceUnavailable {
@@ -771,13 +769,9 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		env  []string
-		want []string
 	}{
 		{name: "unset"},
-		{name: "on", env: []string{"ENVOY_GITHUB_CI_COPIES=on"}, want: []string{
-			"notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed",
-			"notifications.github.scrubbed-login-2.Hello-World.ci.receipt",
-		}},
+		{name: "on", env: []string{"ENVOY_GITHUB_CI_COPIES=on"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -787,18 +781,23 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			const copyStream = "ENVOY_CI_COPIES"
+			testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: copyStream, Subjects: []string{"envoy.ci.copies.>"}})
+			testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}})
 			listener := startCILaneListener(t, uri, "ci-copies-"+row.name, true, ciLaneListenerEnv(row.env...)...)
-			info, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			info.Config.AllowMsgTTL = true
-			if _, err := js.UpdateStream(&info.Config, testnats.MaxWait(t)); err != nil {
-				t.Fatal(err)
-			}
 			requireDelivered(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
-			if got := githubLaneSubjects(t, js); !slices.Equal(got, row.want) {
-				t.Fatalf("GitHub lane holds %v, want %v", got, row.want)
+			if got := githubLaneSubjects(t, js); len(got) != 0 {
+				t.Fatalf("an unfollowed event stored notifications: %v", got)
+			}
+			raw := streamMessages(t, js, copyStream)
+			receipts := streamMessages(t, js, "ENVOY_CI_RECEIPTS")
+			if len(row.env) == 0 {
+				if len(raw) != 0 || len(receipts) != 0 {
+					t.Fatalf("copying off stored %d raw messages and %d receipts", len(raw), len(receipts))
+				}
+			} else if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
+				len(receipts) != 1 || receipts[0].Subject != "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed" || receipts[0].Header.Get("Nats-TTL") != "" {
+				t.Fatalf("copying on stored %v, %v; want one raw workflow job and one Dispatch receipt with no Nats-TTL", raw, receipts)
 			}
 		})
 	}

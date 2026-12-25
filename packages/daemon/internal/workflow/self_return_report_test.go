@@ -16,18 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A step that fails with no step of the type implementation before it runs again itself (the core's
-// returnPlace), and its entry clears that step's row (enteredRow) in the same step that completed
-// it, while the owe_task the entry emits carries that row's report. The start the runner composes
-// for that owe tells that report, the one this apply's step applied (the runner's appliedRow): the
-// checker of plan `checker implementer` fails at step 1, as the completion route applies it (the
-// workflow core's runner, then the engine), and is started again at step 1 with its own report,
-// one pass counted. The control is plan
-// `implementer checker`: the checker at step 2 fails back to the implementer at step 1, another
-// place, whose entry clears no row of the checker's.
-//
-// The fault it catches: a runner that reads the owed start's report back from the row, which finds
-// the cleared row, fails the apply and answers every retry 500 FACT_APPLY_FAILED.
 func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -80,11 +68,6 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 	}
 }
 
-// A fail whose returnTo names an earlier step of its own role enters that step again, while the
-// reporting step's row, at another place, still holds the report: the start keeps that row and its
-// own place (step 2), since the record holds the exact report there (the runner's handoffOf), and
-// tells no carried report at step 1. Plan `checker checker`: the checker passes step 1, then fails
-// step 2 naming returnTo 1. The control of the restart above, whose row the entry cleared.
 func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -127,18 +110,6 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 	}
 }
 
-// A step that runs again itself and finds its agent busy keeps the start its apply composed, with
-// the report that apply's step applied, and starts it whole once the agent is free, reading no row
-// (the runner's owedStart skips its report read for an owe the core made from its wait for an agent,
-// Owe.FromAgentWait). Tasks y `tester:k` and x `tester:k` share agent k, each with its own pull
-// request, and y's tester runs on k while x waits for it. y's tester fails at its one step, with no
-// implementation step before it, so y runs that step again; the failure frees k, x has waited
-// longer and takes it, and y's start waits for k. x's tester passes, k is free, and y's tester
-// starts again, told its own failure.
-//
-// The fault it catches: a start after the wait for an agent that is composed again from the
-// record, which finds the row the entry cleared and a report the freeing apply did not apply, so
-// the freeing completion fails on "the record holds no completed row of that report".
 func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -148,36 +119,36 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "y", steps: []string{"tester:k"}, state: record.TaskWaiting},
 		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "y", "x")
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
-	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitAgent)
-	first := newestTaskStart(t, pool, root.Key, "y")
-
-	fail := testerReportOf(t, pool, root, "y", "fail", "tests fail on y")
-	result, err := selfReturnApply(t, pool, engine, "y-tester-fail", fail)
-	if err != nil {
-		t.Fatalf("y's tester's failure was not applied: %v", err)
-	}
-	mustTake(t, "y's tester's failure", result)
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
-	if waited := newestTaskStart(t, pool, root.Key, "y"); waited.Entry != first.Entry {
-		t.Fatalf("y's tester's newest start after its failure is of entry %d, want its first (%d): the start again waits for k", waited.Entry, first.Entry)
+	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
+	first := newestTaskStart(t, pool, root.Key, "x")
+
+	fail := testerReportOf(t, pool, root, "x", "fail", "tests fail on x")
+	result, err := selfReturnApply(t, pool, engine, "x-tester-fail", fail)
+	if err != nil {
+		t.Fatalf("x's tester's failure was not applied: %v", err)
+	}
+	mustTake(t, "x's tester's failure", result)
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitAgent)
+	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
+	if waited := newestTaskStart(t, pool, root.Key, "x"); waited.Entry != first.Entry {
+		t.Fatalf("x's tester's newest start after its failure is of entry %d, want its first (%d): the start again waits for k", waited.Entry, first.Entry)
 	}
 
-	pass := testerReportOf(t, pool, root, "x", "pass", "tests pass on x")
-	if result, err = selfReturnApply(t, pool, engine, "x-tester-pass", pass); err != nil {
-		t.Fatalf("x's tester's pass, which frees k for y's kept start, was not applied: %v", err)
+	pass := testerReportOf(t, pool, root, "y", "pass", "tests pass on y")
+	if result, err = selfReturnApply(t, pool, engine, "y-tester-pass", pass); err != nil {
+		t.Fatalf("y's tester's pass, which frees k for x's kept start, was not applied: %v", err)
 	}
-	mustTake(t, "x's tester's pass", result)
-	assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", stepPlace(1), record.StepWaitNone)
-	again := newestTaskStart(t, pool, root.Key, "y")
-	if again.Entry <= first.Entry || !strings.Contains(again.Task, "Handoff commit: head-y.") || !strings.Contains(again.Task, "Tester's verdict: fail.") {
-		t.Fatalf("y's tester's newest start once k is free = %+v, want a start after entry %d, told its own failure at head-y", again, first.Entry)
+	mustTake(t, "y's tester's pass", result)
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", stepPlace(1), record.StepWaitNone)
+	again := newestTaskStart(t, pool, root.Key, "x")
+	if again.Entry <= first.Entry || !strings.Contains(again.Task, "Handoff commit: head-x.") || !strings.Contains(again.Task, "Tester's verdict: fail.") {
+		t.Fatalf("x's tester's newest start once k is free = %+v, want a start after entry %d, told its own failure at head-x", again, first.Entry)
 	}
 }
 

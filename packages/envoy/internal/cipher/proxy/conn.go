@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/conn.go
-// The five connection pieces every CONNECT on the proxy port goes through: the listener that
-// hands a decrypted connection to the inner server, the bytes a client pipelined behind its
-// CONNECT, the idle limit, the cut that carries no byte once a joined connection's grant has
-// stopped carrying it, and the registry of hijacked connections the drain closes.
 package proxy
 
 import (
@@ -14,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // chanListener is how a connection the outer server hijacked reaches the inner one: a listener

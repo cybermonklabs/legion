@@ -5,18 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken: with no other source, a metadata server
-// that yields a token, though it never answers the email read, signs the command in: it exits 0,
-// and its using line names the machine's identity generically (R2). A Google metadata server that
-// answers the token read with an error stops the command, which exits 1. The email read the server
-// holds ends at the one bound the metadata client arms for it on a fake clock
-// (gcptest.UseMetadataServerOn), which the row moves there only once the bound is armed and the
-// command has not returned.
 func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:55); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const (
@@ -26,8 +19,8 @@ func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
 	for _, row := range []struct {
 		name         string
 		token, email gcptest.MetadataAnswer
-		held         string        // the path of the read the server holds, "" where it holds none
-		endsAfter    time.Duration // the bound the code arms for the read the server holds
+		held         string
+		endsAfter    time.Duration
 		code         int
 		says         string
 	}{

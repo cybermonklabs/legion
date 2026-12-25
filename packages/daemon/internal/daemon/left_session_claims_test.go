@@ -142,8 +142,6 @@ func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, stat
 	return dispatch.Issue{Key: issue.Key, Status: status}, nil
 }
 
-// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
-// would take the write, and statuses would show none.
 func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
@@ -328,7 +326,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
-	sup.OnDurableState(w.terminal)
+	sup.OnDurableState(w.claimDurableState)
 	logs := &syncBuffer{}
 	client := newLeftDispatch(t)
 	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
@@ -948,17 +946,6 @@ var leftHolders = []leftHolder{
 	}},
 }
 
-// R1 of dispatch://INFRA-3144: a move of an issue to backlog, icebox or triage takes it out of the
-// workflow, and releases the Dispatch claim its own tree's session holds, in every generation of
-// that tree. Its own tree's session is the issue's own architect in three ways: the claim's current
-// session; a session a fresh session left behind earlier in that generation, whose own release
-// Dispatch refused while it read that session live, so the move's release meets it once Dispatch
-// reads it gone; and a session claim_sessions holds for a claim of the tree with no release queued
-// for it, as a session left behind before this change was deployed is held (departure D1). Each
-// holds the claim of a root, and of a child, where the child's own architect holds it
-// (dispatch://INFRA-3915). The tree runs a second generation after the first move, through a
-// person's todo and the admission pass that re-admits it, and the same move releases the claim of
-// that generation's session. No release leaves a claim as one the daemon cannot attribute.
 func TestAMoveOutOfTheWorkflowReleasesTheClaimOfItsOwnTreesSessionInEveryGeneration(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox", "triage"} {
@@ -1081,14 +1068,6 @@ var leftArms = map[record.ClaimLeftReason][]leftArm{
 	},
 }
 
-// R2 of dispatch://INFRA-3144: where the daemon leaves a claim on purpose, the reason is in the
-// record a role reads, and not in its log alone. Each value of record.ClaimLeftReasons is reached
-// by the arm of the executor the plan's decision table gives it, and read back through GET
-// /legion/v1/issues/{key}/record, decoded as plain JSON as read_record hands it on: `claimLeft`
-// names the reason, the holder Dispatch named (none for a claim it names no actor for, and none
-// for a read it refused), and the moment on the executor's clock. An arm that logs writes its
-// line as before, once. A release that takes the claim clears an earlier entry, and so does a
-// release that finds no claim.
 func TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReason(t *testing.T) {
 	t.Parallel()
 	for _, reason := range record.ClaimLeftReasons() {
@@ -1168,18 +1147,6 @@ func wantLeftAt(t *testing.T, left map[string]any, before, after time.Time) {
 	}
 }
 
-// R3 of dispatch://INFRA-3144, in the order dispatch://INFRA-3108's Dispatch events and the daemon's
-// log show it. The root's first architect session S1 claims the root. S1's claim fails, and S1's
-// process with it. The controller's fresh_session starts the architect again in a new session S2,
-// which does not claim the root, and S2's claim fails too. A person moves the root to backlog, and
-// the claim lane runs at once, as the daemon's log shows the move's release running 41 ms after
-// the move and 3 seconds before the person's todo; there that release left S1's claim as one the
-// daemon could not attribute to the root's tree. The root moves to todo 4 seconds later on the
-// rig's clock, which re-admits it at generation 2, and the rest of the rows run as the lanes run
-// them. When the generation-2 architect's first task is sent, Dispatch holds no claim of S1, and
-// the release that took it was the left session's own row, naming S1, queued by the fresh
-// session's write before the move's and so run before it. No release says it could not attribute
-// a holder.
 func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplaced(t *testing.T) {
 	t.Parallel()
 	const s1, s2 = "ses-3108-first", "ses-3108-second"
@@ -1231,14 +1198,6 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	r.wantNoUnattributedLine()
 }
 
-// R4 of dispatch://INFRA-3144: a claim held by the session that works a claim of the issue's tree
-// now stays, and no claim release takes it; Dispatch is sent no DELETE at all. The move's row that
-// runs after a re-admission leaves its holder's claim, since the issue is in the workflow again,
-// and records why (`issue-runs`). The left session's row acts only on the session it names: a
-// claim the new session took is another holder, which that row judges nothing of, so the record
-// keeps the entry it had. And a left session whose name is a claim of the tree's current session
-// again, which an operator's release of its names freed and another claim took, is that claim's,
-// and the row leaves it (`works-now`).
 func TestAClaimReleaseLeavesTheClaimOfTheSessionThatWorksTheIssueNow(t *testing.T) {
 	t.Parallel()
 
@@ -1484,17 +1443,6 @@ var leftControllerPaths = []leftControllerPath{
 	}},
 }
 
-// R5 of dispatch://INFRA-3144: when the daemon leaves a session behind for a claim, by a fresh
-// session or by any other start in a new session, it releases the Dispatch claim that session
-// holds on the claim's issue. Every path of the plan's "Which paths leave a session behind" that
-// has an issue is a row: startFresh for each of its four causes, retry's fresh session from a
-// RestartPhase fact, from an asked retry and for a claim a daemon before this one held for a
-// cyber-policy refusal, and the table's forget from the operator's two commands and the
-// controller's fresh_session. On each, the left session holds the claim of the claim's issue while
-// the issue runs, its process has ended once the path has run, and the claim release the path's
-// claim write queued takes the claim from it. A person's claim, and the new session's, are
-// another holder, and stay. The three paths that run for the project's controller alone leave a
-// session of a claim on no issue, and queue no claim release at all.
 func TestASessionTheDaemonLeavesBehindHasItsClaimReleased(t *testing.T) {
 	t.Parallel()
 	for _, path := range leftPaths {

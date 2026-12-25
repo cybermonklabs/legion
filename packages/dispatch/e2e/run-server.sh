@@ -206,7 +206,7 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
     DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=1000000
-    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-10s}"
+    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-150s}"
   )
 fi
 
@@ -246,13 +246,6 @@ fi
 if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
   delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
 fi
-
-ci_reconcile_env=()
-for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_START; do
-  if [ -n "${!name:-}" ]; then
-    ci_reconcile_env+=("$name=${!name}")
-  fi
-done
 
 process_heartbeat_env=()
 if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
@@ -306,6 +299,9 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
+push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -340,6 +336,10 @@ fi
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
 [ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
+if [ -n "$push_key" ]; then
+  export DISPATCH_PUSH_VAPID_KEY="$push_key"
+  export DISPATCH_PUSH_ENDPOINT_ORIGINS="$push_origins"
+fi
 if [ -n "$rum_application_id" ]; then
   export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
   export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
@@ -365,7 +365,6 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
-  "${ci_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \

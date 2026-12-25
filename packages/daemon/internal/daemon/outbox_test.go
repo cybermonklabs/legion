@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -67,14 +68,6 @@ func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 	}
 }
 
-// A person's handover row (record.PersonHandoverStatusRow) answers a person's legion label on a
-// triage root, or a person's approval of a parked labelled root's spec. Its delivery writes todo
-// only while the issue still shows the status the row answered and still carries the label: a
-// person who parked the root since is let stand silently, as any superseded status write is, and
-// one who took the label off withdrew the handover, which is dropped with one log line (R4 of
-// dispatch://LEGION-755 and the plan's D2). A hand-over row of the workflow
-// (record.HandOverStatusRow) is not held to the label:
-// TestAHandOverWritesTheStatusAndTheLabelTogether's unlabelled cases PATCH it on.
 func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.T) {
 	t.Parallel()
 	const dropped = "outbox: a person's handover is not written; the label is gone"
@@ -195,15 +188,10 @@ func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, erro
 	return d.issue, d.getErr
 }
 
-// SetStatusAtKeyed is this stand-in's own SetStatusAt, the key aside: no outbox row sends one, and
-// a route a test drives over this stand-in writes as SetStatusAt takes a write.
 func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-// SetStatusAt is the fenced write the outbox's status row makes, which this stand-in takes at any
-// sequence: a test that drives the sequence fence runs against the real Dispatch
-// (status_scratch_dispatch_test.go).
 func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
 	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
@@ -214,16 +202,11 @@ func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, st
 	return dispatch.Issue{}, d.statusErr
 }
 
-// SetAcceptanceStatus records write, which no outbox row sends: a set-back settles its act's
-// request from Dispatch alone, and acceptanceWrites lets a test say so. It is answered as this
-// stand-in's own SetStatusAt.
 func (d *outboxDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	d.acceptanceWrites = append(d.acceptanceWrites, write)
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
 
-// SetStatusMarked is the marked write a next change's status row makes, answered as markedAnswers
-// says, or as this stand-in's own SetStatusAt where it says nothing.
 func (d *outboxDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, writeID string, keyRound int) (dispatch.Issue, error) {
 	write := markedWrite{status: status, writeID: writeID, seq: issue.LastSeq, round: keyRound}
 	d.markedWrites = append(d.markedWrites, write)
@@ -251,12 +234,16 @@ func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, statu
 	return d.statusErr
 }
 func (d *outboxDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body, _ string) error {
+func (d *outboxDispatch) PostComment(_ context.Context, _ string, body, _ string) error {
 	d.messages = append(d.messages, body)
 	return d.postErr
 }
-func (d *outboxDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return d.bodies, d.messageReadErr
+func (d *outboxDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+	posts := make([]dispatch.NoticeBody, 0, len(d.bodies))
+	for _, body := range d.bodies {
+		posts = append(posts, dispatch.NoticeBody{Event: "comment.created", Body: body})
+	}
+	return posts, d.messageReadErr
 }
 func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
 	d.afters = append(d.afters, after)
@@ -354,7 +341,7 @@ func (noArtifacts) ArtifactToken(_ context.Context, _, slug string) (dispatch.Do
 	return dispatch.DocumentToken{}, fmt.Errorf("%w: %w", dispatch.ErrDocumentNotFound,
 		&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.ArtifactNotFound, Message: "document " + slug + " not found by slug"})
 }
-func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _, _ string) (string, error) {
+func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _ string, _ dispatch.DocumentToken) (string, error) {
 	if name == record.CloseWaitDocumentName {
 		return record.CloseWaitDocumentSlug, nil
 	}
@@ -403,14 +390,6 @@ func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 	}
 }
 
-// A hand-over writes its status and the legion label together, in one Dispatch write that keeps
-// the labels the issue carries, and still writes the label where Dispatch already shows the status.
-// An issue that already carries the label takes the plain status write, and one a person moved
-// since the write was queued takes none. The write is fenced on the linger that ended: a root a
-// person set todo again before it runs, re-admitted at its next generation, keeps its child, and so
-// does a child no longer that tree's — neither is written. The re-admission cancels the fence in
-// the transaction that reopens the root, so the check stops at the cancel; the case that reaches
-// the fence's own reading of the linger is the defence one below.
 func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-207", "LEGION-208"
@@ -471,10 +450,6 @@ func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 	}
 }
 
-// The outbox can verify a hand-over fence, then lose the root to a reopen before its PATCH reaches
-// Dispatch. The daemon event from that late PATCH is still fenced in intake: re-admission cancels
-// the persistent hand-over, so the child stays in the reopened root's tree rather than restarting
-// there or becoming an orphan.
 func TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-207", "LEGION-208"
@@ -532,9 +507,6 @@ func TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild(t *testing.T) {
 	}
 }
 
-// When Dispatch already shows both todo and legion, PATCH would make no event. The status executor
-// consumes the durable fence through an intake.Handover fact instead; the child still becomes its
-// own carried-state root and the row finishes.
 func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-207", "LEGION-208"
@@ -581,13 +553,6 @@ func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	}
 }
 
-// A hand-over write Dispatch takes is consumed by the outbox at once, with the same intake.Handover
-// fact the already-todo path applies, rather than only by the event the write makes. That event can
-// be lost to a restart: a boot read records the sequence before the live event arrives, and the
-// event then stops at the sequence fence. This holds for both writes a hand-over can make: the PATCH
-// that adds the label to an unlabelled child, and the status write alone for a child a person
-// already labelled, each on the issue's sequence. The fact is idempotent, so the event, when it does
-// come, changes nothing more.
 func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -661,10 +626,6 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 	}
 }
 
-// A person's status move after the executor read the issue is caught by Dispatch's expected
-// sequence under its row lock, on either hand-over write: the PATCH that adds the label, and the
-// status write for a child a person already labelled. The outbox keeps the row for that transient
-// conflict, then observes the person's status and drops the hand-over fence without overwriting it.
 func TestAPersonMoveBetweenTheHandOverReadAndPatchStands(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -739,10 +700,6 @@ func TestAPersonMoveBetweenTheHandOverReadAndPatchStands(t *testing.T) {
 	}
 }
 
-// A hand-over row only ever removes its own fence. A row from an earlier linger (a root that came
-// back, then closed and lingered out again) still in the outbox meets the newer linger's fence on
-// the same child. Whether Dispatch shows a person's move, or the newer fence is itself cancelled
-// (its own row's to clear), the stale row finishes without deleting the newer fence.
 func TestAStaleHandOverRowLeavesANewerLingersFence(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-207", "LEGION-208"
@@ -807,10 +764,6 @@ func TestAStaleHandOverRowLeavesANewerLingersFence(t *testing.T) {
 	}
 }
 
-// A hand-over Dispatch refuses permanently (the child is gone from Dispatch) never lands, so no
-// admission ever consumes its fence. The refused row is finished as any refused status write is,
-// and its fence goes with it in the same transaction: left behind, the fence would name the child's
-// own tree as its Sandbox's home for good, and the orphan sweep would keep that Sandbox forever.
 func TestAPermanentlyRefusedHandOverDropsItsFence(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-207", "LEGION-208"
@@ -870,10 +823,6 @@ func TestAPermanentlyRefusedHandOverDropsItsFence(t *testing.T) {
 	}
 }
 
-// A done write with a reason posts the reason on the issue before it writes the status, so the
-// reason is there before the close, and no status is written until the message posts.
-// The message is the row's own, under its marker, so a retry after a failed status write finds it
-// and posts none.
 func TestADoneWriteWithAReasonPostsItFirstAndOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -907,9 +856,6 @@ func TestADoneWriteWithAReasonPostsItFirstAndOnce(t *testing.T) {
 	}
 }
 
-// A workflow move that nothing else on Dispatch explains, here a worker's backward move, carries
-// its reason on an ordinary row (workflow's moveReason): the runner posts it on the issue, under
-// the row's marker, before it moves the issue, as it does a done write's.
 func TestAWorkflowMoveWithAReasonPostsItBeforeItMovesTheIssue(t *testing.T) {
 	t.Parallel()
 	reason := "Legion moved this issue from testing back to implementing at the tester's request: the fix does not cover the empty list."
@@ -994,10 +940,6 @@ func rescueListRow(t *testing.T) (record.OutboxRow, record.MessageArtifact) {
 	return row, document
 }
 
-// A message that links a document puts it on the issue before it posts, so the link never names
-// a document that is not there. The upload is made only where the issue holds no document of
-// that name: a row whose post failed after its upload runs again and posts, with no second
-// version of the document, and a row whose document is already there uploads nothing.
 func TestAMessagePutsItsDocumentOnTheIssueOnceBeforeItPosts(t *testing.T) {
 	t.Parallel()
 	row, document := rescueListRow(t)
@@ -1031,13 +973,9 @@ func TestAMessagePutsItsDocumentOnTheIssueOnceBeforeItPosts(t *testing.T) {
 	}
 }
 
-// A document Dispatch refuses the same way on every run costs the message nothing: the message is
-// posted with one more sentence, which says Dispatch refused the full list and gives its status
-// and code, and the refusal is logged. The message may be the issue's one word on what its
-// document lists, so it always posts (dispatch://INFRA-2704).
 func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 	t.Parallel()
-	const line = "outbox Dispatch message's document refused by Dispatch; the message is posted and says so"
+	const line = "outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so"
 	row, _ := rescueListRow(t)
 	for _, tc := range []struct {
 		name     string
@@ -1056,7 +994,7 @@ func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 				t.Fatalf("execute: %v, want the message posted", err)
 			}
 			want := "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a\n\n" +
-				"Dispatch refused the full list that this message links, with status 413 and code CAP_EXCEEDED.\n\n<!-- legion-outbox:61 -->"
+				"Dispatch refused the full list that this comment links, with status 413 and code CAP_EXCEEDED.\n\n<!-- legion-outbox:61 -->"
 			if !slices.Equal(tc.client.messages, []string{want}) || len(tc.client.uploads) != tc.uploaded {
 				t.Fatalf("posts %q after %d uploads, want one post that says Dispatch refused the list, after %d", tc.client.messages, len(tc.client.uploads), tc.uploaded)
 			}
@@ -1068,9 +1006,6 @@ func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 	}
 }
 
-// An upload that fails for any reason but a refusal, and an upload Dispatch filed under another
-// slug than the link names, fail the run: nothing is posted, and the row runs again rather than
-// being finished refused.
 func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 	t.Parallel()
 	row, document := rescueListRow(t)
@@ -1103,20 +1038,16 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 	}
 }
 
-// A Dispatch message post Dispatch refuses the same way on every attempt — one block of the body
-// over Dispatch's own block bound — is finished refused with its architect's notice, as a refused
-// status write is, rather than retried on a backoff for ever with nobody told. An outage is no
-// refusal and still retries.
 func TestAMessagePostDispatchRefusesIsFinishedAndItsArchitectTold(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"}, time.Now())
 	refusal := &dispatch.Error{Status: http.StatusBadRequest, Code: "CAP_EXCEEDED",
 		Message: "body block 2 (paragraph) is 1 characters over the 32000-character block limit (32001/32000)"}
-	if !permanentRefusal(row, fmt.Errorf("post Dispatch message for LEGION-208: %w", refusal)) {
+	if !permanentRefusal(row, fmt.Errorf("post Dispatch comment for LEGION-208: %w", refusal)) {
 		t.Fatal("a CAP_EXCEEDED post is retried, want it finished refused")
 	}
 	outage := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	if permanentRefusal(row, fmt.Errorf("post Dispatch message for LEGION-208: %w", outage)) {
+	if permanentRefusal(row, fmt.Errorf("post Dispatch comment for LEGION-208: %w", outage)) {
 		t.Fatal("a 503 post is finished refused, want it retried")
 	}
 	notice := messagePostRefused("LEGION-208", record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"}, refusal)
@@ -1127,11 +1058,6 @@ func TestAMessagePostDispatchRefusesIsFinishedAndItsArchitectTold(t *testing.T) 
 	}
 }
 
-// A done write posts its reason as a message before it writes the status, and Dispatch refuses a
-// body past its own bounds on every attempt. The row finishes, and the status is written all the
-// same: it is what the issue's lifecycle stands on, and the daemon's own record already reads
-// done. The architect is told what Dispatch refused, that the status stands, and how the reason
-// began, since the reason is on no issue and nothing else would say so.
 func TestAStatusWriteWhoseReasonDispatchRefusesStillSetsTheStatusAndTellsTheArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1178,9 +1104,6 @@ func TestAStatusWriteWhoseReasonDispatchRefusesStillSetsTheStatusAndTellsTheArch
 	}
 }
 
-// The status Dispatch itself refuses is set by nothing: the issue keeps the status it has while
-// the daemon's record reads the one the row wrote, and the architect is told that the two
-// disagree from here on.
 func TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand(t *testing.T) {
 	t.Parallel()
 	refusal := &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_STATUS", Message: "no such status"}
@@ -1196,11 +1119,6 @@ func TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand(t *test
 	}
 }
 
-// A status Dispatch refuses for good after the reason beside it posted leaves the reason on the
-// issue and the status unwritten, so the architect is told two things the other outcomes do not
-// say: that the reason is there already, which nobody should post a second time, and that the
-// issue keeps its old status while the daemon's record reads the new one, a disagreement no
-// retry of the daemon's will settle.
 func TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands(t *testing.T) {
 	t.Parallel()
 	const reason = "Closed by its architect before its first phase: the human decided no change."
@@ -1217,12 +1135,6 @@ func TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands(t *t
 	}
 }
 
-// The status of a row whose reason Dispatch refused for good is written by the row itself, so
-// Dispatch failing that write at that moment costs nothing: the failure is no refusal, the row
-// goes back to the outbox on its backoff, and its next run posts the reason again (refused
-// again), writes the status, and finishes the row with its architect's notice. Written once
-// inside the finish, a 5xx at that moment would leave the issue at the status it had while the
-// daemon's record read done, with nobody told.
 func TestAStatusWriteRetriesUntilTheStatusLandsAfterItsReasonIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1282,12 +1194,6 @@ func TestAStatusWriteRetriesUntilTheStatusLandsAfterItsReasonIsRefused(t *testin
 	}
 }
 
-// A status write Dispatch takes and commits can still answer a failure — a timeout, a reset —
-// and the row, which records nothing of itself until it finishes, retries. Its next run finds
-// the issue already at the status it writes, so there is no second status write to make; the
-// reason beside it is the write still outstanding, and the run that ends the row posts it. A run
-// that returned at the status it found would finish the row as a write that went through, with
-// the close reason on no issue and its architect never told.
 func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1345,9 +1251,6 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 	}
 }
 
-// A controller notice row goes to the role topic of the daemon's own project's controller, once
-// the registered controller session holds that role live, and to no issue topic, under the row's
-// own key, as the Notice it is.
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1385,11 +1288,6 @@ func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 	}
 }
 
-// A role holder the listener calls unresponsive still holds the role: its session is past the live
-// window and inside the gone horizon, so the message is kept and retried on the row's backoff
-// rather than dropped as a message to a role nobody holds (dispatch://INFRA-392). The refusal comes
-// from a listener answering as the real one does, since what the message's fate turns on is how
-// that body is read.
 func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1413,11 +1311,6 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	}
 }
 
-// A role whose holder does not advertise the message's delivery mode (403 capability) refuses
-// every attempt until another session holds the role, and the listener's own NATS grant denies
-// every forward (403 with no reason) until an operator changes it, as a role with no holder does:
-// the row is done either way, since the message reports a moment that has passed by then. A holder
-// that did not confirm the message in time (504 receipt_timeout or delivery_failed) is retried.
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1448,15 +1341,6 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	}
 }
 
-// The listener counts a message's size before it resolves the message's role, so a role message
-// too large for NATS to take whole meets the listener's own 413 whether or not anyone holds the
-// role. That 413, and the listener's own 400, refuse the message itself (notify.ErrMessageRefused),
-// which the listener answers the same way however often the message is sent, so the row ends
-// (permanentRefusal) rather than retrying it on its backoff for ever. Each answer comes from a
-// listener answering as the real one does (listenerStandIn) and is read by the real publisher
-// (notify.HTTPPublisher), and the row's fate is what settle does with execute's answer. The
-// controls: the 404 of a role nobody holds still ends the row, finished rather than refused, and a
-// 503 the bus did not answer is still retried.
 func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1492,20 +1376,6 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	}
 }
 
-// A role message that a project's pause held for the role it stopped (record.OutboxRow.HeldByPause,
-// heldMessageOwed) and a merge-conflict notice (record.RoleMessage.Conflict, conflictRoleMessage)
-// each wait on the listener's 404 for a role nobody holds, where a plain role message ends there:
-// the held message is owed to a role that is coming back, and the conflict notice to the session of
-// the phase owner's launch (deliverHeld). Neither wait covers the listener's refusal of the message
-// itself, its own 413 for a message past the max payload, which it answers the same way however
-// often the message is sent: the run's error is that refusal (notify.ErrMessageRefused) and no wait,
-// and settle finishes the row at that run (permanentRefusal, finishRefused), where a wait would hold
-// it on its backoff for ever. Each row is queued on Postgres as its kind's own tests queue it
-// (queuePauseHeldRoleMessage, queueConflictNotice), claimed as a lane claims it (claimedRow), and
-// run as runRow runs it: execute, then settle with execute's answer. Each answer comes from a
-// listener answering as the real one does (listenerStandIn) and is read by the real publisher
-// (notify.HTTPPublisher). The controls are the 404s: each is a wait, the rule of both kinds for a
-// role nobody holds, so the row is kept for its next attempt.
 func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1555,22 +1425,6 @@ func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testi
 	}
 }
 
-// An architect's notice (record.Notice, deliverNotice) the listener refuses for the message itself,
-// its own 413 for a message past the max payload or its own 400 for a field it requires, ends at
-// that run (notify.ErrMessageRefused, permanentRefusal, finishRefused) whoever its architect is:
-// one that holds its role, and one whose claim retired, which will not hold the role again
-// (architectEnded). The listener answers the same message the same way however often it is sent,
-// so no wait for the architect (noticeAnswered) and no copy (reholdNotice) can get it delivered.
-// Each notice is queued on Postgres as notice_exceptions_test.go queues one (queueNotice), claimed
-// as a lane claims it (claimedRow), and run as runRow runs it: execute, then settle with execute's
-// answer. Each answer comes from a listener answering as the real one does (listenerStandIn) and is
-// read by the real publisher (notify.HTTPPublisher).
-//
-// The controls are the listener's other answers, each keeping its own rule: its 404 for a role
-// nobody holds is a wait for an architect whose claim relaunches, which can hold the role again
-// (errNoticeWaits), and the row is kept; the same 404 for the architect whose claim retired
-// finishes the row undelivered, the run returning nil; and its 504 receipt_timeout for the
-// architect that holds its role queues a copy of the notice and finishes the row it copies.
 func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1636,33 +1490,6 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 	}
 }
 
-// Every kind whose row publishes a message to one role (record.OutboxKind.WaitsForRole) ends that
-// row at its run when the listener refuses the message itself, its own 413 for a message past the
-// max payload or its own 400 for a field it requires (notify.ErrMessageRefused): the listener
-// answers the same message the same way however often it is sent, so a retry would never end. The
-// outbox's own run of the row on Postgres, as a lane and RunOnce's drain run each row (runRow),
-// publishes it once, finishes it and writes no other row, no follow-up of its kind among them, and
-// logs exactly one line at Error, messageRefusedLine, naming the row, its kind, its issue, its
-// attempts and the refusal with the role's topic, and no "outbox row failed" line (settle,
-// messageRefused, finishRefused). Each row is queued as its kind's own tests queue it, so its run
-// reaches its publish: a merge-conflict notice is a role message its own executor runs
-// (conflictRoleMessage), so it has a row beside the plain role message's, and its row is run alone,
-// since the read that confirms the conflict stays queued beside it as its own tests leave it. Each
-// answer comes from a listener answering as the real one does (listenerStandIn) and is read by the
-// real publisher (notify.HTTPPublisher). The rows hold every kind the lanes run that WaitsForRole
-// names, so a kind added to that list fails this test until somebody gives it a row.
-//
-// A notice of a pod no path can read (record.WorkspaceNoReaderNotice), the architect's, a copy of
-// it a re-hold queued (record.Notice.ResendOf) and the controller's, also writes how it ended on the
-// store's record of that read, in the finish's own transaction (refusedNoReaderEnd): its
-// recipient's end says the listener refused the message itself, then the refusal, with no moment of
-// delivery, a copy writing the record of the row it copies, and the other recipient's end stays as
-// it was. Where the store refuses that write, the row is kept with no refusal line, and its run
-// after its lease has expired, the store taking the write again, ends it as above.
-//
-// The control of each row is the listener's 503 of a bus that did not answer, a plain failure: the
-// row is retried on its backoff, kept with one attempt more, no refusal line is logged and no
-// record of a read is written.
 func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1683,7 +1510,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
 		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
 		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
-		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
 		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
 		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
@@ -2004,20 +1830,9 @@ func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, in
 
 func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging), record.PullRequestOpen, nil)
+	runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
 	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
-}
-
-func queueMergeForward(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	asked := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
-		Why: record.ConflictMergeNext, AskedAt: time.Now()}
-	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, "retro", record.PullRequestOpen, asked)
-	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
-		Head: "sha-1", Base: "main", Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
 }
 
@@ -2061,12 +1876,12 @@ func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int6
 
 func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
@@ -2143,11 +1958,6 @@ func noReaderEnds(observation store.NoReaderObservation, recipient store.NoReade
 	return observation.Architect, observation.Controller
 }
 
-// A role message only informs - of a CI settlement, a design gate's move, an approved round stuck
-// on its merge state - so a role whose pod was released is told nothing and is not woken for it:
-// the row ends before any publish. Published, it would meet the listener's answer for a role
-// nobody holds, which raises the role's wake, and the pod would come back for a message the row
-// had already dropped.
 func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2186,8 +1996,6 @@ func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Mac
 	return machine
 }
 
-// A role whose claim this daemon supervises and has not released is published to as before: the
-// claim read stops only the message to a released pod.
 func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2211,15 +2019,6 @@ func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 	}
 }
 
-// A role message to a role whose wake is already coming is owed to that role. Its claim is
-// released with the wake's start queued, or launched under a resume that has had no first turn. A
-// second CI settlement of the head that woke the role is such a message: the wake's task carries
-// only the first. While the claim is released the row neither publishes, which would raise a wake
-// the queued start already brings, nor ends. Once the claim is launched, a publish the listener
-// answers with no holder waits for the session to hold its topic, and a publish that reaches it
-// ends the row: a session that said ready claims its role's topic only at its first turn, so a
-// ready session the listener answers with no holder is still owed the row while its resume stands
-// open. A role with no wake coming keeps the rules above: the row ends undelivered.
 func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2276,12 +2075,6 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 	}
 }
 
-// A woken role's session claims its role's topic in a call of its own after its first turn starts,
-// and makes that claim again, with no limit on its tries, while the listener answers it 503, so
-// the topic can stay unheld long after the first turn is recorded. A role message the listener
-// answers with no holder stays owed to a launched claim a wake brought back for as long as that
-// lasts: it waits, and it is delivered once the session holds its topic. A claim released since,
-// or gone, ends the row undelivered.
 func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2338,12 +2131,6 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 	}
 }
 
-// Role messages reach one role in the order they were made: a role message waits while an older
-// role message to the same role is still in the outbox. Two CI messages owed to a role a wake
-// brought back wait on their own backoffs while its session claims its topic, and the newer one,
-// with fewer attempts, comes due first once the topic is held; it waits, the older one is
-// delivered, and the newer one arrives last. A role message to another role waits for none of
-// them.
 func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2398,10 +2185,6 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	}
 }
 
-// A released role's debt is read from its resume first: a claim with no open resume ends the row
-// undelivered on that one read, and the reads of whether its issue can be woken, which can fail on
-// their own, are not made. The claim here is of an issue the daemon keeps no record of, so a read
-// of the issue would fail the row's run.
 func TestOutboxRoleMessageToAReleasedRoleReadsItsResumeFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2448,12 +2231,6 @@ func TestOutboxGateSeedAppliesApprovedFactAndReturnsApprovalFailure(t *testing.T
 	}
 }
 
-// The seed reads the version Dispatch holds, which may be later than the one the architect
-// registered: a later version it did not see is still the current one, as the shipped daemon
-// raises the gate to Dispatch's latest version. Approved at that latest version, the gate opens
-// there; approved only at an earlier one, the gate moves to the latest version and stays closed; a
-// changes request on it closes the gate with its reason. A review carries its reviewer, and a bare
-// version names nobody, since no person's review moved it.
 func TestOutboxGateSeedRaisesTheGateToTheVersionDispatchHolds(t *testing.T) {
 	t.Parallel()
 	two, one, reason := 2, 1, "name the rollback path"
@@ -2485,11 +2262,6 @@ func TestOutboxGateSeedRaisesTheGateToTheVersionDispatchHolds(t *testing.T) {
 	}
 }
 
-// The seed applies a changes request Dispatch shows on the version registered (or a later one),
-// with its reason and the review's place in the issue's event log, so a request whose own event
-// was lost still reaches the gate and its architect. The review's place names the fact, so a
-// second seed of one version that reads a newer review is a fact of its own, and a seed that reads
-// the same review again is not.
 func TestOutboxGateSeedAppliesAChangesRequestWithItsMark(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2518,12 +2290,6 @@ func TestOutboxGateSeedAppliesAChangesRequestWithItsMark(t *testing.T) {
 	}
 }
 
-// A gate recorded above every version Dispatch holds for its document (a daemon that registered
-// the caller's version unchecked could record one) is reset by the next gate seed that reads
-// Dispatch below it, the seed a registration of the real version queues at the gate's version, and
-// the review the seed read there applies: approved, the gate opens at Dispatch's version; changes
-// requested, it stays closed there with the request told. Left above, every review of the real
-// latest version would be dropped as a review of an older one.
 func TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds(t *testing.T) {
 	t.Parallel()
 	reason := "name the rollback path"
@@ -2705,12 +2471,6 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	}
 }
 
-// The stop of a task stops the process of the step it ran with the session kept (workflow's
-// stopTask holds the issue, then writes the op step_stop): the executor suspends the claim as a
-// suspend row does, with the daemon as the source, so the session stays, the runtime's process is
-// suspended once, and an idle release that reaches the claim afterwards cannot take the
-// suspension over, since a release ranks below the daemon (supervise's suspendedAgain). The
-// suspend row is the twin: one body serves both ops.
 func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 	t.Parallel()
 	for _, op := range []record.SuperviseOp{"step_stop", "suspend"} {
@@ -2771,10 +2531,6 @@ func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 	}
 }
 
-// A start queued before its tree closed, backing off, reaches its claim after the close's suspend.
-// Linger holds the member where it stood, so the start finishes without resuming the worker, and
-// records no start, so the close's suspend still applies if it runs later. Once re-admission ends
-// the linger, the same start resumes the worker.
 func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2817,9 +2573,6 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	}
 }
 
-// The architect's retry of a held phase enqueues a start for the claim that failed. The executor
-// relaunches it; before, it went straight to the delivery, which a failed claim refuses, and the row
-// retried forever while the issue sat in its phase with no worker.
 func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2854,10 +2607,6 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	}
 }
 
-// A claim that holds its phase's task when a re-admitted tree's promotion starts it (its launches
-// failed, the tree's close retired it, or it never got past queued) is given that task once it is
-// ready. The promotion's start carries the phase's resume task, which is not delivered as well,
-// whichever of the start and the close's queued suspend runs first: one prompt, not two.
 func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2931,11 +2680,6 @@ func failTheClaim(t *testing.T, machine *supervise.Machine, token claim.Token, r
 	}
 }
 
-// A resume start holds back its task only for a held task the claim will still work: one of the
-// same generation and phase, not yet confirmed or confirmed in the turn the claim is working. A
-// held task of an earlier phase or generation is not the phase's task, and a confirmed task on a
-// launch whose outcome was uncertain is over (its relaunch retires it). In each of those the start
-// tries to deliver its own task, and its row is retried until the claim can take it.
 func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testing.T) {
 	t.Parallel()
 	confirmed := time.Now().Add(-time.Minute)
@@ -2978,10 +2722,6 @@ func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testin
 	}
 }
 
-// A death in a turn takes the task back unconfirmed and marked interrupted, for the relaunch to
-// send behind the sentence saying so; one that keeps dying is held (failed) with that task. When a
-// re-admitted tree's promotion then starts the claim, its resume task is the same work, so the
-// start delivers nothing more: the claim, relaunched, holds the interrupted task alone.
 func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -3028,8 +2768,6 @@ func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T)
 	}
 }
 
-// A resume start holds back its task for a confirmed task of its generation and phase while the
-// claim is working that task's turn: the claim is doing the work the resume task asks for.
 func TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3061,10 +2799,6 @@ func TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking(t *testing.T) {
 	}
 }
 
-// A tree's close and its workspace removal belong to the linger they expired. A row still backing
-// off when re-admission ends the linger (a release the runtime refused) finishes without acting:
-// it neither retires the claim the tree's new run relaunched, with the task it holds, nor removes
-// the workspace that run works in.
 func TestALingerExpiryRowAfterReadmissionActsOnNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3108,10 +2842,6 @@ func TestALingerExpiryRowAfterReadmissionActsOnNothing(t *testing.T) {
 	}
 }
 
-// A child keeps its generation across re-admission, so a linger's expiry rows name the root
-// generation whose linger they expire. When the re-admitted tree is closed again, a row the first
-// linger's expiry wrote, still backing off, acts on nothing in the second linger: it neither
-// retires the relaunched worker nor removes its workspace. The second linger's own rows do.
 func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3163,10 +2893,6 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 	}
 }
 
-// A queued root that never ran joins the live tree it is made a child of. A workspace removal its
-// own former tree's linger queued, still backing off, names that tree, and finishes without acting
-// even when its new tree lingers at the same root generation: the adopted work goes on in its
-// workspace. A removal its new tree's linger queued removes it.
 func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3200,12 +2926,6 @@ func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 	}
 }
 
-// A linger's workspace removal waits until the close has retired every claim of the issue. A
-// worker whose release the runtime refused still runs in that workspace. The close reserved the
-// tree's cleanup before its release failed, so the tree's re-admission waits for that cleanup: the
-// removal of the ended linger then finishes without acting, and the retried close retires the
-// worker and confirms the cleanup, after which the tree's next run relaunches the retired worker
-// and provisions its workspace again.
 func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3266,24 +2986,23 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	}
 }
 
-// The architect's retry of a held phase writes a start carrying the retry task. The relaunched
-// claim still holds the task it was started with, so the retry task waits behind it and its row
-// is retried until that task's turn is over. That turn can finish the phase: the implementer
-// completes, the transition starts the tester, and the implementer stays live, idle once its turn
-// ends. The waiting start was written for a phase the issue has left, and it neither relaunches the
-// implementer nor hands it that phase, which would have it push to the pull request its tester is
-// testing.
 func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress"}
+	issue := runningRoot("LEGION-208", phase.Implementing)
+	const entry, head = 1, "952c3514"
 	putOutboxIssue(t, pool, records, issue)
+	openTree(t, pool, issue.Project, issue.Tree)
+	holdSlot(t, pool, issue.Key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 114, Branch: "legion/LEGION-208", HeadSHA: "f8f30933", Failing: []string{}, State: record.PullRequestOpen})
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."}, time.Time{}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 114, Branch: "legion/LEGION-208", HeadSHA: head, Failing: []string{}, State: record.PullRequestOpen})
 	}); err != nil {
-		t.Fatalf("put the pull request: %v", err)
+		t.Fatalf("seed the implementing entry and its pull request: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -3293,12 +3012,14 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
-		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.", QueuedAt: time.Now()},
+		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Implement the change.", QueuedAt: time.Now(),
+			Generation: issue.Generation, Phase: issue.Phase, Role: claim.RoleImplementer, Entry: entry, PlanTask: "default"},
 	}, "")
 	if err != nil {
-		t.Fatalf("create the held implementer: %v", err)
+		t.Fatalf("create the failed implementer: %v", err)
 	}
 	conn := fake.NewConn()
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now().Add(time.Minute)
@@ -3313,12 +3034,19 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 
-	if _, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208", intake.RetryOrEscalate{Issue: issue.Key, Decision: intake.RetryDecision}, engine); err != nil {
-		t.Fatalf("apply the retry: %v", err)
+	result, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208",
+		intake.RestartPhase{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
-	holdSlot(t, pool, issue.Key)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the retry's start: %v", err)
+	starts := entryStartRows(t, pool, issue.Key)
+	if len(starts) != 1 || starts[0].request.Role != claim.RoleImplementer ||
+		starts[0].request.Entry != entry || !starts[0].request.ResendEntry {
+		t.Fatalf("the retry's starts = %+v, want one implementer start resending entry %d", starts, entry)
+	}
+	retry := claimedRow(t, runner, starts[0].row.ID)
+	if err := runner.execute(ctx, retry); err != nil {
+		t.Fatalf("execute the retry's start: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateLaunching {
 		t.Fatalf("the retried implementer is %s, want launching", got)
@@ -3336,15 +3064,22 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 	testwait.Eventually(t, "the relaunched implementer's task to be acknowledged", func() bool {
 		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
+		return p != nil && p.ID == "outbox:60" && p.Entry == entry && !p.DeliveredAt.IsZero()
 	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: "outbox:60"}); err != nil {
 		t.Fatalf("start the turn: %v", err)
 	}
-	result, err := complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: "952c3514", HandoffRecord: "implement-1", HandoffVersion: 1},
+	result, err = complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: issue.Generation, Entry: entry, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1},
 		engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("complete implementing = %+v, %v", result.Refusal, err)
+	}
+	var current phase.Phase
+	if err := pool.QueryRow(ctx, `select phase from issues where key = $1`, issue.Key).Scan(&current); err != nil || current != phase.Testing {
+		t.Fatalf("the issue after implementing = %s, %v; want testing", current, err)
+	}
+	if _, kept := outboxRowOf(t, pool, retry.ID); !kept {
+		t.Fatalf("the unacknowledged retry row %d disappeared before its replay", retry.ID)
 	}
 	endTurn(ctx, t, machine, token)
 	implementerLaunches := func() int {
@@ -3389,14 +3124,6 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 }
 
-// A task handed to a claim waits as its pending delivery until a turn confirms it. An agent that
-// refuses the prompt after acknowledging it — it was already in the turn a human's steer started —
-// has the delivery taken back, and it can finish the phase inside that turn. The worker stays live,
-// so when that turn ends the task is still pending on a claim that can be prompted: it was queued
-// for a phase the issue has left, so it is dropped rather than sent (StepStands), and the claim's
-// next start, for the issue's next phase or round, hands the live worker the new start's own task
-// rather than the finished phase's — for the next round, or for retro once the architect accepts
-// the approved head, never "Phase: implementing" again — without relaunching it.
 func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -3601,8 +3328,6 @@ func TestOutboxSuperviseReturnsProvisioningFailure(t *testing.T) {
 	}
 }
 
-// Replaying a persisted claim failure twice applies it once (worker_lost). The issue stays in
-// planning without a hold, the architect gets one worker-died notice, and the controller gets none.
 func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3678,8 +3403,6 @@ func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.
 	}
 }
 
-// A production check has no later wake after the role that works it exhausts a failed launch. The
-// architect receives the launch failure immediately instead of waiting for the look's bound.
 func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3730,15 +3453,12 @@ func TestTerminalReplayAppliesPersistedReadyFactOnce(t *testing.T) {
 	}
 }
 
-// The daemon's controller holds a claim on no issue, so its ready and its failure are no workflow
-// facts: neither a live terminal nor a replayed one reaches the workflow, which would otherwise look
-// for an issue record no controller has and stop the daemon on the error. Its relaunch is the
-// controller keeper's (controllerKeeper).
 func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger(), failed: make(chan error, 1)}
+	logged := &testlog.Buffer{}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil))}
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 2}
 	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateFailed} {
 		controller.State = state
@@ -3750,24 +3470,11 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	if got := handler.facts(); len(got) != 0 {
 		t.Fatalf("workflow facts = %#v, want none for the controller", got)
 	}
-	select {
-	case err := <-w.failed:
-		t.Fatalf("the workflow failed on the controller's terminal state: %v", err)
-	default:
+	if unapplied := jsonLines(t, logged, terminalUnappliedLine); len(unapplied) != 0 {
+		t.Fatalf("the controller's terminal states were left unapplied as workflow facts: %+v", unapplied)
 	}
 }
 
-// The answer supervise asks for before it sends a queued task: does the claim still run an open
-// run of the issue at the phase and run the task was queued for. The role is not what is compared
-// — one role runs several phases — and a task of no phase never reaches this answer at all, which
-// is supervise's own rule.
-//
-// A task of an entry is held to the entry of its claim's own run (record.Store.RunOfClaim). Where
-// two tasks of one plan each stand at an implementer's step on a claim of its own, task a's on the
-// implementer's own claim at entry 2 and task b's on implementer-2's at entry 3, task a's task of
-// entry 2 holds though task b's run stands higher, task b's of entry 3 holds, and task a's of entry
-// 1, which entry 2 of its own run superseded, is dropped. The fault: the entry was weighed against
-// the role's latest entry, task b's, so task a's task of entry 2 was dropped.
 func TestStepStandsAnswersFromTheClaimsOpenRun(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3889,14 +3596,6 @@ func TestStepStandsAnswersFromTheClaimsOpenRun(t *testing.T) {
 	}
 }
 
-// The answer supervise asks for before it sends or replaces a production check look's task: does
-// the check's current look still hold for that check instance and look id while the issue is out
-// of the workflow (record.LookHolds). The first row makes every condition of record.LookHolds true,
-// and the task holds. In every other row the task does not hold, and each condition has a row in
-// which it alone is false, so that row fails if the condition is removed. Two rows make two
-// conditions false. A check's row references its issue, so a store with no issue has no check
-// either, and no row makes the issue's condition false alone. A delivery an older daemon queued
-// gives no look id while the check holds one, so neither id condition holds for it.
 func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
@@ -4267,9 +3966,6 @@ func (outboxTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth
 	return appauth.Lease{Token: "outbox-token-read", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-// InstalledOwners is the owners each App is installed on, which a bundle reads from GitHub at
-// every build (appauth.OwnerInstallations): the one account these rigs' project serves its
-// repository under.
 func (outboxTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"legion"}, nil
 }
@@ -4294,24 +3990,17 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
-	if a.remove == nil {
-		return nil
-	}
-	return a.remove(ctx, working, store)
-}
-
-func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
+func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	copies, err := workspace.TaskCopies(working)
-	if err != nil {
+	if err != nil || a.remove == nil {
 		return err
 	}
 	for _, task := range copies {
-		if err := a.Remove(ctx, task, store, log); err != nil {
+		if err := a.remove(ctx, task, store); err != nil {
 			return err
 		}
 	}
-	return a.Remove(ctx, working, store, log)
+	return a.remove(ctx, working, store)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
@@ -4348,8 +4037,9 @@ type outboxClaimStore struct {
 	claims     map[claim.Token]supervise.Claim
 	deliveries map[claim.Token]supervise.Delivery
 	supervisetest.Holds
-	refused error
-	onPut   func(supervise.Claim)
+	refused        error
+	onPut          func(supervise.Claim)
+	retirementMark int64
 }
 
 func (s *outboxClaimStore) afterPut(hook func(supervise.Claim)) {
@@ -4362,6 +4052,17 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused = err
+}
+
+func (s *outboxClaimStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
+	return false, nil
+}
+
+func (s *outboxClaimStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
 }
 
 func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {
@@ -4455,9 +4156,6 @@ func (s *outboxClaimStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return nil
 }
 
-// MarkDeliveryRan sets Ran on the delivery the row holds under id and writes nothing else,
-// refused as the store refuses it (supervise.Store.MarkDeliveryRan): ErrNoSuchDelivery where the
-// row holds no delivery, ErrOtherDelivery where it holds another.
 func (s *outboxClaimStore) MarkDeliveryRan(_ context.Context, token claim.Token, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4473,8 +4171,6 @@ func (s *outboxClaimStore) MarkDeliveryRan(_ context.Context, token claim.Token,
 	return nil
 }
 
-// PutClaimStep records the step columns alone, as the store's own narrow write does; these
-// tests read none of them.
 func (s *outboxClaimStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4487,8 +4183,6 @@ func (s *outboxClaimStore) PutClaimStep(_ context.Context, token claim.Token, st
 	return true, nil
 }
 
-// ReadClaim is the row and its delivery, as the store's own read answers them, and false for a
-// token no row holds.
 func (s *outboxClaimStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4517,10 +4211,6 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 	return sup, rt
 }
 
-// A closed tree set back to todo runs again. Its linger expiry retired every claim and removed the
-// workspaces; admission re-admits the root, and the architect's start must provision the workspace
-// again and relaunch the kept session. Before, the start met a retired claim and finished having
-// done nothing: the tree held a slot, in_progress, with no architect.
 func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4537,8 +4227,7 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -4584,10 +4273,8 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 		t.Fatalf("apply the todo: %v", err)
 	}
 	drainFixtureRank(t, pool, admission, runner.dispatch, engine, admission)
-	for range 2 {
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the re-admission effects: %v", err)
-		}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the re-admission effects: %v", err)
 	}
 	restarted, held := sup.Machine(token)
 	if !held || restarted == machine {
@@ -4604,11 +4291,6 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	t.Run("mid-phase member roles", checkReopenedMembers)
 }
 
-// A tree's workspace removal serves the generation whose linger expired. One still waiting out its
-// backoff when the tree is re-admitted finishes without acting: the workspace there now is the next
-// generation's, just provisioned for the relaunched architect. That holds even when the re-admitted
-// generation has closed and lingers in turn before the old removal retries (its backoff can reach
-// 64 seconds): the tree lingers again, but the removal serves the earlier generation.
 func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4680,9 +4362,6 @@ func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t
 	}
 }
 
-// Under a runtime that provisions each claim's workspace in its own pod (C4), the daemon provisions
-// none and removes none: a start spawns the claim with no workspace on the host, a retired claim's
-// relaunch provisions nothing, and a tree's removal row finishes without acting.
 func TestARuntimeThatProvisionsInItsPodsLeavesTheHostWithoutWorkspaces(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4745,14 +4424,6 @@ func workspaceRemovals(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
-// A re-admission starts the root's architect again. The linger suspended it, so the start normally
-// resumes it and the resume's ready tells it its tree. It is still running in two cases: its claim
-// was mid-launch when the linger's suspend ran, which the machine ignores while launching, so it
-// came up during the linger and was told nothing; or the re-admission's start ran before the
-// linger's suspend. Then the start finds it working and only records itself: no ready follows, and
-// without a catch-up the architect would sit through the new generation untold. The start tells
-// it, as a ready would, for the launch that runs. A start that launches the claim tells nothing:
-// its ready will.
 func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4829,16 +4500,6 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 	}
 }
 
-// A Dispatch write queued while its issue was open, which Dispatch then refuses with 409
-// ISSUE_CLOSED because the issue was closed before the row ran, ends on that attempt instead of
-// retrying for ever. The code is not PARENT_CONTENDED, so dispatch.PermanentRefusal calls the
-// refusal permanent, and both Dispatch kinds take that reading (permanentRefusal): each row is
-// finished with its architect's notice written in the finish's own transaction. Before, one
-// dispatch_message row of a closed issue failed ISSUE_CLOSED once a minute for days with nobody
-// told. The issue's tree has finished here, which is how a Dispatch issue usually comes to be
-// closed, so neither notice reaches anyone either: the architect stopped with the tree
-// (stoppedWithTree), and each notice is finished undelivered with its own line rather than
-// published. So a closed issue costs the outbox one attempt per row and leaves it empty.
 func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -4987,7 +4648,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		name, text string
 		row        int64
 	}{
-		{"the refused message", "outbox Dispatch message refused and dropped; its architect is told", messageRow},
+		{"the refused message", "outbox Dispatch comment refused and dropped; its architect is told", messageRow},
 		{"the refused status write", "outbox status write refused by Dispatch; its architect is told what the issue holds now", statusRow},
 	} {
 		lines := loggedLines(t, logs.String(), tc.text)
@@ -5022,16 +4683,6 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	}
 }
 
-// The router's 404 of a Dispatch with no route for a write ("no route for …", dispatch.NoRoute)
-// ends a status write, a message post and a claim release on their first attempt, each with its
-// follow-up, as any coded 404 does (dispatch.PermanentRefusal): their routes stand on every
-// Dispatch, so that answer means a dispatch_url that reaches no Dispatch of the project's, and a
-// status write left waiting would hold every later status write of its issue behind it (the
-// store's outboxInOrder). The status write's finish queues the architect's notice that the status
-// is not set, the message post's the architect's notice of the message it did not post, and the
-// claim release's tells nobody; each logs its line. A step record that meets the same answer in the
-// same run waits (waitsForTheRoute): it stays for its retry, logged as a wait and never as a
-// failure, since a Dispatch older than the record lane serves no route of it yet.
 func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -5045,9 +4696,9 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 		{name: "a status write", kind: record.OutboxKindDispatchStatus, payload: record.OrdinaryStatusWrite("done", "in_progress", ""),
 			route: "PATCH /api/v1/issues/LEGION-2", meets: func(d *outboxDispatch, noRoute error) { d.statusErr = noRoute },
 			logged: "outbox status write refused by Dispatch; its architect is told what the issue holds now", told: "The status done is not set"},
-		{name: "a message post", kind: record.OutboxKindDispatchMessage, payload: record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"},
-			route: "POST /api/v1/issues/LEGION-2/messages", meets: func(d *outboxDispatch, noRoute error) { d.postErr = noRoute },
-			logged: "outbox Dispatch message refused and dropped; its architect is told", told: "READY #42 at head"},
+		{name: "a notice post", kind: record.OutboxKindDispatchMessage, payload: record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"},
+			route: "POST /api/v1/issues/LEGION-2/comments", meets: func(d *outboxDispatch, noRoute error) { d.postErr = noRoute },
+			logged: "outbox Dispatch comment refused and dropped; its architect is told", told: "READY #42 at head"},
 		{name: "a claim release", kind: record.OutboxKindClaimRelease, payload: record.ClaimRelease{},
 			route: "GET /api/v1/issues/LEGION-2", meets: func(d *outboxDispatch, noRoute error) { d.getErr = noRoute },
 			logged: claimRefusedLine},

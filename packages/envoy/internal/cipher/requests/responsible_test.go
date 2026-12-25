@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,7 +96,9 @@ func askShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKe
 func askingShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKey) <-chan callAnswer[Request] {
 	t.Helper()
 	signed := signShared(t, m, key)
-	return onItsOwn(func() (Request, error) { return m.Create(context.Background(), enrollment, signed, "") })
+	return onItsOwn(func() (Request, error) {
+		return m.Create(context.Background(), fixturePrincipal(t, m, enrollment), signed, "")
+	})
 }
 
 // signShared is the request object askShared asks with, signed by key.
@@ -229,6 +231,7 @@ func TestASharedRequestIsListedForTheClaimIssuesAssignee(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) {
 	t.Parallel()
+	m, _, _, _ := newFixture(t)
 	for _, c := range []struct {
 		name      string
 		claim     string
@@ -253,10 +256,11 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 		{name: "a machine whose fleet names no person", machine: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m, _, _, _ := newFixture(t)
 			capture := captureRecords(m)
 			fake := clocktest.New(time.Now())
 			m.Clock = fake
+			m.Assignees = nil
+			m.Exchange = nil
 			if !c.noReader && c.assignees != nil {
 				m.Assignees = c.assignees
 				if c.assignees.block != nil {
@@ -361,7 +365,7 @@ func TestAPersonsOwnSecretIsListedForItsOwnerAlone(t *testing.T) {
 		name, enrollment string
 		key              *ecdsa.PrivateKey
 	}{{"alice's session", session, sessionKey}, {"a Legion pod", pod, podKey}} {
-		req, err := m.Create(context.Background(), asker.enrollment, signRequest(t, m, asker.key, "need the owner's key", "DEEL_API_KEY"), "")
+		req, err := m.Create(context.Background(), fixturePrincipal(t, m, asker.enrollment), signRequest(t, m, asker.key, "need the owner's key", "DEEL_API_KEY"), "")
 		if err != nil || req.State != "pending" || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) as %s = %+v, %v; want it pending on %s", asker.name, req, err, owner)
 		}
@@ -381,7 +385,7 @@ func TestAnAgentTierPodRequestReadsNoAssignee(t *testing.T) {
 	assignees := &standInAssignees{answer: dave}
 	m.Assignees = assignees
 	pod, key := newClaimPod(t, m, legionPlanner)
-	req, err := m.Create(context.Background(), pod, signRequest(t, m, key, "need the shared token", sharedToken), "")
+	req, err := m.Create(context.Background(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "need the shared token", sharedToken), "")
 	if err != nil || req.State != "granted" {
 		t.Fatalf("Create(%s) = %+v, %v; want it granted at once", sharedToken, req, err)
 	}
@@ -401,14 +405,14 @@ func TestAWithheldSharedAgentTierRequestIsListedForTheResponsiblePerson(t *testi
 	m, enr, key, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", sharedToken), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", sharedToken), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want granted at once", sharedToken, auto, err)
 	}
 	if err := m.RevokeByApprover(ctx, *auto.GrantID, operator, record.HumanActor(operator)); err != nil {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "again", sharedToken), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "again", sharedToken), "")
 	if err != nil || again.State != "pending" || again.RecordID == nil || recordApprover(t, m, again) != record.AnyoneApprover {
 		t.Fatalf("Create(%s) after the withhold = %+v, %v; want it pending on %s", sharedToken, again, err, record.AnyoneApprover)
 	}

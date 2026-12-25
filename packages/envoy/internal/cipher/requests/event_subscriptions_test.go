@@ -1,18 +1,12 @@
-// packages/envoy/internal/cipher/requests/event_subscriptions_test.go
-//
-// The rows about the record of a GitHub Event Streams subscription the airlock proxy carried the
-// create of (Machine.RecordEventSubscription, Machine.EventSubscriptionOf): which secret, slot and
-// installation made it, so a later call by its id goes under the same installation, on whichever
-// broker pod it reaches.
 package requests_test
 
 import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // TestAnEventSubscriptionRecordIsSharedByEveryPod: a subscription one broker pod records is read

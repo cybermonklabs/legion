@@ -1,30 +1,5 @@
 //go:build e2e
 
-// The live-proof rig: the whole daemon, as the daemon's other live proofs boot it, among the real
-// things production runs around it, and the seams the proofs on it share. RIG.md beside this file
-// is how a proof uses it; this file starts it and holds the reads and the steps every proof on it
-// makes, and each part it starts is in a file of its own.
-//
-//   - NATS: the real nats-server, with the grants production renders, as its own user for each
-//     process (rig_nats_live_test.go).
-//   - Envoy: normally the listener release production pins (testenvoy.PinnedBinary), built from
-//     that commit. A proof of an unreleased listener can instead request this checkout's build.
-//     Both use production's session age (rigSessionAge) and the listener's own NATS user; every
-//     pane and the daemon reach it through a front (rigFront, rig_runtime_live_test.go).
-//     A run that leaves it out (rigLeaveOutEnv) starts none and points the front at a socket that
-//     never answers, so a proof's steps read what a missing listener does to them.
-//   - The daemon: run, the function `legion start` calls, over the package's run database
-//     (testDSN), its own NATS user and Envoy token, and the rig's runtime (localRuntime), each
-//     worker the real `legion worker-shim` around a real Oh My Pi with this head's two plugins,
-//     whose shim dials the daemon's worker stream through a relay (rigRelay). Its API port is a
-//     socket the rig holds for the whole run (heldSocketListen), so a daemon the rig restarts
-//     serves where every pane was told.
-//   - The model: the scripted stand-in of the run's own (paneStandin) or the model gateway the run
-//     names, whichever the script chose and the proof takes (rigModelFor, rig_model_test.go).
-//   - Dispatch: the stand-in the other proofs use, and, where a proof asks (rigOptions.dispatch), a
-//     real scratch Dispatch that publishes its events on the rig's NATS as its own user.
-//   - What the daemon told a role: the notices the listener stored for the role's live holder
-//     (roleNotices), read with noticeIn (rig_notices_test.go).
 package daemon
 
 import (
@@ -210,9 +185,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, r.cfg.PostgresDSN, r.st)
 	root := proofCheckoutRoot(t)
 	if opts.dispatch {
 		var env []string

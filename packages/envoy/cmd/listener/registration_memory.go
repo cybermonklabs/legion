@@ -32,6 +32,7 @@ const (
 	causeDeleteRepairReadFailed
 	causeFormerHolderUnnarrowed
 	causeLeftOutTopic
+	causeInterestRowHeld
 )
 
 type causeReach uint8
@@ -92,6 +93,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},
 	{cause: causeLeftOutTopic, what: "a left-out topic in the stored row or record, which an earlier build stored",
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
+	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
+		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
 }
 
 type subscribeFieldClass int
@@ -107,6 +110,7 @@ const (
 
 var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"session_id":                fieldNoChange,
+	"registration_proof":        fieldNoChange,
 	"dir":                       fieldFullPathCause,
 	"topics":                    fieldFullPathCause,
 	"port":                      fieldRefusedBeforeEitherPath,

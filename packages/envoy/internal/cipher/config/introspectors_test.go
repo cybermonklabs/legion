@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 )
 
-// The accounts introspectorsEnv lists: a pod's account BROKER_EXCHANGE_ACCOUNTS lists, a read
-// entry's account BROKER_EXCHANGE_READ_ACCOUNTS lists, an account no exchange setting lists, and
-// the callers BROKER_API_ACCOUNTS lists under each of the broker's three names. testDispatch is
-// a second Dispatch listed as listener.
 const (
 	introspectedWorker = "system:serviceaccount:example-ns:example-worker"
 	introspectedReader = "system:serviceaccount:example-ns:example-reader"
@@ -23,8 +19,6 @@ const (
 	unlistedDispatch   = "system:serviceaccount:example-ns:example-unlisted-dispatch"
 )
 
-// introspectorsEnv is withExchange with one account entry, one read entry and the three callers,
-// so a BROKER_EXCHANGE_INTROSPECTORS entry has rows to bind and accounts to bind them to.
 func introspectorsEnv() map[string]string {
 	e := withExchange()
 	e["BROKER_EXCHANGE_ACCOUNTS"] = introspectedWorker + "=EXAMPLE=ada@example.com"
@@ -33,9 +27,6 @@ func introspectorsEnv() map[string]string {
 	return e
 }
 
-// TestBrokerExchangeIntrospectorsReadsEachBinding: each entry binds its account to the listed
-// accounts it names, in the order it names them, an account entry's and a read entry's alike, and
-// an unset or blank setting binds nothing.
 // If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 	account := func(text string) identity.Account {
@@ -68,12 +59,6 @@ func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 	}
 }
 
-// TestBrokerExchangeIntrospectorsNamesTheNATSAuthService: on a broker that runs the NATS auth
-// service, the word nats among an entry's accounts binds the entry's tokens to that service,
-// read as NATSAuthReader, beside the listed accounts the entry names, in the order given.
-//
-// Control: take the word out of the parser and Load refuses the entry, nats being no account a
-// provider reads.
 // If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
 	user, issuer, curve, _ := natsSeeds(t)
@@ -102,15 +87,6 @@ func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
 	}
 }
 
-// TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind: each BROKER_EXCHANGE_INTROSPECTORS value
-// below refuses the start, naming the setting and what is wrong, since a binding the broker cannot
-// keep would leave a row's tokens readable by an account the operator meant to shut out, or by
-// none. The first row is the one the binding is for: an account BROKER_API_ACCOUNTS does not list
-// could never read a token back, so a binding naming one names a caller that does not exist.
-//
-// Control: take the check against BROKER_API_ACCOUNTS out of the parser and the first two rows
-// fail, the unlisted account then refused as a caller that reads no token back, which does not say
-// the list leaves it out.
 // If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind(t *testing.T) {
 	for _, row := range []struct {

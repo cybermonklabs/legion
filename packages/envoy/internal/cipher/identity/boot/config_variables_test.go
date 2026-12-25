@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// The values the rows below build on: a cluster issuer and its audiences, a GitHub issuer and
-// its audience, and the accounts, workflows and fleets of the settings this broker reads. They
-// are the shapes today's config tests use, so a refusal here is the refusal an operator reads.
 const (
 	varIssuer        = "https://kubernetes.default.svc"
 	varAudience      = "agent-secrets"
@@ -44,8 +41,6 @@ const (
 	varRegisterAud   = "example-registration"
 )
 
-// baseEnv is the broker's own settings, which every row needs and none of which an identity
-// provider reads: config's own validEnv, the complete minimal environment its tests start from.
 func baseEnv(t *testing.T) map[string]string {
 	t.Helper()
 	secret := filepath.Join(t.TempDir(), "client-secret")
@@ -65,8 +60,6 @@ func baseEnv(t *testing.T) map[string]string {
 	}
 }
 
-// cluster is the two settings a Kubernetes provider needs before it reads any other: the
-// issuer and one audience.
 func cluster(env map[string]string) map[string]string {
 	env["BROKER_K8S_OIDC_ISSUER"] = varIssuer
 	if env["BROKER_K8S_OIDC_AUDIENCE"] == "" {
@@ -75,15 +68,12 @@ func cluster(env map[string]string) map[string]string {
 	return env
 }
 
-// withGitHubIssuer is the pair a GitHub setting needs before it reads any other.
 func withGitHubIssuer(env map[string]string) map[string]string {
 	env["BROKER_EXCHANGE_GITHUB_ISSUER"] = varGitHubIssuer
 	env["BROKER_EXCHANGE_GITHUB_AUDIENCE"] = varGitHubAud
 	return env
 }
 
-// withFleet is the Google settings a VM setting needs: the audience its tokens carry and one
-// listed fleet.
 func withFleet(env map[string]string) map[string]string {
 	env["BROKER_GOOGLE_OIDC_AUDIENCE"] = varGoogleAud
 	env["BROKER_VM_SERVICES"] = varFleet + "=" + varFleetAccount
@@ -99,8 +89,6 @@ func withFleet(env map[string]string) map[string]string {
 	return env
 }
 
-// withNATS is the hub settings a BROKER_NATS_* variable needs: the auth service answers a hub,
-// so the broker refuses one of its audiences without the URLs and the seeds.
 func withNATS(t *testing.T, env map[string]string) map[string]string {
 	t.Helper()
 	dir := t.TempDir()
@@ -128,8 +116,6 @@ func withNATS(t *testing.T, env map[string]string) map[string]string {
 	return env
 }
 
-// loadWith reads a configuration of baseEnv with each entry of env over it, as the broker reads
-// its environment at start.
 func loadWith(t *testing.T, env map[string]string) (config.Config, error) {
 	t.Helper()
 	all := baseEnv(t)
@@ -141,15 +127,8 @@ func loadWith(t *testing.T, env map[string]string) (config.Config, error) {
 
 func TestEachProviderLoadsItsVariables(t *testing.T) {
 	for _, c := range []struct {
-		// variable is the setting the row holds; good is an environment that sets it to a value
-		// the broker takes, and reads what it parsed to; bad is one it refuses, with the words
-		// of the refusal.
-		variable string
-		// nats is a row whose variable is a NATS audience, which needs the hub the auth service
-		// answers (withNATS) before the broker reads it at all.
-		nats bool
-		// badWithoutNATS keeps the hub settings off the refused environment, for a row whose
-		// refusal is the missing hub itself.
+		variable       string
+		nats           bool
 		badWithoutNATS bool
 		good           map[string]string
 		read           func(*testing.T, config.Config)
@@ -465,10 +444,6 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 	}
 }
 
-// The groups of settings a refusal row needs before the broker reads the setting it is about:
-// the cluster's issuer and audience, those and the exchange audience, the Google audience with a
-// caller of that kind, and those and one listed fleet. withNATS adds the hub the NATS auth service
-// answers.
 func cluster2(env map[string]string) map[string]string {
 	fill(env, "BROKER_K8S_OIDC_ISSUER", varIssuer)
 	if env["BROKER_K8S_OIDC_AUDIENCE"] == "" {
@@ -489,7 +464,6 @@ func googleAudience(env map[string]string) map[string]string {
 	return env
 }
 
-// fill writes value where env holds nothing for name.
 func fill(env map[string]string, name, value string) {
 	if env[name] == "" {
 		env[name] = value

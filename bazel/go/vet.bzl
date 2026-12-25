@@ -15,14 +15,13 @@ Its vet twins keep the test's build inputs without its runfiles, race flag or ta
 Bazel does not link their binaries.
 
 A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
-the module's build constraints. `<name>_tag_sets` compares them with .github/scripts/go_build_tags.py.
+the module's build constraints. `<name>_tag_sets` compares them with bazel/go/go_build_tags.py.
 Supplemental vets read findings from their library and test archive inputs. Files declared only
 on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
 
 load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 VET_ANALYZERS = [
@@ -214,12 +213,46 @@ def vet_subpackages(directory):
     """Vet a subtree whose directory is not itself a Bazel package."""
     return ["//" + native.package_name() + "/" + sub + ":vet_inputs_tree" for sub in native.subpackages(include = [directory + "/**"])]
 
-def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = []):
+_TAG_SCAN_EXCLUDED = [
+    "**/.*",
+    "**/.*/**",
+    "**/_*",
+    "**/_*/**",
+    "**/node_modules/**",
+    "**/testdata/**",
+]
+
+def _tag_scan_skips_dir(part):
+    return part.startswith((".", "_")) or part in ["node_modules", "testdata"]
+
+def vet_tag_files():
+    """Declare the Go files the tag scanner can read below this Bazel package."""
+    nested = native.glob(["**/go.mod"], exclude = _TAG_SCAN_EXCLUDED + ["go.mod"], allow_empty = True)
+    native.filegroup(
+        name = "vet_tag_files",
+        srcs = native.glob(
+            ["**/*.go"],
+            exclude = _TAG_SCAN_EXCLUDED + [path[:-len("go.mod")] + "**" for path in nested],
+            allow_empty = True,
+        ),
+        visibility = ["//" + vet_module(native.package_name()) + ":__pkg__"],
+    )
+
+def vet_tag_sources(packages):
+    """Select the tag scanner's Go sources and metadata for the calling Go module."""
+    module = native.package_name()
+    return ["go.mod", "go.sum"] + [
+        "//" + package + ":vet_tag_files"
+        for package, owner in packages
+        if owner == module and not any([_tag_scan_skips_dir(part) for part in package[len(module):].split("/")])
+    ]
+
+def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = []):
     """Vets the given package aggregates and checks any derived tag matrix."""
     go_vet_test(
         name = name,
         size = "small",
-        input_labels = [str(native.package_relative_label(label)) for label in data + ["//:bazel_pins"]],
+        input_labels = [str(native.package_relative_label(label)) for label in data],
         tags = tags + ["block-network"],
         variants = variants,
     )
@@ -234,19 +267,13 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
         fail("//%s:%s: a vet takes one variant whose sets are derived, darwin_arm64 or the host" % (native.package_name(), name))
     goos, goarch, sets = derived[0]
     package = native.package_name()
-    tree_files(
-        name = name + "_tag_sources",
-        srcs = [":tree"],
-        name_suffixes = [".go"],
-        names = ["go.mod", "go.sum"],
-    )
+    if not tag_sources:
+        fail("//%s:%s: a derived variant requires Go sources and module metadata" % (package, name))
     sh_binary(
         name = name + "_tag_sets_command",
         srcs = ["//bazel/sh:checkout.sh"],
-        data = [
-            ":" + name + "_tag_sources",
-            "//.github/scripts:go_build_tags.py",
-            "//:bazel_pins",
+        data = tag_sources + [
+            "//bazel/go:go_build_tags.py",
             "//bazel/go:vet-tag-sets.sh",
         ],
     )

@@ -56,9 +56,6 @@ func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner 
 	return lease, nil
 }
 
-// InstalledOwners is the owner accounts each App is installed on, which the controller's gh
-// bundle reads at every build (appauth.OwnerInstallations): the two accounts these harnesses'
-// project serves repositories under.
 func (handoffTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"acme", "sjawhar"}, nil
 }
@@ -347,15 +344,6 @@ func phaseRowOf(t *testing.T, h *harness, key string, role claim.Role) *record.P
 	return found
 }
 
-// The implementer's completion of an implementing round names the handoff record it wrote on the
-// Dispatch issue and the commit it pushed, which the route records as reported: it reads the
-// record back from Dispatch, and no branch head and no handoff file on GitHub. A request without a
-// commit, or without a record, is refused before anything is recorded or read. The completion also
-// reads its branch's open pull request on GitHub, as the implement App minted for the repository's
-// owner: one the daemon has not recorded - its opened webhook lost, or still waiting behind the
-// GitHub consumer's backlog - is recorded, and the completion moves the issue to its task's next
-// step, testing in the default steps this issue walks, where without the read it would wait in
-// implementing for that webhook.
 func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubShows(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -394,14 +382,6 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 	}
 }
 
-// One call finishes a step: the implementer's completion carries its report and names no record,
-// and the daemon writes the record itself under the claim's session, keyed by the completion, then
-// applies the completion naming that record. The step moves on, and the tester's task carries the
-// report verbatim with its phase word, the record's version, its author and its head. The same
-// completion sent again once it moved the issue on - after a lost answer - is of the same phase,
-// so it takes the same key: it is answered HANDOFF_ALREADY_RECORDED, and its record written again
-// under that key is the first, which Dispatch replays, so no second record is written. Sent again
-// with another report it is HANDOFF_RETRY_CHANGED. Neither moves anything.
 func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -448,10 +428,6 @@ func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 	assertIssuePhase(t, h, phase.Testing)
 }
 
-// A plugin from contract 46 to 85 sends `ready` on every handoff_complete, `false` on a phase
-// completion and on a check report. The daemon reads `false` by name and ignores it, so such a
-// completion is applied as any completion is, rather than refused for a member the request type
-// does not name.
 func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -468,9 +444,6 @@ func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T
 	}
 }
 
-// A merger's READY from a plugin below contract 86 sends `ready: true`, which at 85 armed the
-// daemon's merge. No daemon at 86 or later merges, so accepting it would record a completion that
-// merges nothing: the call is refused with a code of its own, and nothing is recorded.
 func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -488,9 +461,6 @@ func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
 	}
 }
 
-// `ready` is read by name as a boolean, which is what every plugin from 46 to 85 sends. A `ready`
-// of another type is no body any plugin builds, and the decoder's type check refuses it before
-// the route reads anything: the refusal names the field's type, and nothing is recorded.
 func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -510,10 +480,6 @@ func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
 	}
 }
 
-// An implementer's completion with no open pull request on its branch is refused before anything
-// is applied: the implementer's phase row and the pull request record stay as they were, so the
-// same completion, once the pull request is open, is applied and moves the issue to its task's
-// next step (testing, in the default steps this issue walks).
 func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -539,9 +505,6 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 	}
 }
 
-// GitHub failing the read never blocks a completion: the completion is applied as it is with no
-// read, the read's failure logged at warn, and the issue waits in implementing for a pull request
-// to be recorded, by its opened webhook or the required-checks pass.
 func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -567,15 +530,6 @@ func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T)
 	}
 }
 
-// A completion applied with GitHub's read failing is held in implementing (above), and a pull
-// request recorded after it moves the issue on it only at the commit it reports: the head its
-// report names, which the next step's task names. A pull request that opens at another head moves
-// nothing. The implementer's completion at the held commit sent again is the same completion (its
-// key names the commit and the entry), answered HANDOFF_ALREADY_RECORDED with nothing changed; its
-// completion at the pull request's head moves the issue to its task's next step (testing, in the
-// default steps this issue walks). A pull request that opens at the held commit moves the issue,
-// as before. The refusal of a first completion at another head than the open pull request's,
-// HANDOFF_NO_PULL_REQUEST, is handoff_base_test.go's.
 func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -633,11 +587,6 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 	}
 }
 
-// A completion applied with GitHub's read failing has only the record to say where its pull
-// request stands. With the record holding the pull request open at another head than the
-// completion's commit, the completion is held in implementing, as with none recorded, and the
-// synchronize that brings the head to its commit moves the issue to its task's next step
-// (testing, in the default steps this issue walks).
 func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -662,11 +611,6 @@ func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *tes
 	}
 }
 
-// The opened a completion's own read of GitHub applies ahead of that completion tells the
-// architect nothing of the completion the issue holds at another commit: the completion in the
-// same request decides. Held at headSHA with no pull request recorded, the implementer's completion
-// at the head GitHub shows the pull request open at moves the issue to its task's next step
-// (testing, in the default steps this issue walks), and no pull-request-missing is queued.
 func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -714,9 +658,6 @@ func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) 
 	}
 }
 
-// A recorded pull request closed without merging is no open one: with none open on GitHub the
-// completion is refused naming it, since its close told the architect, which decides the issue's
-// phase, and nothing is recorded.
 func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -739,11 +680,6 @@ func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 	}
 }
 
-// A pull request merged while the issue was in implementing told the architect (pr-merged), and
-// the workflow runs on: GitHub lists no open pull request on the branch, and the completion is
-// applied and moves the issue to its task's next step (testing, in the default steps this issue
-// walks) on the merged record, where a refusal would leave it in implementing with nothing
-// recorded and nobody told.
 func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -761,11 +697,6 @@ func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T)
 	}
 }
 
-// A completion's report is held to its rule before anything is read or recorded: a planner's
-// completion of planning must carry one, of one JSON object within the cap, and a completion
-// naming the record a worker wrote itself is refused HANDOFF_RECORD_RETIRED. The corrected
-// completion - a planner's here, which names no commit - is then applied under the same key,
-// naming the record the daemon wrote of its report under the claim's session.
 func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -804,8 +735,6 @@ func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
 	}
 }
 
-// A handoff record Dispatch did not take is DISPATCH_WRITE_FAILED, 502, with nothing applied, and
-// the same completion sent again once Dispatch takes it is applied, naming the one record written.
 func TestACompletionWhoseRecordDispatchDidNotTakeAppliesNothing(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -834,13 +763,6 @@ func TestACompletionWhoseRecordDispatchDidNotTakeAppliesNothing(t *testing.T) {
 	}
 }
 
-// A completion whose record Dispatch took and whose fact did not apply, sent again with another
-// report, is the same completion changed: Dispatch refuses the key with another body (KEY_REUSED),
-// so it is HANDOFF_RETRY_CHANGED, 409, and nothing is applied; the completion sent again with its
-// first report is applied, naming the record Dispatch replays, and no second record is written.
-// Once it is applied and the issue stands where it did, the same completion sent again is answered
-// HANDOFF_ALREADY_RECORDED and writes no second record, and with another report it is
-// HANDOFF_RETRY_CHANGED again: the applied completion's report is written again under its key.
 func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -872,10 +794,6 @@ func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T
 	}
 }
 
-// A completion that arrives after the issue has left its role's phase - the reviewer's, once its
-// own request for changes moved the issue to implementing - is of the phase the role left, and the
-// workflow core records it there for the next phase to read (its left-phase rule): the daemon writes
-// the reviewer's report as the review record and the row names it.
 func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
 	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
@@ -893,12 +811,6 @@ func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
 	assertIssuePhase(t, h, phase.Implementing)
 }
 
-// The reviewer's own approval moves the issue on as well: the review event takes reviewing to the
-// task's next step, accepting in the default steps this issue walks, the architect's sign-off and
-// a phase that ends with no handoff record, before the reviewer's completion lands. That
-// completion is still of reviewing, the phase the reviewer left, so the route reads its own new
-// review record back against reviewing's word rather than refusing a record for accepting, and
-// the engine records it on the reviewer's row and leaves the issue in accepting for the architect.
 func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
 	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
@@ -919,12 +831,6 @@ func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 	seedEntryRun(t, h, issue, role, record.RunEntry{Entry: 1, Task: "review this change"})
 }
 
-// A completion of a phase its role has left that names no record — its commit alone, as the
-// `legion` tool sent one before it read the record of the phase the role left — is not asked for
-// a record. A tester whose completion of testing was taken, and moved the issue to reviewing,
-// sends the same completion again: its key names testing, the phase it is of, so it is answered
-// HANDOFF_ALREADY_RECORDED. A tester of an issue held from testing is answered
-// HANDOFF_NOT_CURRENT_PHASE. The tester's row and the issue's phase stay as they stood.
 func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -944,7 +850,7 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 		{
 			name: "the issue held from testing",
 			stand: func(t *testing.T, h *harness, _ liveClaim) phase.Phase {
-				holdFrom(t, h, "LEGION-208", phase.Testing)
+				heldByStop(t, h, "LEGION-208", phase.Testing)
 				return phase.Held
 			},
 			code: "HANDOFF_NOT_CURRENT_PHASE",
@@ -969,15 +875,6 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 	}
 }
 
-// An implementer whose issue has left implementing completes it in the shape the `legion` tool
-// sends for an implement report that names no head, or for none at all: the commit its shared
-// workspace stands on, a sibling role's, and no report (pi-shared's handoff-record.ts, its module
-// doc's left-phase rule). The workflow core decides it as every completion of a left phase that
-// carries no report (its left-phase rule): an implementer that left implementing before it completed -
-// it moved the issue back to planning - would have its completion recorded, so one carrying no
-// report is answered HANDOFF_REPORT_REQUIRED, and one whose completion of implementing was taken
-// is answered HANDOFF_NOT_CURRENT_PHASE. The implementer's row stays as it stood either way, so
-// the sibling's commit is never recorded as the implementer's handoff commit.
 func TestHandoffCompleteRefusesAnImplementersLeftCompletionCarryingNoReport(t *testing.T) {
 	t.Parallel()
 	sibling := strings.Repeat("c0de", 10)
@@ -1058,10 +955,6 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 	}
 }
 
-// The implementer's retro writes no handoff, so it reports the commit the workspace stands on, the
-// one its implementing round already reported: the completion is retro's own, not a repeat. Retro
-// ends with no handoff record, and the workflow core refuses a completion carrying a report. Each
-// completion rates the plan, as a production retro's does (handoff_rating_test.go).
 func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
 	t.Parallel()
 	github, facts := newHandoffGitHub(t), &factRecorder{}
@@ -1139,13 +1032,6 @@ func lastCheckReport(t *testing.T, facts *factRecorder) intake.CheckReport {
 	return fact
 }
 
-// checkOpenedAt selects the check path. The role and the look id then identify which look the
-// report records: the look the id names, the check's current one. The look pushed nothing, so it
-// carries no commit, and it names one of the three verdicts. No phase run or GitHub read chooses
-// the report kind. A repeated report of the same look and verdict is answered as already
-// received. The fail, which closes the check on a result its agent recorded, carries the position
-// the issue's Dispatch event log had reached (intake.CheckReport.ResultFloor); the pending and the
-// pass carry none.
 func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -1186,8 +1072,6 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 	}
 }
 
-// A check report names its verdict: one of pass, pending or fail, and nothing else, with nothing
-// recorded otherwise.
 func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -1205,9 +1089,6 @@ func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testi
 	}
 }
 
-// A call naming checkOpenedAt reports no check when none is open, whether none ever opened or
-// an earlier look closed it. The route refuses it before any fact and never falls back to the
-// phase path.
 func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -1225,12 +1106,6 @@ func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 	}
 }
 
-// A second production check of the same issue — a rerun's, after the first closed (a child set
-// back to todo, a root reopened inside its linger) and its merge opened another — counts its looks
-// from one again, so its implementer's report on look 1 is a new fact, not the first check's
-// report of the same look and verdict: the event a report is recorded under must tell the two
-// checks apart (workflow.openCheck replaces the record; nothing clears processed_events). The
-// first check's first look was reported pending, as a first look is; the rerun's must be too.
 func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -1305,10 +1180,6 @@ func checkEvents(t *testing.T, h *harness, key string) int {
 	return count
 }
 
-// A pending report names when the check is next looked at: the checking agent names its own next
-// look, and nothing else would start one. Without it the report is refused CHECK_WAKE_REQUIRED
-// before the fact is applied, so no event is marked processed, the look stays open, and the same
-// report sent again with a time is recorded under the event the refused one would have taken.
 func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRecorded(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -1341,9 +1212,6 @@ func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRec
 	}
 }
 
-// A wake has no place on a report no look follows: a pass and a fail each close the check, and a
-// pending on the check's last look closes it as not run. Each is refused CHECK_WAKE_UNEXPECTED
-// with nothing recorded.
 func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1376,15 +1244,6 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 	}
 }
 
-// A report is the check's own role's: the role the check records when it opened
-// (record.ProductionCheck.Role), which the project's setting decides, and no other role of the
-// issue. Another role's report is refused CHECK_ROLE_MISMATCH, naming both roles, with nothing
-// recorded and the record unchanged, and the same look's report from the check's own role is
-// taken.
-//
-// The role is read before the look id, and no turn of the claim is read at all, so another
-// role's report is refused for its role even when it gives the current look's id, which only
-// the look's task gives and so no other role's session holds.
 func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -1413,10 +1272,6 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 	}
 }
 
-// The commit is a phase completion's field, read once the grant is redeemed and the record says
-// the call is one: an expired grant is refused before the missing commit is, a phase completion
-// without a commit is still refused for it, and an implementer's verdict on a phase completion is
-// still a field of the tester's and of a role of the issue's plan's alone.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
@@ -1495,11 +1350,6 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 	}
 }
 
-// A completion the workflow refused while the child's tree lingered is recorded as processed under
-// its key. Re-admission starts a new generation of the tree, raising the root's generation and the
-// tree's run and no member's, and restarts the child's worker in the phase it stood in; the same
-// completion there belongs to the new generation, so the key names the tree's run and the
-// completion is applied rather than answered already received.
 func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -1520,11 +1370,6 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 	}
 }
 
-// A worker told to wait replies WAITING and its turn ends, which retires the delivery. A notice
-// then wakes it — Envoy starts that turn itself — and the completion it reports there is still the
-// run's whose task it took: a tester waiting on CI, an implementer waiting on a review, a merger
-// waiting on a person. So the claim keeps the run it is serving past the turn that ended, and
-// only a claim that has taken no task at all is refused.
 func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -1547,10 +1392,6 @@ func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T)
 	}
 }
 
-// A completion of the run that is over is refused before any fact is applied, so nothing is
-// recorded under its key: the retry at the same commit is refused the same way (never answered
-// ALREADY_RECORDED, which would tell the worker it was received), and the new run's completion of
-// the same phase at the same commit reaches the workflow.
 func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1619,14 +1460,6 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 	}
 }
 
-// A pull request waiting to be merged that the merger sends back to the implementer with its own
-// backward move is worked again in the same run, with the same claim. The key the route builds
-// tells one implementing pass from the last by the pass count, so that move back has to open a
-// pass of its own: otherwise the pass's completion would take the key of the pass before at the
-// same count and be answered HANDOFF_ALREADY_RECORDED, which tells the worker it was received
-// when nothing moved. Its completion is the new pass's, and moves the issue on to testing. The
-// move back is no review, so it counts no review round; the pass it counts is the one the key is
-// built on.
 func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -1699,10 +1532,6 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	}
 }
 
-// The wait that follows a task's turn can be hours long — a tester on CI, a merger on a person —
-// and a daemon restarted inside it rebuilds the machine from the store. The run the claim serves
-// has to be there, or the completion the worker reports when a notice finally wakes it is refused
-// by a daemon that has forgotten which run it was working.
 func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -1728,11 +1557,6 @@ func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
 	}
 }
 
-// Oh My Pi's own agent_start names no prompt, and a turn's completion can reach the route before
-// the machine has read any start that would confirm the task, so the claim holds its task
-// acknowledged and unconfirmed. A worker on its first task has no earlier run to fall back on,
-// and its completion would be refused; the task it holds is the only run it can be working, so
-// that is what the completion is attributed to.
 func TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -1816,17 +1640,6 @@ func (c *turnClock) fire(after time.Duration) int {
 	return len(due)
 }
 
-// dispatch://INFRA-2947's case, which the specification makes R4's own acceptance
-// (dispatch://INFRA-3276): a worker whose turn the daemon's task starts, and whose first call in
-// it is handoff_complete, is accepted. The tester served an entry of its phase before this one, so
-// the completion is the new task's only once the turn confirms that task. The task's prompt is
-// acknowledged, Oh My Pi's pre-turn work outlasts the daemon's five-second wait, which takes the
-// task back under its id, and the turn starts late; a re-send of the task lands while it runs.
-// Before, the late start confirmed nothing and every completion was refused as the earlier task's
-// (HANDOFF_STALE_ASSIGNMENT when the case was measured, HANDOFF_STALE_ENTRY since) until a
-// relaunch. Now the start is matched to the first prompt, still outstanding (supervise's
-// Machine.outstanding), and the re-send takes back nothing of that turn, whether the shim answers
-// it from its record of the first prompt or the agent refuses it busy at its send.
 func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 	t.Parallel()
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
@@ -1896,17 +1709,6 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 	}
 }
 
-// A task the agent refused is not a task it read, whichever way it refused. In a turn of its own
-// ("Agent is already processing", the d9194522 sequence) it never saw this prompt; with no turn
-// running (a provider answering "No API key found" before any turn began) the prompt did not run
-// at all. Either way the refusal leaves the claim serving no run, and what becomes of a
-// completion arriving in whatever turn follows is decided by the task the claim still holds
-// rather than by the refusal: a task the route can place in the issue's current work — its own
-// generation and its own phase — carries the run and the entry that completion is recorded
-// against, and a claim holding anything else is refused HANDOFF_NO_RUN. The two refused cases
-// here hold a task that names no phase, which places it in no phase's work; the third holds a
-// task of the issue's own generation and phase, and the worker that went on and did that phase's
-// work in the turn after the refusal is not made to lose it.
 func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1984,10 +1786,6 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 	}
 }
 
-// An operator's task belongs to no run: it carries no generation, and the operator asked for it
-// whatever phase the issue is in. Running one must not cost the worker the run it is serving —
-// before, the operator's task became the claim's run and the phase stayed open behind a worker
-// whose every completion was refused.
 func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -2021,11 +1819,6 @@ func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
 	}
 }
 
-// A confirmation a busy refusal takes back names a turn the delivery never had: the pane was
-// working something else, which is the sequence this branch saw live at `d9194522`. The next
-// run's task has not been taken, so a completion arriving in that foreign turn is still the old
-// run's — and the route refuses it as stale, rather than crediting the new run with a completion
-// of a task nobody has read.
 func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
@@ -2067,13 +1860,6 @@ func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) 
 	}
 }
 
-// A claim that has taken no task cannot say which run a completion belongs to: an operator
-// running the command by hand, or a worker that never confirmed a delivery. The route sends such a
-// completion to the workflow core with no run and what the claim holds, and the core's refusal is
-// the answer: HANDOFF_NO_RUN, naming what the claim holds, with no handoff record written and the
-// completion's key left unspent, so the same completion in the turn of the issue's own task is
-// taken. The route itself refuses no completion for its run, so a server with no runner answers it
-// otherwise.
 func TestTheWorkflowCoreRefusesACompletionFromAClaimThatTookNoTask(t *testing.T) {
 	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
@@ -2130,14 +1916,6 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 	}
 }
 
-// A worker whose task was sent and never acknowledged — a lost prompt, a refusal the agent made
-// in a turn of its own, an adoption that failed — does the phase's work anyway, in whatever turn
-// follows, and its claim serves no run to attribute the completion to. Refusing it costs the
-// issue a phase for nothing, so the route takes the run and the entry from the task the
-// claim is holding when that task is the issue's own current generation and phase: the completion
-// is recorded against that task's run, not refused and not credited to some other one. The
-// entry it adopts with the run is what
-// TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry pins.
 func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -2156,14 +1934,6 @@ func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
 	}
 }
 
-// The fallback is only as wide as the state it was written for: the task the claim holds has to
-// be the issue's own current generation and its own current phase, and at step the role of the
-// selected task's current place. A claim holding no task, one of a run the issue has left, one of
-// another phase, or one of a step its role does not run is still refused HANDOFF_NO_RUN with
-// nothing recorded, and the refusal says what the claim holds — naming the run or the phase of
-// the task when it holds one — that nothing was recorded, and what the worker does next, as the
-// HANDOFF_NO_RUN refusal itself tells it (noRunCompletion): never the work again, never a second
-// handoff.
 func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2252,14 +2022,6 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 	}
 }
 
-// The run adopted from the held task never buys that task's completion past the entry fence: the
-// tester's first testing task was lost, CI went red while it worked, and the issue came back to
-// testing on a second entry its row already names — which the claim cannot be given, since a
-// second delivery is refused while the first is pending. So the completion is the earlier
-// entry's, and the route reads the entry from the very task it took the run from. Without that,
-// the fence would compare the row against the 0 a claim serving no run answers, stop comparing
-// for every completion this fallback admits, and take the next testing phase's completion from
-// the turn before it.
 func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -2289,12 +2051,6 @@ func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
 	}
 }
 
-// The run a completion belongs to is the run of the task the worker is working, and the daemon
-// reads it from the delivery that turn confirmed rather than from the pane: a live worker is
-// handed the next run's task without being relaunched, so its own environment still names the run
-// it was launched for. The route refuses a completion attributed to a run the issue has left, and
-// its refusal names that run; the engine's own guard (TestACompletionFromAnInterruptedRunIsRefused)
-// covers an issue that moves between the route's read and the fact's transaction.
 func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2357,11 +2113,6 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 	}
 }
 
-// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, on the
-// tester's step, and the tester's own claim. The same report from each is a completion of its own,
-// so the two take two keys, and the workflow's refusal of the one, recorded under its key, never
-// answers the other's completion HANDOFF_ALREADY_RECORDED. The role's own claim, and a grant that
-// names no claim, keep the key a completion had before.
 func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}

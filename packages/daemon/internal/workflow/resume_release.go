@@ -103,38 +103,14 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 	return nil
 }
 
-// OutOfWorkflowStart is the start the daemon's boot gives a claim the project release stopped of
-// an issue the workflow has taken out (startReleaseStopped), as OutOfWorkflowStartOf answers it:
-// one of its three, the look's and the retro's together for a claim that is both the look's role
-// and the retro's agent, and none for a claim the boot leaves as the release stopped it.
 type OutOfWorkflowStart struct {
 	Look      *record.ProductionCheck
 	RetroRun  uint64
 	RetroWake bool
 }
 
-// Starts is whether the boot starts the claim at all.
 func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun != 0 || s.RetroWake }
 
-// OutOfWorkflowStartOf is the one rule of which claims of issue, an issue the workflow has taken
-// out (not record.InWorkflow), the daemon's boot starts again after the project release stopped
-// them, and with what start: token's claim of role is started, at now, where that issue still runs
-// it. That is the role of an open production check of the issue while its look is open, which the
-// release stopped mid-look (record.ProductionCheck.Role), and the agent of the issue's open retro
-// after its close or the architect of a tree root while the tree takes a retro's wake, the claims
-// a retro after a close holds a pod for, read by that one rule (RetroWakeOf). Each merge of an
-// issue keeps its own check, so two checks can stand open side by side; the claim is started on
-// the newest open check whose look is open and whose role is role, and a look of an older check
-// the claim worked ends at its own bound (internal/daemon's checkLook). A claim that is both
-// the look's role and the retro's agent (a check whose role is the implementer, which only a check
-// opened before its role was recorded holds, since `production_check` takes only `off` or `tester`)
-// is answered both, since the look's start alone would leave it stopped where the look ends before
-// that start runs (startReleaseStopped). The look's role is never the architect, so it is answered
-// no retro's wake. Every other claim of such an issue is its close's to stop, and the boot leaves
-// it stopped.
-// It is the one rule the boot's start (startReleaseStopped), the wait of a delivery for such a
-// claim (internal/daemon's bootStartComing) and the release's line of each claim it stops
-// (internal/daemon's bootLeaves) read, so they apply the same test, each at its own moment.
 func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, role claim.Role,
 	now time.Time) (OutOfWorkflowStart, error) {
 	open, err := records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
@@ -153,17 +129,6 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 	return OutOfWorkflowStart{RetroRun: run, RetroWake: architect}, nil
 }
 
-// LeftToTaskRestart is whether the daemon's boot leaves a claim of role on issue, an issue in the
-// workflow, as the project release stopped it, for the restart of issue's stopped task: role is
-// the role of the step whose process the task's stop stopped (StoppedStepRole), while that stop
-// holds the issue, whether its architect stopped the task (stop_task) or a boot did for a role the
-// deployment no longer defines (stopLostRoles). That role starts again only when its task does,
-// by a start that sends it its work; every other start of it while the hold stands finishes at
-// the outbox without acting, so a start of the boot's would leave the claim stopped by the
-// release and every delivery for it waiting for a start that never runs. It is the one rule the
-// boot's start (startStoppedClaim), the wait of a delivery for such a claim (internal/daemon's
-// bootStartComing) and the release's line of each claim it stops (internal/daemon's bootLeaves)
-// read, so they apply the same test, each at its own moment.
 func LeftToTaskRestart(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	stopped, err := StoppedStepRole(ctx, records, tx, issue, "")
 	return err == nil && stopped == role, err
@@ -282,7 +247,7 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 		if err != nil {
 			return err
 		}
-		request := startRequest(scope, stepRole, named, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true})
+		request := startRequest(scope, stepRole, named, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true}, e.cfg.TaskPluginFloor)
 		if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
 			return err
 		}

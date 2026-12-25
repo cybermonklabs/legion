@@ -23,11 +23,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The real workflow publishes the registered controller through its outbox. Only a current
-// registration published with controller_p0 enabled grants P0 to the proven session.
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
-	r := newDispatchBrokerRig(t, 15*time.Minute)
+	r := prepareDaemonTemplateAlongside(t, func() *dispatchBrokerRig {
+		return newDispatchBrokerRigWith(t, 15*time.Minute, func(r *dispatchBrokerRig) {
+			r.createProject(rigP, "The controller's project")
+			r.createProject(rigQ, "The other project")
+			r.pIssue = r.createIssue(rigP, "Initial controller can set P0", "")
+			r.pDaemon = r.createIssue(rigP, "Replacement controller can set P0", "")
+		})
+	})
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	project, err := claim.ProjectToken(rigP)

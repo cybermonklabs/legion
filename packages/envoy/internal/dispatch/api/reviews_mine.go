@@ -59,19 +59,24 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
-        review.content_sha256, review.content_sha256_source,
+        review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
         `+historyRoot("ar.issue_key")+`, count(*) over ()
  from artifact_reviews review
  join artifacts ar on ar.id = review.artifact_id
+ left join issues child on child.key = ar.issue_key
+ left join projects p on p.key = ar.project_key
  left join lateral (
    select id, created_at from events where issue_key = ar.issue_key and seq = review.event_seq
    union all
    select id, created_at from events
    where ar.issue_key is null and artifact_id = ar.id and seq = review.event_seq
  ) e on true
- where review.ask_id is null and review.kind = 'person'
-   and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1 `+where+`
+ where (
+   (review.ask_id is null and review.kind = 'person'
+     and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1)
+   or (review.kind = 'parent_owner' and user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1)
+ ) `+where+`
  order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc
  limit $2 offset $3`, args...)
 	if err != nil {
@@ -83,7 +88,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
-			&actor, &row.Reason, &row.AskID, &row.CreatedAt, &row.ContentSHA256, &row.ContentSHA256Source,
+			&actor, &row.Reason, &row.AskID, &row.CreatedAt, &row.ContentSHA256, &row.ContentSHA256Source, &row.ParentIssueKey,
 			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &response.Total); err != nil {
 			return response, fmt.Errorf("scan my review: %w", err)
 		}

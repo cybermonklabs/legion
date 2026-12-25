@@ -1,18 +1,3 @@
-// The record of each step names the models that answered it, or says that it does not know them.
-// A record names the step's set model and each model that answered, with its calls, most first.
-// Where the daemon cannot know those calls, the record's list of answers is null.
-//
-// Each walk boots the whole daemon over the real Dispatch (stepRecordsRig). The rig's stand-in
-// shim counts each answer of its agent as the real shim does, and it answers the daemon's reads of
-// those counts. A walk reads each record back from Dispatch, and each read a step used from the
-// daemon's own log.
-//
-// Four walks run their reads on a held clock (heldClock), whose bounds fire only when the walk
-// fires them. In TestAStepRecordCountsTheCallsOfItsAgent, a planner's completion arms its bound and
-// stops it. In TestAStepRecordSaysWhenItDoesNotKnow, a read of a disconnected agent fails at once,
-// and a read of an agent that answers no read fails at the bound. In
-// TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld, a read behind a held writer fails at the
-// bound.
 package daemon
 
 import (
@@ -49,9 +34,6 @@ var plannedRound = api.HandoffCompleteRequest{Summary: "planned"}
 
 var implementedRound = api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}
 
-// A step's record counts the calls of its agent: its set model, and each model that answered with
-// its calls, most first. The calls are those the launch made between the read the step's start used
-// and the read its end used.
 func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 	t.Parallel()
 	t.Run("a completion counts the calls of two models", func(t *testing.T) {
@@ -111,8 +93,6 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 	})
 }
 
-// A step's record says that it does not know its calls wherever the daemon cannot count them: its
-// list of answers is null. It still names the set model and the model that answered it last.
 func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{})
@@ -296,8 +276,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	})
 }
 
-// A step whose agent's launch exited and was made again adds the calls of both launches. The first
-// launch's final totals count from the start's read, and the second launch counts from zero.
 func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 	t.Parallel()
 	t.Run("the final totals of one launch and the reads of the next", func(t *testing.T) {
@@ -396,7 +374,6 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 	})
 }
 
-// A daemon started through run enables pass marks and its pump answers them.
 func TestABootEnablesStreamPasses(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -412,11 +389,6 @@ func TestABootEnablesStreamPasses(t *testing.T) {
 	}
 }
 
-// A read of an agent's calls ends at its bound while the daemon's writer to that agent is held. The
-// planner's shim reads 4096 bytes of a prompt just under a frame's limit and then reads nothing. The
-// daemon's write of that prompt stays unfinished, and the completion's read waits behind it. Once
-// the walk fires the read's bound on the held clock, the completion answers and planning ends with
-// no counts.
 func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("the completion answers once the read's bound fires", func(t *testing.T) {
@@ -470,10 +442,6 @@ func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 	})
 }
 
-// A read that gave no totals logs one reason. A write that the read's bound cut fails with an
-// error that wraps both stream.ErrClosed and the bound (stream's connWriter). The connection
-// closed because the bound cut the write, so the reason is the bound. The same holds where the
-// fact's own context cut it.
 func TestTheReasonOfAReadThatGaveNoTotals(t *testing.T) {
 	t.Parallel()
 	cut := func(cause error) error { return fmt.Errorf("%w: the write was cut: %w", stream.ErrClosed, cause) }
@@ -497,13 +465,6 @@ func TestTheReasonOfAReadThatGaveNoTotals(t *testing.T) {
 	}
 }
 
-// A fact's read of its agents' totals waits for the writes of their final totals a step's end
-// reads, within one bound of streamDrainBound on the read's clock that also bounds the reads
-// (readTotals): a write already under way when the read starts; the write of a launch whose read
-// the shim refused because its harness exited, which the shim sends next; and a write the stream
-// read from a connection that is gone, once the pump has taken its frames. A write of another
-// claim holds nothing. The planner's machine records its process at generation 2, and its launch
-// at generation 1 ended.
 func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 	t.Parallel()
 	ended := record.LaunchKey{Claim: totalsPlanner, Generation: 1}
@@ -635,7 +596,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateReady,
+		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateReady,
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: totalsPlanner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
 	if err != nil {
 		t.Fatalf("build the planner's machine: %v", err)

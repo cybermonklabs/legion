@@ -17,31 +17,25 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
-// promptShell gives the prompt a parent interactive shell in the same session, so
-// its process group is not orphaned and the kernel really stops it on Ctrl-Z.
 type promptShell struct {
-	t          *testing.T
-	controller *os.File
-	ctlFd      int // controller's fd, read once: (*os.File).Fd() would switch it to
-	// blocking mode, silently breaking every later SetReadDeadline on controller.
-	terminal int
-	bash     *exec.Cmd
-	out      bytes.Buffer
-	from     int // where next looks from in out
-	pid      int
-	history  string
-	typed    []string // the commands start and foregroundState typed, as the history holds them
-	env      string   // variables start sets for the helper, each followed by a space
-	// wrapperIgnores is the signals start's wrapper shell ignores (`trap '' <signals>`), which the
-	// helper it starts inherits as ignored; "TSTP" when empty.
+	t              *testing.T
+	controller     *os.File
+	ctlFd          int
+	terminal       int
+	bash           *exec.Cmd
+	out            bytes.Buffer
+	from           int
+	pid            int
+	history        string
+	typed          []string
+	env            string
 	wrapperIgnores string
 }
 
-// rawFd answers f's file descriptor through its SyscallConn, which, unlike
-// (*os.File).Fd(), never switches f to blocking mode.
 func rawFd(f *os.File) (int, error) {
 	raw, err := f.SyscallConn()
 	if err != nil {
@@ -54,15 +48,6 @@ func rawFd(f *os.File) (int, error) {
 	return fd, nil
 }
 
-// newPromptShell starts the interactive shell the prompt runs under, in a terminal of its own. It
-// runs under `env --default-signal`, with each of createSignals at its default action, so neither
-// it nor the jobs it starts inherit an ignore of SIGHUP or SIGINT from this test process (a job run
-// in the background of a script ignores SIGINT, nohup SIGHUP), at which the prompt rightly goes on
-// reading: a row's Ctrl-C or hang-up reaches the prompt as a terminal's would. Those two are the
-// ones that can reach it, since Go keeps an inherited ignore only for them and puts its own
-// handler, which a child gets back as the default, on SIGQUIT and SIGTERM; the list names all four
-// of createSignals anyway. A row that needs a signal ignored sets it in the wrapper shell it starts
-// (wrapperIgnores).
 func newPromptShell(t *testing.T) *promptShell {
 	t.Helper()
 	controller, tty := openPTY(t)
@@ -101,8 +86,6 @@ func (s *promptShell) send(text string) {
 	}
 }
 
-// holdReads has the helper announce each untimed read and announce and hold each timed read until
-// the test calls release (AGENT_SECRETS_JOB_HOLD_READS). Call it before start.
 func (s *promptShell) holdReads() (release func()) {
 	s.t.Helper()
 	file := filepath.Join(s.t.TempDir(), "release")
@@ -115,8 +98,6 @@ func (s *promptShell) holdReads() (release func()) {
 	}
 }
 
-// nextReadWait advances to the next read announcement with bound ms (-1 for an untimed read).
-// It matches through the end of the line so it does not mistake 1000 for 10000.
 func (s *promptShell) nextReadWait(ms int64) {
 	s.t.Helper()
 	want := fmt.Sprintf("READ_WAIT=%d\r\n", ms)
@@ -125,17 +106,10 @@ func (s *promptShell) nextReadWait(ms int64) {
 	}
 }
 
-// setupOutranDeadline is what the helper prints when its prompt, given a deadline inside the
-// entry (AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY), reached its first check of that deadline only
-// after it had passed, before it read anything: the machine stalled across the moment between
-// the helper setting the deadline and the prompt's first read.
 const setupOutranDeadline = "SETUP_OUTRAN_DEADLINE"
 
-// deadlineReached is the helper's announcement that the value deadline has passed.
 const deadlineReached = "DEADLINE_REACHED"
 
-// stallRetries starts the scenario again in a fresh shell when setup did not establish the entry
-// state the scenario needs before the value deadline. A third such run fails the test.
 func stallRetries(t *testing.T, scenario func(s *promptShell) bool) {
 	t.Helper()
 	for attempt := 1; !scenario(newPromptShell(t)); attempt++ {
@@ -146,27 +120,22 @@ func stallRetries(t *testing.T, scenario func(s *promptShell) bool) {
 	}
 }
 
-// reset forgets what the terminal has shown so far.
 func (s *promptShell) reset() {
 	s.out.Reset()
 	s.from = 0
 }
 
-// wait waits until the terminal has shown want (waitFirst).
 func (s *promptShell) wait(want string) {
 	s.t.Helper()
 	s.waitFirst(want)
 }
 
-// waitFirst waits until the terminal has shown one of wants, and answers the one it showed first.
 func (s *promptShell) waitFirst(wants ...string) string {
 	s.t.Helper()
 	first, _ := s.waitFrom(0, wants...)
 	return first
 }
 
-// next waits for the first of wants after the last match and advances past it, so a test can
-// wait for the same announcement several times.
 func (s *promptShell) next(wants ...string) string {
 	s.t.Helper()
 	first, end := s.waitFrom(s.from, wants...)
@@ -174,10 +143,6 @@ func (s *promptShell) next(wants ...string) string {
 	return first
 }
 
-// waitFrom waits until the terminal has shown, at or after from, one of wants, and answers the
-// one it showed first and where that match ends. Each read's 50 ms deadline is how a read of the
-// terminal is made to come back at all, not a bound on the wait: what one read does not bring, the
-// next brings.
 func (s *promptShell) waitFrom(from int, wants ...string) (string, int) {
 	s.t.Helper()
 	buf := make([]byte, 4096)
@@ -200,22 +165,14 @@ func (s *promptShell) waitFrom(from int, wants ...string) (string, int) {
 	}
 }
 
-// helperTimeout is the -test.timeout the helper starts with: what is left of this test binary's
-// deadline less waitMargin. So the helper's waits (waitsGaveUp) give up waitMargin before
-// this process's waits do, and the helper's own text, such as "bash's line editor never took the
-// terminal", is on the terminal while the test still reads it. The helper's alarm comes when this
-// process's waits give up, by which time the test has failed. With no deadline (-timeout 0) the
-// helper has none either, and the test that started it kills it in its cleanup.
 func helperTimeout(t *testing.T) string {
 	deadline, ok := t.Deadline()
 	if !ok {
 		return ""
 	}
-	return " -test.timeout=" + max(time.Until(deadline)-waitMargin, time.Millisecond).String()
+	return " -test.timeout=" + max(time.Until(deadline)-waitMargin(), time.Millisecond).String()
 }
 
-// start launches the helper and waits for its label (foreground) or the start of the prompt
-// (background). It returns false if a mid-entry test's setup timed out before the label.
 func (s *promptShell) start(wrapper bool, background bool) bool {
 	s.t.Helper()
 	reference := ""
@@ -262,8 +219,6 @@ func (s *promptShell) start(wrapper bool, background bool) bool {
 	return true
 }
 
-// foregroundState is the terminal state, as termiosKey writes it, that bash hands a
-// foreground job: what a fresh foreground command reads at its start.
 func (s *promptShell) foregroundState() string {
 	s.t.Helper()
 	s.reset()
@@ -277,7 +232,6 @@ func (s *promptShell) foregroundState() string {
 	return strings.Fields(s.out.String()[start:])[0]
 }
 
-// termiosKey is every field of t, as one shell-safe word.
 func termiosKey(t *unix.Termios) string {
 	return fmt.Sprintf("%x.%x.%x.%x.%x.%x.%x.%x", t.Iflag, t.Oflag, t.Cflag, t.Lflag, t.Line, t.Cc[:], t.Ispeed, t.Ospeed)
 }
@@ -298,9 +252,6 @@ func (s *promptShell) waitForeground(pid int) {
 	}
 }
 
-// requireForegroundRead is the kernel probe of a test that reads, through the pseudo-terminal's
-// controller (waitForeground), which process group holds the terminal: Linux answers TIOCGPGRP
-// there, and gVisor answers ENOTTY. It asks a fresh pair's controller.
 func requireForegroundRead(t *testing.T) {
 	t.Helper()
 	controller, _ := openPTY(t)
@@ -350,8 +301,6 @@ func (s *promptShell) noShellValue(markers ...string) {
 	}
 }
 
-// labelCheck passes the prompt's writes to stderr and records whether its label
-// reached the terminal only while the prompt held it: in the foreground, echo off.
 type labelCheck struct {
 	shown, held bool
 }
@@ -409,37 +358,29 @@ func TestPromptJobHelper(t *testing.T) {
 		}
 		reference = termiosKey(saved)
 	} else {
-		for ; ; time.Sleep(time.Millisecond) {
+		testwait.Eventually(t, "bash's line editor to take the terminal", func() bool {
 			tio, err := unix.IoctlGetTermios(0, unix.TCGETS)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tio.Lflag&unix.ICANON == 0 {
-				break
-			}
-			if waitsGaveUp(t) {
-				t.Fatal("bash's line editor never took the terminal")
-			}
-		}
+			return tio.Lflag&unix.ICANON == 0
+		})
 		fmt.Println("PROMPT_STARTING")
 		if os.Getenv("AGENT_SECRETS_JOB_AFTER_SHELL_EXIT") != "" {
 			shell, err := unix.Getsid(0)
 			if err != nil || shell <= 0 {
 				t.Fatalf("read the shell's session ID: %d, %v", shell, err)
 			}
-			for ; ; time.Sleep(time.Millisecond) {
+			testwait.Eventually(t, "the session-leader shell to exit", func() bool {
 				leader, err := readProcStat(shell)
-				if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) ||
-					(err == nil && (leader.state == 'Z' || leader.state == 'X')) {
-					break
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
+					return true
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
-				if waitsGaveUp(t) {
-					t.Fatal("the session-leader shell never exited")
-				}
-			}
+				return leader.state == 'Z' || leader.state == 'X'
+			})
 			var group int
 			for {
 				group, err = unix.IoctlGetInt(0, unix.TIOCGPGRP)
@@ -562,8 +503,6 @@ func TestPromptJobHelper(t *testing.T) {
 		restoreErr == nil && termiosKey(restored) == reference, label.shown && label.held)
 }
 
-// jobStopped waits until bash's job table shows job 1 stopped: fg sends SIGCONT only to a
-// job bash has already seen stop.
 func (s *promptShell) jobStopped() {
 	s.t.Helper()
 	for ; ; time.Sleep(10 * time.Millisecond) {
@@ -579,8 +518,6 @@ func (s *promptShell) jobStopped() {
 	}
 }
 
-// allInputRead waits until the terminal holds nothing unread: the prompt has read all that was
-// sent, so none of it is left for the shell.
 func (s *promptShell) allInputRead() {
 	s.t.Helper()
 	for ; ; time.Sleep(time.Millisecond) {
@@ -597,7 +534,6 @@ func (s *promptShell) allInputRead() {
 	}
 }
 
-// processState is the state letter /proc gives process pid ("T" while stopped).
 func processState(t *testing.T, pid int) string {
 	t.Helper()
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
@@ -607,20 +543,16 @@ func processState(t *testing.T, pid int) string {
 	return strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+2:]))[0]
 }
 
-// catches reports whether process pid has a handler of its own installed for sig.
 func catches(t *testing.T, pid int, sig syscall.Signal) bool {
 	t.Helper()
 	return signalMaskHas(t, pid, "SigCgt", sig)
 }
 
-// ignores reports whether process pid ignores sig (SIG_IGN).
 func ignores(t *testing.T, pid int, sig syscall.Signal) bool {
 	t.Helper()
 	return signalMaskHas(t, pid, "SigIgn", sig)
 }
 
-// signalMaskHas reports whether the signal mask field (SigCgt, SigIgn) of /proc/<pid>/status holds
-// sig.
 func signalMaskHas(t *testing.T, pid int, field string, sig syscall.Signal) bool {
 	t.Helper()
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
@@ -640,9 +572,6 @@ func signalMaskHas(t *testing.T, pid int, field string, sig syscall.Signal) bool
 	return false
 }
 
-// requireSignalDispositions is the kernel probe of a test that reads how a process handles a
-// signal from its /proc/<pid>/status (catches, ignores): Linux's has SigCgt and SigIgn lines,
-// and gVisor's has neither. It reads this process's own.
 func requireSignalDispositions(t *testing.T) {
 	t.Helper()
 	status, err := os.ReadFile("/proc/self/status")

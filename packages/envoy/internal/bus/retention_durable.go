@@ -11,8 +11,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const retentionDurablePrefix = "keep-to-max-age-g"
@@ -26,24 +24,10 @@ func RetentionDurableName(generation int) string {
 	return retentionDurablePrefix + strconv.Itoa(generation)
 }
 
-func retentionFilters(subjects []string) []string {
-	var filters []string
-	for _, subject := range subjects {
-		if subject == contracts.GithubTopicPrefix+">" {
-			filters = append(filters, contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix+"*.*")...)
-			continue
-		}
-		filters = append(filters, subject)
-	}
-	return filters
-}
-
-var compiledRetentionFilters = retentionFilters(streamCarriedSubjects)
-
 func RetentionDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:        RetentionDurable,
-		FilterSubjects: slices.Clone(compiledRetentionFilters),
+		FilterSubjects: slices.Clone(streamCarriedSubjects),
 		AckPolicy:      nats.AckExplicitPolicy,
 		MaxDeliver:     -1,
 		DeliverPolicy:  nats.DeliverAllPolicy,
@@ -111,7 +95,7 @@ func olderRetentionDurables(ctx context.Context, js nats.JetStreamContext) ([]*n
 }
 
 func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, older []*nats.ConsumerInfo) error {
-	own := compiledRetentionFilters
+	own := streamCarriedSubjects
 	for _, info := range older {
 		name := info.Name
 		outside := slices.DeleteFunc(consumerFilters(info.Config), func(filter string) bool {
@@ -132,7 +116,7 @@ func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js n
 }
 
 func coveringFilters(older []*nats.ConsumerInfo) []string {
-	filters := slices.Clone(compiledRetentionFilters)
+	filters := slices.Clone(streamCarriedSubjects)
 	for _, info := range older {
 		filters = append(filters, consumerFilters(info.Config)...)
 	}
@@ -140,7 +124,7 @@ func coveringFilters(older []*nats.ConsumerInfo) []string {
 }
 
 func uncoveredSubjects(subjects, covering []string) []string {
-	return slices.DeleteFunc(retentionFilters(subjects), func(subject string) bool {
+	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
 		return slices.ContainsFunc(covering, func(filter string) bool { return SubjectContains(filter, subject) })
 	})
 }
@@ -269,9 +253,9 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	case update.declined:
 		return nil
 	}
-	logger.Info("envoy nats stream retention switched; the retention durable keeps every non-CI message to the stream's age",
+	logger.Info("envoy nats stream retention switched; the retention durable keeps the notifications to the stream's age",
 		slog.String("stream", Stream), slog.String("from", update.from.Config.Retention.String()), slog.String("to", nats.InterestPolicy.String()),
-		slog.String("durable", RetentionDurable), slog.Any("filters", compiledRetentionFilters))
+		slog.String("durable", RetentionDurable), slog.Any("filters", streamCarriedSubjects))
 	return nil
 }
 

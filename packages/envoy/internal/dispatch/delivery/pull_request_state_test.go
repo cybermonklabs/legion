@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -62,7 +62,7 @@ func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 
 func (s stateIntake) subjects(issue string) []int {
 	s.t.Helper()
-	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{}, nil)
 	if err != nil {
 		s.t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
@@ -132,9 +132,18 @@ func TestAReopenedPullRequestIsOpenAgain(t *testing.T) {
 		}
 	}
 	step("opened", "open", "2026-11-23T21:39:22Z", "open", 1)
+	if _, err := intake.pool.Exec(intake.ctx, `update pull_request_heads set ci_read_sha = head_sha
+		where repo = 'acme/widgets' and number = $1`, number); err != nil {
+		t.Fatalf("stamp the initial head as read: %v", err)
+	}
 	step("closed", "closed", "2026-11-23T21:58:13Z", "closed", 0)
 	step("labeled", "closed", "2026-11-23T21:59:00Z", "closed", 0)
 	step("reopened", "open", "2026-11-23T22:05:00Z", "open", 1)
+	var read *string
+	if err := intake.pool.QueryRow(intake.ctx, `select ci_read_sha from pull_request_heads
+		where repo = 'acme/widgets' and number = $1`, number).Scan(&read); err != nil || read != nil {
+		t.Fatalf("CI read stamp after reopening the same head = %v, %v; want no stamp", read, err)
+	}
 	step("labeled", "open", "2026-11-23T22:06:00Z", "open", 1)
 	step("closed", "closed", "2026-11-23T22:10:00Z", "closed", 0)
 }
@@ -448,7 +457,4 @@ func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) 
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}
 	stop()
-	if NewReconcile(nil, nil, nil, NewAttributor()).HasApp() {
-		t.Fatalf("a reconcile with no GitHub App client says it has the App")
-	}
 }

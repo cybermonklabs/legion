@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
@@ -150,7 +151,7 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	for _, spelling := range spellings {
 		accepted, refused := 0, 0
 		for n := 28; n <= 34; n++ {
-			q := spelling(strings.Repeat("-", n))
+			q := spelling(strings.Repeat("- ", n))
 			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', "+searchWebsearchText+")", q)
 			if parseErr == nil {
 				accepted++
@@ -169,7 +170,7 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 			}
 		}
 		if accepted == 0 || refused == 0 {
-			t.Errorf("spelling %q: Postgres accepted %d and refused %d of the counts, so the case tests one side only", spelling("---"), accepted, refused)
+			t.Errorf("spelling %q: Postgres accepted %d and refused %d of the counts, so the case tests one side only", spelling("- - - "), accepted, refused)
 		}
 	}
 }
@@ -657,7 +658,7 @@ func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) 
 func drainThenAnalyze(t testing.TB, ctx context.Context, database *store.Store, analyze string) {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
-	if _, err := database.Pool.Exec(ctx, analyze); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, analyze); err != nil {
 		t.Fatalf("%s the fixture: %v", analyze, err)
 	}
 }
@@ -789,6 +790,12 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
+	return explainBM25ReadOnCurrentItems(t, ctx, database, explain, read, path, parameters, settings...)
+}
+
+func explainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
+	parameters searchParameters, settings ...string) json.RawMessage {
+	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
@@ -876,6 +883,12 @@ func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
 	return false
 }
 
+func isStatusCommentItemRead(read searchItemsRead) bool {
+	return read.Alias == "status_item" && read.Index == "search_items_pkey" &&
+		(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
+		strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
+}
+
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlanTree, kinds searchKinds, path searchBM25Path) {
 	t.Helper()
 	conditionFirst := map[string]int{}
@@ -905,6 +918,7 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlan
 		kind, inCondition := strings.CutPrefix(read.cte, "CTE condition_")
 		_, asked := conditionFirst[kind]
 		switch {
+		case isStatusCommentItemRead(read):
 		case inCondition && asked && read.Type == "Tid Scan":
 			conditionFirst[kind]++
 		case read.Type == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
@@ -1001,14 +1015,18 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 
 func requireCountReadsTheGINIndex(t testing.TB, name string, tree searchPlanTree) {
 	t.Helper()
-	reads := searchItemsReads(tree)
-	if len(reads) == 0 {
-		t.Errorf("%s's count reads search_items nowhere, so it counts no match:\n%s", name, explaintest.Outline(t, tree.plan))
-	}
-	for _, read := range reads {
-		if read.Index != searchItemsSearchIndex {
+	gin := false
+	for _, read := range searchItemsReads(tree) {
+		switch {
+		case read.Index == searchItemsSearchIndex:
+			gin = true
+		case isStatusCommentItemRead(read):
+		default:
 			t.Errorf("%s's count reads search_items by a %s of %q under %q, want it read through %s:\n%s",
 				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 		}
+	}
+	if !gin {
+		t.Errorf("%s's count never reads %s, so it does not exercise the ordinary count's index:\n%s", name, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 	}
 }

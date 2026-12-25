@@ -1,9 +1,3 @@
-// Package accountsessiontest stands in for what an account session at the broker
-// (cipherclient.AccountSession) reaches: the metadata server and IAM Credentials that mint the
-// account's identity token, the broker's exchange, enrollment, renewal, request, cancel and release
-// routes, the airlock proxy, and GitHub's repository read. Each stand checks what the real one
-// checks of the calls the session makes, and keeps what it was asked, so a test reads which
-// session asked for which profile and which profile's token reached GitHub.
 package accountsessiontest
 
 import (
@@ -40,12 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The names a rig answers with.
 const (
-	// Audience is the Google exchange audience the broker stand names.
-	Audience = "dispatch-test-exchange-audience"
-	// WriterService is the service the broker stand maps the rig's account to, as the broker's
-	// BROKER_VM_SERVICES does.
+	Audience        = "dispatch-test-exchange-audience"
 	WriterService   = "dispatch-writer"
 	metadataBearer  = "metadata-access-bearer"
 	metadataHostVar = "GCE_METADATA_HOST"
@@ -56,9 +46,6 @@ const (
 	credentialLife = time.Hour
 )
 
-// Request is one POST /v1/requests the broker stand took: the profiles its signed object names,
-// the service of the session that signed it, that session's enrollment, and whether that session
-// cancelled it while the broker held it for an approver (Hold).
 type Request struct {
 	Profiles   []string
 	Service    string
@@ -66,26 +53,18 @@ type Request struct {
 	Cancelled  bool
 }
 
-// Seen is one request the proxy stand carried: its method, host and path, and the profile whose
-// placeholder it carried, which the proxy swapped for that profile's token.
 type Seen struct {
 	Method, Host, Path, Profile string
 }
 
-// Tunnel is one CONNECT the proxy stand opened: the host it names, and the profile of the grant
-// whose password admitted it, whose placeholder each request inside it must carry.
 type Tunnel struct {
 	Host, Profile string
 }
 
-// Read is one GET /repos/{owner}/{name} the GitHub stand answered, with the profile whose token it
-// carried.
 type Read struct {
 	Repo, Profile string
 }
 
-// Rig is every stand, wired to one another. Its IAM stand mints a token that names the account and
-// the audience it was minted for, which the broker stand reads back as that account's.
 type Rig struct {
 	BrokerURL, ProxyURL, IAMURL, CAFile, MetadataHost string
 
@@ -131,9 +110,6 @@ type grant struct {
 	expires                                     time.Time
 }
 
-// NewRig serves every stand until the test ends and points GCE_METADATA_HOST at its metadata
-// stand for the test's length (t.Setenv), so a test that calls it never calls t.Parallel. The
-// broker maps account to WriterService.
 func NewRig(t testing.TB, account string) *Rig {
 	t.Helper()
 	r := NewProcessRig(t, account)
@@ -141,8 +117,6 @@ func NewRig(t testing.TB, account string) *Rig {
 	return r
 }
 
-// NewProcessRig is NewRig for a client that runs in a process of its own, which is handed
-// GCE_METADATA_HOST=MetadataHost: it sets no variable of the test's, so a parallel test may call it.
 func NewProcessRig(t testing.TB, account string) *Rig {
 	t.Helper()
 	r := &Rig{
@@ -173,16 +147,12 @@ func NewProcessRig(t testing.TB, account string) *Rig {
 	return r
 }
 
-// Upstream makes the proxy carry each request for host to handler, after its swap: host is the
-// name a CONNECT opens a tunnel to, or the host and port of a plain-HTTP origin.
 func (r *Rig) Upstream(host string, handler http.Handler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.upstream[host] = handler
 }
 
-// GitHub makes the proxy carry host's requests to a stand of GitHub's repository read: GET
-// /repos/{owner}/{name} answers 200 to a token the broker stand issued, and 401 to any other.
 func (r *Rig) GitHub(host string) {
 	r.Upstream(host, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		repo, ok := strings.CutPrefix(req.URL.Path, "/repos/")
@@ -200,7 +170,6 @@ func (r *Rig) GitHub(host string) {
 	}))
 }
 
-// MapAccount makes the broker map account to service, "" to list it under none.
 func (r *Rig) MapAccount(account, service string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -211,32 +180,24 @@ func (r *Rig) MapAccount(account, service string) {
 	r.services[account] = service
 }
 
-// Refuse makes the broker deny every later request of profile, naming rule as its reason.
 func (r *Rig) Refuse(profile, rule string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refused[profile] = rule
 }
 
-// Hold makes the broker hold every later request of profile for an approver, as it holds one whose
-// rule names a person to decide it.
 func (r *Rig) Hold(profile string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.holds[profile] = true
 }
 
-// GrantLifetime makes every later grant of profile end lifetime after the broker grants it, and
-// its release name that end as its expires_at.
 func (r *Rig) GrantLifetime(profile string, lifetime time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lifetimes[profile] = lifetime
 }
 
-// StallTrades makes every later exchange wait, once the broker has taken it, until resume is
-// called: taken receives as each one is taken, so a test knows a call is held inside it. The rig
-// resumes them as the test ends, before it stops its stands.
 func (r *Rig) StallTrades() (taken <-chan struct{}, resume func()) {
 	stall, stalled := make(chan struct{}), make(chan struct{}, 16)
 	r.mu.Lock()
@@ -255,7 +216,6 @@ func (r *Rig) StallTrades() (taken <-chan struct{}, resume func()) {
 	return stalled, resume
 }
 
-// EndSessions ends every session the broker holds, as a lapsed lease ends one.
 func (r *Rig) EndSessions() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -264,9 +224,6 @@ func (r *Rig) EndSessions() {
 	}
 }
 
-// ExpireCredential ends every credential of account, now, as the expiry of the Google identity
-// token each was traded for ends it. Each session such a credential enrolled stays live until its
-// lease lapses, but its renewal is refused ENROLLMENT_NOT_LIVE.
 func (r *Rig) ExpireCredential(account string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -277,42 +234,36 @@ func (r *Rig) ExpireCredential(account string) {
 	}
 }
 
-// Requests is every request the broker took, in order, as a copy.
 func (r *Rig) Requests() []Request {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.requests)
 }
 
-// Seen is every request the proxy carried, in order, as a copy.
 func (r *Rig) Seen() []Seen {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.seen)
 }
 
-// Tunnels is every tunnel the proxy opened, in order, as a copy.
 func (r *Rig) Tunnels() []Tunnel {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.tunnels)
 }
 
-// Reads is every repository read the GitHub stand answered, in order, as a copy.
 func (r *Rig) Reads() []Read {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.reads)
 }
 
-// Trades is how many exchanges the broker took.
 func (r *Rig) Trades() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.trades
 }
 
-// TokenProfile is the profile whose token the broker issued as token, "" for none.
 func (r *Rig) TokenProfile(token string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -324,7 +275,6 @@ func (r *Rig) TokenProfile(token string) string {
 	return ""
 }
 
-// PlaceholderProfile is the profile of the grant whose placeholder is placeholder, "" for none.
 func (r *Rig) PlaceholderProfile(placeholder string) string {
 	if g := r.placeholderGrant(placeholder); g != nil {
 		return g.profile
@@ -514,14 +464,14 @@ func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool)
 }
 
 func (r *Rig) verifySession(w http.ResponseWriter, req *http.Request, notLiveCode, notLiveSaid string) (string, bool) {
-	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, Lookup: func(_ context.Context, id string) (string, bool, error) {
+	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		e, ok := r.enrollments[id]
 		if !ok {
-			return "", false, nil
+			return proof.Enrollment{}, false, nil
 		}
-		return e.thumbprint, e.live, nil
+		return proof.Enrollment{Thumbprint: e.thumbprint}, e.live, nil
 	}}
 	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
 	switch {

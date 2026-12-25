@@ -12,8 +12,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -26,7 +26,7 @@ var verdictNames = map[verdict]string{verdictIdle: "idle", verdictWait: "wait", 
 type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
 func heldBack(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
+	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0, ""), now, debounce)
 }
 
 func stuck(st State, now int64) bool {
@@ -34,7 +34,7 @@ func stuck(st State, now int64) bool {
 }
 
 func predicatesAt(st State, now int64, debounce time.Duration) predicates {
-	row := cachedOf(st, 0)
+	row := cachedOf(st, 0, "")
 	return predicates{due(row, now, debounce), claimFresh(row, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
 }
 
@@ -94,7 +94,7 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 		{"attempt", ready(), d, reasonAttempt, "attempt", verdictAttempt},
 	} {
 		t.Run("reason/"+tc.name, func(t *testing.T) {
-			reason, _ := schedule(cachedOf(tc.state, 0), tc.now, debounce)
+			reason, _ := schedule(cachedOf(tc.state, 0, ""), tc.now, debounce)
 			if reason != tc.reason || reason.String() != tc.label {
 				t.Fatalf("schedule reason = %d (%q), want %d (%q)", reason, reason.String(), tc.reason, tc.label)
 			}
@@ -134,7 +134,7 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 				marks = append(marks, claim.ClaimedAt, claim.ClaimedAt+2*wait+1)
 			}
 			far := last + 10*grace
-			row := cachedOf(tc.st, 0)
+			row := cachedOf(tc.st, 0, "")
 			seen := map[verdict]bool{}
 			for _, mark := range marks {
 				for now := mark - 50; now <= mark+50; now++ {
@@ -191,10 +191,6 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 	}
 }
 
-// SummaryPasses counts the passes one summary loop ended: it is that loop's store's
-// SummaryObserver (WithSummaryObserver), so a row that moved the loop's clock waits for the pass
-// the move fired to end (RunSummaryLoopTo). It is exported, as RunSummaryLoopTo is, for the rows of
-// package cistore_test.
 type SummaryPasses struct {
 	mu    sync.Mutex
 	ended int

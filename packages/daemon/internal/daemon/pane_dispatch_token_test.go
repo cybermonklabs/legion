@@ -54,8 +54,8 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 		t.Fatalf("list the project's issues: %v", err)
 	}
 	requests := dispatchServer.received()
-	if len(requests) != 2 {
-		t.Errorf("Dispatch received %d requests, want the boot's whoami and the read", len(requests))
+	if len(requests) != 3 {
+		t.Errorf("Dispatch received %d requests, want the boot's whoami and project read, and the list", len(requests))
 	}
 	for _, request := range requests {
 		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {
@@ -110,4 +110,47 @@ func TestABootRefusesADaemonOnTheSharedBearer(t *testing.T) {
 			t.Fatalf("prepare on dispatch_token_broker = %v, want the boot on", err)
 		}
 	})
+}
+
+func TestATmuxBrokerBootWithoutTheMachineIdentityRefusesBeforeItBuildsTheRuntime(t *testing.T) {
+	t.Parallel()
+	for missing, want := range map[string]string{
+		"AGENT_SECRETS_URL":              "AGENT_SECRETS_URL names no secrets broker",
+		"AGENT_SECRETS_MACHINE_IDENTITY": "AGENT_SECRETS_MACHINE_IDENTITY names none",
+	} {
+		t.Run(missing, func(t *testing.T) {
+			t.Parallel()
+			broker := newCredentialBroker(t, mintsTheDaemonsToken)
+			cfg := testConfig(t)
+			dispatchServer := newCredentialDispatch(t, daemonWhoami(cfg.Project))
+			cfg.DispatchURL, cfg.DispatchTokenBroker = dispatchServer.URL, true
+			cfg.DispatchTokenFile = writeSecret(t, "dispatch-token", "pane-dispatch-bearer")
+			identity := podIdentity(t, broker.url)
+			delete(identity, missing)
+			var extra []string
+			for name, value := range identity {
+				extra = append(extra, name+"="+value)
+			}
+			record := &built{}
+			o := fakeRuntime(fake.NewRuntime(), record)
+			o.environ = tmuxBootEnviron(cfg.StateDir, extra...)
+
+			err := run(t.Context(), cfg, quietLogger(), o)
+
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("the boot without %s = %v, want it refused naming it (%q)", missing, err, want)
+			}
+			record.mu.Lock()
+			defer record.mu.Unlock()
+			if record.conns != nil {
+				t.Errorf("the boot without %s built its runtime before it refused", missing)
+			}
+			if trades := broker.trades.Load(); trades != 0 {
+				t.Errorf("the broker was asked %d trades, want none", trades)
+			}
+			if requests := dispatchServer.received(); len(requests) != 0 {
+				t.Errorf("Dispatch received %d requests, want none", len(requests))
+			}
+		})
+	}
 }

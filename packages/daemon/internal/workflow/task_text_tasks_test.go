@@ -27,8 +27,8 @@ func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Is
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"planner", "implementer:b"}, agents: []claim.Agent{"planner", "impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: bSteps, agents: []claim.Agent{"planner", "impl-b", "bt"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c", "tester"}, agents: []claim.Agent{"c", "tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -45,10 +45,10 @@ func twoTasks(t *testing.T, root record.Issue, version int, aText, bText string,
 	return laterVersion(t, root.Key, root.Generation, version,
 		plan.Task{ID: "a", Text: aText, Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}},
 		plan.Task{ID: "b", Text: bText, Steps: steps},
-		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "tester"}}})
+		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester"}}})
 }
 
-var bSteps = []string{"planner", "implementer:b"}
+var bSteps = []string{"planner", "implementer:b", "tester:bt"}
 
 func retextA(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, version int) {
 	t.Helper()
@@ -91,18 +91,6 @@ func sentAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role c
 	return SentTask(held, task, planStandingOf(t, pool, engine, key, issueOf(t, pool, engine, key).Generation).plan)
 }
 
-// Check v-text-change, the half of a plan of several tasks. Tasks a and b both run, each at a step
-// of its own agent, and c, which needs both, waits (twoRunning). A version that changes only a's
-// text is taken: a goes on at its step on its steps with its counts, and only its text is the
-// version's; b and c stand as they stood, b with its text and steps; the issue does not move; no
-// step of a or b ends or starts, the one row queued is the run's plan node, so no agent is sent
-// anything, and the stored start task of each running step is as its start wrote it. The log of
-// the version names a as a task whose text alone it changed. a's next step's task then holds the
-// new text, and b's next step's task holds b's own text and none of a's.
-//
-// The fault it catches is a refusal of a change of a running task's text while another task runs
-// (its control: compareVersion refusing every change of a running task, under which the version is
-// refused naming a), and a version that ends, starts or tells a step of either task.
 func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -164,45 +152,36 @@ func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {
 	return tasks
 }
 
-// Retrying a stored hold uses the current task text, not the text the worker began with.
-// The fixture holds task a while task b remains running.
-//
-// The fault it catches is a later start that reads the text of the version its task started with
-// (its control: the version keeping the stored text of a running task whose text alone it changes,
-// under which the retry is told "Do a.").
-func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsFailedClaim(t *testing.T) {
+func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsOpenEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
+	beforeA, beforeB := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b")
+	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
+	holdsText(t, "original implementer of a", held, aWas, aNow)
 	retextA(t, pool, engine, root, 2)
-	apply := applyFacts(t, pool, engine)
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer").Claim)
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", stepPlace(1), "")
-	assertRuns(t, tasks, "b", stepPlace(1))
+	token := agentClaim(t, root.Key, "implementer")
 
-	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
-		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "implementer"), Reason: "try a again"}))
+	mustTake(t, "the operator's retry of a's implementer", applyFacts(t, pool, engine)("retry-implementer",
+		intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, Claim: token}))
 
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
-	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
-	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
-	if at < 0 {
-		t.Fatalf("the implementer's starts of %s in implementing = %+v, want the retry's", root.Key, starts)
+	if a, b := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b"); !reflect.DeepEqual(a, beforeA) || !reflect.DeepEqual(b, beforeB) {
+		t.Fatalf("the retry changed the tasks: a = %+v, want %+v; b = %+v, want %+v", a, beforeA, b, beforeB)
 	}
-	holdsText(t, "retried implementer of a", starts[at].Task, aNow, aWas)
+	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
+	if len(starts) != 1 || !starts[0].ResendEntry || starts[0].Entry != beforeA.entry || startClaim(t, root.Key, starts[0]) != token {
+		t.Fatalf("the implementer's starts of %s = %+v, want only its retry of entry %d on %s", root.Key, starts, beforeA.entry, token)
+	}
+	assertStartOf(t, starts[0], "a")
+	if got := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer); got != held {
+		t.Fatalf("the retry rewrote the stored entry work: got %q, want %q", got, held)
+	}
+	sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, starts[0].Task)
+	holdsText(t, "retried implementer of a", sent, aNow, aWas)
 }
 
-// The new text of one of two running tasks reaches a resume of that task's claim: while a and b run
-// (twoRunning), a version changes only a's text, and the resume task of a's implementer, the one
-// place every resume the engine sends is composed (ResumeTask), holds the new text and not the old,
-// while b's planner's resume holds b's own text.
-//
-// The fault it catches is a later start that reads the text of the version its task started with
-// (its control: the version keeping the stored text of a running task whose text alone it changes,
-// under which the resume holds "Do a.").
 func TestTheNewTextOfOneOfTwoTasksReachesTheResumeOfItsClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -224,17 +203,6 @@ func TestTheNewTextOfOneOfTwoTasksReachesTheResumeOfItsClaim(t *testing.T) {
 	holdsText(t, "resumed planner of b", resumes["b"], "Do b.", aNow)
 }
 
-// The new text of one of two running tasks reaches a fresh agent after a lost session: while a and
-// b run (twoRunning), a version changes only a's text. The session of a's implementer is lost, and
-// the relaunch sends the fresh agent the task its claim holds, its start's task, which still holds
-// the old text as its start wrote it: the send-time read of a held task (SentTask, the daemon's
-// supervise.Deps.TaskText) gives it the new text of a and nothing of b's, and leaves the daemon's
-// lines of a's step as they were. The relaunch's own path is tested through the whole daemon for a
-// plan of one task (internal/daemon's running_task_text_test.go, the fresh implementer).
-//
-// The fault it catches is a later start that reads the text of the version its task started with
-// (its control: the version keeping the stored text of a running task whose text alone it changes,
-// under which the fresh agent is sent "Do a.").
 func TestTheNewTextOfOneOfTwoTasksReachesAFreshAgentAfterALostSession(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -253,15 +221,6 @@ func TestTheNewTextOfOneOfTwoTasksReachesAFreshAgentAfterALostSession(t *testing
 	}
 }
 
-// The send of a held task reads which task it is of from the plan task its start recorded
-// (SentTask), never from its text, which holds the issue's Dispatch title, words a person wrote.
-// LEGION-208's title holds the words the lines of a step's task name task b with: ". Issue:
-// LEGION-208. Phase: planning. Task: b.". While a and b run (twoRunning), a version changes only
-// a's text, and the send of the task a's implementer holds gives it a's new text and no text of b.
-//
-// The fault it catches is a send that reads its task off the held task's text (its control:
-// SentTask taking the first ` Task: <id>.` after the first place the continue line's ending
-// stands, which is inside the title, under which a's implementer is sent "Do b.").
 func TestAHeldTaskIsSentTheTextOfItsOwnTaskWhateverItsIssuesTitleSays(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -282,14 +241,6 @@ func TestAHeldTaskIsSentTheTextOfItsOwnTaskWhateverItsIssuesTitleSays(t *testing
 	holdsText(t, "implementer of a", sent, aNow, "Do b.")
 }
 
-// The new text of one of two running tasks reaches the move back of that task: while b runs at its
-// planner's step (twoRunning), a's implementation moves a to its review, a version changes only a's
-// text, and the review's request for changes takes a back to its implementer, which is told the new
-// text and not the old.
-//
-// The fault it catches is a later start that reads the text of the version its task started with
-// (its control: the version keeping the stored text of a running task whose text alone it changes,
-// under which the implementer is told "Do a." again).
 func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -307,14 +258,6 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	holdsText(t, "returned implementer of a", lastStart(t, pool, root.Key, claim.RoleImplementer), aNow, aWas)
 }
 
-// A version that changes the text of one running task and the steps of another is refused whole
-// and writes nothing: while a and b run (twoRunning), a version that changes a's text and adds a
-// review to b's steps is refused with the one reason of b, and the plan, its versions, the issue
-// and the outbox stand as they stood, so the task a's implementer holds is sent with a's old text.
-//
-// The fault it catches is a refusal that writes part of the version (its control: planGiven writing
-// a's new text before it refuses the change of b's steps, under which a holds "Do a. Write its
-// manual too." after the refusal).
 func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -340,17 +283,6 @@ func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing
 	}
 }
 
-// A delivery queued for one task before a version, and sent after it, holds the text its step was
-// composed with: while a and b run (twoRunning), a's implementer holds the task of a's step, its
-// start's task, composed with a's text "Do a.". A version that changes the text of b, which runs,
-// and of c, which waits, and leaves a's, is taken; the send of a's held task after it (SentTask,
-// the daemon's supervise.Deps.TaskText) is that task as it was composed, whole, with no text of b
-// or of c.
-//
-// The fault it catches is a send that makes the held task's text again from the newest version
-// without reading which task the held task names (its control: SentTask taking the text of the
-// newest version's task that merges, c, as the plan's one task was read, under which a's task is
-// sent holding "Do c. Test both.").
 func TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

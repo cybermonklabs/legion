@@ -1,14 +1,3 @@
-// Command envoy-infra is envoy-infra's command line. seed writes a NATS nkey user seed into a
-// secret store and checks and verifies the one stored there (package seed); render prints what the
-// AWS components register, for a program that needs it outside Pulumi (package render); buckets
-// creates the KV buckets a listener copies that are absent, checks that no writer of them runs,
-// and refuses recreate until a recreate that runs inside the writer hold, `envoy-infra hold`,
-// replaces the refusal (package buckets); routes records a clustered hub's pods at its route
-// authorization's env stage and checks its routes once authorization is on (package routes);
-// topology applies and checks the hub's declared JetStream stores and consumers (package
-// topology); roles generation advance and show raise and read a role's holder generation in its
-// Cloud Storage object (package roles); and `envoy-infra --version` prints the release it was
-// built as.
 package main
 
 import (
@@ -52,7 +41,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
 	}
 	if len(args) > 0 && args[0] == "topology" {
-		return topology.Command(ctx, args[1:], stdout, stderr, os.Getenv)
+		return topology.Command(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "roles" {
 		return roles.Command(ctx, args[1:], stdout, stderr)
@@ -73,7 +62,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	render.Command([]string{"--help"}, stdout, stderr)
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
-	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
+	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
 	if help {
 		return 0

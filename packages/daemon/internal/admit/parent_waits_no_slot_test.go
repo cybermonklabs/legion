@@ -315,8 +315,9 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 		if to == phase.Testing {
 			want = 1
 		}
-		if !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
-			t.Fatalf("the %s's task = %q, want the held task %q followed by %q", role, work, wait.Task, named)
+		kept := withoutBranchCreation(wait.Task)
+		if !strings.HasPrefix(work, kept) || !strings.Contains(work, named) {
+			t.Fatalf("the %s's task = %q, want the held task without its branch creation, %q, followed by %q", role, work, kept, named)
 		}
 		pnBaseMergeTimes(t, "the "+string(role)+"'s task", work, want)
 	case held.start == phase.Planning || held.start == phase.Implementing:
@@ -390,7 +391,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 		}
 	}
 	theChildDone := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) { pnChildDone(t, pool, admission) }
-	silent := fixedNow.Add(-2 * time.Hour)
 	const root, member, memberChild = "LEGION-208", "LEGION-209", "LEGION-210"
 	return []pnTestingPath{
 		{name: "the transition after the implementer's completion", key: spParent, child: spChild,
@@ -410,26 +410,13 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 				pwApplied(t, pool, admission, "api", "back", pwRouted(t, pool, intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect,
 					To: phase.Testing, Reason: "the checks must run again"}))
 			}},
-		{name: "the architect's retry of a held testing", key: spParent, child: spChild, seed: pwHeldFromTesting,
+		{name: "the operator's fresh restart of the tester", key: spParent, child: spChild, seed: pwFailedTestingEntry,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
-					Reason: "the runner is back"})
+				pwApplied(t, pool, admission, "api", "fresh-restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester, FreshSession: true})
 			}},
-		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwFailedTester,
+		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwFailedTestingEntry,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "api", "restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester})
-			}},
-		{name: "a todo on a root held from testing", key: spParent, child: spChild,
-			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-				spSeedParent(t, pool, spParent, phase.Held, true, func(held *record.Issue) {
-					held.Hold, held.Status, held.DispatchStatus, held.LastDispatchSeq = &record.Hold{From: phase.Testing}, "testing", "testing", 4
-				})
-				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-				return pwAdmission(t, 2)
-			},
-			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "dispatch", "todo", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 5,
-					Type: "issue.updated", Status: "todo", Title: spParent, Rank: spParent, HandedOver: true})
 			}},
 		{name: "the return of a held testing with its pull request open", key: spParent, returns: true, seed: returned(false), move: theChildDone},
 		{name: "the return of a held testing whose pull request merged during the wait", key: spParent, returns: true, seed: returned(true),
@@ -442,16 +429,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleTester, Launch: 1})
-			}},
-		{name: "the silence repair of the tester", key: spParent, child: spChild, resume: true,
-			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-				slotted(t, pool, phase.Testing)
-				steppedAt(t, pool, testerOnItsEntry(t, pool, supervise.StateReady, ""), silent)
-				return pwAdmission(t, 2)
-			},
-			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "supervise", "silent", intake.WorkerSilent{Issue: spParent, Role: claim.RoleTester, Generation: 1,
-					LastStep: silent, Bound: silenceBound})
 			}},
 		{name: "the boot's resume of the tester the daemon suspended", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
@@ -513,15 +490,6 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 	pnBaseMergeTimes(t, "the tester's task after "+path.name, work, want)
 }
 
-// A parent waiting on its open Dispatch children holds no admission slot and wakes no worker, keeps
-// its issue's run, and comes back with nobody acting where R12 takes it: a held planning or
-// implementing to that start, a held testing, reviewing or accepting to testing, every held start
-// to itself where its pull request merged during the wait, with no forward merge asked and the
-// children that merged named (dispatch://INFRA-3320 R11, R12, R13, and its check
-// dispatch://INFRA-3320/artifact/verification-md#b-k13, of which this package proves the wait, the
-// returns, the tester's rule for every round of a parent, the blocked_by order, the grandparent,
-// the hand-over, the held list and the stalled measure). Every case runs through the workflow
-// engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Parallel()
 	t.Run("the wait holds no slot and wakes no worker, keeps the run through a restart, and ends with nobody acting", func(t *testing.T) {
@@ -761,13 +729,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The children the return names: a parent waits on three children, and a fourth is filed and
-	// released under it during the wait, which the next pass adds to the wait's children. The first
-	// reaches done with its pull request merged, the second moves to icebox, the third moves to the
-	// backlog by its owning architect's status write (its record leaving the workflow), and the
-	// fourth reaches done with its pull request merged. The testing task the return starts names the
-	// first and the fourth, each with its pull request, and neither of the others, and it carries the
-	// Handoff line of the implementer's last handoff, which roles/tester.md tells the tester to read.
 	t.Run("the return names the children that merged during the wait and no other", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -836,8 +797,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Run("every testing task of a parent asks for the base-merge run", func(t *testing.T) {
 		t.Parallel()
 		paths, kinds, rows := pnTestingPaths(t), pnParentKinds(), 0
-		if len(paths) != 12 {
-			t.Fatalf("the paths that write a testing task = %d, want the 12 there are", len(paths))
+		if len(paths) != 10 {
+			t.Fatalf("the paths that write a testing task = %d, want 10", len(paths))
 		}
 		for _, path := range paths {
 			for i, kind := range kinds {
@@ -851,8 +812,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				})
 			}
 		}
-		if rows != 32 {
-			t.Fatalf("the rows of the inventory = %d, want 32", rows)
+		if rows != 26 {
+			t.Fatalf("the rows of the inventory = %d, want 26", rows)
 		}
 	})
 
@@ -986,13 +947,12 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnAsksNoForwardMerge(t, "the implementer's task after the daemon restart", resumed.Task)
 	})
 
-	t.Run("a parent whose head conflicted with its base before the wait comes back as R12 says, with no forward merge asked", func(t *testing.T) {
+	t.Run("a parent with a confirmed conflict resumes its held implementing task without a merge request", func(t *testing.T) {
 		t.Parallel()
-		pool, admission, wait := pnMovedParent(t, phase.Testing, func(t *testing.T, pool *pgxpool.Pool) {
-			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
-		}, "api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing")
-		if left := pwForwardOf(t, pool); left != nil {
-			t.Fatalf("the merge forward of %s after the move = %+v, want it dropped", spParent, left)
+		pool, admission, wait := pnMovedParent(t, phase.Testing, pwConflicting,
+			"api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing")
+		if pr := bindingEndsPullRequest(t, pool, 42); pr.ConflictingHead != "head-42" {
+			t.Fatalf("confirmed conflict while the parent waits = %q, want head-42", pr.ConflictingHead)
 		}
 
 		back := pnChildDone(t, pool, admission)
@@ -1005,8 +965,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("the implementer's task = %q, want the held task %q naming the child that merged: %q", start.Task, wait.Task, merged)
 		}
 		pnAsksNoForwardMerge(t, "the implementer's task", start.Task)
-		if asked := pwForwardOf(t, pool); asked != nil {
-			t.Fatalf("the merge forward of %s after the return = %+v, want none asked", spParent, asked)
+		if pr := bindingEndsPullRequest(t, pool, 42); pr.ConflictingHead != "head-42" {
+			t.Fatalf("confirmed conflict after the return = %q, want head-42", pr.ConflictingHead)
 		}
 	})
 
@@ -1423,7 +1383,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, pnLingering())
 
-		runBranchRows(t, pool, member)
 		if starts := startsOf(t, pool, member); len(starts) != 0 {
 			t.Fatalf("the starts of %s = %+v, want none: no role of a waiting parent is brought back", member, starts)
 		}
@@ -1487,4 +1446,11 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("%s after the passes = %s, want it waiting still", root, got.Phase)
 		}
 	})
+}
+
+func withoutBranchCreation(task string) string {
+	lines := strings.Split(task, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "Run `legion working-copy --branch ")
+	}), "\n")
 }

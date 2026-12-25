@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// PlanRegisterRequest is register_plan: the owner of an issue, an architect of the issue's tree,
-// gives Legion the plan in one version of a document of the issue.
 type PlanRegisterRequest struct {
 	GrantID    string `json:"grantId"`
 	Issue      string `json:"issue"`
@@ -28,38 +26,16 @@ type PlanRegisterRequest struct {
 	Version    int    `json:"version"`
 }
 
-// PlanRegisterResponse is the plan register_plan took: the version given, the tasks it added and
-// each of its tasks.
 type PlanRegisterResponse struct {
 	Plan RegisteredPlan `json:"plan"`
 }
 
-// RegisteredPlan is one version of a plan as register_plan read it. Added is the ids of the tasks
-// the version adds over the version in force, in the plan's order, as the workflow recorded them
-// on the version when it took it (record.PlanVersion.Added): every task of a generation's first
-// version, [] for a version that changes or keeps each task it gives, never null; a task it
-// removes is in no list of the answer. The route reads it from the store once the fact is taken
-// (takenAt, record.Store.PlanAdded), so a registration of the version in force given again, which
-// the workflow answers as taken, writing no version and only adding its giver (workflow's
-// addGiver), is answered what its first take recorded; a version below it is refused
-// (intake.PlanVersionOld). Added arrived at severalTasksContract, and a caller below it is served
-// none (shaping.go's withoutNeedsOrAdded).
 type RegisteredPlan struct {
 	Version int              `json:"version"`
 	Added   *[]string        `json:"added,omitempty"`
 	Tasks   []RegisteredTask `json:"tasks"`
 }
 
-// RegisteredTask is one task of a plan register_plan took: its id, the steps its block names, each
-// as the plan writes them (`role` or `role:key`), and the tasks it needs, each by its id as
-// register_plan resolved it (plan.FromBlocks). A task whose block names no steps has no step
-// here, never null: it runs the project's default steps, which the workflow reads when the task's
-// work starts, so the answer names none rather than guessing what the project will run then. A
-// task that needs none has [] here, never null; Needs arrived at severalTasksContract, and a
-// caller below it is served none (shaping.go's withoutNeedsOrAdded). Running is the act the task
-// stands at once the version is taken (RunningStep), a list of one entry, and is left out for a
-// task that does not run: one that waits, is stopped or is done. It arrived at
-// runningStepContract.
 type RegisteredTask struct {
 	ID      string        `json:"id"`
 	Steps   []string      `json:"steps"`
@@ -67,34 +43,17 @@ type RegisteredTask struct {
 	Running []RunningStep `json:"running,omitempty"`
 }
 
-// RunningStep is the act a running task stands at once register_plan took the version, as the
-// record holds it when the route reads it then (takenAt, record.StoredPlan.Running): its kind,
-// `step`, `retro` or `merge`, its place, from 1 for a step of the task and 0 for the retro and the
-// merge, and the role whose agent works it. A later version takes a running task whose text alone
-// it changes, and the agent at work reads no new start of that task, so this is the agent the
-// owner sends a message to for a decision about the act that runs now. Every later start of the
-// task reads the new text.
 type RunningStep struct {
 	Kind  string `json:"kind"`
 	Place int    `json:"place"`
 	Role  string `json:"role"`
 }
 
-// PlanRefusal is the answer to a plan whose content Legion does not take, 409 PLAN_REFUSED: the
-// code and the sentence every refusal carries (Failure), and one reason for each cause, the first
-// plan.MostReasons of each kind of cause and one more that counts the rest of that kind
-// (plan.Supported and plan.Validate, intake.PlanRefused). Every other plan of an issue whose
-// experiment's group runs the project's default steps, which takes only a version that changes
-// nothing but the text of its running task default, is no such answer: it is the workflow's 409
-// PLAN_NOT_TAKEN (intake.PlanNotTaken), a Failure with no reasons. `reasons` arrived with
-// register_plan at OwnerPlanContract, and a caller below it is served the Failure alone
-// (shaping.go's refusal row), as a PauseFailure is below pauseContract.
 type PlanRefusal struct {
 	Failure
 	Reasons []PlanReason `json:"reasons"`
 }
 
-// PlanReason is one cause of a refused plan: the task it names, "" for a cause of the whole plan.
 type PlanReason struct {
 	Task   string `json:"task"`
 	Reason string `json:"reason"`
@@ -102,18 +61,6 @@ type PlanReason struct {
 
 const registerPlanRoute = "register_plan"
 
-// OwnerPlanContract is the daemon contract that added the owner's plan (version.go's 219): the
-// routes register_plan and stop_task with register_plan's answer (answers.go's
-// AnswerPlanRegister) and the `reasons` of its refusal (PlanRefusal), a failed step's returnTo on
-// handoff_complete, the hold reasons task-stopped and children of an issue's holdReason, and the
-// words of those two holds in `admission.held` (children_before_retro and task_stopped). The
-// declared table records the four values at it (answers.go's holdReasons and heldReasons), and
-// the value strips hold each back from a caller below it (shaping.go's valueStrips).
-//
-// It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
-// that constant, and the contract these keys and values arrived at stays where it is. It moves
-// only with this change's own number. It is a number of SupportedContracts, which names the
-// constant rather than its number for that reason.
 const OwnerPlanContract = 219
 
 func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *intake.Refusal) {
@@ -184,7 +131,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	unreadJudged := s.deployment
 	unreadJudged.Unread = unread
-	if refusals := plan.Refusals(given, unreadJudged); len(refusals) > 0 {
+	if refusals := plan.RefusalsBeforePlanComparison(given, unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
@@ -197,7 +144,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		readJudged := s.deployment
 		readJudged.Unread = unresolved
-		if refusals := plan.Refusals(given, readJudged, roleFiles...); len(refusals) > 0 {
+		if refusals := plan.RefusalsBeforePlanComparison(given, readJudged, roleFiles...); len(refusals) > 0 {
 			s.writeRefusal(w, r, intake.PlanRefused(refusals))
 			return
 		}
@@ -419,8 +366,6 @@ func (s *server) releaseWouldTake(w http.ResponseWriter, r *http.Request, grant 
 	return false
 }
 
-// TaskStopRequest is stop_task: the owner of a recorded issue stops one task of the plan Legion
-// runs for it, so that a later version of the plan may change that task.
 type TaskStopRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -464,7 +409,9 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 			version, artifactID))
 		return plan.Plan{}, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
+		s.log.Warn("api: register_plan could not read the plan from Dispatch", "artifact", artifactID, "version", version, "error", err)
+		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf(
+			"Dispatch read of %s at version %d failed: %v; retry %s", artifactID, version, err, registerPlanRoute))
 		return plan.Plan{}, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))

@@ -42,9 +42,12 @@ func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
 	return 0, false
 }
 
-func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
-	if err := m.PublishEachWithin(ctx, item, published); err != nil {
+func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+	if err := m.PublishEachWithin(ctx, item, nil); err != nil {
 		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, false, false, 0)
 	}
 	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
 		return 2, nil
@@ -53,13 +56,18 @@ func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contra
 }
 
 type mockRecorder struct {
-	calls      []contracts.CIObservation
-	suiteCalls []contracts.CIObservation
-	heldCalls  []contracts.CIObservation
-	heldHeads  []contracts.CIHead
-	err        error
-	suiteErr   error
-	heldErr    error
+	calls         []contracts.CIObservation
+	suiteCalls    []contracts.CIObservation
+	eventCalls    []contracts.SuiteEventObservation
+	heldCalls     []contracts.CIObservation
+	statusCalls   []contracts.StatusObservation
+	heldHeads     []contracts.CIHead
+	statusRecords int
+	err           error
+	suiteErr      error
+	eventErr      error
+	heldErr       error
+	statusErr     error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
@@ -72,9 +80,24 @@ func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIOb
 	return m.suiteErr
 }
 
+func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) error {
+	m.eventCalls = append(m.eventCalls, observation)
+	return m.eventErr
+}
+
+func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	m.eventCalls = append(m.eventCalls, observation)
+	return m.heldHeads, m.eventErr
+}
+
 func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
 	m.heldCalls = append(m.heldCalls, observation)
 	return m.heldHeads, m.heldErr
+}
+
+func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) (int, error) {
+	m.statusCalls = append(m.statusCalls, observation)
+	return m.statusRecords, m.statusErr
 }
 
 var filterDate, filterTime = regexp.MustCompile(`^\d{4}/\d{2}/\d{2}$`), regexp.MustCompile(`^\d{2}:\d{2}:\d{2}$`)

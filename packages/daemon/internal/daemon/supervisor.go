@@ -83,7 +83,6 @@ func (s *supervisor) everyMember(yield func(claim.Token, *member) bool) {
 	})
 }
 
-// Machine is the claim's machine, if the daemon supervises the claim.
 func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -101,7 +100,6 @@ func (s *supervisor) sendHeldTasks() {
 	}
 }
 
-// OnDurableState applies one durable-state callback to every current and future machine.
 func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.ClaimState)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -111,16 +109,11 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	}
 }
 
-// Create returns a pinned existing machine, or admits and pins a new one. The caller releases the pin.
 func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
 	m, release, _, created, err := s.acquire(ctx, c.Token, &c, rolePrompt)
 	return m, release, created, err
 }
 
-// MachineOf pins a supervised machine or reconstructs it from this project's stored claim. Once the
-// daemon is stopping it still pins a machine it holds in memory, which a decision begun before the
-// stop goes on deciding (an operator's close stops the tree's other claims over their connections),
-// and builds none.
 func (s *supervisor) MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
 	m, release, found, _, err := s.acquire(ctx, token, nil, "")
 	return m, release, found, err
@@ -240,54 +233,38 @@ func (s *supervisor) evictLocked(token claim.Token, held *member) {
 	held.inbox.close()
 }
 
-// ShownClaims is the set shown by the operator's unfiltered list.
 func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.ShownClaims(ctx, s.project, s.dispatchProject, time.Now().UTC())
 }
 
-// LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
 func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.LiveClaims(ctx, s.project)
 }
 
-// IssueClaims is every claim of issue under this daemon's project, in any state
-// (store.IssueClaims).
 func (s *supervisor) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
 	return s.store.IssueClaims(ctx, s.project, issue)
 }
 
-// TreeLiveClaims is every claim of tree under this daemon's project that is not retired
-// (store.TreeLiveClaims).
 func (s *supervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
 	return s.store.TreeLiveClaims(ctx, s.project, tree)
 }
 
-// ClaimOfProject is the claim of token where this daemon's project holds it
-// (store.ClaimOfProject).
 func (s *supervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	return s.store.ClaimOfProject(ctx, s.project, token)
 }
 
-// GrantClaim is the claim of issue under this daemon's project that stands in tree and holds
-// session (store.GrantClaim).
 func (s *supervisor) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
 	return s.store.GrantClaim(ctx, s.project, issue, tree, session)
 }
 
-// ShownClaimsPage is one page of the claims shown by the operator's list.
 func (s *supervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
 	return s.store.ShownClaimsPage(ctx, s.project, s.dispatchProject, time.Now().UTC(), after, limit)
 }
 
-// ReadClaim is the claim of token in any state, and false where no claim holds it
-// (store.ReadClaim).
 func (s *supervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	return s.store.ReadClaim(ctx, token)
 }
 
-// Step is one claim's step record as the store holds it, for the operator routes that answer one
-// claim (api.Supervisor): no machine carries it, since the daemon writes every step through a
-// narrow call of its own (supervise's putStep).
 func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	return s.store.ClaimStep(ctx, token)
 }
@@ -599,6 +576,12 @@ func (s *supervisor) supervised() []*supervise.Machine {
 		return slices.Clip(*held)
 	}
 	return nil
+}
+
+func (s *supervisor) writeOwedWorkerEvents(ctx context.Context) {
+	for _, m := range s.supervised() {
+		m.WriteOwedWorkerEvents(ctx)
+	}
 }
 
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {

@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 )
 
-// natsSeeds writes a user, an account and a curve seed to files of the test's own and returns
-// their paths, and the seeds themselves, which no refusal may print.
 func natsSeeds(t *testing.T) (user, account, curve string, seeds []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -42,7 +40,6 @@ func natsSeeds(t *testing.T) (user, account, curve string, seeds []string) {
 	return write("user.seed", nkeys.CreateUser), write("issuer.seed", nkeys.CreateAccount), write("xkey.seed", nkeys.CreateCurveKeys), seeds
 }
 
-// entryTexts is each parsed entry's text, as the setting gave it, joined by single spaces.
 func entryTexts(services []NATSService) string {
 	texts := make([]string, len(services))
 	for index, entry := range services {
@@ -51,14 +48,6 @@ func entryTexts(services []NATSService) string {
 	return strings.Join(texts, " ")
 }
 
-// The NATS auth service's settings: none set is no service, and neither is BROKER_NATS_SERVICES
-// alone holding only edge listeners' entries; any other set needs the hub's URLs and the three
-// seed files, each holding a seed of its own kind; an audience for a kind of platform token needs
-// that kind's issuer, and an edge listener's account the issuer its identity token comes from; the
-// hub account is $G unset, and refused naming its setting and never its value unless it is $G or
-// one subject token of at most 64 characters that holds no nkey seed in any spelling, nor JETSTREAM;
-// and the shared Envoy bearer is gone, its variables refused naming the account token file that
-// replaces it.
 // If this test fails because it is brittle, delete it.
 func TestNATSCalloutSettings(t *testing.T) {
 	user, account, curve, seeds := natsSeeds(t)
@@ -107,9 +96,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 			t.Fatalf("read %+v, want %+v with the services %s", cfg.NATS, want, e["BROKER_NATS_SERVICES"])
 		}
 	})
-	// BROKER_NATS_ACCOUNT is the account every client the service admits is placed in: $G unset,
-	// and as given when it is $G or one subject token of at most 64 characters, its surrounding
-	// space trimmed as every other setting's is.
 	longest := strings.Repeat("e", 64)
 	for raw, want := range map[string]string{"$G": GlobalNATSAccount, "ENVOY": "ENVOY", " ENVOY ": "ENVOY", "envoy_clients-2": "envoy_clients-2", longest: longest} {
 		t.Run("the account "+strconv.Quote(raw), func(t *testing.T) {
@@ -124,9 +110,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	// BROKER_NATS_SERVICES alone runs no auth service, and is read for the edge listeners its
-	// entries name (GET /v1/project-repositories): with every entry an edge-listener one, it loads
-	// as it was given and the service stays off.
 	t.Run("only edge-listener services is no service", func(t *testing.T) {
 		e := validEnv()
 		e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "broker"
@@ -327,8 +310,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 	})
 }
 
-// holdKey is a fresh Ed25519 public key and its text as BROKER_NATS_HOLD_SIGNING_KEYS writes it,
-// the unpadded base64url of its 32 bytes.
 func holdKey(t *testing.T) (ed25519.PublicKey, string) {
 	t.Helper()
 	public, _, err := ed25519.GenerateKey(rand.Reader)
@@ -338,12 +319,6 @@ func holdKey(t *testing.T) (ed25519.PublicKey, string) {
 	return public, base64.RawURLEncoding.EncodeToString(public)
 }
 
-// The writer hold's three settings: unset, the auth service reads no hold row, the routes trust no
-// key and the hold's pool would be 2; set, the switch is true or false and nothing else, every key
-// of the list is read in order whatever whitespace or commas part them, and the pool is a whole
-// number of connections from 1 to 10. A key that is not the unpadded base64url of 32 bytes is
-// refused by its place in the list and never its text, since a deployment that pasted a private
-// key there must not find it in the broker's log.
 // If this test fails because it is brittle, delete it.
 func TestNATSHoldSettings(t *testing.T) {
 	first, firstText := holdKey(t)

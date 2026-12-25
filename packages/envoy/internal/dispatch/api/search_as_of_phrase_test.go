@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type phraseCase struct {
@@ -209,7 +210,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		}
 	}
 	w.fill(t, cut)
-	if _, err := w.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
 	phraseBoundCorpus(t, w.database, cut)
@@ -236,7 +237,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	for _, leg := range phraseLegNames {
 		now, nowFound := presentLegs[leg]
 		cutBlocks, cutFound := cutLegs[leg]
-		if leg != phraseLegDocumentAfter && leg != phraseLegBelow && (!nowFound || !cutFound) {
+		if leg != phraseLegDocumentAfter && leg != phraseLegStatusComment && leg != phraseLegBelow && (!nowFound || !cutFound) {
 			t.Fatalf("the %s leg is in the present's plan: %t, and in the cut's: %t; want it in both", leg, nowFound, cutFound)
 		}
 		presentSum += now
@@ -304,15 +305,16 @@ func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler 
 const (
 	phraseLegIssueNamed    = "issue named by key"
 	phraseLegDocumentAfter = "document after the cut"
+	phraseLegStatusComment = "status comment"
 	phraseLegBelow         = "posts below their kind's boundary"
 )
 
-var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
+var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", phraseLegStatusComment, "ask", "message", phraseLegBelow}
 
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
 	const warmups, countedRuns = 1, 8
-	plan, _ := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
+	plan, _ := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers", "keyword statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
@@ -328,26 +330,13 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		t.Fatalf("the keyword statement's plan holds no Append under CTE legs:\n%s", explaintest.Outline(t, plan))
 	}
 	legs := map[string]float64{}
-	issues := 0
 	for _, leg := range tree.children[union] {
 		if tree.nodes[leg].SubplanName != "" {
 			continue
 		}
-		subtree := explaintest.Subtree(tree.nodes, leg)
-		name := phraseLegBelow
-		for _, at := range subtree {
-			if kind, _, ok := searchSplitLiterals(tree.nodes[at].Output); ok {
-				name = kind
-				break
-			}
-		}
-		switch {
-		case name == "issue":
-			if issues++; issues == 2 {
-				name = phraseLegIssueNamed
-			}
-		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return tree.nodes[at].Relation == "artifact_versions" }):
-			name = phraseLegDocumentAfter
+		name := phraseLegName(tree.nodes, leg)
+		if name == "" {
+			t.Fatalf("the keyword statement's plan has an unrecognized leg:\n%s", phrasePlanSubtree(tree, leg))
 		}
 		if _, twice := legs[name]; twice {
 			t.Fatalf("the keyword statement's plan holds the %s leg twice:\n%s", name, explaintest.Outline(t, plan))
@@ -355,6 +344,55 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		legs[name] = tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
 	}
 	return legs, tree
+}
+
+func phraseLegName(nodes []explaintest.Node, leg int) string {
+	var name string
+	var afterCut, statusComment bool
+	for _, at := range explaintest.Subtree(nodes, leg) {
+		node := nodes[at]
+		if node.FunctionName == "string_to_table" {
+			statusComment = true
+		}
+		if node.Subplan != nodes[leg].Subplan {
+			continue
+		}
+		alias, _, _ := strings.Cut(node.Alias, "_")
+		switch {
+		case node.FunctionName == "unnest" && alias == "named":
+			return phraseLegIssueNamed
+		case node.CTE == "text_standing":
+			return phraseLegBelow
+		case node.CTE == "text_posts":
+			switch alias {
+			case "c":
+				return "comment"
+			case "k":
+				return "ask"
+			case "m":
+				return "message"
+			}
+		case node.Relation == "document_search":
+			name = "document"
+		case node.Relation == "artifact_versions" || node.CTE == "artifact_versions":
+			afterCut = true
+		case node.Relation == "comments":
+			name = "comment"
+		case node.Relation == "asks":
+			name = "ask"
+		case node.Relation == "messages":
+			name = "message"
+		case name == "" && (node.Relation == "issues" || node.CTE == "issues"):
+			name = "issue"
+		}
+	}
+	if name == "document" && afterCut {
+		return phraseLegDocumentAfter
+	}
+	if name == "comment" && statusComment {
+		return phraseLegStatusComment
+	}
+	return name
 }
 
 func phrasePlanSubtree(tree searchPlanTree, root int) string {

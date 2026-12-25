@@ -18,8 +18,7 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
-	planOf := func() (*record.StoredPlan, error) { return e.store.Plan(ctx, tx, root.Key, root.Generation) }
-	if refusal, err := e.closeRootRefusal(ctx, tx, *root, planOf, fact.Held); err != nil || refusal != nil {
+	if refusal, err := e.closeRootRefusal(ctx, tx, *root, fact.Held); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
@@ -40,17 +39,10 @@ func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.Cl
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return refusal, err
 	}
-	stored, err := e.store.Plan(ctx, tx, root.Key, root.Generation)
-	if err != nil {
-		return nil, err
-	}
-	if refusal := e.sinksHeldCallOn(ctx, fact, *root, stored); refusal != nil {
-		return refusal, nil
-	}
-	return e.closeRootRefusal(ctx, tx, *root, func() (*record.StoredPlan, error) { return stored, nil }, fact.Held)
+	return e.closeRootRefusal(ctx, tx, *root, fact.Held)
 }
 
-func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, planOf func() (*record.StoredPlan, error), branches *intake.HeldRead) (*intake.Refusal, error) {
+func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, branches *intake.HeldRead) (*intake.Refusal, error) {
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.EndChildRule).Refusal, nil
 	}
@@ -67,7 +59,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	leaving := root.Lingers() || record.OutOfWorkflow(root.Status)
 	var unread *intake.Refusal
 	if root.Phase == phase.Held && !leaving {
-		refusal, err := e.heldCloseRefusal(ctx, tx, root, planOf, branches)
+		refusal, err := e.heldCloseRefusal(ctx, tx, root, branches)
 		if err != nil {
 			return nil, err
 		}
@@ -84,14 +76,14 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
 		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
-		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
+		refusal, _ := hold.refusal(root.Key)
 		return refusal.Refusal, nil
 	}
 	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
 	if err != nil {
 		return nil, err
 	}
-	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
+	if refusal, refuses := held.refusal(root.Key); refuses {
 		return refusal.Refusal, nil
 	}
 	return unread, nil
@@ -105,7 +97,7 @@ func closableAtPhase(p phase.Phase) bool {
 	return p == phase.Admitted || p == phase.AwaitingPerson
 }
 
-func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, planOf func() (*record.StoredPlan, error), held *intake.HeldRead) (*intake.Refusal, error) {
+func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, held *intake.HeldRead) (*intake.Refusal, error) {
 	from := "no phase"
 	if root.Hold != nil && root.Hold.From != "" {
 		from = string(root.Hold.From)
@@ -145,7 +137,7 @@ func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if len(open) > 0 {
 		return ran("pull request " + strings.Join(open, ", ") + " is open"), nil
 	}
-	plan, err := planOf()
+	plan, err := e.store.Plan(ctx, tx, root.Key, root.Generation)
 	if err != nil {
 		return nil, err
 	}

@@ -14,24 +14,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The tests of the process census (Census, dispatch://INFRA-9324): beside the guard, it lists the
-// pod's processes 2 seconds after each census ends and writes a line for each role at the role's
-// first census of each UTC hour, at each census where the role's process count or its largest
-// command tree passes the hour's high, and at a census that took longer than its rest, through a
-// writer of its own that its loop never waits for, and it ends nothing.
-
-// newCensusOf is a census of pod by classify, at clock's time, writing its lines to log.
 func newCensusOf(pod *fakePod, classify Classifier, clock *fakeClock, log *lineLog) *Census {
 	return NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: log.logf})
 }
 
-// takeCensus takes one census of c and then writes every line it queued, as Run's writer does.
 func takeCensus(c *Census) {
 	c.take()
 	writeQueued(c)
 }
 
-// writeQueued writes every line c has queued and its writer has not, as Run's writer does.
 func writeQueued(c *Census) {
 	for {
 		select {
@@ -43,7 +34,6 @@ func writeQueued(c *Census) {
 	}
 }
 
-// censusWant is one census line as a test expects it: role "" for the processes of no role.
 type censusWant struct {
 	at                          time.Time
 	role                        string
@@ -55,7 +45,6 @@ type censusWant struct {
 	name                        string
 }
 
-// line is w as the census writes it.
 func (w censusWant) line() string {
 	role, noRole := w.role, "no"
 	if role == "" {
@@ -65,18 +54,10 @@ func (w censusWant) line() string {
 		w.elapsed, w.hourMax, w.dropped, w.root, w.name)
 }
 
-// censusAt is the census line of role at at, of a census that took no time on its clock and
-// dropped no line: its count, its largest tree's count, root pid and root name, and the hour's
-// highs before it, `-` at the role's first census of the hour.
 func censusAt(at time.Time, role string, count, tree int, previousCount, previousTree string, root int, name string) string {
 	return censusWant{at: at, role: role, count: count, tree: tree, previousCount: previousCount, previousTree: previousTree, root: root, name: name}.line()
 }
 
-// A census writes a role's line at the role's first census of the hour and then only at a census
-// where the role's count or its largest command tree passes the hour's high: none while the count
-// holds, falls, or comes back below the high; one where the largest tree alone grows past its high
-// while the count holds; one where a new tree becomes the largest; and at the next hour's first
-// census one again, with no highs before it, though nothing rose.
 func TestCensusWritesARoleAtItsFirstCensusOfTheHourAndAtEachNewHighOfIt(t *testing.T) {
 	pod := newFakePod(t)
 	sleeper := fakeProcess{pid: 300, ppid: 100, args: []string{"sleep", "600"}}
@@ -125,14 +106,6 @@ func TestCensusWritesARoleAtItsFirstCensusOfTheHourAndAtEachNewHighOfIt(t *testi
 	census("a fall in the new hour")
 }
 
-// A command tree's root is a process the classifier does not protect whose parent it protects or
-// the census does not list, and the tree holds the root and every process under it that is not
-// protected. gopls under Oh My Pi's LSP multiplexer, a protected helper, roots its own tree, with
-// what it runs; an orphan that role-init adopted roots one of what it still runs; a process whose
-// parent the listing lacks roots one; a command of the agent roots one; the protected role-init,
-// shim, agent and helpers count in the role's count and root none; and two processes whose parents
-// name each other, as a pid reused between two reads can make them, are in no tree and count in
-// the role's count. The role's line names its largest tree, gopls's.
 func TestCensusRootsACommandTreeAtEachProcessUnderAProtectedOneOrAnUnlistedOne(t *testing.T) {
 	const omp = "/opt/omp/bin/omp"
 	const (
@@ -189,25 +162,8 @@ func TestCensusRootsACommandTreeAtEachProcessUnderAProtectedOneOrAnUnlistedOne(t
 	}
 }
 
-// The census over a replay of the process counts of INFRA-8499's issue pod on 2026-12-19
-// (dispatch://INFRA-9324): the implementer's processes went from 471 at 23:13:00Z to 1,066 at
-// 23:16:04Z, 3.2 new a second, and to 1,686 at 23:18:55Z, 3.6 a second, the new ones lazy git
-// fetches in five `staged-member-run.sh prepare` trees under its agent, and the kernel ended the
-// container at 23:21:42Z. The fake pod copies those counts second by second: the agent with its
-// role-init, shim and two Oh My Pi helpers, 104 resting commands of four processes each, and the
-// five prepares, each a bash under the agent that runs nine git processes at the start (the
-// prepares began about 23:05Z), every new git under one of its tree's own, the trees in turn. A
-// reviewer rests beside it. Its pids are above 2^22, the largest pid_max a kernel takes, so none is
-// the test process's own. The guard runs on the same fake clock, a reading each second, at
-// readings below its band, and the census takes one census each 2 seconds beside it.
-//
-// At every census the implementer has one line: its count is the pod's count then, its largest
-// tree the largest prepare's with that prepare's root, and the highs before it the line before's,
-// so the highs follow the fan-out at both of its rates. The reviewer has its hour's first line
-// alone. Nothing is signalled: the fake kill opened no process but the guard's own, which the guard
-// holds once at its start, and was asked to end none, the guard wrote no ended line, and every
-// process of the replay is still in the pod.
 func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
+	t.Parallel()
 	const base = 1 << 22
 	const (
 		roleInit, shim, agentPID, broker, mux     = base + 1000, base + 1001, base + 1002, base + 1003, base + 1004
@@ -217,8 +173,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 		firstGit                                  = base + 10000
 	)
 	start := time.Date(2026, 12, 19, 23, 13, 0, 0, time.UTC)
-	// countAt is the implementer's count s seconds after 23:13:00Z: 471 then, 1,066 at 23:16:04Z,
-	// 184 s later, and 1,686 at 23:18:55Z, 355 s later, each second's on the line between.
 	countAt := func(s int) int {
 		if s <= 184 {
 			return 471 + 595*s/184
@@ -278,8 +232,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 		count++
 	}
 	nextGit, nextTree := firstGit, 0
-	// addGit starts one git in the next prepare's tree in turn, under one of that tree's own, so a
-	// tree grows as a fan of fetches and index-packs.
 	addGit := func() {
 		members := trees[nextTree]
 		args := fetch
@@ -305,7 +257,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	h.clock.mu.Unlock()
 	h.run()
 	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: h.clock, Logf: h.log.logf})
-	// largest is the largest prepare's count and root, of equal counts the one with the lower pid.
 	largest := func() (int, int) {
 		size, root := 0, 0
 		for _, members := range trees {
@@ -342,8 +293,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 		t.Fatalf("the replay ended at %s with %d of the implementer's processes, want 23:18:55Z and 1686", h.clock.Now(), count)
 	}
 
-	// The guard holds its own process once at its start, to learn whether pidfd_open is there
-	// (begin); that is the one process the fake kill may have opened.
 	var opened []int
 	h.signal.mu.Lock()
 	for _, handle := range h.signal.handles {
@@ -367,9 +316,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	}
 }
 
-// After each processes line a scan wrote, the guard writes that scan's scan line: its trigger, its
-// at, and how long it took by the guard's clock, here 40 ms for each of the three smaps it read.
-// The processes line before it reads back field by field as before.
 func TestMemoryGuardWritesHowLongEachScanTookRightAfterItsProcessesLine(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib),
@@ -399,8 +345,6 @@ func TestMemoryGuardWritesHowLongEachScanTookRightAfterItsProcessesLine(t *testi
 	}
 }
 
-// Run takes a census at once and then one each 2 seconds by its clock, each after the wait it
-// asked for has fired, and returns once its context ends.
 func TestCensusRunsOnceAndThenEveryTwoSecondsUntilItsContextEnds(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"bash", "-c", "make"}})
@@ -434,10 +378,8 @@ func TestCensusRunsOnceAndThenEveryTwoSecondsUntilItsContextEnds(t *testing.T) {
 	}
 }
 
-// A census that panics writes one off line, with the panic and where it was raised, takes no other
-// census and asks for no other wait, and Run still returns once its context ends: the launcher, the
-// pod's first process, runs the census on a goroutine of its own, which a panic must not leave.
 func TestCensusTurnsOffForGoodWithOneLineWhereACensusPanics(t *testing.T) {
+	t.Parallel()
 	pod := newFakePod(t)
 	pod.add(agent(gib))
 	var censuses atomic.Int32
@@ -449,7 +391,16 @@ func TestCensusTurnsOffForGoodWithOneLineWhereACensusPanics(t *testing.T) {
 		return tester(t)
 	}
 	clock, log := newFakeClock(), &lineLog{}
-	c := newCensusOf(pod, classify, clock, log)
+	off := make(chan struct{}, 1)
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: func(format string, args ...any) {
+		log.logf(format, args...)
+		if strings.HasPrefix(fmt.Sprintf(format, args...), linePrefix+"census off ") {
+			select {
+			case off <- struct{}{}:
+			default:
+			}
+		}
+	}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -459,7 +410,7 @@ func TestCensusTurnsOffForGoodWithOneLineWhereACensusPanics(t *testing.T) {
 	}()
 	w := testwait.Receive[fakeWait](t, "the census's first wait", clock.waits)
 	w.fire <- clock.advance(w.d)
-	testwait.Eventually(t, "the census's off line", func() bool { return len(log.with("census off ")) > 0 })
+	testwait.Receive(t, "the census's off line", off)
 	if off := log.with("census off "); len(off) != 1 || !strings.HasPrefix(off[0], linePrefix+"census off reason=panic: a classifier that fails at ") {
 		t.Fatalf("the census's off lines are %q, want one of the panic", off)
 	}
@@ -475,10 +426,6 @@ func TestCensusTurnsOffForGoodWithOneLineWhereACensusPanics(t *testing.T) {
 	}
 }
 
-// A census that takes longer than its rest of 2 seconds writes every role's line though nothing
-// rose, no role's among them, with how long it took, so an overrun shows in the log. Every line
-// carries the longest a census of the hour took, which a census of the next hour counts from none
-// again. Here the classifier holds the census's clock 3 seconds at the second census.
 func TestCensusWritesEveryRoleWhereACensusTakesLongerThanItsRest(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib),
@@ -533,10 +480,6 @@ func TestCensusWritesEveryRoleWhereACensusTakesLongerThanItsRest(t *testing.T) {
 		censusWant{at: at, role: "tester", count: 3, tree: 2, previousCount: "-", previousTree: "-", root: 200, name: "bash"})
 }
 
-// A role named `none`, a role named `-` and the processes of no role write three lines a reader
-// tells apart, each with its own count and tree: no role's with `role=- no_role=yes`, and each
-// role's with its name and `no_role=no`, as the processes line keeps no role apart from the roles
-// in its no_role and roles fields.
 func TestCensusTellsARoleNamedNoneFromTheProcessesOfNoRole(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(
@@ -575,10 +518,6 @@ func TestCensusTellsARoleNamedNoneFromTheProcessesOfNoRole(t *testing.T) {
 	}
 }
 
-// A census never waits for its writer: where the queue of its lines is full it drops the line and
-// counts it, and the next census line it queues carries the count in dropped. Here the queue holds
-// one line and nothing writes it until two later censuses have dropped theirs; the role's highs
-// rose at those censuses all the same, so the line after them gives those highs as its previous.
 func TestCensusDropsALineWhereItsQueueIsFullAndCountsIt(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"bash", "-c", "make"}})
@@ -604,16 +543,13 @@ func TestCensusDropsALineWhereItsQueueIsFullAndCountsIt(t *testing.T) {
 	}
 }
 
-// The census's loop never waits for its log writer: while the writer is held in a write that does
-// not return, as one behind a stalled stderr would be, the census goes on taking its censuses and
-// asking for its rests, and drops the lines its queue cannot hold, counting them. Once the write
-// returns, the writer writes the line it held and the one queued, and the next census line
-// carries the count of the two dropped.
 func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
+	t.Parallel()
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"bash", "-c", "make"}})
 	clock, log := newFakeClock(), &lineLog{}
 	held, release := make(chan struct{}), make(chan struct{})
+	written := make(chan struct{}, 3)
 	var writes atomic.Int32
 	logf := func(format string, args ...any) {
 		if writes.Add(1) == 1 {
@@ -621,6 +557,10 @@ func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
 			<-release
 		}
 		log.logf(format, args...)
+		select {
+		case written <- struct{}{}:
+		default:
+		}
 	}
 	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf})
 	c.lines = make(chan string, 1)
@@ -639,11 +579,12 @@ func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
 	}
 	w := testwait.Receive[fakeWait](t, "the census's rest after three censuses taken while its writer was held", clock.waits)
 	close(release)
-	testwait.Eventually(t, "the held line and the queued one", func() bool { return len(log.with("census ")) == 2 })
+	testwait.Receive(t, "the held line", written)
+	testwait.Receive(t, "the queued line", written)
 	pod.add(fakeProcess{pid: 204, ppid: 200, args: []string{"make"}})
 	at := clock.advance(w.d)
 	w.fire <- at
-	testwait.Eventually(t, "the line after the two dropped", func() bool { return len(log.with("census ")) == 3 })
+	testwait.Receive(t, "the line after the two dropped", written)
 	cancel()
 	testwait.Receive[struct{}](t, "the census's return after its context ended", done)
 	want := []string{
@@ -656,10 +597,6 @@ func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
 	}
 }
 
-// At its context's end Run waits for its writer at most censusWriterWait: a writer held in a write
-// that does not return, as one behind the launcher's log writer held by a stalled stderr would be,
-// is left to end with the process, so serveMemoryGuard's wait and the launcher's return wait for no
-// stuck write of the census's.
 func TestCensusReturnsWithinItsWaitWhileItsWriterIsHeldInAWrite(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"bash", "-c", "make"}})
@@ -695,9 +632,6 @@ func TestCensusReturnsWithinItsWaitWhileItsWriterIsHeldInAWrite(t *testing.T) {
 	}
 }
 
-// The census's unread line is queued once for a listing that keeps failing, but only once it is
-// queued: a failed listing that finds the queue full queues none, and the next failed listing, the
-// queue written, queues it; a later failed listing queues none.
 func TestCensusTriesItsUnreadLineAgainWhereItsQueueWasFull(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "proc")
 	clock, log := newFakeClock(), &lineLog{}
