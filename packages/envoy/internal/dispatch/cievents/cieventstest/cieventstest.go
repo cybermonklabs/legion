@@ -110,13 +110,16 @@ var LaneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // ActivateLongAgo records an activation of the CI lane, generation 1, at LaneActivatedAt, in pool's
 // database where ci_lane_controls holds no row, as the intake writes one
-// (cievents.LaneControlHandler) but for its time, which the handler takes from the database's clock.
+// (cievents.LaneControlHandler) but for its time, which the handler takes from the database's clock,
+// and its publish time, an hour after this release's migration: an activation published after the
+// migration and its clocks' margin, whose lane gaps a covered loss range can clear.
 // A database whose lane a test already activated or suspended keeps its controls as they are, and a
 // second call writes nothing.
 func ActivateLongAgo(t testing.TB, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		select 1, 'activate', 'cieventstest-long-ago', 'cieventstest', $1, 0, 0, 'lane-control:1:cieventstest-long-ago', '{}'
+	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
+		select 1, 'activate', 'cieventstest-long-ago', 'cieventstest', $1, 0, 0, 'lane-control:1:cieventstest-long-ago', '{}',
+			(select migrated_at from ci_lane_receipt_first) + interval '1 hour'
 		where not exists (select 1 from ci_lane_controls)
 		on conflict do nothing`, LaneActivatedAt); err != nil {
 		t.Fatalf("cieventstest: record the CI lane's activation: %v", err)

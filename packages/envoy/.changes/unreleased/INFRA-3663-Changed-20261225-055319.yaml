@@ -1,0 +1,62 @@
+kind: Changed
+body: |-
+  Dispatch's CI record no longer reads a status as `status_before_lane_gap` because of a lane gap
+  that a covered loss range holds whole: a range of the copy stream whose receipt coverage was
+  proved at or after the range was observed, under the CI lane's latest activation, when that
+  activation's generation is above the highest one at this release's migration, its control was
+  published more than 5 minutes after that migration (`ci_lane_controls.published_at`), and the range's earliest copy,
+  counted from the copy stream's creation for a range that starts at its first sequence, came more
+  than 5 minutes after it. A context with no receipt in such a gap reads its
+  stored status, and one with an unanswered receipt reads `ci_copy_not_applied` until the repair
+  answers it. A gap the intake records for a consumer or a stream re-created under it, and every
+  gap row from before this release except an operator purge's, has an unknown extent and is never
+  cleared; a first proof of a range's coverage also needs the receipts stored from eleven minutes
+  (a minute of lead and two servers' 5-minute clock margins) before its earliest copy, where the
+  receipts a stream dropped are read from its first retained receipt rather than its age limit, taken only from a receipt durable that delivers every receipt with explicit
+  acknowledgements and no delivery limit, whose acknowledgement floor never passed a receipt the
+  intake did not commit (`ci_receipt_commits`, `ack_unproved_at`) and whose commit ledger starts
+  before the stream's first retained receipt (`ledger_from`; after an upgrade, create the receipt
+  durable again or wait out its 72-hour retention), and a receipt of a delivery the repair answered in another copy stream adds no
+  debt. The window evidence stamp reads the same gap end (`ci_lane_gap_to`), and a
+  merge-window view is stale once a status lies between the gap end it was read at and the current
+  one, in either direction. A range whose coverage starts or stops clearing its gaps marks every
+  open head owed. A delivery's receipt row keeps the lowest sequence any receipt of the delivery
+  names, until the repair claims or answers it, and a loss range reads every uncovered receipt
+  that names a sequence at or before its last copy, once the copy intake has applied any copies
+  the stream retained past the range when it was recorded, or the stream holds none of them any
+  more. A receipt matched to a stored status context without case withholds that status, and a
+  status receipt is settled only by an answer holding a status of the context created at or after
+  the `status_created_at` the receipt names: an answer that names each status's id, as a REST list
+  does, needs an id at or above the receipt's for a status of that same second, while the loss
+  repair's GraphQL answer names the context's current status and no id and settles that second,
+  since the current status is the receipt's or a newer one. A delivery's row takes the status
+  version from whichever of its receipts names one, so a retry by this release fills what a
+  listener of the release before could not. An answer applied before the row named a version proved
+  nothing about it, so learning the version opens the debt again, while the coverage an applied
+  copy gives stays. A merge-window view this release writes carries
+  `lane_gap_rule`, and the validator refuses a view without it while the head holds a status known
+  before the live gap end, so a pass an earlier release wrote from a pre-gap status is never
+  served. Roll Dispatch before the listener; activate
+  the lane only once every listener that stores copies, and every Dispatch process, runs this
+  release or later, after the roll has finished; before rolling either back past it or replacing
+  `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`, switch the lane to legacy, suspend it and drain the
+  copy writers. A receipt of any kind without the `receipt_first` mark, stored from 5 minutes
+  before the latest activation on, keeps every range under that activation from covering, and
+  Dispatch logs it. A record read takes its facts and receipt debts from one snapshot, and the
+  lane gap rule reads a status's `known_at`: the latest of GitHub's `created_at` of a status the
+  record took and the start of a successful read whose answer held the context at the held status
+  or a newer one, which belongs to the status the record holds, so a status that replaces the held
+  one takes its own creation time and a later lane gap marks it again; the record keeps the version
+  `known_at` was proved for (`known_status_created_at`, `known_status_id`) and reads it only while that status
+  is the one it holds, so a write by the release before, which leaves those columns, drops the
+  confirmation with the status, and a known time exists only with the status it was proved
+  for, so no later message hands it to a status no read confirmed; an older status, a status
+  created before the gap, a failed or empty read, a read of an older status and a read begun
+  before the gap clear nothing, and a change of `known_at`
+  marks the issue's check states owed. Two measured losses with an applied copy between them stay two gap rows, and
+  measured and unmeasured gaps never merge. A `ci-backfill --statuses-only` status read whose copy
+  boundary reaches a receipt's copy sequence, in the same copy stream incarnation, settles that
+  receipt.
+time: 2026-12-25T05:53:19Z
+custom:
+  Issue: INFRA-3663

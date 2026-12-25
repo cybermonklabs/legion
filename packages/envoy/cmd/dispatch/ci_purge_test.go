@@ -278,11 +278,15 @@ func TestCIPurgeRecordsOneGapFromTheFirstPendingCopy(t *testing.T) {
 	}
 	var first, last int64
 	var from time.Time
-	if err := db.Pool.QueryRow(ctx, `select first_seq, last_seq, gap_from from ci_event_gaps`).Scan(&first, &last, &from); err != nil {
+	var unmeasured bool
+	if err := db.Pool.QueryRow(ctx, `select first_seq, last_seq, gap_from, unmeasured from ci_event_gaps`).Scan(&first, &last, &from, &unmeasured); err != nil {
 		t.Fatal(err)
 	}
 	if first != 2 || last != 5 || !from.Equal(firstPending.Time.Truncate(time.Microsecond)) {
 		t.Fatalf("gap %d..%d from %s, want 2..5 from %s", first, last, from, firstPending.Time)
+	}
+	if unmeasured {
+		t.Errorf("the purge recorded its gap of copies 2..5 as unmeasured, want measured: a covered loss range may clear it")
 	}
 	var count int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from ci_event_gaps`).Scan(&count); err != nil || count != 1 {

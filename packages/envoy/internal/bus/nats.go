@@ -2091,6 +2091,30 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
+// PublishStoredOnceWithin stores item on stream with no Nats-Msg-Id, so the stream remembers no id
+// for it and deduplicates nothing. It sends the publish once, since a resend could store it twice.
+func (c *Client) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
+		return 0, subjectNotDeployed(item.Topic)
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return 0, err
+	}
+	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {stream}}}
+	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+		return 0, err
+	}
+	if err := checkSubject(item.Topic); err != nil {
+		return 0, err
+	}
+	ack, err := c.sendStoredWithin(ctx, msg)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
+}
+
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err

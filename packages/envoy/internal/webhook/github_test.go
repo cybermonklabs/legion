@@ -1382,7 +1382,7 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 			for _, item := range publisher.published {
 				topics = append(topics, item.Topic)
 			}
-			want := []string{"envoy.ci.copies.example-org.example-repo.workflow_run.completed", "envoy.ci.receipts.example-org.example-repo.workflow_run.completed"}
+			want := []string{"envoy.ci.receipts.example-org.example-repo.workflow_run.completed", "envoy.ci.copies.example-org.example-repo.workflow_run.completed"}
 			if !slices.Equal(topics, want) || len(lane.published) != 1 {
 				t.Fatalf("after refusal: CI copy-path topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
 			}
