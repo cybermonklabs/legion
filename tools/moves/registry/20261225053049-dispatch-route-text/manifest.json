@@ -1,0 +1,10 @@
+{
+  "id": "20261225053049-dispatch-route-text",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/routes_table.go"],
+  "destinations": ["packages/envoy/internal/dispatch/api/route_text_*.go"],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "", "table", "packages/envoy/internal/dispatch/api/routes_table.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "", "table", "packages/envoy/internal/dispatch/api/routes_table.go"],
+  "reads": ["packages/envoy/internal/dispatch/api/routes_table.go"],
+  "writes": ["packages/envoy/internal/dispatch/api/routes_table.go", "packages/envoy/internal/dispatch/api/route_text_*.go"]
+}
