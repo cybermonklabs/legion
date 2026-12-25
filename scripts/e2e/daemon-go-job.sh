@@ -98,7 +98,7 @@ daemon_go_io() {
   local limit=$1
   shift
   [ -z "$io_account" ] || set -- "$@" "--impersonate-service-account=$io_account" --verbosity=error
-  daemon_go_gcloud "$limit" "$@" || return
+  daemon_go_gcloud "$limit" "$@"
 }
 # shellcheck disable=SC2329 # run by retry
 daemon_go_kubectl() {
@@ -251,7 +251,7 @@ if [ -e "$out" ] || [ -L "$out" ]; then
   existing=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || refuse "cannot read --out: $out"
   [ -z "$existing" ] || refuse "--out is not empty: $out"
 fi
-if [ -z "$title" ] && command -v envoy >/dev/null && sessions=$(timeout 5s envoy ps --json 2>/dev/null); then
+if [ -z "$title" ] && command -v envoy >/dev/null && sessions=$(timeout --signal=KILL 5s envoy ps --json 2>/dev/null); then
   title=$(jq -r --arg id "$session" '[.[] | select(.session_id == $id) | .title | select(type == "string" and length > 0)] | first // empty' <<<"$sessions" 2>/dev/null) || title=''
 fi
 title=${title:-Daemon Go test Job}

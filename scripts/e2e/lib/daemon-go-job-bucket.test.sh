@@ -47,6 +47,11 @@ case "${args[0]} ${args[1]:-}" in
       [ -f "$file" ] || missing "$src"
       [[ $src != *#* || ${src#*#} = "$(cat "$file.generation")" ]] || missing "$src"
       src=$file
+      if [[ ${FAKE_CANCEL_DURING_RETRY:-} = true && $src = */step-1.log && ! -e "$FAKE_GCS/salvage-first-attempt" ]]; then
+        touch "$FAKE_GCS/salvage-first-attempt"
+        echo 'transient scope: first exit-time copy refused' >&2
+        exit 1
+      fi
       if [[ ${FAKE_STALL_COPY:-} = true && $src = */step-1.log && ! -e "$FAKE_GCS/copy-started" ]]; then
         bash -c '
           finish_after_term() {
@@ -135,12 +140,12 @@ print(job["metadata"]["labels"]["example.test/run"])' "$file")
     : >"$output/step-2.stderr.log"
     tar -C "$FAKE_GCS/pod" -cf "$output/artifacts.tar" artifacts
     for object in verdict.tsv run.json step-{1,2}{,.stderr}.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
-    if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+    if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true || ${FAKE_CANCEL_DURING_RETRY:-} = true ]]; then
       touch "$FAKE_GCS/cancelled-job-created"
       jq -cn --arg run "${env[3]}" '{metadata:{name:"daemon-go-fake",uid:"fixture-uid",resourceVersion:"7",labels:{"example.test/run":$run}},status:{active:1}}' \
         >"$FAKE_GCS/unfinished-job"
       if [[ ${FAKE_REPLACE_JOB:-} = before-read ]]; then replace_job; fi
-      kill -TERM -- "$(<"$FAKE_GCS/launcher-pid")"
+      if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then kill -TERM -- "$(<"$FAKE_GCS/launcher-pid")"; fi
       if [[ ${FAKE_LOST_CREATE:-} = true ]]; then exit 1; fi
     fi
     if [[ $* = *'.metadata.uid'* ]]; then
@@ -152,7 +157,12 @@ print(job["metadata"]["labels"]["example.test/run"])' "$file")
     [[ ${FAKE_LOST_CREATE:-} = true && -f "$FAKE_GCS/unfinished-job" ]]
     jq -c '{items:[., {metadata:{name:"unrelated",uid:"unrelated-uid",labels:{"example.test/run":"other-run"}}}]}' "$FAKE_GCS/unfinished-job" ;;
   *' get job '*)
-    if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+    if [[ ${FAKE_CANCEL_DURING_RETRY:-} = true && " $* " != *' --ignore-not-found '* && ! -e "$FAKE_GCS/poll-retry-ready" ]]; then
+      touch "$FAKE_GCS/poll-retry-ready"
+      echo 'temporary read error' >&2
+      exit 1
+    fi
+    if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true || ${FAKE_CANCEL_DURING_RETRY:-} = true ]]; then
       [ ! -f "$FAKE_GCS/unfinished-job" ] || cat "$FAKE_GCS/unfinished-job"
       exit 0
     fi
@@ -171,7 +181,7 @@ print(job["metadata"]["labels"]["example.test/run"])' "$file")
     fi
     printf '{"spec": {"suspend": false}, "status": {"startTime": "2026-01-01T00:00:00Z", "failed": 0, "conditions": [{"type": "Complete", "status": "True"}]}}' ;;
   *' delete --raw /apis/batch/v1/namespaces/builds/jobs/daemon-go-fake '*)
-    [[ ${FAKE_CANCEL_DURING_CREATE:-} = true && -f "$FAKE_GCS/unfinished-job" ]]
+    [[ ( ${FAKE_CANCEL_DURING_CREATE:-} = true || ${FAKE_CANCEL_DURING_RETRY:-} = true ) && -f "$FAKE_GCS/unfinished-job" ]]
     if [[ ${FAKE_REPLACE_JOB:-} = on-delete && ! -f "$FAKE_GCS/delete-conflict" ]]; then
       replace_job
       touch "$FAKE_GCS/delete-conflict"
@@ -305,7 +315,7 @@ submit() {
   # shellcheck disable=SC2016 # The child records its own PID before exec.
   "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
     bash -c '
-      if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+      if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true || ${FAKE_CANCEL_DURING_RETRY:-} = true ]]; then
         printf "%s\n" "$$" >"$FAKE_GCS/launcher-pid"
       fi
       exec bash "$@"
@@ -418,6 +428,13 @@ expect 'a worker run without an account: no call impersonates' \
 
 cat >"$scratch/bin/sleep" <<'BASH'
 #!/usr/bin/env bash
+if [[ $* = 15 && ${FAKE_CANCEL_DURING_RETRY:-} = true && -e "$FAKE_GCS/poll-retry-ready" ]]; then
+  if [ ! -e "$FAKE_GCS/term-in-retry-window" ]; then
+    touch "$FAKE_GCS/term-in-retry-window"
+    kill -TERM -- "$(<"$FAKE_GCS/launcher-pid")"
+  fi
+  exit 0
+fi
 if [[ $* = 15 && ( ${FAKE_STALL_COPY:-} = true || ${FAKE_STALL_GET:-} = true ) ]]; then exit 0; fi
 exec /bin/sleep "$@"
 BASH
@@ -506,6 +523,15 @@ FAKE_CANCEL_DURING_CREATE=true FAKE_LOST_CREATE=true submit cancelled-lost-creat
 expect 'cancellation preserves exit status after a lost create response' "$status" 143
 expect 'cancellation recovers the created Job by its run label and deletes it' \
   "$(test ! -e "$FAKE_GCS/unfinished-job" && echo deleted || echo running)" deleted
+
+FAKE_CANCEL_DURING_RETRY=true submit cancelled-retry null
+expect 'TERM in the polling retry pause preserves exit 143' "$status" 143
+expect 'the fixture delivered TERM during the retry pause' \
+  "$(test -e "$FAKE_GCS/term-in-retry-window" && echo signaled || echo missing)" signaled
+expect 'exit-time salvage retries its transient copy failure after TERM' \
+  "$(grep -c '^storage cp .*[/]step-1.log .*/cancelled-retry/step-1.log$' "$FAKE_GCS/calls" || true)" 2
+expect 'the second exit-time attempt saves the step log' \
+  "$(test -f "$scratch/cancelled-retry/step-1.log" && echo saved || echo missing)" saved
 
 cat >"$scratch/bin/envoy" <<'BASH'
 #!/usr/bin/env bash
