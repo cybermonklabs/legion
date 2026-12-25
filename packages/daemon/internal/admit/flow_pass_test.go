@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"slices"
 	"testing"
 	"time"
 
@@ -166,6 +167,102 @@ func TestFlowPassAtDelivery(t *testing.T) {
 				t.Fatalf("recorded delivery: got %s (%v), want %s", deliveredAt, err, fixedNow)
 			}
 		})
+	}
+}
+
+func TestFlowReplayedKeptFactsCarryEachEntryOnce(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 3, record.MainRule, silent())
+	a.store = publishingStore()
+	const worker, waiter, number = "ACME-198", "ACME-200", 98
+	acmeRoot(t, db, worker, phase.Merging, "in_progress", "A", nil, nil)
+	at := fixedNow.Add(-time.Hour)
+	inTx(t, db, func(tx pgx.Tx) {
+		if err := record.NewStore().MarkRunStarted(testpg.Held(t, context.Background()), tx, worker, 1, worker, at, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := db.Exec(t.Context(), `insert into flow_runs(project,issue,began_at,began_by) values ($1,$2,$3,'admission')`,
+		acmeProject, worker, at); err != nil {
+		t.Fatal(err)
+	}
+	flowQueue(t, db, acmeProject, waiter, flowRepoA, "B")
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
+	flowPass(t, db, a, "waiting")
+	if got := flowStarts(t, db, waiter); len(got) != 0 {
+		t.Fatalf("before the merge: got starts %v, want none", got)
+	}
+	for i, kept := range []struct {
+		kind string
+		fact intake.Fact
+	}{
+		{"merged", intake.PullRequestMerged{Repo: flowRepoA, Number: number, HeadSHA: "head", Base: "main", MergeSHA: "merge",
+			MergedAt: fixedNow.Add(-time.Minute)}},
+		{"checks", intake.PullRequestChecks{Repo: flowRepoA, Number: number, HeadSHA: "head"}},
+	} {
+		raw, err := json.Marshal(kept.fact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, seq := "kept-"+kept.kind, uint64(i+1)
+		inTx(t, db, func(tx pgx.Tx) {
+			if err := record.KeepPullRequestFact(context.Background(), tx, record.KeptPullRequestFact{Project: acmeProject, Repo: flowRepoA,
+				Number: number, Kind: kept.kind, Source: "github", EventID: id, StreamCreated: at, StreamSeq: seq, Fact: raw, KeptAt: fixedNow},
+				record.IntakeMessage{Project: acmeProject, Consumer: "github-acme", Subject: "notifications.github.acme.widgets.pr.98",
+					StreamSeq: seq, StoredAt: fixedNow, EventSource: "github", EventID: id}); err != nil {
+				t.Fatalf("keep the %s fact of #%d: %v", kept.kind, number, err)
+			}
+		})
+	}
+	applyFlowProofFact(t, db, a, intake.PullRequestOpened{Repo: flowRepoA, Number: number, Branch: claim.IssueBranch(worker),
+		HeadSHA: "head", Base: "main"})
+	var left int
+	if err := db.QueryRow(t.Context(), `select count(*) from kept_pull_request_facts where project=$1`, acmeProject).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("kept facts after #%d was recorded: got %d (%v), want the merge and the checks applied in the recording's transaction", number, left, err)
+	}
+	if got := flowStarts(t, db, waiter); len(got) != 1 {
+		t.Fatalf("after the replayed merge: got starts %v, want [%s]", got, waiter)
+	}
+	rows, err := db.Query(t.Context(), `select id from admission_flow_entries where project=$1 order by id`, acmeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err = db.Query(t.Context(), `select kind, issue, payload from outbox where kind=$1 order by id`, string(record.OutboxKindStateAdmission))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var queued record.OutboxRow
+		err := row.Scan(&queued.Kind, &queued.Issue, &queued.Payload)
+		return queued, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var carried []int64
+	for _, event := range events {
+		payload, err := record.DecodeOutboxPayload(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var block struct {
+			FlowEntries []struct{ ID int64 }
+		}
+		if err := json.Unmarshal(payload.(record.StateAdmission).Admission, &block); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range block.FlowEntries {
+			carried = append(carried, entry.ID)
+		}
+	}
+	if len(committed) < 2 || !slices.Equal(carried, committed) {
+		t.Fatalf("flow entry ids of the admission events queued for publication, in order: got %v, want each committed entry once, %v (the hold, then the start the replayed merge admitted)",
+			carried, committed)
 	}
 }
 
