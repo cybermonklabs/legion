@@ -391,6 +391,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/project/p0-bound/clear":                   fact,
 		"POST /legion/v1/issues/pod-release-confirmation":          consents,
 		"GET /legion/v1/issues/pod-release-records":                reads,
+		"GET /legion/v1/operator/heap":                             reads,
 		"GET /legion/v1/operator/claims":                           reads,
 		"POST /legion/v1/operator/claims/{token}/suspend":          stops,
 		"POST /legion/v1/operator/claims/{token}/stop":             stops,

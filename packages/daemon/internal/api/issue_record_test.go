@@ -2,13 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
 const recordGoldenIssue = "LEGION-208"
@@ -121,11 +122,8 @@ func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 
 func TestHealthNamesTheDaemonsProject(t *testing.T) {
 	t.Parallel()
-	server := NewServer("127.0.0.1", 8437, Options{
-		Steps: config.DesignGateRootIssues.Steps(),
-		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		Project: testProject,
-	})
+	const project = "example-project"
+	server := NewServer("127.0.0.1", 8437, Options{Project: project})
 	recorder := httptest.NewRecorder()
 
 	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -133,11 +131,33 @@ func TestHealthNamesTheDaemonsProject(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("healthz = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	var health Health
+	var health map[string]string
 	if err := json.Unmarshal(recorder.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode the health body %s: %v", recorder.Body, err)
 	}
-	if health.Status != "ok" || health.Project != testProject {
-		t.Errorf("the health body = %+v, want the daemon's own project %q and a status of ok", health, testProject)
+	want := map[string]string{"status": "ok", "project": project}
+	if !maps.Equal(health, want) {
+		t.Errorf("the health body = %v, want %v", health, want)
+	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+
+	readMemoryHeader := func(name string) uint64 {
+		t.Helper()
+		header := recorder.Header().Get(name)
+		value, err := strconv.ParseUint(header, 10, 64)
+		if err != nil {
+			t.Fatalf("GET /healthz header %s = %q, want a byte count: %v", name, header, err)
+		}
+		if value < 1<<20 || value%uint64(os.Getpagesize()) != 0 {
+			t.Errorf("GET /healthz header %s = %d, want a page-aligned byte count of at least 1 MiB", name, value)
+		}
+		return value
+	}
+	resident := readMemoryHeader("X-Legion-Resident-Memory-Bytes")
+	peak := readMemoryHeader("X-Legion-Peak-Resident-Memory-Bytes")
+	if peak < resident {
+		t.Errorf("peak resident memory = %d bytes, below resident memory = %d bytes", peak, resident)
 	}
 }

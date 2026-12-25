@@ -545,14 +545,14 @@ taken again (`github rate messages published again`). Calls counted under a
 scope outside the set are in no message: each pass lets them go, and the daemon names each such
 scope once at WARN (`github rate calls of a scope outside the process's set are not published`).
 
-**Scrape the daemon's live GitHub quota.**
+**Scrape daemon metrics.**
 Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the environment of
 `legion start`. An unset or empty value opens no quota port. The daemon refuses to start if it
 cannot bind the address or if it runs without its own workflow GitHub counting transport.
 The daemon reserves the port before booting the workflow and releases it if startup fails.
-Scrape `GET /metrics` on that separate listener. It serves quota metrics only, without
-authentication, so use an address reachable only from the scraper. Do not expose it through
-the daemon API, the worker stream, or a public service.
+Scrape `GET /metrics` on that listener for GitHub quota and process memory metrics.
+The listener serves requests without authentication, so use an address reachable only from the scraper.
+Do not expose it through the daemon API, the worker stream, or a public service.
 
 The `github_api_rate_limit_*` metrics come from real upstream replies to the daemon's existing
 GitHub traffic, including boot requests. Each reported reset keeps its highest observed
@@ -560,6 +560,13 @@ utilization with the used, limit, and remaining values from the same reply. An a
 means no measurement for that installation and resource, not zero use or zero refusals.
 Scraping sends no GitHub requests and does not change the periodic reading above. It does not
 measure the short-lived `legion gh` child or a separate proxy's upstream calls.
+
+**Read daemon memory during a spike.**
+Send `GET /legion/v1/operator/heap` to the daemon API with the operator bearer to download a Go heap profile.
+On Linux, `GET /healthz` returns current and peak resident bytes in `X-Legion-Resident-Memory-Bytes`
+and `X-Legion-Peak-Resident-Memory-Bytes`.
+The metrics listener exports the same measurements as `process_resident_memory_bytes`
+and `process_peak_resident_memory_bytes`.
 
 The daemon and Dispatch count a refusal from rate-limit evidence in a GitHub
 reply, not from the pacing decision that controls when to retry. A permission

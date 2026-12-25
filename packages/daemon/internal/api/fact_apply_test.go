@@ -251,6 +251,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return stopTask(r.h, architect.grant(t), "LEGION-208", plan.DefaultTask)
 			}}}
 		}},
+		"GET /legion/v1/operator/heap":                           {none: "a read of the daemon's heap profile; " + noFact},
 		"POST /legion/v1/operator/claims":                        {none: noRequester},
 		"GET /legion/v1/operator/claims":                         {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/deliver":        {none: noRequester},

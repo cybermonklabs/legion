@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/pprof/profile"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -81,6 +82,46 @@ func TestOperatorRoutesAreClosedWithoutAnOperatorToken(t *testing.T) {
 	for _, header := range []http.Header{nil, {"Authorization": {"Bearer "}}} {
 		wantRefusal(t, h.request(http.MethodGet, "/legion/v1/operator/claims", nil, header), http.StatusForbidden,
 			"Invalid operator token")
+	}
+}
+
+func TestOperatorHeapServesAHeapProfile(t *testing.T) {
+	t.Parallel()
+	server := NewServer("127.0.0.1", 8437, Options{OperatorToken: testOperatorToken})
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/operator/heap", nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /legion/v1/operator/heap = %d, want 200", recorder.Code)
+	}
+	heap, err := profile.Parse(recorder.Body)
+	if err != nil {
+		t.Fatalf("parse the heap profile: %v", err)
+	}
+	for _, want := range []profile.ValueType{
+		{Type: "alloc_objects", Unit: "count"},
+		{Type: "alloc_space", Unit: "bytes"},
+		{Type: "inuse_objects", Unit: "count"},
+		{Type: "inuse_space", Unit: "bytes"},
+	} {
+		if !slices.ContainsFunc(heap.SampleType, func(got *profile.ValueType) bool {
+			return got.Type == want.Type && got.Unit == want.Unit
+		}) {
+			t.Errorf("the heap profile has no sample type %s (%s)", want.Type, want.Unit)
+		}
+	}
+}
+
+func TestOperatorHeapRefusesAnAnonymousRequest(t *testing.T) {
+	t.Parallel()
+	server := NewServer("127.0.0.1", 8437, Options{OperatorToken: testOperatorToken})
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/operator/heap", nil))
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("anonymous GET /legion/v1/operator/heap = %d, want 403", recorder.Code)
 	}
 }
 
