@@ -84,6 +84,9 @@ The three share one module, which pins their dependency versions, and one image;
   While a build that reads messages may still serve on the database, triggers of the migrations keep each moved post's two sides equal; they make no twin until the arm, after every trigger, sets `mirror_carry_armed`.
   The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it carries every message and each row that names one to the comment side in batches that each commit, so it holds no base row past one batch, and this build serves only once it is done.
   No Go code of this build reads or writes a message table, but that copy and the copy of the moved posts' vectors (`docs.CopyMovedEmbeddings`), until the message tables are deleted (`internal/lint/messagetables`); the store's README, "Every stored message is a comment with the same id", has the mirror's rules and the copy's.
+  An attempt can hold a message-kind intent and a comment-kind intent while the two builds serve; only the first-committed intent sends, under its own key, and the other settles with its outcome.
+  Both the event batch and the intent pass use the outbox's one relay guard, including a relay that reaches the first intent through its twin, rather than relying on the listener's duplicate response, which carries no stored envelope.
+  When the pass reads both intents of a pair, it relays only the first-committed intent and settles the other on the following pass, since a refused relay takes no back-off and can otherwise stop the lane without arming a retry.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
