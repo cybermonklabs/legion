@@ -1,1 +1,1 @@
-.
+^(TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite|TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock)$
