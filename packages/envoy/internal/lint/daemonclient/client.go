@@ -1,4 +1,8 @@
-// Package daemonclient reads the write calls of the Legion daemon's Dispatch client from its source.
+// Package daemonclient holds the rule that each write call of the Legion daemon's Dispatch client,
+// a call of a client transport in a non-test Go file under Dir and outside the transports' own
+// bodies, has a method and a path Read can read, else Read reports it, and that Read reports each
+// request it finds built or sent there outside those bodies, but a RoundTrip call in a method named
+// RoundTrip, which Read trusts to hand on the request it was handed.
 package daemonclient
 
 import (
