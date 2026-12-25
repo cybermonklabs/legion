@@ -28,7 +28,8 @@ import type {
 } from "./useMarginItems";
 
 export interface MarginComposer {
-  anchor: ComposerAnchor;
+  anchor?: ComposerAnchor;
+  artifact: string;
   kind: ComposerKind;
   owner: ComposerOwner;
   seq: number | undefined;
@@ -89,19 +90,13 @@ export function MarginComposerSlot({
   onScreen: boolean;
 }): ReactNode {
   const { anchorRefusal, composeFocus } = useMargin();
-  const artifact = composer.anchor.artifact;
+  const artifact = composer.artifact;
   const takeAutoFocus = useCallback(
     () => composeFocus?.artifact === artifact && composeFocus.take(),
     [artifact, composeFocus]
   );
-  const sendKey = useMemo(
-    () => marginComposeSendKey(composer.anchor.artifact),
-    [composer.anchor.artifact]
-  );
-  const keptKey = useMemo(
-    () => marginComposeKeptKey(composer.anchor.artifact),
-    [composer.anchor.artifact]
-  );
+  const sendKey = useMemo(() => marginComposeSendKey(artifact), [artifact]);
+  const keptKey = useMemo(() => marginComposeKeptKey(artifact), [artifact]);
   const { sending } = useSending(sendKey);
   const store = useHeldSends();
   const keptAside = useHeldSend(keptKey);
@@ -137,7 +132,9 @@ export function MarginComposerSlot({
         replyTo={null}
         stoppedAside={stoppedAside}
         takeAutoFocus={takeAutoFocus}
-        onKindChange={(kind) => onKindChange(composer.anchor.artifact, kind)}
+        onKindChange={
+          composer.anchor === undefined ? undefined : (kind) => onKindChange(artifact, kind)
+        }
       />
     </div>
   );
@@ -162,7 +159,7 @@ export function MarginKeptDrafts({
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
-          key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.quote}`}
+          key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.block_range?.block_id ?? ""}:${away.anchor.block_range?.from ?? ""}:${away.anchor.quote}`}
           lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
           replacement={away.draft.replacement}
         />

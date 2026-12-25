@@ -1,15 +1,7 @@
-import {
-  type DocumentJSON,
-  documentFromJSON,
-  documentQuoteRange,
-  type QuoteAnchor,
-  quoteAnchor,
-  quoteAnchorInLiveDocument,
-} from "@legion/proof-editor/display";
+import { blockQuoteRange, documentQuoteRange } from "@legion/proof-editor/display";
 import { useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { issueComposerKey } from "../conversation/composer-model";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -36,15 +28,15 @@ export function useDocumentQuoteReply(
   const margin = useMargin();
   const current = useRef({ artifact, choice, margin, navigate, page, refuse, version });
   current.current = { artifact, choice, margin, navigate, page, refuse, version };
-  const quoteRequest = useRef(0);
   return useCallback((view, selection) => {
-    const request = ++quoteRequest.current;
     const { artifact, choice, margin, navigate, page, refuse, version } = current.current;
     if (artifact === undefined) return;
     const blocks = selectionMarkdown(selection, view.dom);
     if (blocks.length === 0) return;
     const route = documentRoute(artifact, version);
-    if (artifact.issue_key !== null) {
+    refuse(undefined);
+    const key = artifact.issue_key;
+    if (key !== null || version !== undefined) {
       const start = selection.startContainer;
       const element = start instanceof Element ? start : start.parentElement;
       const host = element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`);
@@ -52,50 +44,30 @@ export function useDocumentQuoteReply(
       const block =
         id == null ? undefined : withBlock(documentRoute(artifact), id, version?.toString());
       const source = buildDispatchReference(block ?? route);
-      const key = artifact.issue_key;
-      const outline = choice === "outline";
-      quoteInto(issueComposerKey(key, outline), [...blocks, `[Source document](${source})`]);
-      void navigate(buildIssuePath({ key, kind: "conversation" }));
+      const quoteBlocks = [...blocks, `[Source document](${source})`];
+      if (key !== null) {
+        quoteInto(issueComposerKey(key, choice === "outline"), quoteBlocks);
+        void navigate(buildIssuePath({ key, kind: "conversation" }));
+      } else if (route.kind === "document") {
+        void margin.composeForDocument(artifact.id, quoteBlocks).catch(() => {});
+        if (!page) void navigate(buildProjectPath(route));
+      }
     } else if (route.kind === "document") {
       const from = view.posAtDOM(selection.startContainer, selection.startOffset);
       const to = view.posAtDOM(selection.endContainer, selection.endOffset);
-      const saved = view.state.doc;
-      const compose = (anchor: QuoteAnchor | undefined) => {
-        if (request !== quoteRequest.current || view.isDestroyed) return;
-        if (anchor === undefined) {
-          refuse("The selected text changed or could not be found in the live document.");
-          return;
-        }
-        refuse(undefined);
-        void margin
-          .composeForMark({
-            anchor: { artifact: artifact.id, ...anchor },
-            kind: "comment",
-            quoteBlocks: blocks,
-          })
-          .catch(() => {});
-        if (!page) void navigate(buildProjectPath(route));
-      };
-      if (version === undefined) {
-        compose(quoteAnchor(saved, from, to));
-      } else {
-        void api
-          .getArtifactText(artifact.id)
-          .then(({ markdown_tree: tree }) => {
-            const live =
-              tree === undefined
-                ? undefined
-                : documentFromJSON(saved.type.schema, tree as DocumentJSON);
-            compose(
-              live === undefined ? undefined : quoteAnchorInLiveDocument(saved, live, from, to)
-            );
-          })
-          .catch(() => {
-            if (request === quoteRequest.current && !view.isDestroyed) {
-              refuse("Dispatch could not read the live document. Try Quote reply again.");
-            }
-          });
+      const range = blockQuoteRange(view.state.doc, from, to);
+      if (range === undefined) {
+        refuse("Select text within one block in the live document to anchor a comment.");
+        return;
       }
+      void margin
+        .composeForMark({
+          anchor: { artifact: artifact.id, block_range: range, quote: range.quote },
+          kind: "comment",
+          quoteBlocks: blocks,
+        })
+        .catch(() => {});
+      if (!page) void navigate(buildProjectPath(route));
     }
     view.dom.ownerDocument.getSelection()?.removeAllRanges();
   }, []);

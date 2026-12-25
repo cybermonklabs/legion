@@ -1,3 +1,4 @@
+import type { BlockQuoteRange } from "@legion/proof-editor/display";
 import type { QueryKey } from "@tanstack/react-query";
 
 import type { Actor, DeliveryCapability, DisplayTree } from "../../api/types";
@@ -24,6 +25,7 @@ export type ComposerKind = "ask" | "comment" | "suggestion";
 export type ComposerAnchor =
   | {
       readonly artifact: string;
+      readonly block_range?: never;
       readonly mark_id: string;
       readonly occurrence?: never;
       readonly placement?: RecordMarkPlacement;
@@ -31,8 +33,17 @@ export type ComposerAnchor =
     }
   | {
       readonly artifact: string;
+      readonly block_range?: never;
       readonly mark_id?: never;
       readonly occurrence: number;
+      readonly placement?: never;
+      readonly quote: string;
+    }
+  | {
+      readonly artifact: string;
+      readonly block_range: BlockQuoteRange;
+      readonly mark_id?: never;
+      readonly occurrence?: never;
       readonly placement?: never;
       readonly quote: string;
     };

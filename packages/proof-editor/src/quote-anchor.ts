@@ -1,4 +1,5 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { blockIdOf } from "./editor/schema/block-ids";
 
 export interface QuoteAnchor {
   readonly occurrence: number;
@@ -63,41 +64,26 @@ export function quoteAnchor(
   return { occurrence, quote };
 }
 
-function uniqueTextblock(doc: ProseMirrorNode, block: ProseMirrorNode): number | undefined {
-  if (!block.isTextblock) return undefined;
-  const size = block.content.size;
-  const text = block.textBetween(0, size, "", "\uFFFC");
-  const matches: number[] = [];
-  doc.descendants((node, pos) => {
-    if (matches.length > 1 || !node.isBlock) return false;
-    if (!node.isTextblock) return true;
-    if (
-      node.type === block.type &&
-      node.content.size === size &&
-      node.textBetween(0, size, "", "\uFFFC") === text
-    ) {
-      matches.push(pos + 1);
-    }
-    return false;
-  });
-  return matches.length === 1 ? matches[0] : undefined;
+export interface BlockQuoteRange {
+  readonly block_id: string;
+  readonly from: number;
+  readonly to: number;
+  readonly quote: string;
 }
 
-export function quoteAnchorInLiveDocument(
-  saved: ProseMirrorNode,
-  live: ProseMirrorNode,
+export function blockQuoteRange(
+  doc: ProseMirrorNode,
   from: number,
   to: number
-): QuoteAnchor | undefined {
-  const endpoints = [from, to].map((pos) => {
-    const { parent, parentOffset } = saved.resolve(pos);
-    if (uniqueTextblock(saved, parent) === undefined) return undefined;
-    const start = uniqueTextblock(live, parent);
-    return start === undefined ? undefined : start + parentOffset;
-  });
-  const [start, end] = endpoints;
-  if (start === undefined || end === undefined || start >= end) return undefined;
-  const original = quoteAnchor(saved, from, to);
-  const relocated = quoteAnchor(live, start, end);
-  return original?.quote === relocated?.quote ? relocated : undefined;
+): BlockQuoteRange | undefined {
+  const start = doc.resolve(from);
+  const end = doc.resolve(to);
+  if (start.parent !== end.parent || !start.parent.isTextblock) return undefined;
+  const id = blockIdOf(start.parent);
+  if (id === null) return undefined;
+  const quote = start.parent
+    .textBetween(start.parentOffset, end.parentOffset, "", " ")
+    .replaceAll("\u0000", "\uFFFD");
+  if (quote.trim() === "") return undefined;
+  return { block_id: id, from: start.parentOffset, to: end.parentOffset, quote };
 }
