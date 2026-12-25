@@ -251,6 +251,7 @@ Id
 Idempotency
 JS
 JWT
+KEEP
 KEPT
 KEY
 KILLS
@@ -502,6 +503,7 @@ Value
 Verdict
 WAITS
 WAKE
+WARM
 WEB
 WIDER
 WINDOW
@@ -673,6 +675,7 @@ bands
 bar
 bars
 base
+baseRef
 baseRefName
 basis
 batch
@@ -782,6 +785,7 @@ chart
 chat
 check
 checkRuns
+checkSuite
 checkSuites
 checked
 checkpoints
@@ -859,6 +863,7 @@ concluded
 conclusion
 concurrently
 condition
+conditions
 confidence
 config
 configs
@@ -1009,6 +1014,7 @@ disagree
 disconnect
 disk
 dismiss
+dismissals
 dismissed
 dispatch
 dispatchAsk
@@ -1079,6 +1085,7 @@ ended
 endpoint
 endpoints
 ends
+enforcement
 enrollment
 entries
 entry
@@ -1727,6 +1734,7 @@ paired
 pairs
 pane
 paragraph
+parameters
 params
 parent
 parents
@@ -1792,6 +1800,7 @@ pod
 podview
 points
 poison
+policy
 pool
 pools
 population
@@ -1801,6 +1810,7 @@ positions
 post
 posted
 postgres
+potentialMergeCommit
 pr
 pre
 precondition
@@ -1906,6 +1916,8 @@ read
 readAt
 reader
 readiness
+readinessHead
+readinessMerge
 reading
 readings
 readonly
@@ -1987,6 +1999,7 @@ repeat
 repeats
 replace
 replaced
+replacement
 replacements
 replaces
 replay
@@ -2009,6 +2022,7 @@ require
 required
 requirement
 requirements
+rerequested
 reserve
 reserved
 reset
@@ -2053,6 +2067,7 @@ reverse
 reverts
 review
 reviewDecision
+reviewer
 reviewers
 reviewing
 reviews
@@ -2223,6 +2238,7 @@ standing
 stands
 start
 started
+startedAt
 starting
 startup
 state
@@ -2290,6 +2306,7 @@ surface
 suspend
 suspended
 swap
+sweep
 swept
 sync
 synced
@@ -2359,6 +2376,7 @@ tools
 topic
 topics
 total
+totalCount
 totals
 toto
 touched
