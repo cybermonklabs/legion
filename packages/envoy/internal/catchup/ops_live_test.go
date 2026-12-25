@@ -357,15 +357,14 @@ func TestOldestOwedBeforeActivationUsesTheEligibleMergedItem(t *testing.T) {
 	}
 }
 
-// After activation, once N's read_seq has reached the registration marker of its registration in
-// force, the oldest-owed age follows N's own mailbox after mailbox_seq: the first outstanding own
-// data copy counts, not the copy at mailbox_seq, not an older copy of another mailbox that the
-// merged view would hold after read_seq, and not an own gap marker after mailbox_seq.
+// After activation, once N's position says activated under its registration in force, the oldest-owed
+// age follows N's own mailbox after mailbox_seq: the first outstanding own data copy counts, not the
+// copy at mailbox_seq, not an older copy of another mailbox that the merged view would hold after
+// read_seq, and not an own gap marker after mailbox_seq.
 func TestOldestOwedAfterActivationUsesTheOwnMailbox(t *testing.T) {
 	clock := &fixedClock{}
 	v := newViewCase(t, replicaConfig{now: clock.now})
 	r := v.r
-	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
 	handled := v.own()
 	r.apart(handled)
 	viewed := v.direct(v.x)
@@ -373,7 +372,7 @@ func TestOldestOwedAfterActivationUsesTheOwnMailbox(t *testing.T) {
 	r.apart(gap)
 	outstanding := v.own()
 	v.own()
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: activation})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: handled, Activated: true})
 	at := r.storedAt(outstanding).Add(time.Hour)
 	clock.set(at)
 	v.c.tail()
@@ -383,21 +382,19 @@ func TestOldestOwedAfterActivationUsesTheOwnMailbox(t *testing.T) {
 	}
 }
 
-// A position under another registration stream is void ((24g) fourth run): N's position holds its
-// registration's sequence with another identity's registration_stream, and a read_seq past both an
-// eligible older copy of the earlier context's mailbox and N's activation marker. Only a position of
-// the pair that names the registration in force keeps its read_seq, so N has not passed its
-// activation point and its merged view counts from its first item: the age is the older copy's.
+// A position under another registration stream is void ((24g) fourth run): N's position says
+// activated and holds its registration's sequence with another identity's registration_stream, and a
+// read_seq past an eligible older copy of the earlier context's mailbox. Only a position of the pair
+// that names the registration in force keeps its read_seq and its activation, so N's merged view
+// counts from its first item: the age is the older copy's.
 func TestAPositionUnderAnotherRegistrationStreamIsVoid(t *testing.T) {
 	clock := &fixedClock{}
 	v := newViewCase(t, replicaConfig{now: clock.now})
 	r := v.r
 	older := v.direct(v.x)
 	r.apart(older)
-	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
-	r.apart(activation)
 	newer := v.own()
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: resolutionStream(t, "another-identity"), ReadSeq: newer})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: resolutionStream(t, "another-identity"), ReadSeq: newer, Activated: true})
 	at := r.storedAt(newer).Add(time.Hour)
 	clock.set(at)
 	v.c.tail()
@@ -815,7 +812,7 @@ func TestOldestOwedSkipsAnOwnMailboxCopyThatR9Withholds(t *testing.T) {
 			activation := r.writer.RegistrationMarker(rigSession, n, cut)
 			position := native.NativePosition{MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: cut, RegistrationStream: r.writer.RegistrationStream()}
 			if name != "before_activation" {
-				position.ReadSeq = activation
+				position.ReadSeq, position.Activated = activation, true
 			}
 			r.writer.Position(rigSession, n, position)
 			older := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: n, OriginSubject: contracts.AgentSubject(closingP, rigSession)})

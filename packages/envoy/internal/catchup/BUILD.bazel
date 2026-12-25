@@ -240,6 +240,7 @@ go_test(
         "old_form_record_test.go",
         "ops_live_test.go",
         "ops_signals_test.go",
+        "owed_activation_live_test.go",
         "owed_after_answer_live_test.go",
         "parts_export_test.go",
         "parts_live_test.go",

@@ -105,8 +105,7 @@ func TestAPredecessorsMailboxWithAnUnreadableBlockAnswersUnavailable(t *testing.
 // A context's mailbox whose copies the leader lists and answers as none never reads as no debt: the
 // tail check answers, its oldest-owed observation counts mailbox persisting once and records no age,
 // which its log line says, and once the block opens the next check reads the first copy's age. So it
-// is for the search of a context's activation marker in its own mailbox, whose false end would take
-// the context as not activated.
+// is for a context whose position says activated, whose own mailbox alone is read.
 func TestAnUnreadableBlockOfAMailboxIsCountedByTheOldestOwedAge(t *testing.T) {
 	clock := &fixedClock{}
 	lines := &predecessorLog{}
@@ -141,11 +140,10 @@ func TestAnUnreadableBlockOfAMailboxIsCountedByTheOldestOwedAge(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the_activation_marker", func(t *testing.T) {
-		marker := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
-		r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: marker, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: marker})
+	t.Run("an_activated_context", func(t *testing.T) {
+		r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: first, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: first, Activated: true})
 		blockUnreadable(t, v.a, native.MailboxStream, first, false, passedEvery)
-		requireCounted(t, fmt.Sprintf("the search of the activation marker %d in a mailbox unreadable from %d on", marker, first))
+		requireCounted(t, fmt.Sprintf("the oldest-owed read of an activated context's own mailbox after %d, unreadable from there on", first))
 	})
 }
 
