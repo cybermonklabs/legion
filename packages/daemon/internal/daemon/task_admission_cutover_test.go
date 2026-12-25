@@ -159,6 +159,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	}
 	var mu sync.Mutex
 	var team string
+	var observedChildSlot bool
 	childPath := "/api/v2/issues/" + child
 	unrelatedPath := "/api/v2/issues/" + unrelated
 	definition := dispatch.WorkflowTask{ID: taskID, BlockID: block, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
@@ -198,7 +199,8 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			}
 			snapshot.Tasks = []dispatch.WorkflowTaskSlot{task}
 			answer = snapshot
-			if taskAdmissionSlot(t.Context(), t, r, child) {
+			if !observedChildSlot && taskAdmissionSlot(t.Context(), t, r, child) {
+				observedChildSlot = true
 				signal(childRead)
 			}
 		case cutoverSnapshot(req, waitingChild):
