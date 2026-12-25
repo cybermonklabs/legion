@@ -8,6 +8,7 @@ import { startDispatchStack } from "../../../test/dispatch-stack";
 import { startClaudeSession, startRecordingProxy } from "../../../test/release-one-stack";
 import {
   BASE_ANSWER_LIMIT_MS,
+  BASE_FIRST_ROW_BUDGET_MS,
   createStackHarness,
   DISPATCH_RELEASE_ONE_WEB_DIST,
   LEGION_TEST_CLAUDE,
@@ -122,6 +123,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
       } finally {
         await base.stop();
       }
-    }
+    },
+    BASE_FIRST_ROW_BUDGET_MS
   );
 });

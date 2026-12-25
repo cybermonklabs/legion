@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts";
-import { restartRowGuard } from "@legion/test-fixtures/deadline";
+import { restartRowGuard, runnerFrom } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -82,6 +82,9 @@ export const ASK_QUESTION = "Should the canary roll back before the merge freeze
 export const ASK_OPTIONS = [{ label: "Roll back" }, { label: "Keep it" }];
 export const DEFINED_WORD = "canary";
 export const BASE_ANSWER_LIMIT_MS = 30_000;
+/** What a row that starts the base's Dispatch from an empty database, the head's beside it and a
+ *  session on them is owed of its lane's time. */
+export const BASE_FIRST_ROW_BUDGET_MS = 25_000;
 export const ANSWERS_ROUTE = /^\/api\/v[12]\/agents\/[^/]+\/answers$/;
 export const STOPPED: readonly Block[] = [{ type: "text", text: "Stopped." }];
 export const CreatedPost = z.object({ id: z.string() });
@@ -214,27 +217,33 @@ interface Rollout {
   readonly s5: OmpSession;
 }
 
-/** The longest attempt a lane may take on its 4-CPU build Job. */
+/** The longest attempt a lane may take outside `bazel/sh/deadline.sh`, from this process's start. */
 const LANE_ATTEMPT_MS = 45_000;
 /** What a lane's attempt takes after its last row: the stack's stop and the runner's own end. */
 const LANE_STOP_MS = 3_000;
+/** The time a row is owed when it names no budget of its own. */
+const ROW_BUDGET_MS = 4_000;
+/** How long before Bun's own timeout of the setup or of a row (the runner's `--timeout`) their
+ *  waits end, so each fails at what it waited for. */
+const BUN_TIMEOUT_MARGIN_MS = 2_000;
 /** How much of a session's requests a failed wait for that session shows. */
 const TRAIL_REQUESTS = 4;
 const TRAIL_CHARACTERS = 600;
 
 /**
- * When the lane's attempt began, on `performance.now()`'s clock. `bazel/sh/deadline.sh` starts the
- * attempt's clock before the lane's services start, and exports its end (`LEGION_DEADLINE_END`,
- * epoch seconds) and its span (`TEST_TIMEOUT`); outside it, this process's start.
+ * When the target's deadline ends, on `performance.now()`'s clock: the end of the budget
+ * `bazel/sh/deadline.sh` gives the target, its services' start included (`LEGION_DEADLINE_END`,
+ * epoch seconds, 5 s before its TERM); outside it, LANE_ATTEMPT_MS after this process began. Its
+ * `TEST_TIMEOUT` would not give the start: rules_itest's service runner lowers it by the time the
+ * services took to start.
  */
-function attemptStart(): number {
+function deadlineEnd(): number {
   const end = Number(process.env.LEGION_DEADLINE_END);
-  const span = Number(process.env.TEST_TIMEOUT);
-  return end > 0 && span > 0 ? (end - span) * 1_000 - performance.timeOrigin : 0;
+  return end > 0 ? end * 1_000 - performance.timeOrigin : LANE_ATTEMPT_MS;
 }
 
-/** When the lane's rows must have ended, so that its attempt, its stop included, fits 45 s. */
-const laneEnd = (): number => attemptStart() + LANE_ATTEMPT_MS - LANE_STOP_MS;
+/** When the lane's rows must have ended, so that its stop fits before the deadline's end too. */
+const laneEnd = (): number => deadlineEnd() - LANE_STOP_MS;
 
 /** The guard (`restartRowGuard`) under which a wait gives up `ms` from now: `deadlineFor` keeps
  *  a margin of the larger of 1 s and a twentieth of the guard. */
@@ -243,12 +252,8 @@ function guardFor(ms: number): number {
   return Math.ceil(span <= 19_000 ? span + 1_000 : (span * 20) / 19);
 }
 
-/** The pattern `bun test -t` (`--test-name-pattern`) runs rows by, read off this process's
- *  command line. */
-function rowPattern(): RegExp | undefined {
-  const args = existsSync("/proc/self/cmdline")
-    ? readFileSync("/proc/self/cmdline", "utf8").split("\0")
-    : process.argv;
+/** The pattern `bun test -t` (`--test-name-pattern`) runs rows by. */
+function rowPattern(args: readonly string[]): RegExp | undefined {
   const at = args.findIndex((arg) => arg === "-t" || arg === "--test-name-pattern");
   const named =
     at === -1
@@ -257,6 +262,21 @@ function rowPattern(): RegExp | undefined {
           ?.slice("--test-name-pattern=".length)
       : args[at + 1];
   return named === undefined ? undefined : new RegExp(named);
+}
+
+/** The longest span the setup's or a row's waits may take: Bun's own timeout of each, the
+ *  runner's `--timeout` (none at 0), less BUN_TIMEOUT_MARGIN_MS. */
+function longestSpan(args: readonly string[]): number {
+  const { guardMs } = runnerFrom(args, undefined);
+  return guardMs === 0 ? Number.POSITIVE_INFINITY : guardMs - BUN_TIMEOUT_MARGIN_MS;
+}
+
+/** Runs `starts` side by side and throws the first failure once every one has ended, so the
+ *  stack's stop finds each process the others started. */
+async function together(starts: readonly (() => Promise<void>)[]): Promise<void> {
+  const ended = await Promise.allSettled(starts.map((start) => start()));
+  const failed = ended.find((each): each is PromiseRejectedResult => each.status === "rejected");
+  if (failed !== undefined) throw failed.reason;
 }
 
 export function createStackHarness(lane: Lane) {
@@ -287,27 +307,37 @@ export function createStackHarness(lane: Lane) {
   const bodyReads = bodyReadHold();
   const omp = new Map<string, OmpSession>();
   const claude = new Map<string, ClaudeSession>();
-  const rows: { readonly title: string; readonly weight: number }[] = [];
+  const rows: { readonly title: string; readonly budget: number }[] = [];
   let rowsBegun = 0;
   let shareEnd = 0;
-  const pattern = rowPattern();
-  // Each row's waits end at its share of what the lane has left, its weight against the weights
-  // of the rows still to run, so a row that hangs leaves each later row its own result inside the
-  // attempt. Bun runs a file's rows one at a time in the order they were registered.
-  beforeEach(() => {
+  const args = existsSync("/proc/self/cmdline")
+    ? readFileSync("/proc/self/cmdline", "utf8").split("\0")
+    : process.argv;
+  const pattern = rowPattern(args);
+  const longest = longestSpan(args);
+  /** The rows this run runs: those `bun test -t` names, or every row where it names none. */
+  function selectedRows(): typeof rows {
     const selected = rows.filter((each) => pattern?.test(each.title) ?? true);
-    const ahead = (selected.length > 0 ? selected : rows).slice(rowsBegun);
+    return selected.length > 0 ? selected : rows;
+  }
+  // Each row is owed its budget: the setup must end by the lane's end less the budgets of the rows
+  // it runs, or it fails as the setup (`start`). A row's waits end at its share of what the lane
+  // has left, its budget against the budgets of the rows still to run. So a row that ends inside
+  // its share leaves each later row at least its budget, and what the setup leaves beyond the
+  // budgets goes to the rows in proportion. Bun runs a file's rows one at a time in the order they
+  // were registered.
+  beforeEach(() => {
+    const ahead = selectedRows().slice(rowsBegun);
     rowsBegun += 1;
-    const weight = ahead[0]?.weight ?? 1;
-    const weights = ahead.reduce((sum, each) => sum + each.weight, 0);
+    const budget = ahead[0]?.budget ?? ROW_BUDGET_MS;
+    const owed = ahead.reduce((sum, each) => sum + each.budget, 0);
     const now = performance.now();
-    shareEnd = now + ((laneEnd() - now) * weight) / Math.max(weight, weights);
+    shareEnd = now + Math.min(longest, ((laneEnd() - now) * budget) / Math.max(budget, owed));
     restartRowGuard(guardFor(shareEnd - now));
   });
-  /** Registers a row of the lane, `weight` saying how much of the lane's time it may take against
-   *  the rows after it. */
-  function row(title: string, body: () => Promise<void>, weight = 1): void {
-    rows.push({ title, weight });
+  /** Registers a row of the lane, owed `budget` ms of the lane's time however long its setup took. */
+  function row(title: string, body: () => Promise<void>, budget = ROW_BUDGET_MS): void {
+    rows.push({ title, budget });
     test(title, body);
   }
   /** Makes the row's waits end within `ms`, or at its share's end where that comes first, and
@@ -874,13 +904,30 @@ export function createStackHarness(lane: Lane) {
     }
   }
 
+  /** Starts the lane's stack, which must end by the lane's end less the budgets of the rows the
+   *  run runs, and within Bun's timeout of the hook. */
   async function start(): Promise<void> {
-    restartRowGuard(guardFor(laneEnd() - performance.now()));
+    const began = performance.now();
+    const owed = selectedRows().reduce((sum, each) => sum + each.budget, 0);
+    const end = Math.min(laneEnd() - owed, began + longest);
+    if (end <= began) {
+      throw new Error(
+        `the lane's rows are owed ${owed} ms, and ${Math.round(laneEnd() - began)} ms are left before the lane's end: none is left for its setup`
+      );
+    }
+    restartRowGuard(guardFor(end - began));
     try {
       await startStack();
     } finally {
+      const now = performance.now();
       console.log(
-        `release-one-stack ${lane}: setup ended at ${(performance.now() - attemptStart()).toFixed(0)} ms of the attempt, which began ${(-attemptStart()).toFixed(0)} ms before this process`
+        `release-one-stack ${lane}: setup ended ${now.toFixed(0)} ms after this process began, ${(laneEnd() - now).toFixed(0)} ms before the lane's end; its rows are owed ${owed} ms`
+      );
+    }
+    const over = performance.now() - end;
+    if (over > 0) {
+      throw new Error(
+        `the lane's setup ran ${Math.round(over)} ms past its end, the lane's end less its rows' budgets (${owed} ms), or Bun's timeout of the hook less ${BUN_TIMEOUT_MARGIN_MS} ms where that comes first`
       );
     }
   }
@@ -888,6 +935,7 @@ export function createStackHarness(lane: Lane) {
   async function startStack(): Promise<void> {
     const ompLabels = setup.omp ?? [];
     const claudeLabels = setup.claude ?? [];
+    const copies: (() => Promise<void>)[] = [];
     if (ompLabels.length > 0 || setup.ompRows) {
       if (!LEGION_TEST_OMP) {
         throw new Error("LEGION_TEST_OMP names no Oh My Pi binary; the stack's sessions need one");
@@ -899,9 +947,11 @@ export function createStackHarness(lane: Lane) {
           "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
         )
       );
-      piEnvoy = await phase("pi-envoy plugin copy", async () =>
-        builtPiEnvoy(await ownPluginCopy(built, path.join(scratch, "pi-envoy-plugin")))
-      );
+      copies.push(async () => {
+        piEnvoy = await phase("pi-envoy plugin copy", async () =>
+          builtPiEnvoy(await ownPluginCopy(built, path.join(scratch, "pi-envoy-plugin")))
+        );
+      });
     }
     if (claudeLabels.length > 0 || setup.claudeRows) {
       if (!LEGION_TEST_CLAUDE) {
@@ -910,14 +960,82 @@ export function createStackHarness(lane: Lane) {
         );
       }
       const runfile = running(process.env.RELEASE_ONE_CLAUDE_PLUGIN, "RELEASE_ONE_CLAUDE_PLUGIN");
-      plugin = await phase("Claude Code plugin copy", () =>
-        ownPluginCopy(runfile, path.join(scratch, "claude-plugin"))
-      );
+      copies.push(async () => {
+        plugin = await phase("Claude Code plugin copy", () =>
+          ownPluginCopy(runfile, path.join(scratch, "claude-plugin"))
+        );
+      });
     }
     // The test's own environment names a broker, as a pod's does, so a process the stack started
     // from it rather than from its own settings would trade there.
     hostBroker = startHostBroker(scratch);
     Object.assign(process.env, hostBroker.env);
+    // The plugin copies read and write files while the servers start, which wait on their
+    // processes most of that time.
+    await together([...copies, startServers]);
+    if (setup.baseFirst) return;
+
+    const sessions = sessionStackAt(
+      running(proxy, "the recording proxy").url,
+      running(stack, "the Dispatch stack").token
+    );
+    sessionStack = sessions;
+    if (setup.issue) {
+      await phase("project and issue", async () => {
+        await live.asPerson("POST", "/api/v1/projects", {
+          key: PROJECT,
+          name: `${PROJECT} project`,
+        });
+        issue = (await live.createIssue(PROJECT, "Ship release 1 beside the base")).key;
+        role = `legion-${PROJECT.toLowerCase()}-${issue.toLowerCase()}-reviewer`;
+      });
+    }
+    // One at a time: omp gives up when loading its extensions takes 10 s, and sessions that start
+    // side by side on a lane's four CPUs take longer than that.
+    for (const label of ompLabels) {
+      omp.set(
+        label,
+        await phase(`Oh My Pi ${label}`, () =>
+          startOmpSession(running(LEGION_TEST_OMP, "LEGION_TEST_OMP"), label, sessions, cleanup)
+        )
+      );
+    }
+    for (const label of claudeLabels) {
+      claude.set(
+        label,
+        await phase(`Claude Code ${label}`, () =>
+          startClaudeSession(
+            running(LEGION_TEST_CLAUDE, "LEGION_TEST_CLAUDE"),
+            plugin,
+            label,
+            randomUUID(),
+            sessions,
+            cleanup
+          )
+        )
+      );
+    }
+    const { claimant, reviewer } = setup;
+    await Promise.all([
+      claimant === undefined
+        ? undefined
+        : phase(`${claimant}'s issue claim`, async () => {
+            const claimed = await live.runAs(session(claimant).sid, "claim", ["--issue", issue]);
+            if (claimed.code !== 0) {
+              throw new Error(
+                `${claimant}'s dispatch claim exited ${claimed.code}: ${claimed.stderr}${claimed.stdout}`
+              );
+            }
+          }),
+      reviewer === undefined
+        ? undefined
+        : phase(`${reviewer}'s reviewer role`, () => claimRole(session(reviewer), role)),
+    ]);
+  }
+
+  /** Starts what the stack runs before its sessions: the listener, the stand-in model and, but in a
+   *  lane whose rows start the base first, the lane's Dispatch and the proxies in front of them. */
+  async function startServers(): Promise<void> {
     identity = await phase("listener identity", () => startListenerIdentity(scratch));
     envoy = await phase("Envoy stack", () =>
       startEnvoyStack({
@@ -982,59 +1100,6 @@ export function createStackHarness(lane: Lane) {
     proxy = await phase("Dispatch recording proxy", () =>
       startRecordingProxy(() => dispatch.url, bodyReads.holds)
     );
-    const sessions = sessionStackAt(proxy.url, stack.token);
-    sessionStack = sessions;
-    if (setup.issue) {
-      await phase("project and issue", async () => {
-        await live.asPerson("POST", "/api/v1/projects", {
-          key: PROJECT,
-          name: `${PROJECT} project`,
-        });
-        issue = (await live.createIssue(PROJECT, "Ship release 1 beside the base")).key;
-        role = `legion-${PROJECT.toLowerCase()}-${issue.toLowerCase()}-reviewer`;
-      });
-    }
-    // One at a time: omp gives up when loading its extensions takes 10 s, and sessions that start
-    // side by side on a lane's four CPUs take longer than that.
-    for (const label of ompLabels) {
-      omp.set(
-        label,
-        await phase(`Oh My Pi ${label}`, () =>
-          startOmpSession(running(LEGION_TEST_OMP, "LEGION_TEST_OMP"), label, sessions, cleanup)
-        )
-      );
-    }
-    for (const label of claudeLabels) {
-      claude.set(
-        label,
-        await phase(`Claude Code ${label}`, () =>
-          startClaudeSession(
-            running(LEGION_TEST_CLAUDE, "LEGION_TEST_CLAUDE"),
-            plugin,
-            label,
-            randomUUID(),
-            sessions,
-            cleanup
-          )
-        )
-      );
-    }
-    const { claimant, reviewer } = setup;
-    await Promise.all([
-      claimant === undefined
-        ? undefined
-        : phase(`${claimant}'s issue claim`, async () => {
-            const claimed = await live.runAs(session(claimant).sid, "claim", ["--issue", issue]);
-            if (claimed.code !== 0) {
-              throw new Error(
-                `${claimant}'s dispatch claim exited ${claimed.code}: ${claimed.stderr}${claimed.stdout}`
-              );
-            }
-          }),
-      reviewer === undefined
-        ? undefined
-        : phase(`${reviewer}'s reviewer role`, () => claimRole(session(reviewer), role)),
-    ]);
   }
 
   async function stop(): Promise<void> {
@@ -1052,8 +1117,9 @@ export function createStackHarness(lane: Lane) {
       await identity?.stop();
       await hostBroker?.stop();
     });
+    const now = performance.now();
     console.log(
-      `release-one-stack ${lane}: stopped at ${(performance.now() - attemptStart()).toFixed(0)} ms of the attempt`
+      `release-one-stack ${lane}: stopped ${now.toFixed(0)} ms after this process began, ${(deadlineEnd() - now).toFixed(0)} ms before the deadline's end`
     );
   }
 

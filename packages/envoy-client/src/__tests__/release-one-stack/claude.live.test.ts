@@ -21,6 +21,10 @@ import {
   stackEnabled,
 } from "./stack-harness";
 
+/** What each row is owed of the lane's time: each waits on several of S2's turns, and the last
+ *  two start S2 again. */
+const CLAUDE_ROW_BUDGET_MS = 6_000;
+
 const harness = createStackHarness("claude");
 describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () => {
   const {
@@ -96,7 +100,8 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
       expect(wrote(mark, `/api/v1/comments/${copy}/direct-replies`)).toHaveLength(1);
       expect(wrote(mark, `/api/v1/comments/${mention.id}/reply`)).toHaveLength(1);
       expectNoMessageRoute(mark, "S2's answers");
-    }
+    },
+    CLAUDE_ROW_BUDGET_MS
   );
 
   row(
@@ -150,7 +155,8 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
         `the issue post S2 showed as a card, in its session-start list:\n${list}`
       ).toBe(1);
       expectNoMessageRoute(mark, "S2's takes");
-    }
+    },
+    CLAUDE_ROW_BUDGET_MS
   );
 
   row(
@@ -262,6 +268,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
         heldFrames.delete(marker);
         for (const step of local.splice(0).reverse()) await step();
       }
-    }
+    },
+    CLAUDE_ROW_BUDGET_MS
   );
 });

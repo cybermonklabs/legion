@@ -20,9 +20,9 @@ import {
 const BROWSER_HOST_SETTING =
   /^(?:HOME|TMPDIR|LANG|TZ|CI|NO_COLOR|DO_NOT_TRACK|PWTEST_CACHE_DIR|BUN_INSTALL_CACHE_DIR|(?:TEST|RUNFILES|PLAYWRIGHT|DISPATCH_E2E|LC|FONTCONFIG)_\w+)$/;
 
-/** The browser step's row takes the lane's time against the short row after it by this weight:
- *  Playwright, Chromium and the e2e harness start inside it. */
-const BROWSER_ROW_WEIGHT = 30;
+/** The browser step's row is owed this much of the lane's time: Playwright, Chromium and the e2e
+ *  harness start inside it. */
+const BROWSER_ROW_BUDGET_MS = 20_000;
 
 /** What the browser row takes after Playwright's run: its exit, and the reads of S's take and
  *  answer. */
@@ -241,7 +241,7 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
       expect(wrote(mark, `/api/v1/comments/${post}/direct-replies`)).toHaveLength(1);
       expectNoMessageRoute(mark, "the browser's Send");
     },
-    BROWSER_ROW_WEIGHT
+    BROWSER_ROW_BUDGET_MS
   );
 
   row("c-direct-post: S still answers a person's direct post after the browser step", async () => {

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { until } from "@legion/test-fixtures/wait";
 import type { Cleanup } from "../../../../pi-shared/test/omp-harness";
 import {
+  BASE_FIRST_ROW_BUDGET_MS,
   CreatedPost,
   createStackHarness,
   STOPPED,
@@ -135,6 +136,7 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
       } finally {
         for (const step of local.splice(0).reverse()) await step();
       }
-    }
+    },
+    BASE_FIRST_ROW_BUDGET_MS
   );
 });

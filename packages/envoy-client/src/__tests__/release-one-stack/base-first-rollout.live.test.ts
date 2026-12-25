@@ -4,6 +4,7 @@ import { until } from "@legion/test-fixtures/wait";
 import type { Cleanup } from "../../../../pi-shared/test/omp-harness";
 import { bringsAsOwnTurn, framesOf } from "../../../test/release-one-stack";
 import {
+  BASE_FIRST_ROW_BUDGET_MS,
   CreatedPost,
   createStackHarness,
   running,
@@ -236,6 +237,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
       } finally {
         for (const step of local.splice(0).reverse()) await step();
       }
-    }
+    },
+    BASE_FIRST_ROW_BUDGET_MS
   );
 });
