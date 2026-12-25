@@ -77,7 +77,7 @@ A link enters a generation when its stored span or its session's transcript over
 `belongingPeriods` in `server/model/session-spans.ts` is the one definition of that period, and each receipt states it in `workRule`.
 The writer stamps the observed spans (`session_spans`) with the generation that it publishes.
 `belongingPeriods(db, generation, members, kind)` and `sessionSpans(db, generation)` give SQL that reads the spans only when that stamp is the generation that the caller reads; otherwise they throw `StaleSessionSpansError`.
-Every read of the spans goes through them, so a page cannot count from the spans of another generation because it did not check the stamp.
+Every read of the spans for a page goes through them, so a page cannot count from the spans of another generation because it did not check the stamp.
 Each Timeline row counts a session once, for the period when it belongs to that row.
 This rule applies to session and coverage counts, density, state totals, roles, session rows, Timeline totals, and the sessions of the host receipt.
 At publish, Timeline stores each issue, experiment, project and all projects with its sessions' merged periods and its state totals per UTC hour, with work clipped to each session's measured frontier.
@@ -86,15 +86,13 @@ A root set, a role and a session row apply the same rule at read time, and so do
 A session row shows the session's observed span, not the start and end of its membership row.
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
 A rolled-back writer publishes without new spans.
-Until the next refresh, each read of its generation that needs the spans fails: `withSelection` answers `StaleSessionSpansError` with 503 `model_unavailable` ("The Timeline needs the next refresh before it can count sessions."), for the Timeline and for issue hours.
+Until the next refresh, each read of its generation that needs the spans fails: `withSelection` answers `StaleSessionSpansError` with 503 `model_unavailable` ("The Timeline needs the next refresh before it can count sessions.").
 A Timeline read checks the stamp before it reads anything else, also when it uses prepared rows.
 
-Issue hours uses the same membership periods and incomplete-work check as Timeline.
-Active effort counts model and tool intervals.
-Waiting time stays separate.
-The refresh keeps active attribution only where the stored split and certified intervals determine it.
-The issue-hours response accounts for the row's active effort from included and omitted sessions.
-Each issue or scope counts a selected session once.
+The Timeline roles response groups the issue row's measured active effort and counts its working sessions by issue membership.
+A title or claim counts as the issue's own tie. A parent tie counts as inherited even when the subagent also shares the folder.
+The panel also shows the measured work of sessions with a tie to another issue in the window.
+That amount is part of the issue row, and the tree still counts the session and its work once.
 
 The session key is `(host, session ID)`.
 An issue link may hold several evidence kinds.
@@ -120,14 +118,20 @@ An unchanged session can extend its current certificate without an interval read
 While a session waits, an eligible result at or below the saved revision can keep its verified sums.
 When only an older revision is available, that reuse ends at the earlier window's measured boundary.
 A non-usage reset blocks recovery until a successful revision covers the reset's committed load.
+The writer reads recovery work newest first and spends at most 30 seconds per refresh on its proof, size, and interval reads and staging.
+Ordinary source reads do not use this budget.
+After a failed recovery read, the writer keeps verified sums within their previous covered bounds and marks the session incomplete.
+An older eligible result leaves that session incomplete.
+The writer retries until it can read the saved revision or a newer one.
 A generation from an earlier artifact has no work sums, so the next refresh rebuilds them in full.
 The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
 A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
-A host's interval receipt counts member sessions in the window for which the writer publishes no certified work frontier.
+A host's interval receipt counts member sessions with missing work or a failed recovery read in the window.
 The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
-Rows and totals count a linked session as incomplete only when its own work in the window may be missing: it has no certified time, or the window ends after its certified time and its last record is later than, or within an hour of, that time (it may have run on after the import's newest record).
+Rows and totals mark a session incomplete after a failed recovery read or when it has no certified time.
+They also mark it incomplete when the window ends after certification and its last record is later than or within an hour of that time.
 The import's lag marks no session: the page states it once, as the time activity is measured through.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
@@ -183,7 +187,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    The new core data and its generation stamps are visible to the surface steps inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
-   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind (as issue time does).
+   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind.
    A page may join older rows that only lack what was added since: the Timeline left-joins its stored issue ranks, and an issue that they lack ranks 0 until the next kept write.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 
@@ -197,10 +201,6 @@ A session's inspector starts reading the first transcript page when it opens, an
    The child and the main process exchange structured-clone messages over the channel.
    Kill the child to stop its work, for example when the request's signal aborts: that also stops a running SQLite statement and hangs up its store requests.
    The child exits when the service stops.
-
-7. Export a default component from `web/src/surfaces/<name>/timeline-roles.tsx` to add details to a Timeline issue.
-   Timeline mounts it after the expanded issue's role and session rows.
-   The component receives `selection`, `issue`, and `generation` from Timeline so a detail read can use the same window and generation as the issue row.
 
 A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
