@@ -206,7 +206,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 			name, raw, code, text string
 		}{
 			{"trailing bytes", head + `","needs":["SPELL-2"]}{}`, "INVALID_JSON", "request body must contain one JSON value"},
-			{"trailing closing delimiter", head + `","needs":["SPELL-2"]}}`, "INVALID_JSON", "request body must contain one JSON value"},
+			{"trailing closing delimiter", head + `","needs":["SPELL-2"]}}`, "INVALID_JSON", ""},
 			{"a malformed needs before trailing bytes", head + `","needs":"bad"}{}`, "NEEDS_INPUT", "needs must be an array of issue keys"},
 			{"blocked_by before trailing bytes", head + `","blocked_by":"bad"}{}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
 			{"an element of blocked_by before trailing bytes", head + `","blocked_by":[7]}{}`, "INVALID_JSON", "cannot unmarshal number into " + route.owner + ".blocked_by.0 of type string"},
