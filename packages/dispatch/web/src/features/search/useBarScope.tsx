@@ -7,8 +7,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import { useIssuePageChoice } from "../issue-page/choice";
-import { documentRouteOf, routeProjectOf, unknownToShell } from "../refs/page-routes";
+import { documentRouteOf, routeProjectOf } from "../refs/page-routes";
 import { KeyHints } from "../shell/ShortcutHelp";
 import {
   type BarScopeLevel,
@@ -29,24 +28,15 @@ export interface BarScope {
 
 export function useBarScope(query: string): BarScope {
   const address = usePageAddress();
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const [pageProject] = useState(() =>
-    unknownToShell(address.pathname, newPage) ? undefined : routeProjectOf(address.pathname)
-  );
+  const [pageProject] = useState(() => routeProjectOf(address.pathname));
   const [blockScope] = useState(scopeAtCursor);
-  const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
+  const [projectScope] = useState(() => scopeOfProject(address.pathname));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [selectedIssues] = useState(readSelectedIssues);
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
-  const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));
+  const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search));
   const documentName = useProjectArtifact(documentRoute).data?.name;
-  const pageScope = scopeOfPage(
-    address.pathname,
-    address.search,
-    documentName,
-    selectedIssues,
-    newPage
-  );
+  const pageScope = scopeOfPage(address.pathname, address.search, documentName, selectedIssues);
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
   const canNarrow = blockScope !== undefined && scopeLevel !== "block";
