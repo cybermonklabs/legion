@@ -664,7 +664,6 @@
 //packages/envoy/hosttool:hosttool_test	medium	moderate	-
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	medium	moderate	180
 //packages/envoy/infra/eventstore:eventstore_test	medium	moderate	-
-//packages/envoy/infra/host:host_pulumilive_test	large	long	900
 //packages/envoy/infra/scripts:operator_token_minters_test	small	short	60
 //packages/envoy/internal/cipher/api:api_test	medium	moderate	-
 //packages/envoy/internal/cistore:cistore_memory_test	medium	moderate	300

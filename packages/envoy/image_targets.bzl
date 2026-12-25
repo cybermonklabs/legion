@@ -161,7 +161,6 @@ def _listener_image():
         target_compatible_with = ["@platforms//os:linux"],
         tars = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener")) + [":smoke_account", ":smoke_application"],
         user = "envoy",
-        visibility = ["//packages/envoy/infra/host/heldportwrapper:__pkg__"],
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)

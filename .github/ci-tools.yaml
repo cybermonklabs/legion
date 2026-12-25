@@ -562,28 +562,7 @@ tools:
     mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
     mirror_member: gh_2.98.0_linux_arm64/bin/gh
 
-  # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is
-  # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, which the
-  # live programs pin. get.pulumi.com serves this tarball byte for byte, so the second source is
-  # that address and no copy.
-  - name: pulumi-docker
-    version: 4.11.0
-    digest: 4dbcd9defa0fb03999cdfeab50bd461451b7c65e8566927994f63ee956055ffe
-    digest_of: the release tarball pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/pulumi/pulumi-docker/releases/download/v4.11.0/pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: pulumi-releases
-    max_time: 60
-    second_url: https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz
-    second_member: ""
-
-  # The Pulumi CLI .github/actions/install-pulumi installs. Its two sides are the plugin row's
-  # two sides reversed: the vendor serves the bytes first, because that is the address this
-  # install reads, and the GitHub release serves them second. One tarball at both addresses,
-  # measured on 2026-11-09.
+  # Pulumi's release server and its GitHub release serve the same CLI archive.
   - name: pulumi-cli
     version: 3.268.0
     digest: 903cafeaa9f6327e4bf53a8b7b99ae660f26198acfa804a2f982bf5de3f1de0b
