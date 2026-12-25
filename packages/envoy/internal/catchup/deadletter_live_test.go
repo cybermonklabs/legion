@@ -94,11 +94,25 @@ func envelopeFrom(t *testing.T, sender, payload string) []byte {
 	return body
 }
 
+// stampOf is the stored time of the record at seq of ENVOY_MAILBOXES.
+func stampOf(t *testing.T, js jetstream.JetStream, seq uint64) time.Time {
+	t.Helper()
+	stream, err := js.Stream(testnats.Context(t), native.MailboxStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	msg, err := stream.GetMsg(testnats.Context(t), seq)
+	if err != nil {
+		t.Fatalf("read the record at %d of %s: %v", seq, native.MailboxStream, err)
+	}
+	return msg.Time
+}
+
 // refusal is a permanent refusal of the copy at mailboxSeq of ENVOY_MAILBOXES as the stream names
 // itself now, under a fresh request id.
 func (c *contextClient) refusal(mailboxSeq uint64) listenerwire.CatchupDeadLetterRequest {
 	c.t.Helper()
-	return listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: c.r.writer.MailboxIdentity(), MailboxSeq: mailboxSeq, Reason: letterReason, Detail: "the test refuses it"}
+	return listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: c.r.writer.MailboxIdentity(), MailboxSeq: mailboxSeq, StoredAt: stampOf(c.t, c.r.js, mailboxSeq), Reason: letterReason, Detail: "the test refuses it"}
 }
 
 // deadLetter sends request as the context's dead letter and returns its answer, which must name
@@ -393,14 +407,14 @@ func TestADeadLetterOfNoDataCopyOfTheSessionIsRefusedCopyNotFound(t *testing.T) 
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	for _, row := range []struct {
-		what string
-		seq  uint64
+		what    string
+		request listenerwire.CatchupDeadLetterRequest
 	}{
-		{"a copy the stream no longer holds", r.purgedCopy(c.ctx)},
-		{"a marker", r.writer.Marker(rigSession, c.ctx, native.MarkerRegistration, "", "")},
-		{"another session's copy", r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: c.ctx, Data: envelopeFrom(t, letterSender, "for another session")})},
+		{"a copy the stream no longer holds", c.purgedRefusal()},
+		{"a marker", c.refusal(r.writer.Marker(rigSession, c.ctx, native.MarkerRegistration, "", ""))},
+		{"another session's copy", c.refusal(r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: c.ctx, Data: envelopeFrom(t, letterSender, "for another session")}))},
 	} {
-		answer := c.deadLetter(c.refusal(row.seq))
+		answer := c.deadLetter(row.request)
 		refusedAs(t, "the dead letter of "+row.what, listenerwire.CatchupRefusalCopyNotFound, answer.Result, answer.Refusal)
 	}
 	if letters := c.deadLetters(); len(letters) != 0 {
@@ -411,19 +425,21 @@ func TestADeadLetterOfNoDataCopyOfTheSessionIsRefusedCopyNotFound(t *testing.T) 
 	}
 }
 
-// purgedCopy stores a copy in context ctx's mailbox and purges ENVOY_MAILBOXES through it, so the
-// stream's first sequence is above the copy's, and returns the copy's sequence.
-func (r *rig) purgedCopy(ctx string) uint64 {
-	r.t.Helper()
-	seq, _ := r.letterCopy(ctx, "", "a copy the stream no longer holds")
-	stream, err := r.js.Stream(testnats.Context(r.t), native.MailboxStream)
+// purgedRefusal stores a copy in the context's mailbox, builds its refusal from its stored identity
+// and time, and purges ENVOY_MAILBOXES through it so the stream's first sequence is above it.
+func (c *contextClient) purgedRefusal() listenerwire.CatchupDeadLetterRequest {
+	c.t.Helper()
+	r := c.r
+	seq, _ := r.letterCopy(c.ctx, "", "a copy the stream no longer holds")
+	request := c.refusal(seq)
+	stream, err := r.js.Stream(testnats.Context(c.t), native.MailboxStream)
 	if err != nil {
-		r.t.Fatalf("read %s: %v", native.MailboxStream, err)
+		c.t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}
-	if err := stream.Purge(testnats.Context(r.t), jetstream.WithPurgeSequence(seq+1)); err != nil {
-		r.t.Fatalf("purge %s through %d: %v", native.MailboxStream, seq, err)
+	if err := stream.Purge(testnats.Context(c.t), jetstream.WithPurgeSequence(seq+1)); err != nil {
+		c.t.Fatalf("purge %s through %d: %v", native.MailboxStream, seq, err)
 	}
-	return seq
+	return request
 }
 
 // A dead letter whose copy a read answers "no message" for is unavailable while the stream's first
@@ -436,6 +452,8 @@ func TestADeadLetterWhoseCopyAnswersNoMessageIsUnavailable(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	seq, _ := r.letterCopy(c.ctx, "", "a refused message")
+	past := c.refusal(seq)
+	past.MailboxSeq = r.writer.MailboxTail() + 10
 	var misses atomic.Int64
 	restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 		if read.Stream == native.MailboxStream && read.Subject == "" && read.Seq == seq {
@@ -446,13 +464,13 @@ func TestADeadLetterWhoseCopyAnswersNoMessageIsUnavailable(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	for _, row := range []struct {
-		what string
-		seq  uint64
+		what    string
+		request listenerwire.CatchupDeadLetterRequest
 	}{
-		{"the copy whose read answers no message", seq},
-		{"a sequence past the tail", r.writer.MailboxTail() + 10},
+		{"the copy whose read answers no message", c.refusal(seq)},
+		{"a sequence past the tail", past},
 	} {
-		answer := c.deadLetter(c.refusal(row.seq))
+		answer := c.deadLetter(row.request)
 		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != 1000 {
 			raw, _ := json.Marshal(answer)
 			t.Errorf("the dead letter of %s was answered %s, want unavailable with a 1000 ms retry", row.what, raw)
