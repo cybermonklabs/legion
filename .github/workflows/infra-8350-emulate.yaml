@@ -1,0 +1,1834 @@
+# Scratch branch only (Verification v49, c-native-clock's emulation): one commit on the head H adds
+# this workflow. Job fill makes C (H plus a legion-carry string), takes ci.yaml's selection for C
+# against H, and builds and tests it at H's tree with main-cache's values, writing main's R2 cache.
+# Job emulate, on another runner, makes its own C and P, checks the shared inputs, and runs ci.yaml's
+# steps from setup-bazel through Build and test at C, on its selection plus native_clock_build_test.
+name: INFRA-8350 later change emulation
+on:
+  push:
+    branches:
+    - scratch/INFRA-8350-emulate-*
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      BAZEL_REMOTE_DRAIN_SECONDS: '3600'
+    outputs:
+      built: ${{ steps.build.outputs.built }}
+    steps:
+    - name: Free disk space
+      run: |
+        df -h /
+        sudo rm -rf -- \
+          /usr/share/dotnet \
+          /usr/local/lib/android \
+          /opt/ghc \
+          /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Make C from H, and the values main-cache writes for a merged range ending at H
+      run: |
+        set -euo pipefail
+        h=$(git rev-parse HEAD^)
+        git fetch -q --filter=blob:none origin main
+        git checkout -q --detach "$h"
+        mark="emulation run ${{ github.run_id }} attempt ${{ github.run_attempt }}, job ${{ github.job }}"
+        python3 - "$mark" <<'PY'
+        import sys
+        p = "tools/moves/cmd/legion-carry/main.go"
+        s = open(p).read()
+        old = "Exit codes: 0 clean,"
+        assert s.count(old) == 1
+        open(p, "w").write(s.replace(old, "Exit codes (" + sys.argv[1] + "): 0 clean,"))
+        PY
+        git -c user.name=emulation -c user.email=emulation@example.invalid commit -qam "emulated later change: $mark"
+        c=$(git rev-parse HEAD)
+        [[ $(git rev-parse "$c^") == "$h" && $(git rev-list --count "$h..$c") == 1 ]]
+        mkdir -p "$RUNNER_TEMP/record"
+        {
+          echo "H $h, C $c ($(git diff --name-only "$h" "$c")): $mark"
+          echo "C's string: $(git diff -U0 "$h" "$c" | grep '^+.*Exit codes' | sed 's/^+//')"
+        } | tee -a "$RUNNER_TEMP/record/summary.txt"
+        printf 'EMU_H=%s\nEMU_C=%s\n' "$h" "$c" >> "$GITHUB_ENV"
+        mb=$(git merge-base "$h" FETCH_HEAD)
+        # H squashed onto main, as the merge makes it: H's tree on main's commit. Its build is H's.
+        m=$(git commit-tree "$h^{tree}" -p "$mb" -m "H squashed onto main $mb (emulation stand-in)")
+        echo "fill: builds and tests H's tree as $m (tree $(git rev-parse "$m^{tree}") = H's $(git rev-parse "$h^{tree}")), merged range $mb..$m" | tee -a "$RUNNER_TEMP/record/summary.txt"
+        {
+          printf 'LEGION_BASE_SHA=%s\n' "$mb"
+          printf 'LEGION_BASE_KIND=merged-range\n'
+          printf 'REGISTRY_MODE=merged-range\n'
+          printf 'REGISTRY_BASE_SHA=%s\n' "$mb"
+          printf 'REGISTRY_HEAD_SHA=%s\n' "$m"
+          printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+          printf 'TESTED_SHA=%s\n' "$m"
+          printf 'LEGION_SELECT_ALL=\n'
+          printf 'EMU_M=%s\n' "$m"
+        } >> "$GITHUB_ENV"
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'true'
+        host-go: 'true'
+        export-go-env: 'true'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Stage the base files used by sandboxed tests
+      run: |
+        set -euo pipefail
+        snapshots="$RUNNER_TEMP/change-base"
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+        printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+    - name: Write the record helpers
+      run: |
+        mkdir -p "$RUNNER_TEMP/record"
+        cat > "$RUNNER_TEMP/record/execlog.py" <<'PYEOF'
+        """Summarize Bazel compact execution logs (--execution_log_compact_file) for INFRA-8350's records.
+
+        Usage: execlog.py SPAWN_PB2_DIR LOG...
+
+        Prints, per log: the spawns executed and those from a cache, by mnemonic and by target, with
+        the action time; the NativeClockCarry spawns; the compile spawns of @native_clock_carried with
+        their times; the RegistryGazelleCache spawns; and the go_module_proxy spawns.
+        """
+
+        import collections
+        import sys
+
+        sys.path.insert(0, sys.argv[1])
+        import spawn_pb2  # noqa: E402
+        import zstandard  # noqa: E402
+        from google.protobuf.internal.decoder import _DecodeVarint32  # noqa: E402
+
+
+        def entries(path):
+            with open(path, "rb") as raw:
+                data = zstandard.ZstdDecompressor().stream_reader(raw).read()
+            pos = 0
+            while pos < len(data):
+                size, pos = _DecodeVarint32(data, pos)
+                entry = spawn_pb2.ExecLogEntry()
+                entry.ParseFromString(data[pos:pos + size])
+                pos += size
+                yield entry
+
+
+        def seconds(duration):
+            return duration.seconds + duration.nanos / 1e9
+
+
+        def carried(label):
+            return "native_clock_carried//" in label
+
+
+        for path in sys.argv[2:]:
+            by_mnemonic, by_target = collections.Counter(), collections.Counter()
+            hits_by_mnemonic = collections.Counter()
+            executed = hits = 0
+            carry, carried_compiles, fills, proxies = [], [], [], []
+            for entry in entries(path):
+                if entry.WhichOneof("type") != "spawn":
+                    continue
+                spawn = entry.spawn
+                label, mnemonic, t = spawn.target_label, spawn.mnemonic, seconds(spawn.metrics.total_time)
+                row = (t, "cache" if spawn.cache_hit else "executed", spawn.runner, mnemonic, label)
+                if spawn.cache_hit:
+                    hits += 1
+                    hits_by_mnemonic[mnemonic] += 1
+                else:
+                    executed += 1
+                    by_mnemonic[mnemonic] += t
+                    by_target["@native_clock_carried" if carried(label) else label] += t
+                if mnemonic == "NativeClockCarry":
+                    carry.append(row)
+                elif mnemonic == "GoCompilePkg" and carried(label):
+                    carried_compiles.append(row)
+                elif mnemonic == "RegistryGazelleCache":
+                    fills.append(row)
+                elif mnemonic == "GoModuleProxy":
+                    proxies.append(row)
+            name = path.rsplit("/", 1)[-1]
+            print("%s: %d spawns executed (%.0f s of action time), %d from a cache" % (name, executed, sum(by_mnemonic.values()), hits))
+            print("  executed by mnemonic (s): " + ", ".join("%s %.0f" % kv for kv in by_mnemonic.most_common(15)))
+            print("  from a cache by mnemonic: " + ", ".join("%s %d" % kv for kv in hits_by_mnemonic.most_common(15)))
+            print("  executed by target (s): " + ", ".join("%s %.0f" % kv for kv in by_target.most_common(15)))
+            for title, rows in (("NativeClockCarry", carry), ("RegistryGazelleCache", fills), ("Go module proxy", proxies)):
+                print("  %s: %s" % (title, "; ".join("%s %s %.1f s %s %s" % (r[1], r[2], r[0], r[3], r[4]) for r in rows) or "none"))
+            done = [r for r in carried_compiles if r[1] == "executed"]
+            cached = [r for r in carried_compiles if r[1] == "cache"]
+            print("  @native_clock_carried compiles: %d executed (%.0f s), %d from a cache" % (len(done), sum(r[0] for r in done), len(cached)))
+            for r in cached:
+                print("    from a cache: %s" % r[4])
+        PYEOF
+        cat > "$RUNNER_TEMP/record/spawn.proto" <<'PROTOEOF'
+        // Copyright 2018 The Bazel Authors. All rights reserved.
+        //
+        // Licensed under the Apache License, Version 2.0 (the "License");
+        // you may not use this file except in compliance with the License.
+        // You may obtain a copy of the License at
+        //
+        //    http://www.apache.org/licenses/LICENSE-2.0
+        //
+        // Unless required by applicable law or agreed to in writing, software
+        // distributed under the License is distributed on an "AS IS" BASIS,
+        // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+        // See the License for the specific language governing permissions and
+        // limitations under the License.
+
+        syntax = "proto3";
+
+        package tools.protos;
+
+        import "google/protobuf/duration.proto";
+        import "google/protobuf/timestamp.proto";
+
+        option java_package = "com.google.devtools.build.lib.exec";
+        option java_outer_classname = "Protos";
+
+        // This file defines the output formats emitted by the --execution_log_* flags.
+        // The purpose of the execution log is to enable comparisons of multiple builds
+        // to diagnose output differences or more subtle problems such as remote cache
+        // misses.
+
+        // Digest of a file or action cache entry.
+        message Digest {
+          // The content hash as a lowercase hex string including any leading zeroes.
+          string hash = 1;
+
+          // The original content size in bytes.
+          int64 size_bytes = 2;
+
+          // The name of the digest function used to compute the hash.
+          string hash_function_name = 3;
+        }
+
+        message File {
+          // Path to the file relative to the execution root.
+          string path = 1;
+
+          // Symlink target path.
+          // Only set for unresolved symlinks.
+          string symlink_target_path = 4;
+
+          // File digest.
+          // Always omitted for unresolved symlinks. May be omitted for empty files.
+          Digest digest = 2;
+
+          // Whether the file is a tool.
+          // Only set for inputs, never for outputs.
+          bool is_tool = 3;
+        }
+
+        // Contents of command environment.
+        message EnvironmentVariable {
+          string name = 1;
+          string value = 2;
+        }
+
+        // Command execution platform. This message needs to be kept in sync
+        // with [Platform][google.devtools.remoteexecution.v1test.Platform].
+        message Platform {
+          message Property {
+            string name = 1;
+            string value = 2;
+          }
+          repeated Property properties = 1;
+        }
+
+        // Timing, size, and memory statistics for a SpawnExec.
+        message SpawnMetrics {
+          // Total wall time spent running a spawn, measured locally.
+          google.protobuf.Duration total_time = 1;
+          // Time taken to convert the spawn into a network request.
+          google.protobuf.Duration parse_time = 2;
+          // Time spent communicating over the network.
+          google.protobuf.Duration network_time = 3;
+          // Time spent fetching remote outputs.
+          google.protobuf.Duration fetch_time = 4;
+          // Time spent waiting in queues.
+          google.protobuf.Duration queue_time = 5;
+          // Time spent setting up the environment in which the spawn is run.
+          google.protobuf.Duration setup_time = 6;
+          // Time spent uploading outputs to a remote store.
+          google.protobuf.Duration upload_time = 7;
+          // Time spent running the subprocess.
+          google.protobuf.Duration execution_wall_time = 8;
+          // Time spent by the execution framework processing outputs.
+          google.protobuf.Duration process_outputs_time = 9;
+          // Time spent in previous failed attempts, not including queue time.
+          google.protobuf.Duration retry_time = 10;
+          // Total size in bytes of inputs or 0 if unavailable.
+          int64 input_bytes = 11;
+          // Total number of input files or 0 if unavailable.
+          int64 input_files = 12;
+          // Estimated memory usage or 0 if unavailable.
+          int64 memory_estimate_bytes = 13;
+          // Limit of total size of inputs or 0 if unavailable.
+          int64 input_bytes_limit = 14;
+          // Limit of total number of input files or 0 if unavailable.
+          int64 input_files_limit = 15;
+          // Limit of total size of outputs or 0 if unavailable.
+          int64 output_bytes_limit = 16;
+          // Limit of total number of output files or 0 if unavailable.
+          int64 output_files_limit = 17;
+          // Memory limit or 0 if unavailable.
+          int64 memory_bytes_limit = 18;
+          // Time limit or 0 if unavailable.
+          google.protobuf.Duration time_limit = 19;
+          // Instant when the spawn started to execute.
+          google.protobuf.Timestamp start_time = 20;
+        }
+
+        // Details of an executed spawn.
+        // This is the format generated by --execution_log_{binary,json}_file.
+
+        // Each message contains an executed command, its full inputs and outputs, and
+        // other information. This format is relatively costly to produce and results
+        // in very large files, due to the amount of repeated information. The
+        // --experimental_execution_log_compact_file format provides a better
+        // alternative.
+        message SpawnExec {
+          // The command that was run.
+          repeated string command_args = 1;
+
+          // The command environment.
+          repeated EnvironmentVariable environment_variables = 2;
+
+          // The command execution platform.
+          Platform platform = 3;
+
+          // The inputs at the time of the execution.
+          repeated File inputs = 4;
+
+          // All the listed outputs paths. The paths are relative to the execution root.
+          // Actual outputs are a subset of the listed outputs. These paths are sorted.
+          repeated string listed_outputs = 5;
+
+          // Whether the spawn was allowed to run remotely.
+          bool remotable = 6;
+
+          // Whether the spawn was allowed to be cached.
+          bool cacheable = 7;
+
+          // The spawn timeout.
+          int64 timeout_millis = 8;
+
+          // The mnemonic of the action this spawn belongs to.
+          string mnemonic = 10;
+
+          // The outputs generated by the execution.
+          // In order for one of the listed_outputs to appear here, it must have been
+          // produced and have the expected type (file, directory or symlink).
+          repeated File actual_outputs = 11;
+
+          // If the spawn did not hit a disk or remote cache, this will be the name of
+          // the runner, e.g. "remote", "linux-sandbox" or "worker".
+          //
+          // If the spawn hit a disk or remote cache, this will be "disk cache hit" or
+          // "remote cache hit", respectively. This includes the case where a remote
+          // cache was hit while executing the spawn remotely.
+          //
+          // Note that spawns whose owning action hits the persistent action cache
+          // are never reported at all.
+          //
+          // This won't always match the spawn strategy. For the dynamic strategy, it
+          // will be the runner for the first branch to complete. For the remote
+          // strategy, it might be a local runner in case of a fallback.
+          string runner = 12;
+
+          // Whether the spawn hit a disk or remote cache.
+          bool cache_hit = 13;
+
+          // A text status describing an execution error. Empty in case of success.
+          string status = 14;
+
+          // This field contains the contents of SpawnResult.exitCode.
+          // Its semantics varies greatly depending on the status field.
+          // Dependable: if status is empty, exit_code is guaranteed to be zero.
+          int32 exit_code = 15;
+
+          // Whether the spawn was allowed to be cached remotely.
+          bool remote_cacheable = 16;
+
+          // The canonical label of the target this spawn belongs to.
+          string target_label = 18;
+
+          // The action cache digest.
+          // Only available when remote execution, remote cache or disk cache was
+          // enabled for this spawn.
+          Digest digest = 19;
+
+          // Timing, size and memory statistics.
+          SpawnMetrics metrics = 20;
+
+          reserved 9, 17;
+        }
+
+        // An entry in the compact log format.
+        // This is the format generated by --experimental_execution_log_compact_file.
+        //
+        // Each entry describes either an executed spawn or non-spawn action or a piece
+        // of data referenced by other entries. This considerably reduces the runtime
+        // overhead and the size of the log when compared to the
+        // --execution_log_{binary,json}_file formats.
+        //
+        // To ensure that the log can be parsed in a single pass, every entry must be
+        // serialized after all other entries it references by ID. However, entries
+        // aren't guaranteed to be serialized in increasing ID order.
+        //
+        // Entries other than spawns and non-spawn actions may not be assumed to be
+        // canonical. For performance reasons, the same file, directory or input set may
+        // be serialized multiple times with a different ID.
+        message ExecLogEntry {
+          // Information pertaining to the entire invocation.
+          // May appear at most once in the initial position.
+          message Invocation {
+            // The hash function used to compute digests.
+            string hash_function_name = 1;
+
+            // The name of the subdirectory of the runfiles tree corresponding to the
+            // main repository (also known as the "workspace name").
+            //
+            // With --enable_bzlmod, this is always "_main", but can vary when using
+            // WORKSPACE.
+            string workspace_runfiles_directory = 2;
+
+            // Whether --experimental_sibling_repository_layout is enabled.
+            bool sibling_repository_layout = 3;
+
+            // The ID of the invocation.
+            string id = 4;
+          }
+
+          // An input or output file.
+          message File {
+            // The file path.
+            string path = 1;
+            // A digest of the file contents.
+            // The hash function name is omitted. It can be obtained from Invocation.
+            // May be omitted for empty files.
+            Digest digest = 2;
+          }
+
+          // An input or output directory.
+          // May be a source directory, a fileset tree, or a tree artifact.
+          message Directory {
+            // The directory path.
+            string path = 1;
+            // The contained files, whose paths are relative to the directory.
+            repeated File files = 2;
+          }
+
+          // An unresolved symlink.
+          message UnresolvedSymlink {
+            // The symlink path.
+            string path = 1;
+            // The path the symlink points to.
+            string target_path = 2;
+          }
+
+          // A set of spawn inputs.
+          // The contents of the set are the directly contained entries in addition to
+          // the contents of all transitively referenced sets. When order matters,
+          // transitive sets come before direct entries and within a set, entries are
+          // considered in left-to-right order ("postorder").
+          // Sets are not canonical: two sets with different structure may yield the
+          // same contents.
+          message InputSet {
+            // Entry IDs of files, directories, unresolved symlinks or runfiles trees
+            // belonging to this set.
+            repeated uint32 input_ids = 5;
+            // Entry IDs of other input sets contained in this set.
+            repeated uint32 transitive_set_ids = 4;
+
+            reserved 1, 2, 3;
+          }
+
+          // A collection of runfiles symlinked at custom locations.
+          // The contents of the set are the directly contained entries in addition to
+          // the contents of all transitively referenced sets. When order matters,
+          // transitive sets come before direct entries and within a set, entries are
+          // considered in left-to-right order ("postorder").
+          // Sets are not canonical: two sets with different structure may yield the
+          // same contents.
+          message SymlinkEntrySet {
+            // A map from relative paths of runfiles symlinks to the entry IDs of the
+            // symlink target, which may be a file, directory, or unresolved symlink.
+            map<string, uint32> direct_entries = 1;
+            // Entry IDs of other symlink entry sets transitively contained in this set.
+            repeated uint32 transitive_set_ids = 2;
+          }
+
+          // A structured representation of the .runfiles directory of an executable.
+          //
+          // Instead of storing the directory directly, the tree is represented
+          // similarly to its in-memory representation in Bazel and needs to be
+          // reassembled from the following parts (in case of path collisions, later
+          // entries overwrite earlier ones):
+          //
+          // 1. symlinks (symlinks_id)
+          // 2. artifacts at canonical locations (input_set_id)
+          // 3. empty files (empty_files)
+          // 4. root symlinks (root_symlinks_id)
+          // 5. the _repo_mapping file with the repo mapping manifest
+          // (repo_mapping_manifest)
+          // 6. the <workspace runfiles directory>/.runfile file (if the workspace
+          // runfiles directory
+          //    wouldn't exist otherwise)
+          //
+          // See SpawnLogReconstructor#reconstructRunfilesDir for details.
+          message RunfilesTree {
+            // The runfiles tree path.
+            string path = 1;
+            // The entry ID of the set of artifacts in the runfiles tree that are
+            // symlinked at their canonical locations relative to the tree path.
+            // See SpawnLogReconstructor#getRunfilesPaths for how to recover the
+            // tree-relative paths of the artifacts from their exec paths.
+            //
+            // In case of path collisions, later artifacts overwrite earlier ones and
+            // artifacts override custom symlinks.
+            //
+            // The referenced set must not transitively contain any runfile trees.
+            uint32 input_set_id = 2;
+            // The entry ID of the set of symlink entries with paths relative to the
+            // subdirectory of the runfiles tree root corresponding to the main
+            // repository.
+            uint32 symlinks_id = 3;
+            // The entry ID of the set of symlink entries with paths relative to the
+            // root of the runfiles tree.
+            uint32 root_symlinks_id = 4;
+            // The paths of empty files relative to the subdirectory of the runfiles
+            // tree root corresponding to the main repository.
+            repeated string empty_files = 5;
+            // The "_repo_mapping" file at the root of the runfiles tree, if it exists.
+            // Only the digest is stored as the relative path is fixed.
+            File repo_mapping_manifest = 6;
+            // Whether the runfiles tree contains external runfiles at their legacy
+            // locations (e.g. _main/external/bazel_tools/tools/bash/runfiles.bash)
+            // in addition to the default locations (e.g.
+            // bazel_tools/tools/bash/runfiles.bash).
+            bool legacy_external_runfiles = 7;
+          }
+
+          // A spawn output.
+          message Output {
+            oneof type {
+              // The ID of a file (ctx.actions.declare_file), directory
+              // (ctx.actions.declare_directory) or unresolved symlink
+              // (ctx.actions.declare_symlink) that is an output of the spawn.
+              uint32 output_id = 5;
+              // A declared output that is either missing or has the wrong type
+              // (e.g., a file where a directory was expected).
+              string invalid_output_path = 4;
+            }
+
+            reserved 1, 2, 3;
+          }
+
+          // An executed spawn.
+          message Spawn {
+            // The command line arguments.
+            repeated string args = 1;
+
+            // The environment variables.
+            repeated EnvironmentVariable env_vars = 2;
+
+            // The execution platform.
+            Platform platform = 3;
+
+            // Entry ID of the set of inputs. Unset means empty.
+            uint32 input_set_id = 4;
+
+            // Entry ID of the subset of inputs that are tools. Unset means empty.
+            uint32 tool_set_id = 5;
+
+            // The set of outputs.
+            repeated Output outputs = 6;
+
+            // See SpawnExec.label.
+            string target_label = 7;
+
+            // See SpawnExec.mnemonic.
+            string mnemonic = 8;
+
+            // See SpawnExec.exit_code.
+            int32 exit_code = 9;
+
+            // See SpawnExec.status.
+            string status = 10;
+
+            // See SpawnExec.runner.
+            string runner = 11;
+
+            // See SpawnExec.cache_hit.
+            bool cache_hit = 12;
+
+            // See SpawnExec.remotable.
+            bool remotable = 13;
+
+            // See SpawnExec.cacheable.
+            bool cacheable = 14;
+
+            // See SpawnExec.remote_cacheable.
+            bool remote_cacheable = 15;
+
+            // See SpawnExec.digest.
+            // The hash function name is omitted. It can be obtained from Invocation.
+            // Unset if the file is empty.
+            Digest digest = 16;
+
+            // See SpawnExec.timeout_millis.
+            int64 timeout_millis = 17;
+
+            // See SpawnExec.metrics.
+            SpawnMetrics metrics = 18;
+          }
+
+          // A symlink action, which is not backed by a spawn.
+          message SymlinkAction {
+            // The path of the input file of the action (i.e., the target of the
+            // symlink).
+            string input_path = 1;
+
+            // The path of the output file of the action (i.e., the symlink itself).
+            string output_path = 2;
+
+            // The canonical label of the target this action belongs to.
+            string target_label = 3;
+
+            // The mnemonic of the action.
+            string mnemonic = 4;
+          }
+
+          // If nonzero, then this entry may be referenced by later entries by this ID.
+          // Nonzero IDs are unique within an execution log, but may not be contiguous.
+          uint32 id = 1;
+
+          // The entry payload.
+          oneof type {
+            Invocation invocation = 2;
+            File file = 3;
+            Directory directory = 4;
+            UnresolvedSymlink unresolved_symlink = 5;
+            InputSet input_set = 6;
+            Spawn spawn = 7;
+            SymlinkAction symlink_action = 8;
+            SymlinkEntrySet symlink_entry_set = 9;
+            RunfilesTree runfiles_tree = 10;
+          }
+        }
+        PROTOEOF
+    - name: Check out C for its selection
+      run: git checkout -q --detach "$EMU_C"
+    - name: Select affected targets with bazel-diff, ci.yaml's step, for C against H
+      run: |
+        set -euo pipefail
+        scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
+        base_tree=$scratch/base
+        # The runner discards this worktree and its output base after the job.
+        # A batch query needs no server cleanup before the head build can start.
+        selected="$RUNNER_TEMP/affected-targets.txt"
+        # Bazel's graph does not see these, and a change to one changes how every target builds or
+        # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
+        # the step rather than selecting less.
+        shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+        if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
+          printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
+          printf '//...\n' > "$selected"
+        elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
+           [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
+          echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
+          printf '//...\n' > "$selected"
+        elif [[ "$shared" == '//...' ]]; then
+          echo 'Cannot follow the shared Bazel configuration; select all targets.'
+          printf '//...\n' > "$selected"
+        elif [[ -n "$shared" ]]; then
+          printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
+          printf '//...\n' > "$selected"
+        else
+          git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+          bazel_bin=$(command -v bazel)
+          bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+            --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+            --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+          bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+            --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
+            --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
+          bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
+            --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
+          # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
+          # it: when the selection holds that program's rule, every test is affected.
+          run_under=$(python3 .github/scripts/ci-selection-inputs.py run-under "$TESTED_SHA")
+          runner_match=1
+          if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
+            sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
+            runner_match=0
+            grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under" || runner_match=$?
+            if (( runner_match > 1 )); then exit "$runner_match"; fi
+          fi
+          if [[ "$run_under" == '//...' ]]; then
+            echo 'Cannot resolve the --run_under program; select all targets.'
+            printf '//...\n' > "$selected"
+          elif (( runner_match == 0 )); then
+            printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
+            printf '//...\n' > "$selected"
+          fi
+        fi
+        selected_count=$(wc -l < "$selected")
+        printf 'Selected %s affected target patterns.\n' "$selected_count"
+        # The build step accepts "no eligible tests" only for a selection this step completed.
+        printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+      env:
+        LEGION_BASE_SHA: ${{ env.EMU_H }}
+        TESTED_SHA: ${{ env.EMU_C }}
+        LEGION_SELECT_ALL: ''
+    - name: Check out H's tree for the fill
+      run: |
+        set -euo pipefail
+        cp "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/record/fill-selection.txt"
+        echo "fill job's selection for C against H: $(wc -l < "$RUNNER_TEMP/affected-targets.txt") patterns" | tee -a "$RUNNER_TEMP/record/summary.txt"
+        git checkout -q --detach "$EMU_M"
+        # ci.yaml's build step accepts the selection only for the head the selector finished: here M.
+        printf 'LEGION_SELECTION_COMPLETE=%s\n' "$EMU_M" >> "$GITHUB_ENV"
+    - name: Locate Bazel test reports
+      run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+    - name: Start isolated test Docker
+      id: test-docker
+      run: |
+        set -euo pipefail
+        settings=$(bash bazel/tools/test-docker.sh start)
+        if [[ -z "$settings" ]]; then
+          echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+          exit 1
+        fi
+        printf '%s\n' "$settings" >> "$GITHUB_ENV"
+    - name: Build and test, ci.yaml's step, at H's tree with main-cache's values (uploads to R2)
+      timeout-minutes: 250
+      run: |
+        set -euo pipefail
+        mkdir -p "$BEP_DIR"
+        .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+        # A remote cache lookup holds a job slot without reserving local execution resources.
+        bazel_flags=(--config=ci --remote_download_minimal
+          --skip_incompatible_explicit_targets
+          "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+          "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+          "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+          "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+          "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+          "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+          --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+          --jobs=64)
+        selected="$RUNNER_TEMP/affected-targets.txt"
+        # A selection that the selector step did not complete for this head may miss a test, and
+        # "no eligible tests" from it would pass. Without a complete one, test every target.
+        if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+          echo '::warning::No complete selection of affected targets for this head; test every target.'
+          printf '//...\n' > "$selected"
+        fi
+        patterns="--target_pattern_file=$selected"
+        # Affected labels can include native Arm tests not runnable on this x86 runner.
+        # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+        bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+          --build_event_json_file="$BEP_DIR/build.json" \
+          --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+        echo "built=true" >> "$GITHUB_OUTPUT"
+        status=0
+        bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+          --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+          --build_event_json_file="$BEP_DIR/bep.json" \
+          --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+        # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+        # the complete selection above.
+        if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+      id: build
+      continue-on-error: true
+    - name: Stop isolated test Docker
+      if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+      run: bash bazel/tools/test-docker.sh stop
+    - name: Collect test reports
+      if: always()
+      timeout-minutes: 4
+      run: |
+        set -euo pipefail
+        export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+        # Run after a failure or step timeout as well as after a successful Bazel exit.
+        if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
+          .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+        fi
+        # Keep the last Bazel invocation at bep.json even when a PR fails before it can test.
+        if [[ ! -f "$BEP_DIR/bep.json" && -f "$BEP_DIR/build.json" ]]; then
+          mv -- "$BEP_DIR/build.json" "$BEP_DIR/bep.json"
+        fi
+        [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+        [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
+        TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
+        export TESTLOGS
+        python3 - <<'PY'
+        import hashlib
+        import http.client
+        import json
+        import os
+        import re
+        import shutil
+        from pathlib import Path
+        from concurrent.futures import ThreadPoolExecutor
+        from urllib.parse import unquote, urlsplit
+
+        dest = Path(os.environ['BEP_DIR'])
+        testlogs = Path(os.environ['TESTLOGS']).resolve()
+        reports = {'test.log', 'test.xml'}
+        cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+
+        def copy_cached_report(uri, report):
+            match = cache_uri.fullmatch(uri)
+            if not match:
+                return False
+            digest, size = match.groups()
+            cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+            report.parent.mkdir(parents=True, exist_ok=True)
+            partial = report.with_suffix('.part')
+            try:
+                cache.request('GET', f'/cas/{digest}')
+                with cache.getresponse() as response:
+                    if response.status != 200:
+                        print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                        return False
+                    with partial.open('wb') as output:
+                        shutil.copyfileobj(response, output)
+                with partial.open('rb') as output:
+                    actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                if partial.stat().st_size != int(size) or actual != digest:
+                    raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                partial.replace(report)
+                return True
+            finally:
+                cache.close()
+                partial.unlink(missing_ok=True)
+
+        failed = set()
+        attempts = []
+        with (dest / 'bep.json').open() as events:
+            for line in events:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    if line.endswith('\n'):
+                        raise
+                    print('::warning::Bazel stopped before it wrote the last build event.')
+                    break
+                summary = event.get('testSummary')
+                if summary and summary.get('overallStatus') != 'PASSED':
+                    failed.add(event['id']['testSummary']['label'])
+                result = event.get('testResult')
+                if result:
+                    attempts.append((event['id']['testResult'], result))
+
+        def collect(entry):
+            identity, result = entry
+            label = identity['label']
+            package, sep, target = label.removeprefix('//').partition(':')
+            relative = Path(package) / target
+            if (not label.startswith('//') or not sep or not target
+                or relative.is_absolute() or '..' in relative.parts):
+                return
+            logs = (testlogs / relative).resolve()
+            if not logs.is_relative_to(testlogs):
+                return
+            failed_attempt = label in failed or result.get('status') != 'PASSED'
+            root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+            run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+            if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+                return
+            # Only the first unsharded attempt uses the historical unsuffixed path.
+            suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+            for output in result.get('testActionOutput', []):
+                name = output.get('name')
+                if name not in reports or (name == 'test.log' and not failed_attempt):
+                    continue
+                uri = output.get('uri', '')
+                report = root / relative / suffix / name
+                parsed = urlsplit(uri)
+                if parsed.scheme == 'file' and not parsed.netloc:
+                    source = Path(unquote(parsed.path)).resolve()
+                    if source.is_relative_to(logs) and source.is_file():
+                        report.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, report)
+                        continue
+                if not copy_cached_report(uri, report):
+                    print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+
+        # Fetch independent XML blobs concurrently without downloading passing logs.
+        with ThreadPoolExecutor(max_workers=12) as workers:
+            for _ in workers.map(collect, attempts):
+                pass
+        PY
+    - name: Record the fill
+      if: always()
+      run: |
+        set -uo pipefail
+        python3 -m venv "$RUNNER_TEMP/venv" > /dev/null
+        "$RUNNER_TEMP/venv/bin/pip" install -q protobuf zstandard grpcio-tools > /dev/null
+        include=$("$RUNNER_TEMP/venv/bin/python" -c 'import grpc_tools, os; print(os.path.join(os.path.dirname(grpc_tools.__file__), "_proto"))')
+        "$RUNNER_TEMP/venv/bin/python" -m grpc_tools.protoc -I"$RUNNER_TEMP/record" -I"$include" --python_out="$RUNNER_TEMP/record" "$RUNNER_TEMP/record/spawn.proto"
+        "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/record/execlog.py" "$RUNNER_TEMP/record" "$BEP_DIR/build-exec.binpb.zst" "$BEP_DIR/test-exec.binpb.zst" | tee -a "$RUNNER_TEMP/record/summary.txt"
+        python3 - "$BEP_DIR/bep.json" <<'PY' | tee -a "$RUNNER_TEMP/record/summary.txt"
+        import json, sys
+        failed, passed = [], 0
+        for line in open(sys.argv[1]):
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                break
+            s = e.get("testSummary")
+            if s:
+                if s.get("overallStatus") == "PASSED":
+                    passed += 1
+                else:
+                    failed.append("%s %s" % (e["id"]["testSummary"]["label"], s.get("overallStatus")))
+        print("tests: %d passed; not passed: %s" % (passed, ", ".join(failed) or "none"))
+        PY
+    - name: Wait for every queued upload, and show none is left
+      if: always()
+      run: |
+        set -uo pipefail
+        start=$(date +%s)
+        bash .github/actions/setup-bazel/remote-cache.sh drain
+        sed '/^verb=/,$d' .github/actions/setup-bazel/remote-cache.sh > "$RUNNER_TEMP/remote-cache-functions.sh"
+        . "$RUNNER_TEMP/remote-cache-functions.sh"
+        left=$(pending_uploads "$RUNNER_TEMP/bazel-remote.log")
+        echo "upload queue after a $(( $(date +%s) - start )) s drain (BAZEL_REMOTE_DRAIN_SECONDS=$BAZEL_REMOTE_DRAIN_SECONDS): $left queued" | tee -a "$RUNNER_TEMP/record/summary.txt"
+        [ "$left" = 0 ]
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: emulation-fill
+        path: |-
+          ${{ runner.temp }}/record/
+          ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: warn
+  emulate:
+    needs: fill
+    if: ${{ !cancelled() && needs.fill.outputs.built == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+    - name: Free disk space
+      run: |
+        df -h /
+        sudo rm -rf -- \
+          /usr/share/dotnet \
+          /usr/local/lib/android \
+          /opt/ghc \
+          /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Make C and P from H, check the shared inputs, and write the comparison base for base H and head C
+      run: |
+        set -euo pipefail
+        h=$(git rev-parse HEAD^)
+        git fetch -q --filter=blob:none origin main
+        git checkout -q --detach "$h"
+        mark="emulation run ${{ github.run_id }} attempt ${{ github.run_attempt }}, job ${{ github.job }}"
+        python3 - "$mark" <<'PY'
+        import sys
+        p = "tools/moves/cmd/legion-carry/main.go"
+        s = open(p).read()
+        old = "Exit codes: 0 clean,"
+        assert s.count(old) == 1
+        open(p, "w").write(s.replace(old, "Exit codes (" + sys.argv[1] + "): 0 clean,"))
+        PY
+        git -c user.name=emulation -c user.email=emulation@example.invalid commit -qam "emulated later change: $mark"
+        c=$(git rev-parse HEAD)
+        [[ $(git rev-parse "$c^") == "$h" && $(git rev-list --count "$h..$c") == 1 ]]
+        mkdir -p "$RUNNER_TEMP/record"
+        {
+          echo "H $h, C $c ($(git diff --name-only "$h" "$c")): $mark"
+          echo "C's string: $(git diff -U0 "$h" "$c" | grep '^+.*Exit codes' | sed 's/^+//')"
+        } | tee -a "$RUNNER_TEMP/record/summary.txt"
+        printf 'EMU_H=%s\nEMU_C=%s\n' "$h" "$c" >> "$GITHUB_ENV"
+        p=$(
+          idx=$(mktemp)
+          GIT_INDEX_FILE=$idx git read-tree "$c"
+          blob=$( { git show "$c:MODULE.bazel"; echo "# emulation: a comment line"; } | git hash-object -w --stdin)
+          GIT_INDEX_FILE=$idx git update-index --cacheinfo "100644,$blob,MODULE.bazel"
+          tree=$(GIT_INDEX_FILE=$idx git write-tree)
+          rm -f "$idx"
+          git commit-tree "$tree" -p "$h" -m "emulation: C plus a MODULE.bazel comment, never checked out"
+        )
+        shared_p=$(python3 .github/scripts/ci-selection-inputs.py shared "$h" "$p")
+        shared_c=$(python3 .github/scripts/ci-selection-inputs.py shared "$h" "$c")
+        {
+          echo "P $p (parent $(git rev-parse "$p^"); $(git diff --name-only "$c" "$p") differs from C)"
+          echo "ci-selection-inputs.py shared H P: [$shared_p]"
+          echo "ci-selection-inputs.py shared H C: [$shared_c]"
+        } | tee -a "$RUNNER_TEMP/record/summary.txt"
+        [[ "$shared_p" == MODULE.bazel && -z "$shared_c" ]] || { echo "::error::the shared-input steps did not print MODULE.bazel for P and nothing for C"; exit 1; }
+        git checkout -q --detach "$c"
+        # What ci.yaml's comparison-base step writes for a pull request whose base is H and whose head is C.
+        base=$(git merge-base HEAD "$h")
+        {
+          printf 'LEGION_BASE_SHA=%s\n' "$base"
+          printf 'LEGION_BASE_KIND=pull-request\n'
+          printf 'REGISTRY_MODE=head\n'
+          printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+          printf 'REGISTRY_HEAD_SHA=%s\n' "$c"
+          printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+          printf 'TESTED_SHA=%s\n' "$c"
+          printf 'LEGION_SELECT_ALL=\n'
+        } >> "$GITHUB_ENV"
+    - name: Write the record helpers
+      run: |
+        mkdir -p "$RUNNER_TEMP/record"
+        cat > "$RUNNER_TEMP/record/execlog.py" <<'PYEOF'
+        """Summarize Bazel compact execution logs (--execution_log_compact_file) for INFRA-8350's records.
+
+        Usage: execlog.py SPAWN_PB2_DIR LOG...
+
+        Prints, per log: the spawns executed and those from a cache, by mnemonic and by target, with
+        the action time; the NativeClockCarry spawns; the compile spawns of @native_clock_carried with
+        their times; the RegistryGazelleCache spawns; and the go_module_proxy spawns.
+        """
+
+        import collections
+        import sys
+
+        sys.path.insert(0, sys.argv[1])
+        import spawn_pb2  # noqa: E402
+        import zstandard  # noqa: E402
+        from google.protobuf.internal.decoder import _DecodeVarint32  # noqa: E402
+
+
+        def entries(path):
+            with open(path, "rb") as raw:
+                data = zstandard.ZstdDecompressor().stream_reader(raw).read()
+            pos = 0
+            while pos < len(data):
+                size, pos = _DecodeVarint32(data, pos)
+                entry = spawn_pb2.ExecLogEntry()
+                entry.ParseFromString(data[pos:pos + size])
+                pos += size
+                yield entry
+
+
+        def seconds(duration):
+            return duration.seconds + duration.nanos / 1e9
+
+
+        def carried(label):
+            return "native_clock_carried//" in label
+
+
+        for path in sys.argv[2:]:
+            by_mnemonic, by_target = collections.Counter(), collections.Counter()
+            hits_by_mnemonic = collections.Counter()
+            executed = hits = 0
+            carry, carried_compiles, fills, proxies = [], [], [], []
+            for entry in entries(path):
+                if entry.WhichOneof("type") != "spawn":
+                    continue
+                spawn = entry.spawn
+                label, mnemonic, t = spawn.target_label, spawn.mnemonic, seconds(spawn.metrics.total_time)
+                row = (t, "cache" if spawn.cache_hit else "executed", spawn.runner, mnemonic, label)
+                if spawn.cache_hit:
+                    hits += 1
+                    hits_by_mnemonic[mnemonic] += 1
+                else:
+                    executed += 1
+                    by_mnemonic[mnemonic] += t
+                    by_target["@native_clock_carried" if carried(label) else label] += t
+                if mnemonic == "NativeClockCarry":
+                    carry.append(row)
+                elif mnemonic == "GoCompilePkg" and carried(label):
+                    carried_compiles.append(row)
+                elif mnemonic == "RegistryGazelleCache":
+                    fills.append(row)
+                elif mnemonic == "GoModuleProxy":
+                    proxies.append(row)
+            name = path.rsplit("/", 1)[-1]
+            print("%s: %d spawns executed (%.0f s of action time), %d from a cache" % (name, executed, sum(by_mnemonic.values()), hits))
+            print("  executed by mnemonic (s): " + ", ".join("%s %.0f" % kv for kv in by_mnemonic.most_common(15)))
+            print("  from a cache by mnemonic: " + ", ".join("%s %d" % kv for kv in hits_by_mnemonic.most_common(15)))
+            print("  executed by target (s): " + ", ".join("%s %.0f" % kv for kv in by_target.most_common(15)))
+            for title, rows in (("NativeClockCarry", carry), ("RegistryGazelleCache", fills), ("Go module proxy", proxies)):
+                print("  %s: %s" % (title, "; ".join("%s %s %.1f s %s %s" % (r[1], r[2], r[0], r[3], r[4]) for r in rows) or "none"))
+            done = [r for r in carried_compiles if r[1] == "executed"]
+            cached = [r for r in carried_compiles if r[1] == "cache"]
+            print("  @native_clock_carried compiles: %d executed (%.0f s), %d from a cache" % (len(done), sum(r[0] for r in done), len(cached)))
+            for r in cached:
+                print("    from a cache: %s" % r[4])
+        PYEOF
+        cat > "$RUNNER_TEMP/record/spawn.proto" <<'PROTOEOF'
+        // Copyright 2018 The Bazel Authors. All rights reserved.
+        //
+        // Licensed under the Apache License, Version 2.0 (the "License");
+        // you may not use this file except in compliance with the License.
+        // You may obtain a copy of the License at
+        //
+        //    http://www.apache.org/licenses/LICENSE-2.0
+        //
+        // Unless required by applicable law or agreed to in writing, software
+        // distributed under the License is distributed on an "AS IS" BASIS,
+        // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+        // See the License for the specific language governing permissions and
+        // limitations under the License.
+
+        syntax = "proto3";
+
+        package tools.protos;
+
+        import "google/protobuf/duration.proto";
+        import "google/protobuf/timestamp.proto";
+
+        option java_package = "com.google.devtools.build.lib.exec";
+        option java_outer_classname = "Protos";
+
+        // This file defines the output formats emitted by the --execution_log_* flags.
+        // The purpose of the execution log is to enable comparisons of multiple builds
+        // to diagnose output differences or more subtle problems such as remote cache
+        // misses.
+
+        // Digest of a file or action cache entry.
+        message Digest {
+          // The content hash as a lowercase hex string including any leading zeroes.
+          string hash = 1;
+
+          // The original content size in bytes.
+          int64 size_bytes = 2;
+
+          // The name of the digest function used to compute the hash.
+          string hash_function_name = 3;
+        }
+
+        message File {
+          // Path to the file relative to the execution root.
+          string path = 1;
+
+          // Symlink target path.
+          // Only set for unresolved symlinks.
+          string symlink_target_path = 4;
+
+          // File digest.
+          // Always omitted for unresolved symlinks. May be omitted for empty files.
+          Digest digest = 2;
+
+          // Whether the file is a tool.
+          // Only set for inputs, never for outputs.
+          bool is_tool = 3;
+        }
+
+        // Contents of command environment.
+        message EnvironmentVariable {
+          string name = 1;
+          string value = 2;
+        }
+
+        // Command execution platform. This message needs to be kept in sync
+        // with [Platform][google.devtools.remoteexecution.v1test.Platform].
+        message Platform {
+          message Property {
+            string name = 1;
+            string value = 2;
+          }
+          repeated Property properties = 1;
+        }
+
+        // Timing, size, and memory statistics for a SpawnExec.
+        message SpawnMetrics {
+          // Total wall time spent running a spawn, measured locally.
+          google.protobuf.Duration total_time = 1;
+          // Time taken to convert the spawn into a network request.
+          google.protobuf.Duration parse_time = 2;
+          // Time spent communicating over the network.
+          google.protobuf.Duration network_time = 3;
+          // Time spent fetching remote outputs.
+          google.protobuf.Duration fetch_time = 4;
+          // Time spent waiting in queues.
+          google.protobuf.Duration queue_time = 5;
+          // Time spent setting up the environment in which the spawn is run.
+          google.protobuf.Duration setup_time = 6;
+          // Time spent uploading outputs to a remote store.
+          google.protobuf.Duration upload_time = 7;
+          // Time spent running the subprocess.
+          google.protobuf.Duration execution_wall_time = 8;
+          // Time spent by the execution framework processing outputs.
+          google.protobuf.Duration process_outputs_time = 9;
+          // Time spent in previous failed attempts, not including queue time.
+          google.protobuf.Duration retry_time = 10;
+          // Total size in bytes of inputs or 0 if unavailable.
+          int64 input_bytes = 11;
+          // Total number of input files or 0 if unavailable.
+          int64 input_files = 12;
+          // Estimated memory usage or 0 if unavailable.
+          int64 memory_estimate_bytes = 13;
+          // Limit of total size of inputs or 0 if unavailable.
+          int64 input_bytes_limit = 14;
+          // Limit of total number of input files or 0 if unavailable.
+          int64 input_files_limit = 15;
+          // Limit of total size of outputs or 0 if unavailable.
+          int64 output_bytes_limit = 16;
+          // Limit of total number of output files or 0 if unavailable.
+          int64 output_files_limit = 17;
+          // Memory limit or 0 if unavailable.
+          int64 memory_bytes_limit = 18;
+          // Time limit or 0 if unavailable.
+          google.protobuf.Duration time_limit = 19;
+          // Instant when the spawn started to execute.
+          google.protobuf.Timestamp start_time = 20;
+        }
+
+        // Details of an executed spawn.
+        // This is the format generated by --execution_log_{binary,json}_file.
+
+        // Each message contains an executed command, its full inputs and outputs, and
+        // other information. This format is relatively costly to produce and results
+        // in very large files, due to the amount of repeated information. The
+        // --experimental_execution_log_compact_file format provides a better
+        // alternative.
+        message SpawnExec {
+          // The command that was run.
+          repeated string command_args = 1;
+
+          // The command environment.
+          repeated EnvironmentVariable environment_variables = 2;
+
+          // The command execution platform.
+          Platform platform = 3;
+
+          // The inputs at the time of the execution.
+          repeated File inputs = 4;
+
+          // All the listed outputs paths. The paths are relative to the execution root.
+          // Actual outputs are a subset of the listed outputs. These paths are sorted.
+          repeated string listed_outputs = 5;
+
+          // Whether the spawn was allowed to run remotely.
+          bool remotable = 6;
+
+          // Whether the spawn was allowed to be cached.
+          bool cacheable = 7;
+
+          // The spawn timeout.
+          int64 timeout_millis = 8;
+
+          // The mnemonic of the action this spawn belongs to.
+          string mnemonic = 10;
+
+          // The outputs generated by the execution.
+          // In order for one of the listed_outputs to appear here, it must have been
+          // produced and have the expected type (file, directory or symlink).
+          repeated File actual_outputs = 11;
+
+          // If the spawn did not hit a disk or remote cache, this will be the name of
+          // the runner, e.g. "remote", "linux-sandbox" or "worker".
+          //
+          // If the spawn hit a disk or remote cache, this will be "disk cache hit" or
+          // "remote cache hit", respectively. This includes the case where a remote
+          // cache was hit while executing the spawn remotely.
+          //
+          // Note that spawns whose owning action hits the persistent action cache
+          // are never reported at all.
+          //
+          // This won't always match the spawn strategy. For the dynamic strategy, it
+          // will be the runner for the first branch to complete. For the remote
+          // strategy, it might be a local runner in case of a fallback.
+          string runner = 12;
+
+          // Whether the spawn hit a disk or remote cache.
+          bool cache_hit = 13;
+
+          // A text status describing an execution error. Empty in case of success.
+          string status = 14;
+
+          // This field contains the contents of SpawnResult.exitCode.
+          // Its semantics varies greatly depending on the status field.
+          // Dependable: if status is empty, exit_code is guaranteed to be zero.
+          int32 exit_code = 15;
+
+          // Whether the spawn was allowed to be cached remotely.
+          bool remote_cacheable = 16;
+
+          // The canonical label of the target this spawn belongs to.
+          string target_label = 18;
+
+          // The action cache digest.
+          // Only available when remote execution, remote cache or disk cache was
+          // enabled for this spawn.
+          Digest digest = 19;
+
+          // Timing, size and memory statistics.
+          SpawnMetrics metrics = 20;
+
+          reserved 9, 17;
+        }
+
+        // An entry in the compact log format.
+        // This is the format generated by --experimental_execution_log_compact_file.
+        //
+        // Each entry describes either an executed spawn or non-spawn action or a piece
+        // of data referenced by other entries. This considerably reduces the runtime
+        // overhead and the size of the log when compared to the
+        // --execution_log_{binary,json}_file formats.
+        //
+        // To ensure that the log can be parsed in a single pass, every entry must be
+        // serialized after all other entries it references by ID. However, entries
+        // aren't guaranteed to be serialized in increasing ID order.
+        //
+        // Entries other than spawns and non-spawn actions may not be assumed to be
+        // canonical. For performance reasons, the same file, directory or input set may
+        // be serialized multiple times with a different ID.
+        message ExecLogEntry {
+          // Information pertaining to the entire invocation.
+          // May appear at most once in the initial position.
+          message Invocation {
+            // The hash function used to compute digests.
+            string hash_function_name = 1;
+
+            // The name of the subdirectory of the runfiles tree corresponding to the
+            // main repository (also known as the "workspace name").
+            //
+            // With --enable_bzlmod, this is always "_main", but can vary when using
+            // WORKSPACE.
+            string workspace_runfiles_directory = 2;
+
+            // Whether --experimental_sibling_repository_layout is enabled.
+            bool sibling_repository_layout = 3;
+
+            // The ID of the invocation.
+            string id = 4;
+          }
+
+          // An input or output file.
+          message File {
+            // The file path.
+            string path = 1;
+            // A digest of the file contents.
+            // The hash function name is omitted. It can be obtained from Invocation.
+            // May be omitted for empty files.
+            Digest digest = 2;
+          }
+
+          // An input or output directory.
+          // May be a source directory, a fileset tree, or a tree artifact.
+          message Directory {
+            // The directory path.
+            string path = 1;
+            // The contained files, whose paths are relative to the directory.
+            repeated File files = 2;
+          }
+
+          // An unresolved symlink.
+          message UnresolvedSymlink {
+            // The symlink path.
+            string path = 1;
+            // The path the symlink points to.
+            string target_path = 2;
+          }
+
+          // A set of spawn inputs.
+          // The contents of the set are the directly contained entries in addition to
+          // the contents of all transitively referenced sets. When order matters,
+          // transitive sets come before direct entries and within a set, entries are
+          // considered in left-to-right order ("postorder").
+          // Sets are not canonical: two sets with different structure may yield the
+          // same contents.
+          message InputSet {
+            // Entry IDs of files, directories, unresolved symlinks or runfiles trees
+            // belonging to this set.
+            repeated uint32 input_ids = 5;
+            // Entry IDs of other input sets contained in this set.
+            repeated uint32 transitive_set_ids = 4;
+
+            reserved 1, 2, 3;
+          }
+
+          // A collection of runfiles symlinked at custom locations.
+          // The contents of the set are the directly contained entries in addition to
+          // the contents of all transitively referenced sets. When order matters,
+          // transitive sets come before direct entries and within a set, entries are
+          // considered in left-to-right order ("postorder").
+          // Sets are not canonical: two sets with different structure may yield the
+          // same contents.
+          message SymlinkEntrySet {
+            // A map from relative paths of runfiles symlinks to the entry IDs of the
+            // symlink target, which may be a file, directory, or unresolved symlink.
+            map<string, uint32> direct_entries = 1;
+            // Entry IDs of other symlink entry sets transitively contained in this set.
+            repeated uint32 transitive_set_ids = 2;
+          }
+
+          // A structured representation of the .runfiles directory of an executable.
+          //
+          // Instead of storing the directory directly, the tree is represented
+          // similarly to its in-memory representation in Bazel and needs to be
+          // reassembled from the following parts (in case of path collisions, later
+          // entries overwrite earlier ones):
+          //
+          // 1. symlinks (symlinks_id)
+          // 2. artifacts at canonical locations (input_set_id)
+          // 3. empty files (empty_files)
+          // 4. root symlinks (root_symlinks_id)
+          // 5. the _repo_mapping file with the repo mapping manifest
+          // (repo_mapping_manifest)
+          // 6. the <workspace runfiles directory>/.runfile file (if the workspace
+          // runfiles directory
+          //    wouldn't exist otherwise)
+          //
+          // See SpawnLogReconstructor#reconstructRunfilesDir for details.
+          message RunfilesTree {
+            // The runfiles tree path.
+            string path = 1;
+            // The entry ID of the set of artifacts in the runfiles tree that are
+            // symlinked at their canonical locations relative to the tree path.
+            // See SpawnLogReconstructor#getRunfilesPaths for how to recover the
+            // tree-relative paths of the artifacts from their exec paths.
+            //
+            // In case of path collisions, later artifacts overwrite earlier ones and
+            // artifacts override custom symlinks.
+            //
+            // The referenced set must not transitively contain any runfile trees.
+            uint32 input_set_id = 2;
+            // The entry ID of the set of symlink entries with paths relative to the
+            // subdirectory of the runfiles tree root corresponding to the main
+            // repository.
+            uint32 symlinks_id = 3;
+            // The entry ID of the set of symlink entries with paths relative to the
+            // root of the runfiles tree.
+            uint32 root_symlinks_id = 4;
+            // The paths of empty files relative to the subdirectory of the runfiles
+            // tree root corresponding to the main repository.
+            repeated string empty_files = 5;
+            // The "_repo_mapping" file at the root of the runfiles tree, if it exists.
+            // Only the digest is stored as the relative path is fixed.
+            File repo_mapping_manifest = 6;
+            // Whether the runfiles tree contains external runfiles at their legacy
+            // locations (e.g. _main/external/bazel_tools/tools/bash/runfiles.bash)
+            // in addition to the default locations (e.g.
+            // bazel_tools/tools/bash/runfiles.bash).
+            bool legacy_external_runfiles = 7;
+          }
+
+          // A spawn output.
+          message Output {
+            oneof type {
+              // The ID of a file (ctx.actions.declare_file), directory
+              // (ctx.actions.declare_directory) or unresolved symlink
+              // (ctx.actions.declare_symlink) that is an output of the spawn.
+              uint32 output_id = 5;
+              // A declared output that is either missing or has the wrong type
+              // (e.g., a file where a directory was expected).
+              string invalid_output_path = 4;
+            }
+
+            reserved 1, 2, 3;
+          }
+
+          // An executed spawn.
+          message Spawn {
+            // The command line arguments.
+            repeated string args = 1;
+
+            // The environment variables.
+            repeated EnvironmentVariable env_vars = 2;
+
+            // The execution platform.
+            Platform platform = 3;
+
+            // Entry ID of the set of inputs. Unset means empty.
+            uint32 input_set_id = 4;
+
+            // Entry ID of the subset of inputs that are tools. Unset means empty.
+            uint32 tool_set_id = 5;
+
+            // The set of outputs.
+            repeated Output outputs = 6;
+
+            // See SpawnExec.label.
+            string target_label = 7;
+
+            // See SpawnExec.mnemonic.
+            string mnemonic = 8;
+
+            // See SpawnExec.exit_code.
+            int32 exit_code = 9;
+
+            // See SpawnExec.status.
+            string status = 10;
+
+            // See SpawnExec.runner.
+            string runner = 11;
+
+            // See SpawnExec.cache_hit.
+            bool cache_hit = 12;
+
+            // See SpawnExec.remotable.
+            bool remotable = 13;
+
+            // See SpawnExec.cacheable.
+            bool cacheable = 14;
+
+            // See SpawnExec.remote_cacheable.
+            bool remote_cacheable = 15;
+
+            // See SpawnExec.digest.
+            // The hash function name is omitted. It can be obtained from Invocation.
+            // Unset if the file is empty.
+            Digest digest = 16;
+
+            // See SpawnExec.timeout_millis.
+            int64 timeout_millis = 17;
+
+            // See SpawnExec.metrics.
+            SpawnMetrics metrics = 18;
+          }
+
+          // A symlink action, which is not backed by a spawn.
+          message SymlinkAction {
+            // The path of the input file of the action (i.e., the target of the
+            // symlink).
+            string input_path = 1;
+
+            // The path of the output file of the action (i.e., the symlink itself).
+            string output_path = 2;
+
+            // The canonical label of the target this action belongs to.
+            string target_label = 3;
+
+            // The mnemonic of the action.
+            string mnemonic = 4;
+          }
+
+          // If nonzero, then this entry may be referenced by later entries by this ID.
+          // Nonzero IDs are unique within an execution log, but may not be contiguous.
+          uint32 id = 1;
+
+          // The entry payload.
+          oneof type {
+            Invocation invocation = 2;
+            File file = 3;
+            Directory directory = 4;
+            UnresolvedSymlink unresolved_symlink = 5;
+            InputSet input_set = 6;
+            Spawn spawn = 7;
+            SymlinkAction symlink_action = 8;
+            SymlinkEntrySet symlink_entry_set = 9;
+            RunfilesTree runfiles_tree = 10;
+          }
+        }
+        PROTOEOF
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'true'
+        host-go: 'true'
+        export-go-env: 'true'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Stage the base files used by sandboxed tests
+      run: |
+        set -euo pipefail
+        snapshots="$RUNNER_TEMP/change-base"
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+        printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+    - name: Check test inventory against the comparison base
+      timeout-minutes: 6
+      run: |
+        set -euo pipefail
+        : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+        bash bazel/check-inventory.sh
+    - name: Select affected targets with bazel-diff
+      run: |
+        set -euo pipefail
+        scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
+        base_tree=$scratch/base
+        # The runner discards this worktree and its output base after the job.
+        # A batch query needs no server cleanup before the head build can start.
+        selected="$RUNNER_TEMP/affected-targets.txt"
+        # Bazel's graph does not see these, and a change to one changes how every target builds or
+        # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
+        # the step rather than selecting less.
+        shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+        if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
+          printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
+          printf '//...\n' > "$selected"
+        elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
+           [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
+          echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
+          printf '//...\n' > "$selected"
+        elif [[ "$shared" == '//...' ]]; then
+          echo 'Cannot follow the shared Bazel configuration; select all targets.'
+          printf '//...\n' > "$selected"
+        elif [[ -n "$shared" ]]; then
+          printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
+          printf '//...\n' > "$selected"
+        else
+          git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+          bazel_bin=$(command -v bazel)
+          bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+            --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+            --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+          bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+            --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
+            --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
+          bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
+            --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
+          # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
+          # it: when the selection holds that program's rule, every test is affected.
+          run_under=$(python3 .github/scripts/ci-selection-inputs.py run-under "$TESTED_SHA")
+          runner_match=1
+          if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
+            sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
+            runner_match=0
+            grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under" || runner_match=$?
+            if (( runner_match > 1 )); then exit "$runner_match"; fi
+          fi
+          if [[ "$run_under" == '//...' ]]; then
+            echo 'Cannot resolve the --run_under program; select all targets.'
+            printf '//...\n' > "$selected"
+          elif (( runner_match == 0 )); then
+            printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
+            printf '//...\n' > "$selected"
+          fi
+        fi
+        selected_count=$(wc -l < "$selected")
+        printf 'Selected %s affected target patterns.\n' "$selected_count"
+        # The build step accepts "no eligible tests" only for a selection this step completed.
+        printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+    - name: Locate Bazel test reports
+      run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+    - name: Start isolated test Docker
+      id: test-docker
+      run: |
+        set -euo pipefail
+        settings=$(bash bazel/tools/test-docker.sh start)
+        if [[ -z "$settings" ]]; then
+          echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+          exit 1
+        fi
+        printf '%s\n' "$settings" >> "$GITHUB_ENV"
+    - name: Add native_clock_build_test, which no carry input selects
+      run: |
+        set -euo pipefail
+        selected="$RUNNER_TEMP/affected-targets.txt"
+        cp "$selected" "$RUNNER_TEMP/record/emulation-selection.txt"
+        echo "emulation job's selection for C against H: $(wc -l < "$selected") patterns; added //tools/moves/cmd/legion-carry:native_clock_build_test" | tee -a "$RUNNER_TEMP/record/summary.txt"
+        grep -qxF //tools/moves/cmd/legion-carry:native_clock_build_test "$selected" || echo //tools/moves/cmd/legion-carry:native_clock_build_test >> "$selected"
+    - name: Build and test
+      timeout-minutes: 20
+      run: |
+        set -euo pipefail
+        mkdir -p "$BEP_DIR"
+        .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+        # A remote cache lookup holds a job slot without reserving local execution resources.
+        bazel_flags=(--config=ci --remote_download_minimal
+          --skip_incompatible_explicit_targets
+          "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+          "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+          "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+          "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+          "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+          "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+          --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+          --jobs=64)
+        selected="$RUNNER_TEMP/affected-targets.txt"
+        # A selection that the selector step did not complete for this head may miss a test, and
+        # "no eligible tests" from it would pass. Without a complete one, test every target.
+        if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+          echo '::warning::No complete selection of affected targets for this head; test every target.'
+          printf '//...\n' > "$selected"
+        fi
+        patterns="--target_pattern_file=$selected"
+        # Affected labels can include native Arm tests not runnable on this x86 runner.
+        # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+        bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+          --build_event_json_file="$BEP_DIR/build.json" \
+          --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+        status=0
+        bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+          --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+          --build_event_json_file="$BEP_DIR/bep.json" \
+          --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+        # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+        # the complete selection above.
+        if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+    - name: Stop isolated test Docker
+      if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+      run: bash bazel/tools/test-docker.sh stop
+    - name: Collect test reports
+      if: always()
+      timeout-minutes: 4
+      run: |
+        set -euo pipefail
+        export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+        # Run after a failure or step timeout as well as after a successful Bazel exit.
+        if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
+          .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+        fi
+        # Keep the last Bazel invocation at bep.json even when a PR fails before it can test.
+        if [[ ! -f "$BEP_DIR/bep.json" && -f "$BEP_DIR/build.json" ]]; then
+          mv -- "$BEP_DIR/build.json" "$BEP_DIR/bep.json"
+        fi
+        [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+        [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
+        TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
+        export TESTLOGS
+        python3 - <<'PY'
+        import hashlib
+        import http.client
+        import json
+        import os
+        import re
+        import shutil
+        from pathlib import Path
+        from concurrent.futures import ThreadPoolExecutor
+        from urllib.parse import unquote, urlsplit
+
+        dest = Path(os.environ['BEP_DIR'])
+        testlogs = Path(os.environ['TESTLOGS']).resolve()
+        reports = {'test.log', 'test.xml'}
+        cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+
+        def copy_cached_report(uri, report):
+            match = cache_uri.fullmatch(uri)
+            if not match:
+                return False
+            digest, size = match.groups()
+            cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+            report.parent.mkdir(parents=True, exist_ok=True)
+            partial = report.with_suffix('.part')
+            try:
+                cache.request('GET', f'/cas/{digest}')
+                with cache.getresponse() as response:
+                    if response.status != 200:
+                        print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                        return False
+                    with partial.open('wb') as output:
+                        shutil.copyfileobj(response, output)
+                with partial.open('rb') as output:
+                    actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                if partial.stat().st_size != int(size) or actual != digest:
+                    raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                partial.replace(report)
+                return True
+            finally:
+                cache.close()
+                partial.unlink(missing_ok=True)
+
+        failed = set()
+        attempts = []
+        with (dest / 'bep.json').open() as events:
+            for line in events:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    if line.endswith('\n'):
+                        raise
+                    print('::warning::Bazel stopped before it wrote the last build event.')
+                    break
+                summary = event.get('testSummary')
+                if summary and summary.get('overallStatus') != 'PASSED':
+                    failed.add(event['id']['testSummary']['label'])
+                result = event.get('testResult')
+                if result:
+                    attempts.append((event['id']['testResult'], result))
+
+        def collect(entry):
+            identity, result = entry
+            label = identity['label']
+            package, sep, target = label.removeprefix('//').partition(':')
+            relative = Path(package) / target
+            if (not label.startswith('//') or not sep or not target
+                or relative.is_absolute() or '..' in relative.parts):
+                return
+            logs = (testlogs / relative).resolve()
+            if not logs.is_relative_to(testlogs):
+                return
+            failed_attempt = label in failed or result.get('status') != 'PASSED'
+            root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+            run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+            if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+                return
+            # Only the first unsharded attempt uses the historical unsuffixed path.
+            suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+            for output in result.get('testActionOutput', []):
+                name = output.get('name')
+                if name not in reports or (name == 'test.log' and not failed_attempt):
+                    continue
+                uri = output.get('uri', '')
+                report = root / relative / suffix / name
+                parsed = urlsplit(uri)
+                if parsed.scheme == 'file' and not parsed.netloc:
+                    source = Path(unquote(parsed.path)).resolve()
+                    if source.is_relative_to(logs) and source.is_file():
+                        report.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, report)
+                        continue
+                if not copy_cached_report(uri, report):
+                    print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+
+        # Fetch independent XML blobs concurrently without downloading passing logs.
+        with ThreadPoolExecutor(max_workers=12) as workers:
+            for _ in workers.map(collect, attempts):
+                pass
+        PY
+    - name: Record the emulation
+      if: always()
+      run: |
+        set -uo pipefail
+        python3 -m venv "$RUNNER_TEMP/venv" > /dev/null
+        "$RUNNER_TEMP/venv/bin/pip" install -q protobuf zstandard grpcio-tools > /dev/null
+        include=$("$RUNNER_TEMP/venv/bin/python" -c 'import grpc_tools, os; print(os.path.join(os.path.dirname(grpc_tools.__file__), "_proto"))')
+        "$RUNNER_TEMP/venv/bin/python" -m grpc_tools.protoc -I"$RUNNER_TEMP/record" -I"$include" --python_out="$RUNNER_TEMP/record" "$RUNNER_TEMP/record/spawn.proto"
+        "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/record/execlog.py" "$RUNNER_TEMP/record" "$BEP_DIR/build-exec.binpb.zst" "$BEP_DIR/test-exec.binpb.zst" | tee -a "$RUNNER_TEMP/record/summary.txt"
+        python3 - "$BEP_DIR/bep.json" <<'PY' | tee -a "$RUNNER_TEMP/record/summary.txt"
+        import json, sys
+        failed, passed = [], 0
+        for line in open(sys.argv[1]):
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                break
+            s = e.get("testSummary")
+            if s:
+                if s.get("overallStatus") == "PASSED":
+                    passed += 1
+                else:
+                    failed.append("%s %s" % (e["id"]["testSummary"]["label"], s.get("overallStatus")))
+        print("tests: %d passed; not passed: %s" % (passed, ", ".join(failed) or "none"))
+        PY
+        ob=$(bazel info output_base 2>/dev/null)
+        for repo in "$ob"/external/*native_clock* "$ob"/external/*registry_head_bazel* "$ob"/external/*registry_inputs*; do
+          [ -d "$repo" ] || continue
+          marker="$ob/external/@$(basename "$repo").marker"
+          first=$(find "$repo" -maxdepth 2 -printf '%C@\n' 2>/dev/null | sort -n | head -1)
+          end=$(stat -c %Y "$marker" 2>/dev/null || echo "$first")
+          echo "repository $(basename "$repo"): fetched $(date -u -d "@${first%.*}" +%H:%M:%SZ) to $(date -u -d "@$end" +%H:%M:%SZ), about $(( end - ${first%.*} )) s (from file change times)" | tee -a "$RUNNER_TEMP/record/summary.txt"
+        done
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: emulation
+        path: |-
+          ${{ runner.temp }}/record/
+          ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: warn
