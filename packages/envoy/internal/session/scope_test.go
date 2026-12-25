@@ -141,6 +141,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 					refreshed.Projects, refreshed.BrokerToken, refreshed.CredentialRecorded(), row.wantAfterRefresh, row.brokerAfterRefresh)
 			}
 			if row.landed {
+				now.Advance(time.Second)
 				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"INFRA"}, true); err != nil {
 					t.Fatalf("record the landed claim's credential: %v", err)
 				}

@@ -44,7 +44,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 		{
 			name: "a store whose watcher is open",
 			open: func(t *testing.T) (*KnownSessions, *nats.Conn) {
-				client := givenUpClient(t)
+				client := givenUpStartClient(t)
 				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))...)
 				if err != nil {
 					t.Fatalf("open the known-session store: %v", err)

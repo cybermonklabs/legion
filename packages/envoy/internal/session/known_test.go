@@ -30,7 +30,7 @@ func setupHeldNATS(t *testing.T) *bus.Client {
 
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
-	return openKnownOn(t, givenUpClient(t).Conn, now)
+	return openKnownOn(t, givenUpStartClient(t).Conn, now)
 }
 
 func matchedIDs(known *KnownSessions, topic string) []string {
@@ -180,7 +180,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
-	known := openKnownOn(t, givenUpClient(t).Conn, now, extra...)
+	known := openKnownOn(t, givenUpStartClient(t).Conn, now, extra...)
 	held := &holdingCache{Cache: knownCache{known}}
 	rebuildWatcher(t, known, known.watch().KV(), held, append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
 	return known, held
