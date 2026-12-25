@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7964
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7964
 package delivery
 
 import (
