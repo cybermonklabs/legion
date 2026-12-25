@@ -22,16 +22,21 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	if artifactRef == "" {
 		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor artifact is required")
 	}
-	quotePath := input.Quote != nil && input.MarkID == nil
-	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
-	if !quotePath && !markPath {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
+	block := input.BlockRange
+	quotePath := input.Quote != nil && input.MarkID == nil && block == nil
+	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil && block == nil
+	blockPath := block != nil && input.Quote == nil && input.MarkID == nil && input.Occurrence == nil && kind == docs.MarkComment
+	if !quotePath && !markPath && !blockPath {
+		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence, mark_id, or block_range for a comment")
 	}
 	if input.Quote != nil && *input.Quote == "" {
 		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
 	}
 	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
 		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
+	}
+	if blockPath && (strings.TrimSpace(block.BlockID) == "" || block.Quote == "" || block.From < 0 || block.To <= block.From) {
+		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor block_range requires a block_id, a nonempty quote and a valid range")
 	}
 	artifact, err := s.loadAnchorArtifact(ctx, tx, owner, artifactRef)
 	if err != nil {
@@ -43,13 +48,18 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 
 	anchor := model.Anchor{ArtifactID: artifact.ID}
 	var anchored docs.Anchored
-	if input.Quote != nil {
+	if quotePath || blockPath {
 		anchor.MarkID = rowID
+		var quote string
+		if quotePath {
+			quote = *input.Quote
+		}
 		anchored, err = s.deps.Docs.MarkQuote(ctx, artifact.ID, docs.MarkSpec{
-			Kind: kind,
-			ID:   rowID,
-			By:   actor,
-		}, *input.Quote, input.Occurrence)
+			Kind:       kind,
+			ID:         rowID,
+			By:         actor,
+			BlockRange: block,
+		}, quote, input.Occurrence)
 		if err != nil {
 			return &anchor, artifact.Name, nil, err
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -54,6 +55,44 @@ func TestQuoteAnchorWritesServerMark(t *testing.T) {
 	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
 	if text.Code != http.StatusOK || strings.Contains(text.Body.String(), "<span") {
 		t.Fatalf("marked document text: status=%d body=%s", text.Code, text.Body.String())
+	}
+}
+
+func TestBlockRangeAnchorChecksTheIntendedBlockAndOffsets(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Block range", "A ledger moves.\n\n📒 ledger stays.")
+	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	if len(blocks) != 2 || blocks[1].ID == "" {
+		t.Fatalf("expected two named blocks, got %+v", blocks)
+	}
+	second := blocks[1].ID
+	path := "/api/v1/issues/" + issue.Key + "/comments"
+	post := func(id string, from, to int) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+			"body": "Why this ledger?",
+			"anchor": map[string]any{
+				"artifact":    "spec",
+				"block_range": map[string]any{"block_id": id, "from": from, "to": to, "quote": "ledger"},
+			},
+		}, "alice")
+	}
+	for _, refusal := range []*httptest.ResponseRecorder{post(second, 2, 8), post("removed-block", 3, 9)} {
+		if refusal.Code != http.StatusConflict {
+			t.Errorf("stale block range: status=%d body=%s", refusal.Code, refusal.Body.String())
+		}
+	}
+	created := post(second, 3, 9)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("exact block range: status=%d body=%s", created.Code, created.Body.String())
+	}
+	comment := decodeBody[model.Comment](t, created)
+	if comment.Anchor == nil || comment.Anchor.BlockID == nil || *comment.Anchor.BlockID != second || comment.Anchor.Quote != "ledger" {
+		t.Fatalf("anchor %+v did not name the second block's ledger", comment.Anchor)
+	}
+	comments := decodeBody[[]model.Comment](t, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+	if len(comments) != 1 || comments[0].ID != comment.ID {
+		t.Fatalf("saved comments = %+v, want only the identified quote", comments)
 	}
 }
 
