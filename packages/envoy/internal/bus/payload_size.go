@@ -70,12 +70,28 @@ func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
 	return payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
 }
 
+// RelayFrameTooLarge answers whether a forward of item to subject under msgID and keep is past the
+// max payload. A forward that a bound refuses even without its Envoy-Origin-Subject header, the
+// store with its headers first and then the relay frame, gets that bound's refusal, as a forward
+// without the header would; only a forward that the header alone takes past the max gets
+// *CopyTooLargeError naming it.
 func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
-	size, maxPayload, measured := c.measured(item)
-	if !measured {
+	sizes, ok := copySizesOf(item, msgID, keep)
+	maxPayload := c.payloadLimit()
+	if !ok || maxPayload <= 0 {
 		return nil
 	}
-	return ownTopicTooLarge(size, forwardHeader(msgID, keep), subject, maxPayload)
+	if err := payloadTooLarge(sizes.withoutOrigin, maxPayload); err != nil {
+		return err
+	}
+	origin := subject
+	if keep.Origin != "" && originHeaderTrusted(subject) {
+		origin = keep.Origin
+	}
+	if err := relayFrameTooLarge(sizes.data, subject, origin, maxPayload); err != nil {
+		return err
+	}
+	return sizes.past(maxPayload)
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {
@@ -91,11 +107,11 @@ func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload i
 	if err := payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload); err != nil {
 		return err
 	}
-	return relayFrameTooLarge(size, topic, maxPayload)
+	return relayFrameTooLarge(size, topic, topic, maxPayload)
 }
 
-func relayFrameTooLarge(data int64, subject string, maxPayload int64) error {
-	frame := data + int64(RelayFrameHeaderBytes(subject))
+func relayFrameTooLarge(data int64, subject, origin string, maxPayload int64) error {
+	frame := data + int64(RelayFrameHeaderBytesOf(RelayFrameSubjects(subject, origin)))
 	if maxPayload <= 0 || frame <= maxPayload {
 		return nil
 	}

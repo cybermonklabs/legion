@@ -127,7 +127,7 @@ func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *tes
 		{"a recorded service registration (control)", private, "ses_service", privEvent, nil, framePass},
 	} {
 		m := &sessionRelays{sessions: rig.deps.sessions, private: row.copied}
-		if got := m.privateWithholds(row.session, bus.SessionMessage{Subject: row.subject, Data: row.data}); got.action != row.want {
+		if got := m.privateWithholds(storedScope(row.session, row.subject, row.data)); got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
 		}
 	}
@@ -139,7 +139,7 @@ func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *tes
 		return err == nil && entry.BrokerToken
 	})
 	m := &sessionRelays{sessions: rig.deps.sessions, private: private}
-	if got := m.privateWithholds("ses_unrecorded", bus.SessionMessage{Subject: privEvent}); got.action != frameDrop {
+	if got := m.privateWithholds(storedScope("ses_unrecorded", privEvent, nil)); got.action != frameDrop {
 		t.Errorf("after a registration with a token naming INFRA: action %d (%q), want a drop", got.action, got.reason)
 	}
 }
@@ -646,7 +646,7 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 			{"a token naming PRIV (control)", listedCopy("PRIV"), "ses_priv_name", framePass},
 			{"a service session (control)", listedCopy("PRIV"), "ses_service", framePass},
 		} {
-			got := (&sessionRelays{sessions: rig.deps.sessions, private: verdict.copied}).privateWithholds(verdict.session, msg)
+			got := (&sessionRelays{sessions: rig.deps.sessions, private: verdict.copied}).privateWithholds(relayScope(verdict.session, msg))
 			if got.action != verdict.want || (verdict.want == frameDrop && got.reason != row.reason) {
 				t.Errorf("%s, %s: action %d (%q), want %d (%q)", row.name, verdict.name, got.action, got.reason, verdict.want, row.reason)
 			}

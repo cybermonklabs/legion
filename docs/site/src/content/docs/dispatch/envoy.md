@@ -526,9 +526,13 @@ dropped it. A dead letter quotes nothing of a message from Dispatch. A comment o
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and
-`envoy_role_dead_letters_total` counts both. A kept message is dropped one hour after it was first
-kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+inside its hour because the live holder does not take the message's delivery mode, and when a copy
+it keeps, forwards or hands over is past the server's payload limit with the headers it writes on
+it. `envoy_role_dead_letters_total` counts each by `result` and `reason` (`expired`,
+`delivery_mode`, `key_conflict`, `too_large`, or `origin_too_large` where only the
+`Envoy-Origin-Subject` header takes the copy past the limit). A kept message is dropped one hour
+after it was first kept, also when a takeover copied it from a holder that did not read it: the
+copy keeps that time.
 A Legion daemon's role publish under its own session also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, which is the message
 delivered into that session, the listener stores an Envoy message on the daemon's report subject,
@@ -768,8 +772,9 @@ only what that process received. To check one message:
 
 Every message a session gets comes from a durable consumer the listener keeps for it on the
 stream: one per Oh My Pi session (`@sjawhar/pi-envoy`) and per Claude Code session
-(`claude-envoy`), filtered on the session's inbox and on each topic it follows
-that the stream keeps. The listener that owns the session sends it those messages in the order
+(`claude-envoy`), filtered on the session's inbox, on the four subjects that name that one session
+(Dispatch's, the merge state's, the broker's wake and the notice), and on each topic it follows that
+the stream keeps. The listener that owns the session sends it those messages in the order
 they were published, on `notifications.envoy.deliver.<session_id>`, a subject the stream does not
 keep, and marks each one delivered only when the session answers that it has it. No session takes
 its messages from a NATS subscription of its own, so a message published while the session was not
@@ -783,18 +788,25 @@ those headers can take (264 bytes beside the subject the message is stored on), 
 and the answer names the message's size, its delivery's size and the limit. A message past the
 limit itself is answered `413` naming its size with its headers and the limit, whoever holds the
 role it names and with or without a keep, and a GitHub or Slack delivery past either bound is
-refused `422`. A message stored another way can still be in that band, such as a message Dispatch's
+refused `422`. A role message whose kept or forwarded copy, with the headers the listener writes
+on it, is past the limit is answered `413` too. The answer names the `Envoy-Origin-Subject` header
+only where the message fits the limit without that header, its forward's relay frame included,
+and is past it with the header; nothing of it is kept, and `envoy_role_send_too_large_total`
+counts it by `route` (`publish` or `send`) and `reason` (`origin_too_large`, or `too_large` for
+any other size refusal). A message
+stored another way can still be in that band, such as a message Dispatch's
 outbox sends, a role message kept for the role's next holder, or one stored under a larger limit.
 The session gets a notice in its place: a message from Envoy (`source` `envoy`) on the message's
 own topic, under the same headers and reply subject, whose summary begins
 `a message too large to deliver:` and whose payload names the message's stream sequence, its size,
 its delivery's size and the limit, and its event id, topic, source, sender session, summary and
 GitHub repository where they fit. The topic is kept whole up to the longest subject NATS takes,
-and one that is empty or longer gives way to the subject the message was stored on. The event id,
+and one that is empty or longer gives way to the subject the message was stored on, or to the
+session's inbox for a message stored on one of the four subjects that name the session. The event id,
 source, sender session and summary are each cut to one line of 160 characters. A repository
 longer than GitHub allows and a role the notice would have to cut are left out, and each is kept
 whole otherwise. A notice that is still too large is sent bare: with none of the message's texts,
-and the subject the message was stored on as its topic. The payload's `cut` names each text the
+and that same subject as its topic. The payload's `cut` names each text the
 notice does not carry as the message held it. The session answers the notice as it would the
 message: its `done` marks the message delivered, and a `nak` has the message sent again, and so
 the notice again. The listener marks nothing delivered on its own, and logs one warning for each
@@ -1396,10 +1408,9 @@ update that changes `MaxConsumers` with
 v2.12.0). That stops the listener's start with an error naming `max_consumers` and that version.
 A create carries the cap on
 every version, and a stream already at the cap needs no change. So a deployment whose NATS is
-older than v2.12.5 and whose stream holds a positive cap below 24000 upgrades the NATS server
-first, keeping its store, and the next listener start sets the cap; a deployment whose stream
-carries no cap is refused nothing and takes the cap at the first start or pass after its server
-reaches 2.15.
+older than v2.12.5 upgrades the NATS server first, keeping its store, since the listener starts
+against no earlier release (below), and the next listener start sets a positive cap below 24000; a
+stream that carries no cap takes it at the first start or pass after its server reaches 2.15.
 
 During a rollout with mixed settings the stream can therefore sit below the setting for up to 30
 seconds after the last start. To lower the copies, or to lower or remove the limit, change the
@@ -1677,14 +1688,22 @@ which starts 2.15.4 on the same volume, and the listener's next start sets the c
 written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
 intact.
 
-**The listener and the Legion daemon need nats-server v2.11.12, v2.12.4, or v2.14.0 and later**,
-and refuse to start against any other, naming its version and those releases. From v2.10.26, and
-in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message on a consumer that
-filters on a wildcard and a literal at the same token, and a session's consumer does (its inbox in
-both forms of its name), so on such a server a session would lose messages with no error. No 2.10
-release has the fix, so every 2.10 is refused, and so are the first fixed releases' own
-candidates. The 2.15.4 this file pins is past all of them; a machine still on an earlier file's
-2.10 moves to it as above.
+**The listener needs nats-server v2.12.5 or later in 2.12, or v2.14.0 and later, and the Legion
+daemon v2.11.12, v2.12.4, or v2.14.0 and later.** Each refuses to start against any other, naming
+its version and the releases it takes. From v2.10.26, and in 2.11 before v2.11.12 and 2.12 before
+v2.12.4, nats-server can skip a message on a consumer that filters on a wildcard and a literal at
+the same token, and a session's consumer does (its inbox in both forms of its name), so on such a
+server a session would lose messages with no error. No 2.10 release has the fix, so every 2.10 is
+refused, and so are the first fixed releases' own candidates.
+
+The listener takes no 2.11 release and not v2.12.4 either: they refuse a consumer two of whose
+filters overlap in part. A session that follows every kind of Dispatch event of a project
+(`notifications.dispatch.*.<project>.>`) has such a consumer, since the session's own subject there
+is another of its filters. On a cluster, run v2.12.6 or later: v2.12.5 can lose consumers there when
+the stream is updated. Upgrade every server of the cluster before the listener: its start checks only
+the server it is connected to, and an older one that leads the cluster still refuses that consumer.
+The 2.15.4 this file pins is past all of them; a machine still on an earlier file's 2.10 moves to it
+as above.
 
 1. Write the machine's settings:
 

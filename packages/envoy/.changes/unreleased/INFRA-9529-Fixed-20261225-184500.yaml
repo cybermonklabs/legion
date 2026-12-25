@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Takeover and hand-over scans check a subject's current tail before reading its next
+  stored copy, so a subject with no copy at or after the replay position needs no
+  `next_by_subj` request. Cached copies keep their stream order, a horizon refresh
+  checks an empty subject again, and a failed tail read leaves unread mail for retry.
+  A tail lookup can read a stored payload; this is no constant-time scan guarantee.
+time: 2026-12-25T18:45:00Z
+custom:
+    Issue: INFRA-9529

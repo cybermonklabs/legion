@@ -16,7 +16,7 @@ import (
 
 const (
 	expiryNoticeLine          = "listener told Dispatch a kept role message ended"
-	expiryNoticesStored       = `test_role_kept_expiry_notices{result="stored"}`
+	expiryNoticesStored       = `test_role_kept_expiry_notices{result="stored",reason="expired"}`
 	expiryNoticeDispatchLabel = "dispatch_outbox"
 )
 

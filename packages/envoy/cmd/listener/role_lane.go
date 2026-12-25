@@ -28,19 +28,32 @@ type roleForward struct {
 	sessionID   string
 	holderEpoch uint64
 	resolvedAt  time.Time
+	origin      string
 }
 
 type roleForwarder struct {
 	cfg     listenerDeliveryHandlerConfig
 	slots   chan struct{}
 	pending inflight
+	ends    context.Context
+	endEnds context.CancelFunc
 
 	mu     sync.Mutex
 	queues map[string][]roleForward
 }
 
 func newRoleForwarder(cfg listenerDeliveryHandlerConfig) *roleForwarder {
-	return &roleForwarder{cfg: cfg, slots: make(chan struct{}, roleForwardWaitLimit), queues: map[string][]roleForward{}}
+	ends, endEnds := context.WithCancel(context.Background())
+	f := &roleForwarder{cfg: cfg, slots: make(chan struct{}, roleForwardWaitLimit), ends: ends, endEnds: endEnds, queues: map[string][]roleForward{}}
+	f.cfg.roleForwards = f
+	return f
+}
+
+func (f *roleForwarder) endsUntilStop() context.Context {
+	if f == nil {
+		return context.Background()
+	}
+	return f.ends
 }
 
 func (f roleForward) forwarded() contracts.Envelope {
@@ -100,14 +113,15 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+		msgID := forward.msgID(subject)
+		wait, err := f.cfg.client.StartCopy(context.Background(), subject, forward.forwarded(), msgID, forward.keep(), listenerLaneForwardTimeout, f.cfg.forwardRole)
 		if err != nil {
-			f.finish(forward, err)
+			f.finish(forward, msgID, err)
 			continue
 		}
 		go func() {
 			_, err := wait()
-			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
+			f.finish(forward, msgID, lateForwardFailure(f.cfg, forward, err))
 		}()
 	}
 }
@@ -128,7 +142,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.origin)
 }
 
 func (f *roleForwarder) release() {
@@ -136,9 +150,30 @@ func (f *roleForwarder) release() {
 	f.pending.Done()
 }
 
-func (f *roleForwarder) finish(forward roleForward, err error) {
+func (f *roleForwarder) finish(forward roleForward, msgID string, err error) {
+	defer f.release()
+	if err != nil && endLaneCopyTooLarge(f.cfg, forward.ending(msgID), err) {
+		f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+		return
+	}
 	finishRoleForward(f.cfg, forward, err)
-	f.release()
+}
+
+func (f roleForward) keep() bus.Keep {
+	return bus.ForwardKeep(f.origin, bus.Keep{})
+}
+
+func (f roleForward) ending(msgID string) endingCopy {
+	role, _ := roleOfLaneTopic(f.item.Topic)
+	return endingCopy{target: copyTarget{role: role}, id: unstoredIdentity(msgID, f.keep()), item: f.item}
+}
+
+func forwardCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+	wait, err := cfg.client.StartCopy(ctx, subject, item, msgID, keep, roleForwardBound(), cfg.forwardRole)
+	if err != nil {
+		return bus.StoredAck{}, err
+	}
+	return wait()
 }
 
 func (f *roleForwarder) outstanding() int {
@@ -204,6 +239,11 @@ func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 	if l.stopWatch != nil {
 		l.stopWatch()
 	}
+	endEnds := time.AfterFunc(laneEndStopBound, l.forwards.endEnds)
+	defer func() {
+		endEnds.Stop()
+		l.forwards.endEnds()
+	}()
 	if l.client != nil {
 		if err := l.client.Drain(timeout); err != nil {
 			logger.Warn("role lane drain error", slog.String("error", err.Error()))
@@ -212,7 +252,7 @@ func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), listenerLaneForwardTimeout)
 	defer cancel()
 	if !l.forwards.wait(ctx) {
-		logger.Warn("role forwards still waiting at shutdown", slog.Int("outstanding", l.forwards.outstanding()))
+		logger.Warn("role forwards still waiting at shutdown", slog.Int("outstanding", l.forwards.pending.count()))
 	}
 }
 

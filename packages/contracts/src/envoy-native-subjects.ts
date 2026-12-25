@@ -1,13 +1,9 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import {
-  DIGEST_HEX_LENGTH,
-  GO_SPACE_CLASS,
-  isDigestHex,
-  isWellFormedText,
-} from "./envoy-native-text";
+import { DIGEST_HEX_LENGTH, GO_SPACE_CLASS, isDigestHex } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
+  GITHUB_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legionWakeSubject,
   NATS_MAX_CONTROL_LINE_BYTES,
@@ -43,6 +39,14 @@ export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
 export const ENVOY_CALLER_INBOX_PREFIX = "_INBOX_envoy." as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
+/** The secrets broker's wake of one session; only the `broker-wake` kind publishes it. */
+export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
+/** The listener's notice to a session: the dead letter of a role copy the legacy listener keeps. */
+export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
+/** Dispatch's copy for one session. */
+export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
+/** Its owner and name tokens are each `_`, so no follow of a repository's events holds the copy. */
+export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
@@ -161,10 +165,10 @@ export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   )
 );
 
-const NOT_IN_TOKEN = new RegExp(`[.*>\\p{Cc}${GO_SPACE_CLASS}]`, "u");
+export const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
 
 export function isSubjectToken(token: string): boolean {
-  return token !== "" && isWellFormedText(token) && !NOT_IN_TOKEN.test(token);
+  return SUBJECT_TOKEN_PATTERN.test(token);
 }
 
 export function isNativeSessionId(sid: string): boolean {
@@ -346,6 +350,70 @@ export function roleDeadLetterSubject(project: string, role: string): string {
 
 export function transferKeySubject(sid: string): string {
   return `$KV.${ENVOY_TRANSFERS_BUCKET}.${nativeSessionId(sid)}`;
+}
+
+export function brokerWakeSubject(sid: string): string {
+  return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
+}
+
+export function noticeSubject(project: string, sid: string): string {
+  if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
+    refuse("not a project key", project);
+  }
+  return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
+}
+
+export function dispatchAgentSubject(project: string, sid: string): string {
+  if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
+    refuse("not a project key", project);
+  }
+  return `${DISPATCH_AGENT_PREFIX}${project}.${nativeSessionId(sid)}`;
+}
+
+export const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
+
+/** The owner and name are written as `githubSubject` writes them. */
+export function mergeStateSubject(
+  owner: string,
+  repo: string,
+  pullRequest: string,
+  sid: string
+): string {
+  const parts = [owner, repo].map((part) => {
+    const token = sanitizeSubjectSegment(part);
+    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
+    return token;
+  });
+  if (!PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)) {
+    refuse("not a pull request number", pullRequest);
+  }
+  return bounded(
+    `${GITHUB_MERGE_STATE_PREFIX}${nativeSessionId(sid)}.${parts.join(".")}.${pullRequest}`
+  );
+}
+
+/** A merge-state copy's subject read back, the owner and name as the subject writes them. */
+export interface MergeStateCopy {
+  readonly owner: string;
+  readonly repo: string;
+  readonly pullRequest: string;
+  readonly sid: string;
+}
+
+export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
+  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX) || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+    return undefined;
+  }
+  const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
+    .slice(GITHUB_MERGE_STATE_PREFIX.length)
+    .split(".");
+  return extra.length === 0 &&
+    isNativeSessionId(sid) &&
+    isSubjectToken(owner) &&
+    isSubjectToken(repo) &&
+    PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
+    ? { owner, repo, pullRequest, sid }
+    : undefined;
 }
 
 export function daemonReadSubject(token: string): string {

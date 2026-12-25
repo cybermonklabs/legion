@@ -95,7 +95,7 @@ var errLastSeqCopyFailed = errors.New("lastseqfault: the copy of this role messa
 //     that listener (passRecords and runTakeoverPasses, role_takeover.go): one finds the
 //     previous session's floor missed, the next copies the first two role messages to the role's
 //     kept lane and stops where the copy of the third fails (the beforeCopy seam), writing the
-//     record at that message (runTakeoverPass's stop, once keepTakenRoleFrame fails).
+//     record at that message (runTakeoverPass's stop, which a failed keepTakenCopy reaches too).
 //   - The second writer is a resend of the claim's write, byte for byte, through the same
 //     WriteTakeoverRecord on the second listener's connection. The claim's own first write is that
 //     same body, so the stored copies give it to the second writer, whose value it holds.

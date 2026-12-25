@@ -1,0 +1,136 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+func formSession(subject string) (session string, underForm bool) {
+	if !contracts.UnderPerSessionFormPrefix(subject) {
+		return "", false
+	}
+	form, _ := contracts.PerSessionFormOf(subject)
+	return form.Session, true
+}
+
+func formDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, session string) {
+	if strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) {
+		storedForwardDelivery(cfg, message, item, session)
+		return
+	}
+	agentSubjectDelivery(cfg, message, item, session)
+}
+
+func lastOwnSequence(ctx context.Context, client *bus.Client, session string) (uint64, error) {
+	var last uint64
+	for _, subject := range bus.SessionOwnSubjects(session) {
+		seq, err := client.LastStoredSequence(ctx, subject)
+		if err != nil {
+			return 0, fmt.Errorf("read the end of %s: %w", subject, err)
+		}
+		last = max(last, seq)
+	}
+	return last, nil
+}
+
+type ownSubjectScan struct {
+	client   *bus.Client
+	subjects []string
+	last     uint64
+	horizon  uint64
+	heads    []ownSubjectHead
+}
+
+type ownSubjectHead struct {
+	message    bus.StoredMessage
+	read, none bool
+}
+
+func newOwnSubjectScan(client *bus.Client, session string, last uint64) *ownSubjectScan {
+	subjects := bus.SessionOwnSubjects(session)
+	return &ownSubjectScan{client: client, subjects: subjects, last: last, horizon: last, heads: make([]ownSubjectHead, len(subjects))}
+}
+
+func (s *ownSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMessage, error) {
+	for i := range s.heads {
+		if err := s.read(ctx, i, from, false); err != nil {
+			return bus.StoredMessage{}, err
+		}
+	}
+	first, found := s.first()
+	if found && first.Sequence > s.horizon && s.anyNone() {
+		_, horizon, err := s.client.StreamIDAndLastSequence(ctx)
+		if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
+			return bus.StoredMessage{}, fmt.Errorf("read the end of %s: %w", bus.Stream, err)
+		}
+		for i := range s.heads {
+			if err := s.read(ctx, i, from, true); err != nil {
+				return bus.StoredMessage{}, err
+			}
+		}
+		s.horizon = horizon
+		first, found = s.first()
+	}
+	if !found {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return first, nil
+}
+
+func (s *ownSubjectScan) read(ctx context.Context, i int, from uint64, again bool) error {
+	head := &s.heads[i]
+	switch {
+	case !head.read:
+	case head.none:
+		if !again {
+			return nil
+		}
+	case head.message.Sequence >= from:
+		return nil
+	}
+	last, err := s.client.LastStoredSequence(ctx, s.subjects[i])
+	if err != nil {
+		return fmt.Errorf("read the end of %s: %w", s.subjects[i], err)
+	}
+	if last < from {
+		*head = ownSubjectHead{read: true, none: true}
+		return nil
+	}
+	message, err := nextStoredThrough(ctx, s.client, s.subjects[i], from, s.last)
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		*head = ownSubjectHead{read: true, none: true}
+	case err != nil:
+		return fmt.Errorf("read %s after %d: %w", s.subjects[i], from, err)
+	default:
+		*head = ownSubjectHead{read: true, message: message}
+	}
+	return nil
+}
+
+func (s *ownSubjectScan) first() (bus.StoredMessage, bool) {
+	var first bus.StoredMessage
+	found := false
+	for _, head := range s.heads {
+		if !head.none && (!found || head.message.Sequence < first.Sequence) {
+			first, found = head.message, true
+		}
+	}
+	return first, found
+}
+
+func (s *ownSubjectScan) anyNone() bool {
+	for _, head := range s.heads {
+		if head.none {
+			return true
+		}
+	}
+	return false
+}

@@ -2,7 +2,10 @@ package rendering
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type MetricFilter struct {
@@ -175,7 +178,7 @@ var ListenerLogSignals = []LogSignal{
 		},
 		description: "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
 			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
-			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
+			"record while its own subjects hold unread messages. Nothing verifies that both sessions are one " +
 			"principal, so the messages wait until the handover record ends or the replaced session " +
 			"registers again as the successor's principal; the successor was told once. Each five-minute " +
 			"pass that finds mail logs it again, so the alarm stays raised; mail_check \"did not finish\" " +
@@ -184,6 +187,30 @@ var ListenerLogSignals = []LogSignal{
 			"known-session record by hand: nothing verifies that a written copy is the session's last " +
 			"registration. Read %s for the line's role, session ids, record_ends_at and mail_check.",
 	},
+	{
+		alarm:  "kept-copy-unaccounted",
+		metric: "KeptCopiesUnaccounted",
+		filters: []struct{ name, pattern string }{
+			{"kept-copy-unaccounted-filter", untoldSizeEndPattern()},
+		},
+		description: "An Envoy listener ended a role or handed-over message too large to store (ERROR `listener ended a kept role " +
+			"message it cannot forward`, reason `too_large`, or `origin_too_large` when only its " +
+			"`Envoy-Origin-Subject` header takes it past the max payload) and no dead letter or Dispatch expiry " +
+			"notice accounts for it: the message is lost and nobody is told, unless the line names " +
+			"`forward_unconfirmed` (its holder may have it). `kind` says why: `no_sender`, it names no sender " +
+			"session and Dispatch does not answer for it; `dispatch_no_notice`, Dispatch answers for it but no " +
+			"kept lane holds it; `end_unsent`, its dead letter is not confirmed in the role lane's bound; " +
+			"`letter_refused`, its dead letter or notice was refused for good (`error` says why). Read %s for its `event_id`, `dedupe_key` and role or session; " +
+			"`envoy_role_kept_expired_unaccounted_total` counts these by `reason` and `kind`.",
+	},
+}
+
+func untoldSizeEndPattern() string {
+	var branches []string
+	for _, reason := range []string{bus.KeptCopyReasonTooLarge, bus.KeptCopyReasonOriginTooLarge} {
+		branches = append(branches, `($.level = "ERROR" && $.msg = "`+bus.KeptCopyEndedLine+`" && $.`+bus.KeptCopyReasonKey+` = "`+reason+`")`)
+	}
+	return "{ " + strings.Join(branches, " || ") + " }"
 }
 
 func (s LogSignal) AlarmName(name string) string { return name + "-" + s.alarm }

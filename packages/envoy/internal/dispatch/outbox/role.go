@@ -250,7 +250,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok {
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.intent != nil {
@@ -532,7 +532,7 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 // wait of its own and is asked first, a live mention being in no settled map at all
 // (mentionHolds.live).
 func roleCopyWaitsForAMention(event *batchEvent, dest destination) bool {
-	if _, reached := event.delivered[dest.subject]; reached {
+	if event.delivered.has(dest.subject) {
 		return false
 	}
 	switch forward := dest.forward; {
@@ -580,7 +580,7 @@ func holdsTheForwardAsARow(ctx context.Context, deps Deps, event *batchEvent, de
 	if forward.keptFor != "" || forward.skip != "" || forward.err != nil || forward.holder == "" {
 		return false
 	}
-	if _, reached := event.delivered[dest.subject]; reached {
+	if event.delivered.has(dest.subject) {
 		return false
 	}
 	if !dest.mentionStates.pastTheUnnamedForwardsBound(forward.holder) {
@@ -736,7 +736,7 @@ func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope
 // and the forward reaches it, or until its record passes the gone horizon and the case above keeps
 // the copy. A copy kept now would wait one hour, and its end would cost a keep of the outbox's
 // bound (maxRoleKeeps) for a session that is still alive: the walk that drops it at the end of
-// that hour tells Dispatch with an expiry notice (cmd/listener, endKeptCopyWithExpiryNotice), and
+// that hour tells Dispatch with an expiry notice (cmd/listener, keptCopyExpiryEnd), and
 // the outbox keeps the event again or records it undelivered (readKeptExpiries).
 //
 // The listener's capability check (frameDeliveryMode) does not apply: a Dispatch envelope's payload

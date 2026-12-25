@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -80,6 +81,7 @@ type relaySockets struct {
 	brokers                   *brokerTokens
 	logger                    *logging.Logger
 	repositories              *edgeRepositories
+	laneRefused               *metrics.Counter
 	upgrader                  websocket.Upgrader
 	relaySocketCheckEvery     time.Duration
 	closeGrace                time.Duration
@@ -253,6 +255,7 @@ type relaySocket struct {
 	strayLogged atomic.Bool
 	unknownNaks atomic.Int64
 	noticeHolds atomic.Int64
+	pendingGap  atomic.Uint32
 
 	endOnce sync.Once
 	done    chan struct{}
@@ -456,6 +459,18 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
+	for key := range msg.Header {
+		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) {
+			delete(msg.Header, key)
+		}
+	}
+	if pending := socket.pendingGap.Swap(0); pending != 0 {
+		reason := bus.RelayGapReason(pending - 1)
+		if marked, own := bus.RelayGapOf(msg.Header); marked {
+			reason = bus.JoinRelayGap(true, reason, own)
+		}
+		bus.MarkRelayGap(msg.Header, reason)
+	}
 	if verdict.projected != nil {
 		projected := *msg
 		projected.Data = verdict.data(msg.Data)
@@ -466,13 +481,21 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := bus.RelayReplyDone
+	marked, gapReason := bus.RelayGapOf(msg.Header)
 	switch {
-	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
-		answer = bus.RelayReplyNak
-	default:
-		if socket.repositories != nil {
-			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
+	case verdict.action == frameEnd:
+		if marked {
+			socket.owePendingGap(gapReason)
 		}
+	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, marked:
+		answer = bus.RelayReplyNak
+	}
+	switch {
+	case laneRefusal(verdict.reason):
+		socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
+		subject = verdict.storedSubject
+	case answer == bus.RelayReplyDone && socket.repositories != nil:
+		socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
 	}
 	switch {
 	case verdict.action == frameHold:
@@ -484,13 +507,23 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session for want of a fresh repository answer; it answers each such frame nak, unlogged, until a fresh answer decides a GitHub frame of its session, which is logged",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
 	}
-	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
-	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
-	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
-	marked.Header.Set(relayHeaderWithheld, "true")
-	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
+	withheld := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
+	withheld.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+	withheld.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	withheld.Header.Set(relayHeaderWithheld, "true")
+	if err := socket.sockets.client.Connection().PublishMsg(withheld); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
+	}
+}
+
+func (socket *relaySocket) owePendingGap(reason bus.RelayGapReason) {
+	for {
+		held := socket.pendingGap.Load()
+		joined := uint32(bus.JoinRelayGap(held != 0, bus.RelayGapReason(max(held, 1)-1), reason)) + 1
+		if socket.pendingGap.CompareAndSwap(held, joined) {
+			return
+		}
 	}
 }
 

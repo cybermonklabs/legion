@@ -47,7 +47,7 @@ func forEachDurableTopology(t *testing.T, row func(t *testing.T, r *durableForce
 
 func skipOnARefusedListener(t *testing.T) {
 	t.Helper()
-	if refusal := natsversion.Refusal(natsserver.VERSION); refusal != nil {
+	if refusal := natsversion.ListenerRefusal(natsserver.VERSION); refusal != nil {
 		_, uri := testnats.Start(t)
 		_, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
 		if err == nil || !strings.Contains(err.Error(), refusal.Error()) {

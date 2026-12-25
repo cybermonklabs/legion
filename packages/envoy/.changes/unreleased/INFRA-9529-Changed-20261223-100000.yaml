@@ -1,0 +1,36 @@
+kind: Changed
+body: |-
+  The listener's durable and each session consumer filter on `notifications.envoy.brokerwake.>`
+  and `notifications.envoy.notice.>`, which the stream does not carry until a deployment captures
+  them, and the publish route refuses a topic on either lane by name whatever the stream captures.
+  A session's consumer filters on its followed topics as before and on its own per-session forms
+  beside them. A follow may overlap one of those forms in part, which nats-server takes from
+  v2.12.5 on, so **the listener now needs nats-server v2.12.5 or later in 2.12, or v2.14.0 and
+  later**: it no longer starts against any 2.11 release or v2.12.4. On a cluster run v2.12.6 or
+  later, and upgrade every server before the listener, whose start checks only the server it is
+  connected to. The Legion daemon's floor is unchanged.
+  `Envoy-Subject` names the session's agent subject for a copy on one of its own per-session forms,
+  and the subject the message was stored on for every other frame. The relay writes
+  `Envoy-Scope-Subject` itself, for a copy on a per-session form and for a hand-over or drained copy
+  whose trusted origin is a per-session form or a project or no-project agent subject, and drops any
+  value a stored message brings; an edge relay socket judges the frame's projects and repository by that scope and
+  strips the header before the host, refusing one the relay would not write (`scope_subject`).
+  A copy that does not fit the server's max payload with the headers the listener writes on it ends
+  in one place, on every copy path: a session sender gets a dead letter whose reason is
+  `origin_too_large` where only `Envoy-Origin-Subject` takes it past the limit and `too_large`
+  otherwise, Dispatch gets its expiry notice for a Dispatch role copy a kept lane holds, and any
+  other copy ends in an ERROR line counted on `envoy_role_kept_expired_unaccounted_total{reason,kind}`;
+  no holder is sent a notice, and the takeover pass, a hand-over and the kept walk go on past it.
+  A late or withdrawn frame that a retry or the kept walk goes past, because its copy is too large to
+  store, sends no letter and is counted on `envoy_role_kept_copy_superseded_total{reason}`.
+  The letter for a takeover or relay copy says that an earlier forward may have reached a holder.
+  The first mark stored under that frame's copy id says whether its reader sends the letter or a
+  current copy goes on. An earlier listener reads both marks as a withdrawal, so in a rolling
+  release, and for at most 72 hours after a rollback, a sender can get a dead letter for a message
+  that was delivered.
+  The publish and send routes answer `413` naming `Envoy-Origin-Subject` only where the request fits
+  every bound without that header, and the `413` of the bound it fails otherwise, counted on
+  `envoy_role_send_too_large_total{route,reason}`.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-9529

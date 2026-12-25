@@ -131,6 +131,33 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	}
 }
 
+// TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides holds the publish route's 413 for
+// a role message whose hand-off to a Legion daemon does not fit: it names the stopped session only to
+// a caller whose token names that session's private project.
+func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const agent = "ses_handed_priv"
+	entry := legionAgentEntry(agent, "INFRA-204", "implementer")
+	withLegionAgent(t, rig.deps, entry)
+	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, agent)
+	rig.deps.handoff.client = setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(2048))
+	rig.rebuildRoutes()
+	rig.makePrivate(t, "PRIV")
+	for _, caller := range []struct {
+		session, project string
+		names            bool
+	}{{"ses_handed_infra_caller", "INFRA", false}, {"ses_handed_priv_caller", "PRIV", true}} {
+		token := rig.namedToken(caller.session, caller.project)
+		requireStatus(t, rig.subscribe(t, token, caller.session), http.StatusOK, "the registration of "+caller.session)
+		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":%q}`, contracts.RoleTopicPrefix+entry.RoleToken, caller.session, strings.Repeat("m", 4096))
+		answer := rig.call(t, http.MethodPost, token, "/v1/messages/publish", body)
+		if answer.Code != http.StatusRequestEntityTooLarge || strings.Contains(answer.Body.String(), agent) != caller.names {
+			t.Errorf("%s's role message answered %d %s; want 413, and the session named: %t", caller.session, answer.Code, answer.Body.String(), caller.names)
+		}
+	}
+}
+
 func TestASuccessorReadNamesNoSuccessorItCouldNotCheck(t *testing.T) {
 	t.Parallel()
 	const start, privStart, successor = "ses_succ_start", "ses_succ_priv_start", "ses_succ_unreadable"
@@ -288,7 +315,7 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 		{"a report of a PRIV role lane", bus.ExceptionTopicPrefix + privLane, report(privLane), frameDrop, withheldPrivateProject},
 		{"a report of a PUB role lane (control)", bus.ExceptionTopicPrefix + pubLane, report(pubLane), framePass, ""},
 	} {
-		got := (&sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}).privateWithholds(payloadSession, bus.SessionMessage{Subject: row.subject, Data: row.data})
+		got := (&sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}).privateWithholds(storedScope(payloadSession, row.subject, row.data))
 		if got.action != row.want || (row.want == frameDrop && got.reason != row.reason) {
 			t.Errorf("%s: action %d (%q), want %d (%q)", row.name, got.action, got.reason, row.want, row.reason)
 		}
@@ -1415,7 +1442,7 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 			}
 			privateFrame, publicFrame := bus.SessionMessage{Subject: stored}, bus.SessionMessage{Subject: public}
 			cached(row.first)
-			if got := relay.privateWithholds(sessionID, privateFrame); got.action != framePass {
+			if got := relay.privateWithholds(relayScope(sessionID, privateFrame)); got.action != framePass {
 				t.Fatalf("UNKNOWN: before the refusal the other listener's relay answers %v (%q) for a PRIV frame, not a pass, so the row tests nothing", got.action, got.reason)
 			}
 			if hidden := !shown(); hidden != row.hidden {
@@ -1444,10 +1471,10 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 				t.Errorf("the refusal rewrote %s's entry from %+v to %+v, want its projects alone narrowed", sessionID, before, after)
 			}
 			cached(row.narrowed)
-			if got := relay.privateWithholds(sessionID, privateFrame); got.action != row.withheld {
+			if got := relay.privateWithholds(relayScope(sessionID, privateFrame)); got.action != row.withheld {
 				t.Errorf("after the refusal the other listener's relay answers %v (%q) for a PRIV frame, want %v", got.action, got.reason, row.withheld)
 			}
-			if got := relay.privateWithholds(sessionID, publicFrame); got.action != framePass {
+			if got := relay.privateWithholds(relayScope(sessionID, publicFrame)); got.action != framePass {
 				t.Errorf("after the refusal the other listener's relay answers %v (%q) for a public frame, want a pass", got.action, got.reason)
 			}
 			if row.hidden && shown() {
@@ -1494,7 +1521,7 @@ func TestARefusalOverAStoredRowLeavesTheRecordedProjects(t *testing.T) {
 	})
 	relay := &sessionRelays{sessions: other, delivery: &sessionDelivery{}, private: rig.private}
 	own := contracts.LegacyAgentSubject(sessionID)
-	if got := relay.privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: []byte(`{"topic":"` + stored + `"}`)}); got.action != framePass {
+	if got := relay.privateWithholds(relayScope(sessionID, bus.SessionMessage{Subject: own, Data: []byte(`{"topic":"` + stored + `"}`)})); got.action != framePass {
 		t.Errorf("after the refusal over the stored row the other listener's relay answers %v (%q) for a PRIV frame on the session's own agent subject, want a pass", got.action, got.reason)
 	}
 	if got := held(); got != 0 {

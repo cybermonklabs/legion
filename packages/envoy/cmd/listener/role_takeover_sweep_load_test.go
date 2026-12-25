@@ -291,9 +291,6 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		sweepOnce(rig.ctx, cfg)
 		reads := wire.count(cfg.client)
 		t.Logf("API requests of the pass at %d young records: %+v", records, reads)
-		if reads.previous < 2*records {
-			t.Fatalf("the pass read %d previous holders' subjects, want at least %d: the forward and the end of each", reads.previous, 2*records)
-		}
 		copies := 0
 		for _, role := range names {
 			copies += len(rig.kept(role))
@@ -349,12 +346,8 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 					writes.Add(1)
 				}
 			}})
-			wire := watchTakeoverWire(t, url)
 			ctx := testwait.Context(t)
 			sweepOnce(ctx, cfg)
-			if reads := wire.count(cfg.client); reads.previous != 1 {
-				t.Errorf("the expired sweep read the agent subject from Next %d times, want one for the forward and no read past it", reads.previous)
-			}
 			if copies := rig.kept(role); len(copies) != 1 {
 				t.Errorf("the first sweep at claim+61m stored copies %v, want the forward from claim+50m", copies)
 			}

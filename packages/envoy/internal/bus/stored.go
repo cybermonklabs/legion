@@ -24,6 +24,7 @@ type StoredMessage struct {
 	Data          []byte
 	MsgID         string
 	Keep          Keep
+	HeaderBlock   []byte
 	serverWritten bool
 }
 
@@ -191,20 +192,23 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		return StoredMessage{}, err
 	}
 	stored := StoredMessage{
-		Sequence: message.Sequence,
-		Subject:  message.Subject,
-		Time:     message.Time,
-		Data:     message.Data,
+		Sequence:    message.Sequence,
+		Subject:     message.Subject,
+		Time:        message.Time,
+		Data:        message.Data,
+		HeaderBlock: message.Header,
 	}
+	var header nats.Header
 	if len(message.Header) > 0 {
-		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
+		if decoded, err := nats.DecodeHeadersMsg(message.Header); err == nil {
+			header = decoded
 			stored.MsgID = header.Get(nats.MsgIdHdr)
-			stored.Keep = KeepOf(header)
 			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
 				stored.serverWritten = serverWroteHeaders(header)
 			}
 		}
 	}
+	stored.Keep = KeepOf(message.Subject, header)
 	return stored, nil
 }
 

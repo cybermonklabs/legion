@@ -30,7 +30,7 @@ const handoverRecordLife = contracts.DeliveryDuplicateWindow
 const handoverPendingMetric = "envoy_listener_handovers_pending_total"
 
 func newHandoversPending(met *metrics.Registry) *metrics.Counter {
-	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while its subject holds a message a pass would copy, or whose check for such a message did not finish, each logged at ERROR")
+	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while one of its own subjects holds a message a pass would copy, or whose check for such a message did not finish, each logged at ERROR")
 	counter.Declare()
 	return counter
 }
@@ -309,24 +309,26 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	if err != nil {
 		return false, err
 	}
-	agent := contracts.LegacyAgentSubject(record.Previous)
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
+	scan := newOwnSubjectScan(cfg.client, record.Previous, 0)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
 				return false, err
 			}
 		}
-		message, err := cfg.client.NextStoredMessage(ctx, agent, next)
+		message, err := scan.next(ctx, next)
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
 			return false, nil
 		case err != nil:
-			return false, fmt.Errorf("read %s after %d: %w", agent, next, err)
+			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
 		}
-		if _, kind := takenMessage(message, record, true, base); kind != takenNone {
-			return true, nil
+		if bus.LaneMessageRefusal(message) == "" {
+			if _, kind := takenMessage(message, record, true, base); kind != takenNone {
+				return true, nil
+			}
 		}
 		next = message.Sequence + 1
 	}
@@ -394,26 +396,35 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	return true, nil
 }
 
-func messageToSession(frame roleFrame, session string) bool {
+func messageToSession(frame roleFrame, subject, session string) bool {
+	if named, underForm := formSession(subject); underForm {
+		return named == session
+	}
 	topic, err := fieldText("topic", frame.topic)
 	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
 }
 
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64) error {
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, message bus.StoredMessage) (bool, error) {
 	item := frame.envelope()
+	if item.EventID == "" {
+		item.EventID = handedOverEventID(previous, message.Sequence)
+	}
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
-	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, seq)
-	if handed.EventID == "" {
-		handed.EventID = handedOverEventID(previous, seq)
-	}
+	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, message.Sequence)
 	msgID := handedOverMsgID(successor, handed.EventID)
-	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, bus.Keep{})
-	}); err != nil {
-		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
+	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		return cfg.client.StoreCopy(ctx, handed.Topic, handed, msgID, bus.ForwardKeep(message.Keep.Origin, bus.Keep{}), cfg.keepPublish)
+	})
+	direct := endingCopy{target: copyTarget{session: previous}, id: takenIdentity(message.Sequence, msgID, message.Keep), item: item}
+	ended, endErr := endCopyTooLarge(ctx, cfg, direct, err)
+	if ended {
+		err = endErr
 	}
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
+	}
+	return !ended, nil
 }
 
 func handedOverMsgID(successor, eventID string) string {

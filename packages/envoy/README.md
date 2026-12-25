@@ -449,7 +449,11 @@ A token sees no private project unless it names it, whatever its project scope.
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
-  A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  A frame on the session's own agent subject or on one of its per-session forms is judged by what its envelope carries too: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  Both rules read one scope of a copy (`cmd/listener/copy_scope.go`): its session from the subject it is stored on, and its projects from the subject it was first read on, the stored subject or the `Envoy-Origin-Subject` of a listener's forward or keep where the listener trusts it; the private rule names no project of the session's own agent subject, and does name that of its own Dispatch form and of a trusted origin, so a successor's or a role holder's copy keeps its origin's rule.
+  An edge listener's relay socket reads the form a copy is stored on, or a trusted origin that is a per-session form or a project or no-project agent subject, from the `Envoy-Scope-Subject` header the relay writes, judges the copy by the socket's own token, and strips every case of that header before its host.
+  A frame whose `Envoy-Scope-Subject` is named twice or in another case, is empty, names no such subject, equals its `Envoy-Subject` or is one no relay writes beside that subject (`bus.RelayFrameCopy`) is answered `done` and counted in `envoy_edge_github_withheld_total{reason="scope_subject"}`, and a gap it marked is owed to the session's next frame.
+  A frame whose `Envoy-Subject` is itself a per-session form is answered the same way, under `reason="shown_form_subject"`.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
   The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
@@ -461,6 +465,9 @@ A token sees no private project unless it names it, whatever its project scope.
   A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
+  A message stored on the broker's lane or the notice lane reaches its session only under its writer's id, judged by its raw header block as stored and before the private rule, on every listener: the relay and the durable path acknowledge every other undelivered, the takeover pass copies none, and an edge relay socket answers a notice of one done, each counted in `envoy_lane_messages_refused_total{reason, path}`, `reason` one of `lane_header_block`, `lane_direct_get` and `lane_message_id`, and `path` one of `relay`, `durable`, `handover` and `socket_notice` (`internal/bus/lane_rule.go`, `cmd/listener/lane_rule.go`).
+  The relay and the durable path read a lane message again by its sequence for that block, and give back one whose read fails to be judged at its redelivery.
+  That failure counts no lane refusal; the durable path counts its NAK as a delivery retry.
 
 - **Unknown scope**: a session entry an earlier build wrote naming no project carries no record of its credential, so it may be a broker token's of no project or a service's, and a known-session record an earlier build wrote names no scope at all.
   The rule holds such a session as one of a private project the token does not name while any such project exists: it is hidden from reads, sends to it are answered `404`, and a frame of a private project, or one the readers cannot place, is given back to its consumer until its next registration rewrites the entry; with no such project it is served as every session was before the rule.
@@ -492,6 +499,27 @@ A write reads the private projects before it reads the bucket's stream, and writ
 Otherwise it lists the bucket, reads the private projects again, and lists again where a write overtook that read; it puts each private key the list lacks and deletes each listed key that is not private, a delete fenced on the revision it listed.
 A write that deleted a key reads the private projects a third time, lists the bucket again after that read, and puts each key of that read the new list lacks, a key another write deleted since its first list among them.
 So a project private at a write's last read of the private projects holds its key once that write, and every write that deleted the key before that read, has ended; a write whose last read came before the project turned private may delete its key, and the next write whose last read comes after it - at the next event commit, or within 5 seconds - puts it back.
+
+## The counters of role messages the listener cannot deliver
+
+`/metrics` counts by cause each accepted message whose copy the listener ends, and each role message a route refuses for its size.
+`docs/architecture.md` ("A copy too large to store") says how a copy too large to store ends.
+
+- `envoy_role_dead_letters_total{result, reason}` counts the dead letters sent to a sender's session, the one for a direct message whose hand-over copy is too large to store among them.
+  `result` is `stored`, or `refused` for one refused for good.
+
+- `envoy_role_kept_expiry_notices_total{result, reason}` counts the expiry notices sent to Dispatch for a role copy that Dispatch answers for and that a kept lane holds, with the same `result`.
+
+- `envoy_role_kept_expired_unaccounted_total{reason, kind}` counts the copies that end with neither, each with an ERROR line, apart from an expired copy or one refused for its delivery mode whose dead letter or notice was refused for good: that one counts only as `refused` above.
+  `kind` is `no_sender` for a copy that names no sender session and that Dispatch does not answer for, `dispatch_no_notice` for one that Dispatch answers for and that no kept lane holds, `end_unsent` for a role-lane copy too large to store whose dead letter the stream did not confirm within its bound, so that it may still be stored (`laneEndBound`, or `laneEndStopBound` once the listener stops, `cmd/listener/copy_end.go`), and `letter_refused` for a copy at a terminal key conflict or too large to store whose dead letter or notice was refused for good, such as one whose sender's id is not one subject token.
+
+- `reason`, on those three, is `expired` at the end of the copy's keep time, `delivery_mode` where the role's live holder does not take its delivery mode, `key_conflict` where its key names another role's withdrawn forward, `origin_too_large` where only its `Envoy-Origin-Subject` header takes it past the server's max payload, and `too_large` where it is past the max payload without that header.
+
+- `envoy_role_kept_copy_superseded_total{reason}` counts each late or withdrawn role frame that the publish route's retry or the kept walk goes past because its copy or its replay is too large to store, once the message's current copy is forwarded, kept, handed to a Legion daemon or ends itself, by `origin_too_large` or `too_large`.
+  It ends with a WARN line and no dead letter.
+
+- `envoy_role_send_too_large_total{route, reason}` counts the role publishes (`route="publish"`) and the role-marked sends' keeps (`route="send"`) answered `413` once the listener's own headers are added, under `origin_too_large` where the answer names `Envoy-Origin-Subject` and `too_large` otherwise.
+  It counts neither a message past the routes' first size check nor a role-marked send stored on its target's own subject.
 
 ## Local end-to-end
 

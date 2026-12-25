@@ -44,7 +44,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
 		return true, nil
 	case withdrawn:
-		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: stored.Keep}
+		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: bus.ForwardKeep(stored.Keep.Origin, stored.Keep)}
 	}
 	return false, nil
 }
@@ -66,23 +66,32 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 	return p.frame, bus.ForwardMsgID(bus.MsgIDKey(p.frame).String(), subject)
 }
 
-func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
+type frameStanding uint8
+
+const (
+	frameStands frameStanding = iota
+	frameWithdrawn
+	frameCopyTooLarge
+	frameAnswered
+)
+
+func (s *roleSend) standing(ctx context.Context, seq uint64) (contracts.Envelope, bus.StoredMessage, frameStanding) {
 	held, stored, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
-		return held, stored, false, true
+		return held, stored, frameAnswered
 	}
-	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
-	if errors.Is(err, errLateFrameKeyConflict) {
+	standing, err := lateFrameWithdrawn(ctx, *s.d.delivery, lateFrameEnding(s.role, held, stored), stored.Time, s.role, &s.superseded)
+	switch {
+	case errors.Is(err, errLateFrameKeyConflict):
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
 		s.settle(sendDeliveryFailed)
-		return held, stored, false, true
-	}
-	if err != nil {
+		return held, stored, frameAnswered
+	case err != nil:
 		s.maybeStored(err)
-		return held, stored, false, true
+		return held, stored, frameAnswered
 	}
-	return held, stored, withdrawn, false
+	return held, stored, standing
 }
 
 const withdrawnFrameMark = ":past-withdrawn:"
@@ -122,15 +131,15 @@ var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
 
-func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (bool, error) {
-	if !frameStoredLate(frame, stored.Time) {
-		return false, nil
+func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, late endingCopy, storedAt time.Time, requestedRole string, superseded *supersededCopies) (frameStanding, error) {
+	frame := late.item
+	if !frameStoredLate(frame, storedAt) {
+		return frameStands, nil
 	}
-	seq := stored.Sequence
-	requestedRole := role
-	role = frameRole(frame, role)
+	seq := late.id.sequence
+	role := late.target.role
 	if cfg.edge != nil {
-		return false, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",
+		return frameStands, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",
 			errLateFrameUnsettled, seq, role)
 	}
 	faults := cfg.takeoverFaults.faults()
@@ -142,29 +151,33 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
+		ack, err = storeTakenCopy(copyCtx, cfg, role, late.item, late.id.msgID, late.id.keep)
+	}
+	holding, refusal := takenHeldByCopy, err
+	mark := takenHeldByWithdrawal
+	if role != requestedRole {
+		mark = takenHeldByEnd
+	}
+	marked, markHolding, tooLarge, markErr := markTooLargeFrame(copyCtx, cfg, late, mark, err)
+	if tooLarge {
+		ack, holding, err = marked, markHolding, markErr
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
+		return frameStands, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 	}
-	withdrawn := false
-	if ack.Duplicate {
+	if ack.Duplicate && !tooLarge {
 		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
 		defer cancelRead()
-		if faults.lateMarkRead != nil {
-			err = faults.lateMarkRead(role, ack.Sequence)
-		}
-		if err == nil {
-			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
-		}
+		holding, err = takenHoldingAt(readCtx, cfg, role, ack.Sequence)
 		if err != nil {
-			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
-		}
-		if withdrawn && role != requestedRole {
-			return false, errLateFrameKeyConflict
+			return frameStands, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 		}
 	}
-	if !withdrawn {
+	withdrawn := holding == takenHeldByWithdrawal
+	if withdrawn && role != requestedRole {
+		return frameStands, errLateFrameKeyConflict
+	}
+	if holding == takenHeldByCopy {
 		startHandover(cfg, role, runKeptRoleDrain)
 	}
 	cfg.logger.Info("listener read whether a late role forward a duplicate met still stands",
@@ -172,7 +185,18 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		slog.String("event_id", frame.EventID),
 		slog.Uint64("forward_sequence", seq),
 		slog.Uint64("kept_sequence", ack.Sequence),
-		slog.Bool("copy_stored", !ack.Duplicate),
+		slog.Bool("copy_stored", !ack.Duplicate && !tooLarge),
 		slog.Bool("withdrawn", withdrawn))
-	return withdrawn, nil
+	switch {
+	case !withdrawn:
+		return frameStands, nil
+	case tooLarge:
+		superseded.take(cfg, late, refusal)
+		return frameCopyTooLarge, nil
+	}
+	return frameWithdrawn, nil
+}
+
+func lateFrameEnding(role string, frame contracts.Envelope, stored bus.StoredMessage) endingCopy {
+	return takenCopyEnding(frameRole(frame, role), frame, stored.Sequence, stored.Time, stored.Keep)
 }

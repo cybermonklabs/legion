@@ -10,19 +10,19 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
+func TestNatsfloorAnswersWithTheListenersRule(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"2.15.1", "v2.10.22"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("natsfloor 2.15.1 v2.10.22 exited %d, want 0; stderr: %s", code, stderr.String())
+	if code := run([]string{"2.12.5", "2.12.4"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("natsfloor 2.12.5 2.12.4 exited %d, want 0; stderr: %s", code, stderr.String())
 	}
-	refusal := natsversion.Refusal("v2.10.22")
+	refusal := natsversion.ListenerRefusal("2.12.4")
 	if refusal == nil {
-		t.Fatal("natsversion.Refusal(v2.10.22) = nil: this test needs a version the floor refuses")
+		t.Fatal("natsversion.ListenerRefusal(2.12.4) = nil: this test needs a version the listener refuses and the daemon takes")
 	}
-	want := "taken\t2.15.1\nrefused\tv2.10.22\t" + refusal.Error() + "\n"
+	want := "taken\t2.12.5\nrefused\t2.12.4\t" + refusal.Error() + "\n"
 	if stdout.String() != want {
-		t.Errorf("natsfloor 2.15.1 v2.10.22 printed %q, want %q", stdout.String(), want)
+		t.Errorf("natsfloor 2.12.5 2.12.4 printed %q, want %q", stdout.String(), want)
 	}
 
 	stdout.Reset()

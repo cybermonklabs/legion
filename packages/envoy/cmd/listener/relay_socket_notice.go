@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const relaySocketNoticeCheckWait = 2 * time.Second
@@ -19,15 +20,49 @@ const withheldNoticeUnread = "notice_unread"
 
 const withheldNoticeNotCanonical = "notice_not_canonical"
 
+const withheldScopeSubject = "scope_subject"
+
 func noticeHold(reason string) frameVerdict {
 	return frameVerdict{action: frameHold, reason: reason}
 }
 
-func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVerdict, error) {
-	if !relayNoticeClaimed(msg.Data) {
-		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
+func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdict, error) {
+	if contracts.UnderPerSessionFormPrefix(shown) {
+		return frameEnds(withheldShownFormSubject), nil
 	}
-	return socket.noticeVerdict(msg)
+	subject, origin, ok := relayFrameCopy(shown, msg.Header)
+	if !ok {
+		return frameEnds(withheldScopeSubject), nil
+	}
+	if relayNoticeClaimed(msg.Data) {
+		return socket.noticeVerdict(msg)
+	}
+	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, msg.Data)), nil
+}
+
+func relayFrameCopy(shown string, header nats.Header) (subject, origin string, ok bool) {
+	if _, _, varied := relayHeaderVariant(header, bus.RelayHeaderScopeSubject); varied {
+		return "", "", false
+	}
+	values, named := header[bus.RelayHeaderScopeSubject]
+	switch {
+	case !named:
+		return bus.RelayFrameCopy(shown, "")
+	case len(values) != 1 || values[0] == "":
+		return "", "", false
+	}
+	return bus.RelayFrameCopy(shown, values[0])
+}
+
+func relayHeaderVariant(header nats.Header, names ...string) (string, string, bool) {
+	for key := range header {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				return name, key, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
@@ -37,9 +72,15 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	original, err := readStoredAt(ctx, socket.sockets.client, subject, seq)
-	if err == nil && original.Subject != subject {
-		err = fmt.Errorf("the stream holds sequence %d on %s, not on %s", seq, original.Subject, subject)
+	read := subject
+	if subject == contracts.LegacyAgentSubject(socket.session) {
+		read = ">"
+	}
+	original, err := readStoredAt(ctx, socket.sockets.client, read, seq)
+	if err == nil {
+		if shown, _ := bus.RelayFrameSubjects(original.Subject, original.Keep.Origin); shown != subject {
+			err = fmt.Errorf("the stream holds sequence %d on %s, which the relay shows as %s, not %s", seq, original.Subject, shown, subject)
+		}
 	}
 	if err == nil {
 		var current string
@@ -50,15 +91,19 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	if bytes.Equal(msg.Data, original.Data) {
-		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
+	if reason := bus.LaneMessageRefusal(original); reason != "" {
+		return frameVerdict{action: frameEnd, reason: reason, storedSubject: original.Subject}, nil
 	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, original.Data)
+	if bytes.Equal(msg.Data, original.Data) {
+		socket.endNoticeHolds()
+		return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, msg.Data)), nil
+	}
+	verdict := edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, original.Data))
 	if verdict.action != framePass {
 		return verdict, nil
 	}
 	original.Data = verdict.data(original.Data)
-	if err := socket.canonicalNotice(msg, original, streamID); err != nil {
+	if err := socket.canonicalNotice(msg, subject, original, streamID); err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
 	socket.endNoticeHolds()
@@ -68,12 +113,8 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 
 func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, streamID string, err error) {
 	names := []string{bus.RelayHeaderSubject, bus.RelayHeaderStreamSeq, bus.RelayHeaderStreamID}
-	for key := range header {
-		for _, name := range names {
-			if key != name && strings.EqualFold(key, name) {
-				return "", 0, "", fmt.Errorf("the frame names %s as %q too", name, key)
-			}
-		}
+	if name, key, varied := relayHeaderVariant(header, names...); varied {
+		return "", 0, "", fmt.Errorf("the frame names %s as %q too", name, key)
 	}
 	for _, name := range names {
 		if values := header[name]; len(values) != 1 || values[0] == "" {
@@ -87,7 +128,7 @@ func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, stream
 	return header[bus.RelayHeaderSubject][0], seq, header[bus.RelayHeaderStreamID][0], nil
 }
 
-func (socket *relaySocket) canonicalNotice(msg *nats.Msg, original bus.StoredMessage, streamID string) error {
+func (socket *relaySocket) canonicalNotice(msg *nats.Msg, subject string, original bus.StoredMessage, streamID string) error {
 	limit := socket.sockets.client.PayloadLimit()
 	headerBytes := int64(bus.MessageBytes(msg) - len(msg.Data))
 	frameSize := int64(len(original.Data)) + headerBytes
@@ -105,7 +146,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, original bus.StoredMes
 	if err != nil {
 		return fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
 	}
-	message := bus.SessionMessage{StreamSeq: original.Sequence, Subject: original.Subject, Data: original.Data}
+	message := bus.SessionMessage{StreamSeq: original.Sequence, Subject: subject, Data: original.Data}
 	notice, _, err := relayTooLargeNotice(message, streamID, frameSize, limit, limit-headerBytes, issuedAt)
 	if err != nil {
 		return fmt.Errorf("build the notice of the message at stream sequence %d: %w", original.Sequence, err)
@@ -118,7 +159,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, original bus.StoredMes
 
 func (socket *relaySocket) logNoticeHold(msg *nats.Msg, subject, reason, answer string, cause error) {
 	if socket.noticeHolds.Add(1) == 1 {
-		socket.sockets.logger.Warn("listener: the relay socket held a notice of a message too large to relay that it could not verify against the message the stream holds; it answers each such notice nak, unlogged, until it verifies one, which is logged",
+		socket.sockets.logger.Warn("listener: the relay socket held a frame it could not verify against the message the stream holds; it answers each such frame nak, unlogged, until it verifies one, which is logged",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("stream_seq", msg.Header.Get(bus.RelayHeaderStreamSeq)),
 			slog.String("reason", reason), slog.String("answer", answer), slog.String("error", fmt.Sprint(cause)))
 	}
@@ -126,7 +167,7 @@ func (socket *relaySocket) logNoticeHold(msg *nats.Msg, subject, reason, answer 
 
 func (socket *relaySocket) endNoticeHolds() {
 	if held := socket.noticeHolds.Swap(0); held > 0 {
-		socket.sockets.logger.Info("listener: the relay socket verifies its session's notices of messages too large to relay again",
+		socket.sockets.logger.Info("listener: the relay socket verifies its session's stored frames again",
 			slog.String("session_id", socket.session), slog.Int64("held", held))
 	}
 }

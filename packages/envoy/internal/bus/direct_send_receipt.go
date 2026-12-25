@@ -105,7 +105,10 @@ func (c *Client) PublishEnrolledDirectSend(ctx context.Context, item contracts.E
 
 func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSendAttempt, DirectSendPublication) {
 	if msg.Subject != contracts.LegacyAgentSubject(sessionID) {
-		return DirectSendAttempt{}, DirectSendPublication{}
+		form, ok := contracts.PerSessionFormOf(msg.Subject)
+		if !ok || form.Kind != contracts.PerSessionFormDispatch || form.Session != sessionID {
+			return DirectSendAttempt{}, DirectSendPublication{}
+		}
 	}
 	epoch := msg.Header.Get(FirstHandlingHeader)
 	if !FirstHandlingEpoch(epoch) {

@@ -39,6 +39,12 @@ func (f *inflight) addLocked() {
 	f.n++
 }
 
+func (f *inflight) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n
+}
+
 func (f *inflight) Done() {
 	f.mu.Lock()
 	defer f.mu.Unlock()

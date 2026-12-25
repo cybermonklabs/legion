@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
@@ -41,6 +42,12 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	withPublishRoute(t, rig.deps)
 	const principal = "system:serviceaccount:dispatch:inventory-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
+	const tooLargeCounter = "test_role_send_too_large"
+	rig.deps.delivery.roleSendTooLarge = rig.harness.metrics.NewCounter(tooLargeCounter, "test")
+	originRefusals := func(t *testing.T, route string) int64 {
+		t.Helper()
+		return max(0, counterValue(t, metricsBody(t, rig.harness), tooLargeCounter+`{route="`+route+`",reason="origin_too_large"}`))
+	}
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
 
 	const target = "ses_inventory_live"
@@ -98,12 +105,15 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if answer.Code != row.status {
 				t.Fatalf("calibration: status %d, want %d; body %.400s", answer.Code, row.status, answer.Body.String())
 			}
-			overhead, headerBytes := 0, 0
+			overhead, headerBytes, plainHeaderBytes := 0, 0, 0
 			subject := row.subject
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
 				overhead = len(stored.Data) - len(calibration)
 				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header})
+				judged := maps.Clone(stored.Header)
+				judged.Del(native.HeaderOriginSubject)
+				plainHeaderBytes = inventoryMessageBytes(&natsgo.Msg{Header: judged})
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
 					t.Fatal("the stored calibration has no Nats-Msg-Id")
 				}
@@ -114,14 +124,14 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 				}
 			} else {
 				size, headers := inventoryEnvelopeBytes(t, row.path, row.fields, calibration)
-				overhead, headerBytes = size-len(calibration), headers
+				overhead, headerBytes, plainHeaderBytes = size-len(calibration), headers, headers
 				subject, _ = row.fields["topic"].(string)
 				if subject == "" {
 					subject = contracts.LegacyAgentSubject(stopped)
 				}
 			}
 			room := maxPayload - bus.RelayFrameHeaderBytes(subject)
-			physical := maxPayload - headerBytes
+			physical := maxPayload - plainHeaderBytes
 			if room >= physical {
 				t.Fatalf("no relay band on %s: relay room %d, physical data room %d", subject, room, physical)
 			}
@@ -135,6 +145,15 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 				{"at-physical-bound", physical},
 				{"past-physical-bound", physical + 1},
 			}
+			inBand := func(data int) bool {
+				return headerBytes != plainHeaderBytes && data+plainHeaderBytes <= maxPayload && data+headerBytes > maxPayload && (!row.relayed || data <= room)
+			}
+			if band := maxPayload - headerBytes + 1; inBand(band) {
+				probes = append(probes, struct {
+					name string
+					data int
+				}{"origin-band", band})
+			}
 			counted := row.subject
 			if counted == "" {
 				counted = ">"
@@ -144,19 +163,30 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					text := calibrationText + strings.Repeat("m", probe.data-overhead-len(calibrationText))
 					before := inventoryStoredCount(t, rig.harness.client, counted)
 					want := row.status
-					physicalRefusal := probe.data+headerBytes > maxPayload
+					band := inBand(probe.data)
+					physicalRefusal := probe.data+plainHeaderBytes > maxPayload
 					relayRefusal := row.relayed && probe.data > room
-					if physicalRefusal || relayRefusal {
+					if band || physicalRefusal || relayRefusal {
 						want = http.StatusRequestEntityTooLarge
 					}
+					refusedBefore := originRefusals(t, row.path)
 					answer := call(t, text)
 					after := inventoryStoredCount(t, rig.harness.client, counted)
 					if answer.Code != want {
-						t.Errorf("status %d, want %d; data %d, physical %d, relay frame %d, max %d; body %.400s", answer.Code, want, probe.data, probe.data+headerBytes, probe.data+bus.RelayFrameHeaderBytes(subject), maxPayload, answer.Body.String())
+						t.Errorf("status %d, want %d; data %d, physical %d, relay frame %d, max %d; body %.400s", answer.Code, want, probe.data, probe.data+plainHeaderBytes, probe.data+bus.RelayFrameHeaderBytes(subject), maxPayload, answer.Body.String())
 					}
 					if want == http.StatusRequestEntityTooLarge {
-						if answer.Code == want {
-							inventoryRequireSizeAnswer(t, answer, physicalRefusal, probe.data, headerBytes, subject, maxPayload)
+						namesOrigin := strings.Contains(answer.Body.String(), native.HeaderOriginSubject)
+						switch {
+						case answer.Code != want:
+						case band:
+							if refused := originRefusals(t, row.path) - refusedBefore; !namesOrigin || refused != 1 {
+								t.Errorf("the band's 413 reads %.400s and counted %d refusals under origin_too_large, want it to name %s and count one", answer.Body.String(), refused, native.HeaderOriginSubject)
+							}
+						case namesOrigin:
+							t.Errorf("the 413 reads %.400s, naming %s for a message a bound refuses without it", answer.Body.String(), native.HeaderOriginSubject)
+						default:
+							inventoryRequireSizeAnswer(t, answer, physicalRefusal, probe.data, plainHeaderBytes, subject, maxPayload)
 						}
 						if after != before {
 							t.Errorf("refused message stored %d new copies on %s, want none", after-before, counted)

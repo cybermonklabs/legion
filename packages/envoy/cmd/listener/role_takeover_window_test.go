@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
+	kept, msgID, keep := takenCopyOf(role, item, seq, keep)
+	return storeTakenCopy(ctx, cfg, role, kept, msgID, keep)
+}
 
 func TestATakeoverCopyEndsOneWindowAfterItsMessageWasFirstKept(t *testing.T) {
 	t.Parallel()

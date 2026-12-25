@@ -14,6 +14,7 @@ CODE_RULES = [
     "cirecordwriters",
     "copylockorder",
     "copyrule",
+    "copystore",
     "decisionblock",
     "decisionsdoc",
     "deletedwriters",

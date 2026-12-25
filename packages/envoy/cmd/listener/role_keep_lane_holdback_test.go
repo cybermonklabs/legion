@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,7 +119,7 @@ func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 
 func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 	t.Parallel()
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
+	relay := testnats.StartProxy(t, testnats.URL(t))
 	client := setupPublishTestClientOn(t, relay.URL())
 	harness := newListenerDeliveryHarnessOn(t, client)
 	const role, previous = "sweep-shutdown-lane-discovery", "ses_sweep_shutdown_lane_discovery"
@@ -139,13 +140,14 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	relay.Arm(1)
+	discovery := relay.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":`+string(mustJSON(t, bus.KeptRoleForSubjects(role))))
+	t.Cleanup(discovery.Release)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		handOverSweptRole(ctx, harness.config, role, records, nil, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Receive(t, "the sweep's keep-time lane discovery request", discovery.Held())
 	cancel()
 	testwait.Receive(t, "the cancelled sweep handover to return", done)
 	if lines := linesIn(harness.logs.String(), "listener kept role drain failed", map[string]any{"role": role, "level": "ERROR"}); len(lines) != 0 {
@@ -155,7 +157,7 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 
 func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 	t.Parallel()
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
+	relay := testnats.StartProxy(t, testnats.URL(t))
 	rig := newHourRigOn(t, relay.URL())
 	listener := rig.listeners[0]
 	clk := listener.driveClock(t)
@@ -180,13 +182,28 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	relay.Arm(1)
+	cfg := listener.cfg
+	publish := cfg.keepPublish
+	armed := make(chan struct{})
+	var arm sync.Once
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		ack, err := publish(ctx, subject, item, msgID, keep)
+		if err == nil && subject == bus.KeptRoleSubject(role) {
+			arm.Do(func() {
+				close(armed)
+			})
+		}
+		return ack, err
+	}
+	discovery := relay.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":`+string(mustJSON(t, bus.KeptRoleForSubjects(role))))
+	t.Cleanup(discovery.Release)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
+		handOverSweptRole(ctx, cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Receive(t, "the takeover pass to store the default lane copy", armed)
+	testwait.Receive(t, "the sweep's keep-time lane discovery request", discovery.Held())
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read the default lane copy stored by the takeover pass before discovery: %v", err)

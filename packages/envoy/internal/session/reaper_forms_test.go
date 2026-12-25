@@ -7,10 +7,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // If this test fails because it is brittle, delete it.
-func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
+func TestAReapedSessionsStoredCountTakesEachOfItsOwnSubjects(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	now := &clock{}
@@ -31,6 +32,13 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 			t.Fatalf("publish %s: %v", eventID, err)
 		}
 	}
+	form := func(subject string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("a per-session form: %v", err)
+		}
+		return subject
+	}
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
@@ -38,7 +46,10 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	publish("old-form", contracts.LegacyAgentSubject(sessionID))
 	publish("no-project", contracts.AgentSubject(contracts.NoProject, sessionID))
 	publish("a-project", contracts.AgentSubject("INFRA", sessionID))
+	publish("dispatch-form", form(native.DispatchAgentSubject("INFRA", sessionID)))
+	publish("merge-state-form", form(native.MergeStateSubject("acme", "widgets", "7", sessionID)))
 	publish("another-session", contracts.AgentSubject("INFRA", "ses_other"))
+	publish("another-session-dispatch-form", form(native.DispatchAgentSubject("INFRA", "ses_other")))
 	now.advance(3 * time.Minute)
 
 	met := metrics.New()
@@ -48,7 +59,7 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	if reaped := r.ReapSessions(ctx, SessionReaper{Client: client, StoredAfterLastSeen: stored}); reaped != 1 {
 		t.Fatalf("the pass reaped %d records, want the one past the horizon", reaped)
 	}
-	if got := counterValue(t, met, "stored"); got != 3 {
-		t.Fatalf("messages stored after the last registration = %d, want the 3 published for it in either form", got)
+	if got := counterValue(t, met, "stored"); got != 5 {
+		t.Fatalf("messages stored after the last registration = %d, want the 5 published for it on its own subjects", got)
 	}
 }

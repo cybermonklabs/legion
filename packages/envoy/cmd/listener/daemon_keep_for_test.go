@@ -157,7 +157,7 @@ func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
 	if len(drops) != 1 || drops[0]["level"] != "WARN" || drops[0]["kept_by"] != "listener" || drops[0]["source_session"] != daemonSession {
 		t.Fatalf("the drop lines are %v, want one at WARN kept by the listener for sender %s", drops, daemonSession)
 	}
-	if untold := rig.count(hourExpiredUnaccounted); untold != 0 {
-		t.Fatalf("%s is %d, want 0: the daemon's session is told of the copy's end", hourExpiredUnaccounted, untold)
+	if untold := rig.count(hourUntoldExpired); untold != 0 {
+		t.Fatalf("%s is %d, want 0: the daemon's session is told of the copy's end", hourUntoldExpired, untold)
 	}
 }

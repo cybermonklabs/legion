@@ -34,7 +34,7 @@ func requireOnNewestRow(t *testing.T, c *causeCase, s *causeSession, what string
 	if err != nil {
 		t.Fatalf("read the interest row of %s: %v", s.id, err)
 	}
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(s.id, row.Topics))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(s.id), sessionConsumerFilter(s.id, row.Topics))
 	slices.Sort(want)
 	if got := c.a.filters(t, s.id); !slices.Equal(got, want) {
 		t.Errorf("%s: the consumer of %s filters on %v, want the newest row's %v (topics %v)", what, s.id, got, want, row.Topics)
@@ -96,7 +96,7 @@ func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 	if slices.Contains(topics, causeControllerLane) {
 		t.Errorf("after the freed claim the interest row of %s holds %v, want the lane %s gone from it", s.id, topics, causeControllerLane)
 	}
-	for _, filter := range bus.SessionConsumerFilters([]string{causeControllerLane}) {
+	for _, filter := range bus.SessionConsumerFilters(nil, []string{causeControllerLane}) {
 		if slices.Contains(c.a.filters(t, s.id), filter) {
 			t.Errorf("after the freed claim the consumer of %s still filters on %s, the lane %s", s.id, filter, causeControllerLane)
 		}

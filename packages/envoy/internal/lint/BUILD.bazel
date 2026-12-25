@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/lint/cirecordwriters",
         "//packages/envoy/internal/lint/copylockorder",
         "//packages/envoy/internal/lint/copyrule",
+        "//packages/envoy/internal/lint/copystore",
         "//packages/envoy/internal/lint/decisionblock",
         "//packages/envoy/internal/lint/decisionsdoc",
         "//packages/envoy/internal/lint/deletedwriters",

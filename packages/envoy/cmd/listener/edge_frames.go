@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,10 @@ const withheldPrototypeKey = "prototype_key"
 
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
+const withheldAnotherSessionForm = "another_session_form"
+
+const withheldShownFormSubject = "shown_form_subject"
+
 func frameKeyWithheld(err error) frameVerdict {
 	if errors.Is(err, errPrototypeFrameKey) {
 		return frameDrops(withheldPrototypeKey)
@@ -41,13 +46,15 @@ const (
 	frameHold
 	frameAnswerUnknown
 	frameGiveBack
+	frameEnd
 )
 
 type frameVerdict struct {
-	action    frameAction
-	reason    string
-	answered  bool
-	projected *json.RawMessage
+	action        frameAction
+	reason        string
+	answered      bool
+	storedSubject string
+	projected     *json.RawMessage
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -59,81 +66,104 @@ func (verdict frameVerdict) data(data []byte) []byte {
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
+func frameEnds(reason string) frameVerdict  { return frameVerdict{action: frameEnd, reason: reason} }
 func frameHolds() frameVerdict              { return frameVerdict{action: frameHold, reason: withheldNotAdmitted} }
 func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
 }
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
-func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	topic, named, err := exactFrameTopic(data)
-	if err != nil {
-		return frameKeyWithheld(err)
+func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	if scope.topicErr != nil {
+		return frameKeyWithheld(scope.topicErr)
 	}
-	if bus.IsTaskSubagentAgentTopic(subject) || bus.IsTaskSubagentAgentTopic(topic) {
-		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !frameIsJSON(data) {
+	if bus.IsTaskSubagentAgentTopic(scope.subject) || bus.IsTaskSubagentAgentTopic(scope.topic) {
+		if scope.topic != scope.subject || !ownTaskSubagentTopic(scope.reader, projects, scope.subject) || !frameIsJSON(scope.data) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		source, _, err := exactFrameField(data, "source")
-		if err != nil {
-			return frameKeyWithheld(err)
+		if scope.sourceErr != nil {
+			return frameKeyWithheld(scope.sourceErr)
 		}
-		role, _, err := exactFrameField(data, "role")
-		if err != nil {
-			return frameKeyWithheld(err)
+		if scope.roleErr != nil {
+			return frameKeyWithheld(scope.roleErr)
 		}
-		if source != "agent" || role != "" {
+		if scope.source != "agent" || scope.roleMark != "" {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		return framePasses()
 	}
-	dispatch, withheld := dispatchFrameWithheld(data, sessionID, projects, subject)
+	dispatch, withheld := dispatchFrameWithheld(scope, projects)
 	if withheld {
 		return dispatch
 	}
-	verdict := edgeSubjectVerdict(repositories, sessionID, projects, subject, topic, named, data)
-	if verdict.action == framePass {
-		verdict.projected = dispatch.projected
+	verdict := edgeSubjectVerdict(repositories, projects, scope)
+	if verdict.action != framePass {
+		return verdict
 	}
+	origin := scope.originVerdict(repositories, projects)
+	if origin.action != framePass {
+		return origin
+	}
+	verdict.answered = verdict.answered || origin.answered
+	verdict.projected = dispatch.projected
 	return verdict
 }
 
-func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject, topic string, named bool, data []byte) frameVerdict {
+func edgeSubjectVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	subject := scope.subject
+	if contracts.UnderPerSessionFormPrefix(subject) {
+		verdict := edgeFormVerdict(repositories, projects, scope)
+		if verdict.action != framePass {
+			return verdict
+		}
+		if judged := ownSubjectFrameVerdict(projects, scope); judged.action != framePass {
+			return judged
+		}
+		return verdict
+	}
 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+		if scope.topicNamed && !strings.HasPrefix(scope.topic, contracts.GithubTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		if contracts.IsGithubCIKindSubject(subject) && topic != subject {
+		if contracts.IsGithubCIKindSubject(subject) && scope.topic != subject {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		if repositories == nil {
 			return frameAnswerUnknownVerdict()
 		}
-		return repositories.relayVerdict(projects, subject, data)
+		return repositories.relayVerdict(projects, subject, scope.data)
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		if !ownFrameAgentSubject(sessionID, projects, subject) {
+		if !scope.ownAgentSubject(projects) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		if _, _, err := exactFrameField(data, "role"); err != nil {
-			return frameKeyWithheld(err)
-		}
-		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
-			if verdict, judged := roleFrameVerdict(frame, projects); judged {
-				return verdict
-			}
-		}
-		if !named || !frameIsJSON(data) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if ownFrameAgentSubject(sessionID, projects, topic) {
-			return framePasses()
-		}
-		if strings.HasPrefix(topic, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		subject = topic
+		return ownSubjectFrameVerdict(projects, scope)
 	}
+	return projectFrameVerdict(projects, subject, scope.topic, scope.topicNamed)
+}
+
+func ownSubjectFrameVerdict(projects []string, scope copyScope) frameVerdict {
+	if scope.roleErr != nil {
+		return frameKeyWithheld(scope.roleErr)
+	}
+	if scope.frameErr == nil && scope.frame.role != "" {
+		if verdict, judged := roleFrameVerdict(scope.frame, projects); judged {
+			return verdict
+		}
+	}
+	if !scope.topicNamed || !frameIsJSON(scope.data) {
+		return frameDrops(withheldProjectNotHeld)
+	}
+	if scope.topicIsOwn(projects) {
+		return framePasses()
+	}
+	if strings.HasPrefix(scope.topic, contracts.GithubTopicPrefix) || strings.HasPrefix(scope.topic, contracts.AgentTopicPrefix) {
+		return frameDrops(withheldProjectNotHeld)
+	}
+	return projectFrameVerdict(projects, scope.topic, scope.topic, scope.topicNamed)
+}
+
+func projectFrameVerdict(projects []string, subject, topic string, named bool) frameVerdict {
 	project, _, ok := contracts.SubjectProject(subject)
 	if !ok || !slices.Contains(projects, project) {
 		return frameDrops(withheldProjectNotHeld)
@@ -202,40 +232,35 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 	return doc, true, nil
 }
 
-func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
-	source, _, err := exactFrameField(data, "source")
-	if err != nil {
-		return frameKeyWithheld(err), true
+func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bool) {
+	if scope.sourceErr != nil {
+		return frameKeyWithheld(scope.sourceErr), true
 	}
-	if source != "dispatch" {
+	if scope.source != "dispatch" {
 		return frameDrops(withheldProjectNotHeld), false
 	}
-	event, delivery, err := dispatchFrameEvent(data)
-	if err != nil {
-		return frameKeyWithheld(err), true
+	if scope.eventErr != nil {
+		return frameKeyWithheld(scope.eventErr), true
 	}
-	if event == nil {
+	if scope.event == nil {
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	project, child, named, err := dispatchEventProjects(event)
-	if err != nil {
-		return frameKeyWithheld(err), true
+	if scope.projectsErr != nil {
+		return frameKeyWithheld(scope.projectsErr), true
 	}
-	switch {
+	switch project, child := scope.owner, scope.child; {
 	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
-		frame := dispatchProjectableFrame{event: event, delivery: delivery}
-		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) }, nil)
+		projected := scope.projection().project(scope.data, func(project string) bool { return slices.Contains(projects, project) }, nil)
 		return projected, projected.action != framePass
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
-	case named || delivery == nil:
+	case scope.placed || scope.delivery == nil:
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	direct, err := dispatchDirectMessage(event, delivery, sessionID)
 	switch {
-	case err != nil:
-		return frameKeyWithheld(err), true
-	case direct && ownFrameAgentSubject(sessionID, projects, subject):
+	case scope.directErr != nil:
+		return frameKeyWithheld(scope.directErr), true
+	case scope.direct && (scope.ownAgentSubject(projects) || scope.ownDispatchForm()):
 		return frameDrops(withheldProjectNotHeld), false
 	}
 	return frameDrops(withheldDispatchProjectUnread), true
@@ -269,8 +294,9 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if projected == nil {
 		return framePasses()
 	}
-	frame.event["payload"] = projected
-	event, err := json.Marshal(frame.event)
+	shown := maps.Clone(frame.event)
+	shown["payload"] = projected
+	event, err := json.Marshal(shown)
 	if err == nil && frame.delivery != nil {
 		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
 	}
@@ -470,10 +496,6 @@ func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 		return nil, false, errAmbiguousFrameKey
 	}
 	return value, found, nil
-}
-
-func ownFrameAgentSubject(sessionID string, projects []string, subject string) bool {
-	return ownAgentSubject(sessionID, projects, subject) && subject != contracts.AgentTopicPrefix+"*."+sessionID
 }
 
 type edgeAdmissions struct {

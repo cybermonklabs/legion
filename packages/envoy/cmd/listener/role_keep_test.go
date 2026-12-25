@@ -360,9 +360,9 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	withPublishRoute(t, rig.deps)
 	const sender, firstLine = "ses_band_keep_sender", "a kept message\n"
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
-	keep := func(role, text string) {
+	keep := func(role, key, text string) {
 		t.Helper()
-		body, err := json.Marshal(map[string]string{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "message": text})
+		body, err := json.Marshal(map[string]string{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "dedupe_key": key, "message": text})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -387,9 +387,9 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 		awaitAcked(t, rig.consumers, holder, frame.seq)
 	}
 
-	const fitsRole, fitsHolder = "band-keep-fits", "ses_band_keep_fits"
+	const fitsRole, fitsHolder = "bk-f", "ses_band_keep_fits"
 	text := firstLine + strings.Repeat("m", 512)
-	keep(fitsRole, text)
+	keep(fitsRole, "band-f", text)
 	fits := claim(fitsHolder, fitsRole)
 	frame := fits.receive(t, 1)[0]
 	if frame.item.Topic != contracts.RoleTopicPrefix+fitsRole {
@@ -413,8 +413,8 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	}
 	forward := (frameRoom + forwardRoom) / 2
 
-	const bandRole, bandHolder = "band-keep-band", "ses_band_keep_band"
-	keep(bandRole, firstLine+strings.Repeat("m", forward-overhead-len(firstLine)))
+	const bandRole, bandHolder = "bk-b", "ses_band_keep_band"
+	keep(bandRole, "band-b", firstLine+strings.Repeat("m", forward-overhead-len(firstLine)))
 	band := claim(bandHolder, bandRole)
 	notice := band.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{notice}, noticeEventOf(t, rig, notice.seq))
@@ -1173,7 +1173,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, item, item.Topic, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	forwarded := testwait.Receive(t, "the copy kept for "+holder+", which held the role already, to reach it", forwards)

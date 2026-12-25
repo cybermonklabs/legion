@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -479,6 +482,360 @@ func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	}
 }
 
+func paddedMessage(text string) string {
+	return text + strings.Repeat("m", 160-len(text))
+}
+
+// TestAKeptKeyConflictIsReadFromTheMarkOfAFrameTooLargeToCopy holds a key reused for a second role
+// that meets the first role's withdrawn frame, whose takeover copy no longer fits: the mark says that
+// the frame was withdrawn, so the kept copy ends as a key conflict, and the drain goes on.
+func TestAKeptKeyConflictIsReadFromTheMarkOfAFrameTooLargeToCopy(t *testing.T) {
+	t.Parallel()
+	rig, listenerURL := newLateForwardRig(t)
+	const a, first, second = "ses_lateretry_kept_limit", "lateretry-limit-first", "lateretry-limit-second"
+	message := paddedMessage("a withdrawn forward on the first role, whose takeover copy a lowered limit refuses")
+	withdrawn := withdrawLateForwardTo(t, rig, a, "", first, message)
+	comeBack(t, rig, a, first, message, withdrawn.seq, false)
+
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["topic"] = contracts.RoleTopicPrefix + second
+	fields["message"] = "a small copy under the same key"
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+	var current listenerwire.PublishResponse
+	if err := json.Unmarshal(kept.Body.Bytes(), &current); err != nil || kept.Code != http.StatusAccepted || !current.Kept {
+		t.Fatalf("send with no holder: got %d %s, want 202 kept", kept.Code, kept.Body.String())
+	}
+	next := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", keyedRoleMessage(t, second, crashSender, "the next kept message"))
+	var queued listenerwire.PublishResponse
+	if err := json.Unmarshal(next.Body.Bytes(), &queued); err != nil || next.Code != http.StatusAccepted || !queued.Kept {
+		t.Fatalf("send behind the current copy: got %d %s, want 202 kept", next.Code, next.Body.String())
+	}
+	rig.idle(rig.cfg(), second)
+	cfg := rig.cfg()
+	setTakeoverFaults(t, cfg, takeoverFaultSet{skipClaimHandover: func(role string) bool { return role == second }})
+	rig.claim(rig.mux, a, second)
+	frame, err := rig.harness.client.JS().GetMsg(bus.Stream, withdrawn.seq)
+	if err != nil {
+		t.Fatalf("read the withdrawn frame at %d: %v", withdrawn.seq, err)
+	}
+	limit := len(frame.Data)
+	capped := setupPublishTestClientOn(t, listenerURL, bus.WithMaxPayloadCap(int64(limit)))
+	cfg.keepPublish = capped.PublishStoredAckKeptFor
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	lane := keptLane{role: second}
+	head, err := readKeptLaneHead(ctx, cfg.client, lane)
+	if err != nil || !head.left {
+		t.Fatalf("read the second role's kept copy: head=%+v err=%v", head, err)
+	}
+	result, err := walkKeptRole(ctx, cfg, lane, a, liveRoleActEntry, head, rig.clock.Now, reportsInline)
+	if err != nil || result.end != roleKeepLaneDrained {
+		t.Fatalf("the drain past a frame whose takeover copy is past the limit of %d bytes = %+v, %v; want its lane drained", limit, result, err)
+	}
+	held := rig.stored(contracts.LegacyAgentSubject(a))
+	if n := copiesOf(held, current.EventID); n != 0 {
+		t.Fatalf("the holder's subject has %d copies of the current copy, want none: its key names the first role's withdrawn frame", n)
+	}
+	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 0 {
+		t.Fatalf("the holder's subject holds %d forwards past the first role's frame, want none", n)
+	}
+	if n := copiesOf(held, queued.EventID); n != 1 {
+		t.Fatalf("the holder's subject has %d copies of the next message, want one", n)
+	}
+	var letters []contracts.Envelope
+	for _, stored := range rig.stored(contracts.LegacyAgentSubject(crashSender)) {
+		if stored.item.Source == "envoy" && strings.HasPrefix(stored.item.DedupeKey, deadLetterKeyPrefix) {
+			letters = append(letters, stored.item)
+		}
+	}
+	if len(letters) != 1 || letters[0].SourceEventID != current.EventID {
+		t.Fatalf("the sender's subject holds the letters %+v, want one for the conflicting copy %s", letters, current.EventID)
+	}
+}
+
+// TestARetryWhoseForwardPastALateFrameDoesNotStoreIsMaybeStored holds the answer of a retry whose late
+// frame is too large to copy and whose own forward past it is refused for its size, or is not stored
+// before the send's window ends: the holder may have the frame, so the answer is 503 maybe_stored, and
+// not the 413 or the 504 of a message that no holder has.
+func TestARetryWhoseForwardPastALateFrameDoesNotStoreIsMaybeStored(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, says string
+		failure    func(limit int64) error
+	}{
+		{name: "refused for its size", says: "the forward past it was refused", failure: func(limit int64) error {
+			return &bus.MessageTooLargeError{Size: limit + 1, MaxPayload: limit}
+		}},
+		{name: "not stored in the window", says: "no forward past it was stored within", failure: func(int64) error { return natsgo.ErrNoResponders }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, listenerURL := newLateForwardRig(t)
+			const a, b, role = "ses_lateretry_refused_a", "ses_lateretry_refused_b", "lateretry-refused"
+			message := paddedMessage("a late frame whose takeover copy is too large, and no forward past it stores")
+			withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+			comeBack(t, rig, a, role, message, withdrawn.seq, true)
+			limit := capKeepsAt(t, rig, listenerURL, withdrawn.seq)
+			forward := rig.harness.config.forwardRole
+			rig.harness.config.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+				if strings.Contains(msgID, withdrawnFrameMark) {
+					return nil, row.failure(limit)
+				}
+				return forward(ctx, subject, item, msgID, timeout, keep)
+			}
+			rig.deps.clock = clock.Real()
+			recorder := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusServiceUnavailable || refusal.Code != listenerwire.CodeMaybeStored || recorder.Header().Get("Retry-After") != "1" || !strings.Contains(refusal.Error, row.says) {
+				t.Fatalf("the retry answered %d %s (Retry-After %q), want 503 %s with Retry-After: 1, saying %q", recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After"), listenerwire.CodeMaybeStored, row.says)
+			}
+		})
+	}
+}
+
+func capKeepsAt(t *testing.T, rig *crashRig, listenerURL string, seq uint64) int64 {
+	t.Helper()
+	frame, err := rig.harness.client.JS().GetMsg(bus.Stream, seq)
+	if err != nil {
+		t.Fatalf("read the late frame at %d: %v", seq, err)
+	}
+	limit := int64(len(frame.Data))
+	rig.harness.config.keepPublish = setupPublishTestClientOn(t, listenerURL, bus.WithMaxPayloadCap(limit)).PublishStoredAckKeptFor
+	return limit
+}
+
+func plantLateFrame(t *testing.T, rig *crashRig, listenerURL, a, role, body string) (storedEnvelope, endingCopy) {
+	t.Helper()
+	event := plantForwardOnRowClock(t, rig, a, role, body)
+	subject := contracts.LegacyAgentSubject(a)
+	frame := rig.awaitStored(subject, event, "the planted frame")
+	rig.storeOffsets.Store(frame.seq, 2*time.Hour)
+	capKeepsAt(t, rig, listenerURL, frame.seq)
+	return frame, takenCopyEnding(role, frame.item, frame.seq, frame.at, bus.Keep{Origin: subject})
+}
+
+func takenIDHolding(t *testing.T, rig *crashRig, role, msgID string) takenHolding {
+	t.Helper()
+	var held uint64
+	countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
+		if stored.MsgID == msgID {
+			held = stored.Sequence
+		}
+		return false
+	})
+	if held == 0 {
+		t.Fatalf("nothing on %s's kept lane holds the taken id %s", role, msgID)
+	}
+	holding, err := takenHoldingAt(testwait.Context(t), rig.cfg(), role, held)
+	if err != nil {
+		t.Fatalf("read what holds the taken id %s: %v", msgID, err)
+	}
+	return holding
+}
+
+func envoyLetters(rig *crashRig, sender string) []contracts.Envelope {
+	var letters []contracts.Envelope
+	for _, stored := range rig.stored(contracts.LegacyAgentSubject(sender)) {
+		if stored.item.Source == "envoy" && strings.HasPrefix(stored.item.DedupeKey, deadLetterKeyPrefix) {
+			letters = append(letters, stored.item)
+		}
+	}
+	return letters
+}
+
+// TestWhatATakenIDHoldsDecidesWhatARetryForwardsPastAFrame holds the publish route's retry of a late
+// frame too large to copy. Where nothing holds the taken id the retry stores a withdrawal mark and
+// forwards itself past the frame. Where the full copy of an earlier listener holds it, that copy
+// reaches the holder, and where an ended mark does, the sender has a dead letter: the retry is
+// answered as the first send was, and forwards nothing.
+func TestWhatATakenIDHoldsDecidesWhatARetryForwardsPastAFrame(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		held          func(taken contracts.Envelope) contracts.Envelope
+		holding       takenHolding
+		past, reached int
+	}{
+		{name: "nothing", holding: takenHeldByWithdrawal, past: 1, reached: 2},
+		{name: "a full copy of an earlier listener", held: func(taken contracts.Envelope) contracts.Envelope { return taken }, holding: takenHeldByCopy, reached: 2},
+		{name: "an ended mark", held: func(taken contracts.Envelope) contracts.Envelope { return takenFrameMark(taken, takenHeldByEnd) }, holding: takenHeldByEnd, reached: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, listenerURL := newLateForwardRig(t)
+			const a, role = "ses_lateretry_held_a", "lateretry-held"
+			rig.relayed(a, answerDone)
+			rig.claim(rig.mux, a, role)
+			body := keyedRoleMessage(t, role, crashSender, paddedMessage("a late frame whose taken id something holds"))
+			frame, late := plantLateFrame(t, rig, listenerURL, a, role, body)
+			if row.held != nil {
+				if _, err := rig.harness.client.PublishStoredAckKeptFor(rig.ctx, bus.KeptRoleSubject(role), row.held(late.item), late.id.msgID, late.id.keep); err != nil {
+					t.Fatalf("store %s: %v", row.name, err)
+				}
+			}
+			answer := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), a)
+			if row.past == 0 && answer.EventID != frame.item.EventID {
+				t.Fatalf("the retry's 200 names event %s, want the frame's, %s", answer.EventID, frame.item.EventID)
+			}
+			rig.idle(rig.cfg(), role)
+			subject := contracts.LegacyAgentSubject(a)
+			if past, reached := pastForwards(t, rig, subject), len(rig.stored(subject)); past != row.past || reached != row.reached {
+				t.Fatalf("%s's subject holds %d forwards past the frame among %d messages, want %d among %d", a, past, reached, row.past, row.reached)
+			}
+			if holding := takenIDHolding(t, rig, role, late.id.msgID); holding != row.holding {
+				t.Fatalf("the taken id holds %d after the retry, want %d", holding, row.holding)
+			}
+			if letters := envoyLetters(rig, crashSender); len(letters) != 0 {
+				t.Fatalf("the sender's subject holds %+v, want no letter from a retry", letters)
+			}
+		})
+	}
+}
+
+// TestAKeyReusedOnAnotherRoleLeavesTheLetterToTheFramesOwnReader holds a retry whose key names another
+// role's late frame, too large to copy, with nothing under its taken id: the retry stores an ended
+// mark, forwards nothing and sends no letter, and the takeover pass of the frame's own role, which
+// meets that mark, sends the frame's one letter.
+func TestAKeyReusedOnAnotherRoleLeavesTheLetterToTheFramesOwnReader(t *testing.T) {
+	t.Parallel()
+	rig, listenerURL := newLateForwardRig(t)
+	const a, b, first, second = "ses_lateretry_reused_a", "ses_lateretry_reused_b", "lateretry-reused-first", "lateretry-reused-second"
+	rig.relayed(b, answerDone)
+	rig.gone(a)
+	rig.claim(rig.away, a, first)
+	rig.claim(rig.away, a, second)
+	body := keyedRoleMessage(t, first, crashSender, paddedMessage("a late frame of the first role"))
+	frame, late := plantLateFrame(t, rig, listenerURL, a, first, body)
+	answer := requireAnswered(t, "the send to the second role", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish",
+		strings.Replace(body, contracts.RoleTopicPrefix+first, contracts.RoleTopicPrefix+second, 1)), "")
+	if answer.EventID != frame.item.EventID {
+		t.Fatalf("the second role's 200 names event %s, want that of the frame its key names, %s", answer.EventID, frame.item.EventID)
+	}
+	if holding := takenIDHolding(t, rig, first, late.id.msgID); holding != takenHeldByEnd {
+		t.Fatalf("the frame's taken id holds %d, want an ended mark", holding)
+	}
+	if past, letters := pastForwards(t, rig, contracts.LegacyAgentSubject(a)), envoyLetters(rig, crashSender); past != 0 || len(letters) != 0 {
+		t.Fatalf("the send to the second role left %d forwards past the frame and the letters %+v, want none", past, letters)
+	}
+	rig.claim(rig.mux, b, first)
+	rig.idle(rig.cfg(), first)
+	if letters := envoyLetters(rig, crashSender); len(letters) != 1 || letters[0].SourceEventID != frame.item.EventID {
+		t.Fatalf("the sender's subject holds %+v after the first role's pass, want one letter for the frame %s", letters, frame.item.EventID)
+	}
+}
+
+// TestARetryThatWithdrawsAFrameFirstSharesItsForwardWithTheRoute holds a retry that meets a late frame
+// before the publish route that stored it withdraws it, on a role that leaves the frame's holder and
+// comes back: the retry's withdrawal mark is the first, the route's meets it and answers withdrawn, and
+// both sends forward past the frame under one message id, so the holder gets the message once more and
+// the sender no letter.
+func TestARetryThatWithdrawsAFrameFirstSharesItsForwardWithTheRoute(t *testing.T) {
+	t.Parallel()
+	rig, listenerURL := newLateForwardRig(t)
+	const a, b, role = "ses_lateretry_raced_a", "ses_lateretry_raced_b", "lateretry-raced"
+	message := paddedMessage("a late forward that a retry withdraws before the send that stored it")
+	rig.gone(b)
+	rig.gone(a)
+	rig.claim(rig.away, a, role)
+	body := keyedRoleMessage(t, role, crashSender, message)
+	withdrawing, withdraw := make(chan uint64, 1), make(chan struct{})
+	marking, mark := make(chan struct{}, 1), make(chan struct{})
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
+		skipClaimHandover: func(r string) bool { return r == role },
+		beforeWithdraw: func(_ string, seq uint64) {
+			withdrawing <- seq
+			<-withdraw
+		},
+		withdrawPublish: func(string) error {
+			marking <- struct{}{}
+			<-mark
+			return nil
+		},
+	})
+	letGo := sync.OnceFunc(func() { close(withdraw); close(mark) })
+	t.Cleanup(letGo)
+	held, release := rig.holdForward(message)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	testwait.Receive(t, "the send's forward to "+a+" passing its fence and waiting", held)
+	rig.claim(rig.away, b, role)
+	rig.clock.advance(56 * time.Minute)
+	release()
+	seq := testwait.Receive(t, "the send's withdrawal of its late forward", withdrawing)
+	rig.clock.advance(-56 * time.Minute)
+	capKeepsAt(t, rig, listenerURL, seq)
+
+	rig.claim(rig.away, a, role)
+	retry := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), a)
+	rig.claim(rig.away, b, role)
+	withdraw <- struct{}{}
+	testwait.Receive(t, "the send's withdrawal mark, past its read of the claim", marking)
+	rig.claim(rig.away, a, role)
+	mark <- struct{}{}
+	requireAnswered(t, "the send that stored the late forward", testwait.Receive(t, "the send's answer", answered), a)
+
+	if lines := linesIn(rig.harness.logs.String(), "listener role send's forward was stored past its fence", map[string]any{"withdrawn": true}); len(lines) != 1 {
+		t.Fatalf("the route logged %d withdrawn forwards, want the retry's mark read as its withdrawal", len(lines))
+	}
+	subject := contracts.LegacyAgentSubject(a)
+	if past, reached := pastForwards(t, rig, subject), len(rig.stored(subject)); past != 1 || reached != 2 {
+		t.Fatalf("%s's subject holds %d forwards past the frame among %d messages, want one, event %s, beside the frame", a, past, reached, retry.EventID)
+	}
+	if others := rig.stored(contracts.LegacyAgentSubject(b)); len(others) != 0 {
+		t.Fatalf("%s's subject holds %+v, want nothing: the role came back", b, others)
+	}
+	if letters := envoyLetters(rig, crashSender); len(letters) != 0 {
+		t.Fatalf("the sender's subject holds %+v, want no letter", letters)
+	}
+}
+
+func TestARetryMeetingAFrameWhoseTakeoverCopyIsTooLargeIsForwardedPastItRatherThanAnsweredMaybeStored(t *testing.T) {
+	t.Parallel()
+	rig, listenerURL := newLateForwardRig(t)
+	var capped atomic.Pointer[bus.Client]
+	keep := rig.harness.config.keepPublish
+	rig.harness.config.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
+		if client := capped.Load(); client != nil {
+			return client.PublishStoredAckKeptFor(ctx, subject, item, msgID, kept)
+		}
+		return keep(ctx, subject, item, msgID, kept)
+	}
+	const a, b, role = "ses_lateretry_limit_route_a", "ses_lateretry_limit_route_b", "lateretry-limit-route"
+	message := paddedMessage("a withdrawn forward whose takeover copy a lowered limit refuses, met by a retry")
+	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
+	frame, err := rig.harness.client.JS().GetMsg(bus.Stream, withdrawn.seq)
+	if err != nil {
+		t.Fatalf("read the withdrawn frame at %d: %v", withdrawn.seq, err)
+	}
+	capped.Store(setupPublishTestClientOn(t, listenerURL, bus.WithMaxPayloadCap(int64(len(frame.Data)))))
+
+	var first listenerwire.PublishResponse
+	for retry := 1; retry <= 2; retry++ {
+		answer := requireAnswered(t, fmt.Sprintf("retry %d, whose forward meets the frame its takeover copy cannot store", retry),
+			rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+		if retry == 1 {
+			first = answer
+		}
+	}
+	crashAwaitEvents(t, back, []string{first.EventID}, nil, a+", from the retry forwarded past the frame")
+	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n == 0 {
+		t.Fatalf("%s's subject holds no forward past the frame, want the retry's", a)
+	}
+	for _, stored := range rig.stored(contracts.LegacyAgentSubject(crashSender)) {
+		if stored.item.Source == "envoy" && strings.HasPrefix(stored.item.DedupeKey, deadLetterKeyPrefix) {
+			t.Fatalf("the sender's subject holds Envoy's letter %+v, want none: the retry forwarded the message past the frame", stored.item)
+		}
+	}
+}
+
 func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -627,7 +984,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	send := &roleSend{w: recorder, record: &requestRecord{logger: edge.logger, line: "listener publish", laneKey: "topic", item: &item},
 		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now()}
 	send.hold(roles.Resolution{State: roles.Live, Holder: a})
-	if _, _, _, answered := send.standing(t.Context(), frame.seq); !answered {
+	if _, _, standing := send.standing(t.Context(), frame.seq); standing != frameAnswered {
 		t.Fatalf("the edge listener's send settled the late frame %d itself and answered nothing, want the 503 of a frame it cannot settle", frame.seq)
 	}
 	var refusal listenerwire.APIError

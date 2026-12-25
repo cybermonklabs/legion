@@ -61,9 +61,11 @@ export const PUBLISHED_DELIVERY =
   "only Dispatch publishes on Dispatch's lane; a topic under notifications.github., since only " +
   "the listener that receives GitHub's webhook publishes on GitHub's lane; " +
   "notifications.legion.wake and each project's notifications.legion.<project>.wake, since only " +
-  "the listener reports a Legion pod wake; and a topic " +
+  "the listener reports a Legion pod wake; a topic " +
   "under notifications.envoy.kept., notifications.envoy.resume. or notifications.envoy.takeover., " +
-  `since those lanes are the listener's own. ${storedDelivery(
+  "since those lanes are the listener's own; and a topic under notifications.envoy.brokerwake. or " +
+  "notifications.envoy.notice., since only that lane's writer stores a wake or a notice for the " +
+  `session its subject names. ${storedDelivery(
     "Every other topic the stream captures is stored",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))
   )}`;

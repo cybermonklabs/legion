@@ -157,6 +157,10 @@ var listenerSignals = []struct {
 		alarm: "handover-pending", metric: "HandoversPending",
 		filters: []string{"handover-pending-filter"},
 	},
+	{
+		alarm: "kept-copy-unaccounted", metric: "KeptCopiesUnaccounted",
+		filters: []string{"kept-copy-unaccounted-filter"},
+	},
 }
 
 func readPolicy(arn string) string {
@@ -370,7 +374,7 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 			require.Equal(t, "/ecs/example-hooks", c.Inputs["logGroupName"].StringValue(), "%s's log group", name)
 		}
 	}
-	require.Equal(t, 9, alarms)
+	require.Equal(t, 10, alarms)
 }
 
 var regexTerm = regexp.MustCompile(`%[^%]+%`)
