@@ -1412,7 +1412,7 @@ A request helper or a wrapper of the bus whose own body handles an answer, rathe
 A raw request whose subject the census cannot read writes its line in its own function too: `KeyValue.subjectsPageAt`, `subjectListed` and `lastOnSubject`.
 A subscribe that binds a durable without `SkipConsumerLookup` reads the consumer inside nats.go's `Subscribe` or `PullSubscribe`, which returns that read's API error and creates no consumer, so the function that subscribes writes its line as `CONSUMER.INFO`: `bind` in the bus, since `Client.Subscribe` takes the stream and the durable and always binds, and `RunnerConsumer.Bind`.
 After its read finds the consumer, `refusalReads.AddConsumer` calls nats.go's `AddConsumer`, which reads the consumer again and, where that read finds no consumer or no stream, sends the create and returns the create's answer.
-The error does not say which of the two requests it answers, so `refusalReads.AddConsumer` makes that call on a copy of its JetStream context, built again with the options the bus built it with and a trace of the requests the copy sends: it leaves an answer that follows a create to its caller's `CONSUMER.CREATE` line, and writes any other as `CONSUMER.INFO`, as it does every answer there on a context the bus did not build, which it cannot copy.
+The error does not say which of the two requests it answers, so `refusalReads.AddConsumer` makes that call on a copy of its JetStream context, built again with the options the bus built it with and a trace of the requests the copy sends: it leaves an answer that follows a create to its caller's `CONSUMER.CREATE` line, and writes any other as `CONSUMER.INFO`.
 These answers write no line:
 
 - an answer with no error, and a transport error, which carries no code;

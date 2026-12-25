@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -177,8 +176,8 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 			return nil, eventline.Written(err)
 		}
 		created := false
-		js, err := tracedJetStream(r.JetStreamContext, nats.ClientTrace{RequestSent: func(subject string, _ []byte) {
-			created = created || !strings.HasSuffix(subject, "CONSUMER.INFO."+stream+"."+name)
+		js, err := tracedJetStream(r.JetStreamContext, nats.ClientTrace{RequestSent: func(_ string, body []byte) {
+			created = created || len(body) != 0
 		}})
 		if err != nil {
 			return nil, err
