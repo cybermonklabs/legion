@@ -64,11 +64,58 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	if err != nil {
 		return sweepPassError(ctx, err)
 	}
+	if len(owed) == 0 {
+		s.sendOwedMessagesInstead(ctx)
+	}
 	sent := s.sendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
 	err = s.settleUnsendableMentions(ctx)
 	sent()
 	return err
+}
+
+func (s *server) sendOwedMessagesInstead(ctx context.Context) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `select message_id::text, coalesce(session_id, '') from message_deliveries
+		where state = 'pending' and attempt = 1 limit 100`)
+	if err != nil {
+		return
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, Session string }])
+	if err != nil {
+		return
+	}
+	for _, attempt := range owed {
+		if sweepStopped(ctx) {
+			return
+		}
+		if s.sendSystemFrame(ctx, systemFrame{id: attempt.ID, body: "owed", writer: attempt.Session, key: attempt.ID + ":steer", mode: "steer"}) != nil {
+			continue
+		}
+		message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", attempt.ID)
+		if err != nil {
+			continue
+		}
+		tx, err := s.begin(ctx)
+		if err != nil {
+			continue
+		}
+		err = s.deps.Events.LockOwners(ctx, tx, messageDeliveryReceipt(message, message.Author, model.MessageDelivery{}, ""))
+		var row model.MessageDelivery
+		if err == nil {
+			row, err = scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries set state = 'sent'
+				where message_id = $1 and attempt = 1 and state = 'pending' returning `+messageDeliveryColumns, attempt.ID))
+		}
+		if err == nil {
+			_, err = s.appendEvent(ctx, tx, messageDeliveryReceipt(message, message.Author, row, ""))
+		}
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		if err != nil {
+			slog.Error("dispatch: send an owed message instead of the relay", "message", attempt.ID, "error", err)
+		}
+		_ = tx.Rollback(ctx)
+	}
 }
 
 func (s *server) settleUnsendableMentions(ctx context.Context) error {
