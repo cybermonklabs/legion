@@ -1,8 +1,16 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useMemo } from "react";
+import {
+  DndContext,
+  MouseSensor,
+  pointerWithin,
+  TouchSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
-import type { Json200, Op } from "../../api/paths";
 import type { IssueSummary } from "../../api/types";
 import {
   DataTable,
@@ -14,7 +22,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
-import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
   AllInContext,
   issueTableLayout,
@@ -27,13 +35,14 @@ import {
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
 } from "../project/issues-table-model";
-import { IssueRow } from "../project/issues-table-rows";
-import { useKeymapScope } from "../shell/keymap";
+import { useRankMove } from "../rank-move/useRankMove";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
+import { closestMatching, focusOnDocument, watchFocusLeaving } from "../shell/roving";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
-
-type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
+import { type IssuesPage, issuesAcrossKey, listIssues, listMoveCache } from "./list-move-cache";
+import { RankedIssueRow } from "./RankedIssueRow";
 
 const PAGE_SIZE = 100;
 const NEAR_END_ROWS = 20;
@@ -85,6 +94,9 @@ function IssuesAcrossTable({
   total: number;
 }): ReactNode {
   useKeymapScope("project");
+  const client = useQueryClient();
+  const { move, error, pending } = useRankMove(listMoveCache(client));
+  const pagingBusy = loadingMore || pending;
   const layout = useTableLayout("dispatch-issues-across", COLUMN_LAYOUT);
   const allColumns = useIssueTableColumns(
     undefined,
@@ -120,18 +132,87 @@ function IssuesAcrossTable({
     state: TABLE_STATE,
     viewKey: "open-rank",
   });
+  const moveFocus = useRef<{ key: string; index: number; stopWatching: () => void } | null>(null);
+  useLayoutEffect(() => () => moveFocus.current?.stopWatching(), []);
+  const focusedRow = () => {
+    const row = closestMatching(document.activeElement, `[${ISSUE_ROW_ATTRIBUTE}]`);
+    return row !== null && layout.scrollRef.current?.contains(row) ? row : null;
+  };
+  const moveRow = ({ key, destination }: Parameters<typeof move>[0]) => {
+    const index = issues.findIndex((issue) => issue.key === key);
+    if (index < 0) return;
+    const to = destination(issues, index);
+    if (to < 0 || to >= issues.length || to === index) return;
+    if (focusedRow()?.getAttribute(ISSUE_ROW_ATTRIBUTE) === key) {
+      moveFocus.current?.stopWatching();
+      const stopWatching = watchFocusLeaving(
+        (into) =>
+          into instanceof Element &&
+          closestMatching(into, `[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE) ===
+            key,
+        () => {
+          moveFocus.current = null;
+        }
+      );
+      moveFocus.current = { key, index, stopWatching };
+    }
+    move({ key, destination });
+  };
+  const moveFocused = (direction: 1 | -1) => {
+    const key = focusedRow()?.getAttribute(ISSUE_ROW_ATTRIBUTE);
+    if (key != null) moveRow({ key, destination: (_shown, from) => from + direction });
+  };
+  useKeymap(TABLE_NAMES.keymap.scope, [
+    {
+      effect: "moves the reader",
+      id: "issues-move-down",
+      keys: "Shift+J",
+      label: "Move issue down",
+      when: () => focusedRow() !== null,
+      run: () => moveFocused(1),
+    },
+    {
+      effect: "moves the reader",
+      id: "issues-move-up",
+      keys: "Shift+K",
+      label: "Move issue up",
+      when: () => focusedRow() !== null,
+      run: () => moveFocused(-1),
+    },
+  ]);
+  const { focusRow } = model;
+  useLayoutEffect(() => {
+    const waiting = moveFocus.current;
+    if (waiting === null) return;
+    const index = issues.findIndex(({ key }) => key === waiting.key);
+    if (index >= 0 && index !== waiting.index) {
+      waiting.index = index;
+      if (focusOnDocument() || layout.scrollRef.current?.contains(document.activeElement)) {
+        focusRow(waiting.key, undefined, "nearest");
+      }
+    }
+    if (!pending) {
+      waiting.stopWatching();
+      moveFocus.current = null;
+    }
+  }, [focusRow, issues, layout.scrollRef, pending]);
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
+  );
+  const dragKeys = useMemo(() => issues.map(({ key }) => key), [issues]);
   const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
   useEffect(() => {
     if (
       hasMore &&
-      !loadingMore &&
+      !pagingBusy &&
       moreError === undefined &&
       lastDrawn !== undefined &&
       lastDrawn >= rows.length - NEAR_END_ROWS
     ) {
       onLoadMore();
     }
-  }, [hasMore, lastDrawn, loadingMore, moreError, onLoadMore, rows.length]);
+  }, [hasMore, lastDrawn, pagingBusy, moreError, onLoadMore, rows.length]);
 
   return (
     <AllInContext.Provider value={issues.length === total}>
@@ -141,41 +222,60 @@ function IssuesAcrossTable({
           {total} {total === 1 ? "open issue" : "open issues"} in board order.
         </p>
       </div>
-      <DataTable
-        empty="No open issues."
-        fillColumn="title"
-        filterCounts={NO_COUNTS}
-        label="Issues across projects"
-        model={model}
-        noun={{
-          group: { one: "group", many: "groups" },
-          line: { one: "row", many: "rows" },
-          many: "issues",
-          one: "issue",
+      {error === undefined ? null : (
+        <p className={`mb-3 text-sm ${dangerText}`} role="alert">
+          {error}
+        </p>
+      )}
+      <DndContext
+        collisionDetection={pointerWithin}
+        onDragEnd={({ active, over }) => {
+          if (over === null || active.id === over.id) return;
+          moveRow({
+            key: String(active.id),
+            destination: (shown) => shown.findIndex(({ key }) => key === over.id),
+          });
         }}
-        onOpenFilterChange={ignoreTableChange}
-        openFilter={undefined}
-        renderGroup={() => null}
-        renderRow={({ index, measure, row }) => (
-          <IssueRow
-            busy={false}
-            index={index}
-            measure={measure}
-            moved={NO_MOVES}
-            onStartNext={undefined}
-            row={row}
+        sensors={sensors}
+      >
+        <SortableContext items={dragKeys} strategy={verticalListSortingStrategy}>
+          <DataTable
+            empty="No open issues."
+            fillColumn="title"
+            filterCounts={NO_COUNTS}
+            label="Issues across projects"
+            model={model}
+            noun={{
+              group: { one: "group", many: "groups" },
+              line: { one: "row", many: "rows" },
+              many: "issues",
+              one: "issue",
+            }}
+            onOpenFilterChange={ignoreTableChange}
+            openFilter={undefined}
+            renderGroup={() => null}
+            renderRow={({ index, measure, row }) => (
+              <RankedIssueRow
+                busy={false}
+                index={index}
+                measure={measure}
+                moved={NO_MOVES}
+                onStartNext={undefined}
+                row={row}
+              />
+            )}
+            scrollTestId="issues-across-scroll"
           />
-        )}
-        scrollTestId="issues-across-scroll"
-      />
+        </SortableContext>
+      </DndContext>
       {moreError === undefined ? (
-        <ShowMore fetching={loadingMore} hasMore={hasMore} onFetch={onLoadMore} />
+        <ShowMore fetching={pagingBusy} hasMore={hasMore} onFetch={onLoadMore} />
       ) : (
         <QueryError
           error={moreError}
           message="Could not load more issues."
           onRetry={onLoadMore}
-          retrying={loadingMore}
+          retrying={pagingBusy}
         />
       )}
     </AllInContext.Provider>
@@ -187,7 +287,7 @@ function IssuesAcross(): ReactNode {
   const issues = useInfiniteQuery({
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
-    queryKey: ["issues-across", "open-rank"],
+    queryKey: issuesAcrossKey,
     queryFn: ({ pageParam }) =>
       api.get(
         "/api/v2/issues",
@@ -199,13 +299,7 @@ function IssuesAcross(): ReactNode {
   });
   const { fetchNextPage } = issues;
   const loadMore = useCallback(() => void fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
-  const rows = useMemo(() => {
-    const byKey = new Map<string, IssueSummary>();
-    for (const page of issues.data?.pages ?? []) {
-      for (const issue of page.items ?? []) byKey.set(issue.key, issue);
-    }
-    return [...byKey.values()];
-  }, [issues.data]);
+  const rows = useMemo(() => listIssues(issues.data?.pages ?? []), [issues.data]);
   const total = issues.data?.pages.at(-1)?.total;
 
   return (

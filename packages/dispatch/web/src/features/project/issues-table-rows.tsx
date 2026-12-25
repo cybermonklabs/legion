@@ -1,5 +1,5 @@
 import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useContext, useRef, useState } from "react";
+import { type ComponentPropsWithoutRef, type ReactNode, useContext, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
 import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
@@ -35,6 +35,7 @@ export function IssueRow({
   moved,
   onStartNext,
   row,
+  rowProps,
 }: {
   busy: boolean;
   index: number;
@@ -42,6 +43,10 @@ export function IssueRow({
   moved: ReadonlySet<string>;
   onStartNext: ((key: string) => void) | undefined;
   row: Row<Item>;
+  rowProps?: Pick<
+    ComponentPropsWithoutRef<"tr">,
+    "onDragStart" | "onMouseDown" | "onTouchStart" | "style"
+  >;
 }): ReactNode {
   const { issue, queue } = row.original;
   const allIn = useContext(AllInContext);
@@ -56,6 +61,7 @@ export function IssueRow({
       data-moved={changed || undefined}
       ref={measure}
       tabIndex={-1}
+      {...rowProps}
     >
       <DataTableCells
         cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
