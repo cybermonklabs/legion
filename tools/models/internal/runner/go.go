@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -253,15 +254,14 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 	return &declared, nil
 }
 
-func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest, dir string) (report.Row, error) {
-	env := s.goEnv(m, s.Root, "", depth)
+func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest, tree string) (report.Row, error) {
+	root := cmp.Or(tree, s.Root)
+	env := s.goEnv(m, root, "", depth)
 	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath}
 	if row.Fault != "" {
 		delete(env, "LEGION_MODELS_GO_EXEC")
 	}
-	if dir == "" {
-		dir = filepath.Join(s.Root, test.Module, test.Package)
-	}
+	dir := filepath.Join(root, test.Module, test.Package)
 	if runner := env["LEGION_MODELS_GO_EXEC"]; runner != "" {
 		root := env["TEST_SRCDIR"]
 		if !filepath.IsAbs(root) || !filepath.IsLocal(runner) {
@@ -280,6 +280,17 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 	delete(env, "TESTBRIDGE_TEST_ONLY")
 	delete(env, "TESTBRIDGE_TEST_RUNNER_FAIL_FAST")
 	delete(env, "TEST_TOTAL_SHARDS")
+	if len(declared.expected) == 0 {
+		names, err := s.declaredSelected(ctx, declared, dir, env, test.Run)
+		if errors.Is(err, context.Canceled) {
+			return report.Row{}, err
+		}
+		if err != nil {
+			row.Verdict = noResult(manifest.OneLine(err.Error()))
+			return row, nil
+		}
+		declared.expected = names
+	}
 	out := s.capture(ctx, checker.Command{
 		Args: argv, Dir: dir, Env: env, SplitStderr: true,
 	})

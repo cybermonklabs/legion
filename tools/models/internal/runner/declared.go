@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -374,15 +375,35 @@ func (s *session) declaredBinary(m manifest.Model, test manifest.GoTest) (*decla
 	if !ok {
 		return nil, fmt.Errorf("%s names no binary for Go test %s", DeclaredKey, test.Name)
 	}
-	match := literalRun.FindStringSubmatch(test.Run)
-	if match == nil {
-		return nil, fmt.Errorf("Go test %s runs pattern %q, which does not name its tests, so its declared binary's run cannot be checked", test.Name, test.Run)
-	}
 	if b.ImportPath == "" || s.declared.Test2JSON == "" {
 		return nil, fmt.Errorf("%s must name the import path of Go test %s and test2json", DeclaredKey, test.Name)
 	}
-	return &declaredGoTest{Model: m.ID, Module: test.Module, Package: test.Package, ImportPath: b.ImportPath, Binary: b.Binary, Test2JSON: s.declared.Test2JSON,
-		expected: strings.Split(match[1]+match[2], "|")}, nil
+	declared := &declaredGoTest{Model: m.ID, Module: test.Module, Package: test.Package, ImportPath: b.ImportPath, Binary: b.Binary, Test2JSON: s.declared.Test2JSON}
+	if match := literalRun.FindStringSubmatch(test.Run); match != nil {
+		declared.expected = strings.Split(match[1]+match[2], "|")
+	}
+	return declared, nil
+}
+
+func (s *session) declaredSelected(ctx context.Context, declared *declaredGoTest, dir string, env checker.Env, pattern string) ([]string, error) {
+	top, _, _ := strings.Cut(pattern, "/")
+	out := s.declaredCapture(ctx, []string{declared.Binary, "-test.list=" + top}, dir, maps.Clone(env), checker.Timeout)
+	if out.Problem == checker.Interrupted {
+		return nil, context.Canceled
+	}
+	if out.Incomplete() || out.Code != 0 {
+		return nil, fmt.Errorf("the declared binary did not list the tests %s selects: %s", pattern, cmp.Or(out.Problem, manifest.OneLine(out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	}
+	var names []string
+	for line := range manifest.Lines(out.Text) {
+		if manifest.IsIdent(line) {
+			names = append(names, line)
+		}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("the declared binary lists no test that %s selects", pattern)
+	}
+	return names, nil
 }
 
 func (s *session) declaredFuzz(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row) (report.Row, error) {
@@ -463,28 +484,27 @@ func (s *session) declaredGoFault(ctx context.Context, m manifest.Model, f manif
 		return faultError(row, err.Error())
 	}
 	declared.Binary = b.Binary
-	dir := ""
+	tree := ""
 	if len(b.Files) != 0 {
 		work, err := os.MkdirTemp(s.work, "fault-")
 		if err != nil {
 			return faultError(row, err.Error())
 		}
 		defer os.RemoveAll(work)
-		pkg := filepath.Join(test.Module, test.Package)
 		files := map[string]string{}
 		for path, copy := range b.Files {
-			rel, err := filepath.Rel(pkg, path)
-			if err != nil || !filepath.IsLocal(rel) {
-				return faultError(row, fmt.Sprintf("Go fault %s patches %s, outside the package %s its test runs in", f.Name, path, pkg))
+			rel := filepath.Clean(path)
+			if !filepath.IsLocal(rel) {
+				return faultError(row, fmt.Sprintf("Go fault %s patches %s, outside the checkout its test reads", f.Name, path))
 			}
 			files[rel] = copy
 		}
-		dir = filepath.Join(work, "package")
-		if err := overlay(filepath.Join(s.Root, pkg), dir, files, ""); err != nil {
+		tree = filepath.Join(work, "checkout")
+		if err := overlay(s.Root, tree, files, ""); err != nil {
 			return faultError(row, err.Error())
 		}
 	}
-	row, err = s.runDeclaredGoTest(ctx, m, test, depth, row, declared, dir)
+	row, err = s.runDeclaredGoTest(ctx, m, test, depth, row, declared, tree)
 	if err != nil {
 		return faultError(row, err.Error())
 	}

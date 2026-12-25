@@ -408,8 +408,6 @@ func declaredGoFixture(t *testing.T) *declaredFixture {
 	return f
 }
 
-// goPackageRun is the test2json stream of one run of a package whose tests gave these results, in
-// order; a binary that runs two selected tests prints one such run, not one per test.
 func goPackageRun(results ...[2]string) string {
 	out := ""
 	for _, r := range results {
@@ -496,5 +494,70 @@ func TestDeclaredGoFaultWaitsForItsBaselineAndNamesAMissingBinary(t *testing.T) 
 	run, status := f.run(t, "go-tests")
 	if row, ok := rowOf(run.Rows, "agrees", "go-tests", "go-drops"); status != 1 || !ok || row.Verdict.Detail != unpatched || len(f.commands) != 1 {
 		t.Errorf("status %d, fault row %+v (found %v), %d commands", status, row.Verdict, ok, len(f.commands))
+	}
+}
+
+func TestDeclaredGoTestListsASubtestPatternsTestsFromItsBinary(t *testing.T) {
+	f := declaredGoFixture(t)
+	f.m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "lean", Package: ".", Run: "^TestComparison/zero$", Tags: []string{"leanlink"}}}
+	f.m.Faults, f.declared.GoFaults = nil, nil
+	var listed, ran []string
+	f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		f.commands = append(f.commands, c)
+		if slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "-test.list=") }) {
+			listed = c.Args
+			return checker.Output{Text: "TestComparison\n"}
+		}
+		ran = c.Args
+		return checker.Output{Text: goEvents("TestComparison", "pass")}
+	}
+	run, status := f.run(t, "go-tests")
+	row, ok := rowOf(run.Rows, "agrees", "go-tests", "")
+	if status != 0 || !ok || row.Verdict.Status != verdict.Pass {
+		t.Fatalf("status %d, row %+v (found %v), want PASS of the listed tests; rows %+v", status, row.Verdict, ok, run.Rows)
+	}
+	if !slices.Equal(listed, []string{filepath.Join(f.srcdir, "_main/comparison.test"), "-test.list=^TestComparison"}) {
+		t.Errorf("listing command %v, want the declared binary listing ^TestComparison", listed)
+	}
+	if !slices.Contains(ran, "-test.run=^TestComparison/zero$") {
+		t.Errorf("run command %v, want it to run the subtest pattern", ran)
+	}
+}
+
+func TestDeclaredGoFileFaultRunsFromACheckoutOverlayItsInputsPointInto(t *testing.T) {
+	for _, tc := range []struct{ name, input string }{
+		{"a file of the package", "lean/testdata/inputs/data.txt"},
+		{"a file outside the package", "inputs/data.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := declaredGoFixture(t)
+			f.m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "lean", Package: ".", Run: "^TestSeeds$", Tags: []string{"leanlink"}}}
+			f.m.Faults = []manifest.Fault{{Name: "inputs-row", Patch: "faults/inputs-row.patch", Violates: "agrees"}}
+			f.m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: tc.input}}
+			file(t, f.r.Root, tc.input, "baseline\n")
+			file(t, f.srcdir, "_main/data.patched", "patched\n")
+			f.declared.GoFaults = map[string]DeclaredBinary{"inputs-row": {Binary: "_main/comparison.test", Files: map[string]string{tc.input: "_main/data.patched"}}}
+			var seen []string
+			f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				f.commands = append(f.commands, c)
+				data, err := os.ReadFile(strings.Split(c.Env["LEGION_MODEL_INPUTS"], "\n")[0])
+				if err != nil {
+					return checker.Output{Code: 1, Text: err.Error()}
+				}
+				seen = append(seen, string(data))
+				if string(data) == "patched\n" {
+					return checker.Output{Text: goEvents("TestSeeds", "fail")}
+				}
+				return checker.Output{Text: goEvents("TestSeeds", "pass")}
+			}
+			run, status := f.run(t, "go-tests")
+			row, ok := rowOf(run.Rows, "agrees", "go-tests", "inputs-row")
+			if status != 0 || !ok || row.Verdict.Status != verdict.Pass {
+				t.Fatalf("status %d, fault row %+v (found %v), want the fault caught; the runs read %q; rows %+v", status, row.Verdict, ok, seen, run.Rows)
+			}
+			if !slices.Equal(seen, []string{"baseline\n", "patched\n"}) {
+				t.Errorf("the baseline and the fault read %q through LEGION_MODEL_INPUTS, want the baseline bytes and then the patched bytes", seen)
+			}
+		})
 	}
 }
