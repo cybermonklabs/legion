@@ -746,6 +746,35 @@ check "refuses a pass, which no group file of this repository writes" \
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 6)"
 rm "$root/$dir/test_groups.bzl"
 
+echo "case: rule 1 refuses a load() Starlark's parser refuses, and names the missing tests of its file all the same"
+cat > "$root/$dir/test_groups.bzl" <<'BZL'
+load(alias = "second", ":helper.bzl", "first")
+load(":helper.bzl", , "first")
+load(":helper.bzl", b"first")
+load(":helper.bzl", 1)
+load(":helper.bzl", "first",)
+GROUPS = [[
+    "TestGoneLoadFile",
+]]
+BZL
+defaults
+run_check groups_load_malformed
+check "exits 1" "$(is "$status" 1)"
+check "refuses an alias where the module's label stands" \
+  "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read the load() of line 1, which Starlark refuses: its first argument alias = 'second' is an alias, where the module's label stands")"
+check "refuses an empty argument between two commas" \
+  "$(contains "$out" "^$dir/test_groups.bzl:2: this check does not read the load() of line 2, which Starlark refuses: it holds an argument that is empty")"
+check "refuses a bytes operand instead of failing on it" \
+  "$(contains "$out" "^$dir/test_groups.bzl:3: this check does not read the load() of line 3, which Starlark refuses: the argument b\"first\" is no string")"
+check "refuses a number operand" \
+  "$(contains "$out" "^$dir/test_groups.bzl:4: this check does not read the load() of line 4, which Starlark refuses: the argument 1 is no string and no name = string")"
+check "takes a load that ends in one comma" \
+  "$(is "$(contains "$out" "test_groups.bzl:5: ")" false)"
+check "names the missing test of the file, which no refusal hides" \
+  "$(contains "$out" "^$dir/test_groups.bzl:7: its group names TestGoneLoadFile, which no _test.go file of $dir")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 5)"
+rm "$root/$dir/test_groups.bzl"
+
 echo "case: rule 1 refuses a group whose value Starlark and Python read differently, and names what a line holds"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestExisting(t *testing.T) {}\n' > "$root/$dir/existing_test.go"
 cat > "$root/$dir/test_groups.bzl" <<'BZL'

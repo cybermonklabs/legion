@@ -335,43 +335,57 @@ def load_calls(text: str) -> list:
 
 def load_refusal(tokens) -> str | None:
     """Why Starlark refuses the load() whose argument tokens these are, or None where it takes it.
-    Starlark's rule (its specification's load statement, and Bazel's): the first positional
-    argument is a string label of the file to load, every other positional argument is a string
-    naming one of that file's symbols, and a keyword argument binds a local name to such a string.
-    A keyword argument may stand before a positional one. A symbol that begins with an underscore
-    is private and loads nowhere, and a load() that names no symbol is an error."""
+    Starlark's rule (its specification's load statement, and Bazel's parser): the first argument is
+    a string label of the file to load, and every argument after it is either a string naming one
+    of that file's symbols or a name bound to such a string, in any order. One trailing comma is
+    allowed and an empty argument is not; a symbol that begins with an underscore is private and
+    loads nowhere; a load() that names no symbol is an error; and an argument that is no string,
+    a bytes or a number among them, is no load() argument."""
     arguments, held = [], []
-    for token in [*tokens, tokenize.TokenInfo(tokenize.OP, ",", (0, 0), (0, 0), "")]:
-        if token.string == "," and token.type == tokenize.OP:
-            if held:
-                arguments.append(held)
+    for token in tokens:
+        if token.type == tokenize.OP and token.string == ",":
+            arguments.append(held)
             held = []
         else:
             held.append(token)
-    label, symbols = None, 0
+    arguments.append(held)
+    if arguments and not arguments[-1]:
+        arguments.pop()
+    if not arguments:
+        return "it names no module to load"
+    read = []
     for argument in arguments:
+        if not argument:
+            return "it holds an argument that is empty, between two commas"
+        written = " ".join(token.string for token in argument)
         if len(argument) == 1 and argument[0].type == tokenize.STRING:
-            value, name = ast.literal_eval(argument[0].string), None
+            name, source = None, argument[0].string
         elif (len(argument) == 3 and argument[0].type == tokenize.NAME and argument[1].string == "="
                 and argument[2].type == tokenize.STRING):
-            value, name = ast.literal_eval(argument[2].string), argument[0].string
+            name, source = argument[0].string, argument[2].string
         else:
-            return f"the argument {' '.join(token.string for token in argument)} is no string and no name = string"
-        if name is None and label is None:
-            label = value
-            if not label.startswith(("//", "@", ":")):
-                return f"its first argument {label!r} is no label"
-            continue
-        symbols += 1
+            return f"the argument {written} is no string and no name = string"
+        try:
+            value = ast.literal_eval(source)
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            return f"the argument {written} is no string this check can read"
+        if not isinstance(value, str):
+            return f"the argument {written} is no string"
+        read.append((name, value))
+    label_name, label = read[0]
+    if label_name is not None:
+        return f"its first argument {label_name} = {label!r} is an alias, where the module's label stands"
+    if not label.startswith(("//", "@", ":")):
+        return f"its first argument {label!r} is no label"
+    if len(read) == 1:
+        return "it names no symbol to load"
+    for _, value in read[1:]:
         if not value:
             return "a symbol is empty"
         if value.startswith("_"):
             return f"the symbol {value!r} is private, so it loads nowhere"
-    if label is None:
-        return "its first argument is no string label"
-    if not symbols:
-        return "it names no symbol to load"
     return None
+
 
 
 
