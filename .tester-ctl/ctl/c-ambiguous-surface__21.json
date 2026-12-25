@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 21,
+ "control": "In another, read suites of a named workflow that disagree as ambiguous: the failed-then-passing entry row reads ambiguous, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads a pass from a passing suite of the named workflow that followed a failed one' fails: the two suites of named.yaml for rise / test disagree, so the row reads no_result/ambiguous where requireCI wants pass from ci-run:149700002002. The passing-then-failing row (fall / test) fails too.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.choose: answers CaseAmbiguous where the name has a workflows entry and its counting runs stand in two or more suites that did not all conclude alike."
+}

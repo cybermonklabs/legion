@@ -1,0 +1,10 @@
+{
+ "check": "c-attempts-surface",
+ "n": 5,
+ "control": "In a fifth, keep the whole mark across a write that found no runs member: after the base listener's write, the stored state decides from the one run left in place of reading unread, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'after a listener of the base's build writes the stamped head's record once and the head's listener once more, its stored states read unread, and the settler asks a whole read' fails: after the head's listener writes stampedDocs the record of #92 reads runs_whole (t.Errorf 'after the head's listener wrote the record of #92 again it reads runs_whole'), and requireStoredStates times out because c-scan decides absent from the one CodeQL run left instead of reading unread.",
+ "change": "packages/envoy/internal/cistore/write.go, Store.write, its stored() decode: a record read that holds no runs member (as a listener built before the record's runs member leaves it) is set RunsWhole before the mutation, so this build's next write keeps the record whole across that write.",
+ "note": "v53's sentence reads 'after that write' (the record written back through the record's type at 8e17eec7), where this JSON's control reads 'after the base listener's write'. The site and the patch are unchanged.",
+ "control_v53": "In a fifth, keep the whole mark across a write that found no runs member: after that write, the stored state decides from the one run left in place of reading unread, and the test fails."
+}

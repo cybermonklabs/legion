@@ -1,0 +1,9 @@
+{
+ "check": "c-gate-surface",
+ "n": 5,
+ "control": "In another, read the record twice at the head: the log line names two gets of one key, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "expect": "assertion record-reads-counted fails: every ACME-1 gate count line ('dispatch: merge gate: read the listener's CI record at a head') names watches=2 and gets=2 (gets=4 at #4's overflowed head) in place of 1 and 1 (2), so miscounted is non-empty. Answers and undecided lines are unchanged, so the earlier assertions hold.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIRecordsAt (the legacy gate read): right after gate.noteRecords and before its read of the record, the gate calls readCIRecordedHead once more on the same counted ctx and discards the answer, so each head's record is read twice.",
+ "note": "Placed by hand: patch -F3 put the old line at the top of the loop, before owner, repo and pulls exist. It now sits after gate.noteRecords, right before the counted read. Legacy mode only: the event subtest's gate reads through readCIRecordAt, which this patch leaves unchanged, so only the legacy part of TestMergeBotResultsReadsRuntime can fail."
+}

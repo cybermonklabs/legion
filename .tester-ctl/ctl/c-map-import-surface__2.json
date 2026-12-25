@@ -1,0 +1,9 @@
+{
+ "check": "c-map-import-surface",
+ "n": 2,
+ "control": "In another copy, write the version outside the sync's guarded write: the overtaken sync stores one, and the test fails.",
+ "test": "TestResultsRulesImportTheMap",
+ "expect": "Subtest 'a sync that another process's sync overtook stores no version of the file it read' fails in requireMap(stored, freshVersion): the held sync, once released, inserts the stale file's ci_check_maps row in a transaction of its own before its guarded write (the xmin-guarded source update and the read_seq-guarded head write) refuses it, so ci_check_maps holds [first, fresh, stale] where the test wants [first, fresh].",
+ "change": "packages/envoy/internal/dispatch/architecture/ci_checks_map.go, Importer.readCIChecksMap: inserts the version it read into ci_check_maps at once (insertCIChecksMap in its own Importer.inTransaction) and hands back the write with that row's id, so the version is stored outside the transaction that ends the sync.",
+ "note": "Re-cut so that each '-' run appears once in the file: the return's three lines become one composite literal assigned to write. Same behaviour as the patch -F3 placement."
+}

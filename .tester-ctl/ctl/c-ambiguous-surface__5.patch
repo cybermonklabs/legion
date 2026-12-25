@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..059a9c8f02 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -330,6 +330,10 @@ func (s *selection) suiteOutcome(name string, ran []Run) Answer {
+ 			newest, newestAttempt = run, numbers[index]
+ 		}
+ 	}
++	// Planted (c-ambiguous-surface control 5): the newest attempt's run decides, whatever the jobs of the name.
++	if !unplaced {
++		return decided(newest)
++	}
+ 	if !unplaced && !twoJobs {
+ 		return decided(newest)
+ 	}

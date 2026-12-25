@@ -1,0 +1,11 @@
+{
+ "check": "c-gate-surface",
+ "n": "event",
+ "control": "In the event mode, have readCIRecordAt list the head's check runs at GitHub on a gate read: the subtest event records check-run listings of the heads, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "subtest": "event",
+ "expect": "Subtest event (runtimeResultsEventReads) fails at assertion no-check-run-listing: each gate read at a head of an issue whose checks CI proves lists that head's check runs at the GitHub fake, so h.listingsAt(gateHeads) > 0. The legacy part of the test is unchanged.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIRecordAt (the event-mode reader): on a gate read (gate != nil), before evidence.Read of each head's record, it lists the head's check runs at GitHub with s.readCIRuns (readCIRunPages: s.deps.GitHub.RepositoryToken and ScanCommitCheckRuns) for the asked names, and discards the listing.",
+ "note": "Assumes the event-mode server holds a GitHub client in deps.GitHub, as the brief states [INFERENCE: not run]. With a nil client, readCIRuns answers an error from RepositoryToken and lists nothing.",
+ "run": "^TestMergeBotResultsReadsRuntime$/^event$"
+}

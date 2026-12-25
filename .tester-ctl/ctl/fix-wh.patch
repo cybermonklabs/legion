@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/webhook/github.go b/packages/envoy/internal/webhook/github.go
+index ac54780aae..9c5e0ca324 100644
+--- a/packages/envoy/internal/webhook/github.go
++++ b/packages/envoy/internal/webhook/github.go
+@@ -220,10 +220,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
+ 			} else {
+ 				err = ci.RecordSuiteEvent(answer, o)
+ 			}
+-			if errors.Is(err, bus.ErrRefused) {
+-				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
+-				continue
+-			} else if err != nil {
++			if err != nil {
+ 				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
+ 				return
+ 			}

@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 10,
+ "control": "In a tenth, clear the request at any settle that finds what its own issue's checks need: the second issue's stored state stays unread after the pass, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'where two issues hold one pull request, the issue whose check needs the withheld suite settles first and asks a whole read, and the issue whose check needs a recorded suite settles after it and leaves the request' fails: the settle of the issue whose c-lint needs only the recorded suite clears #96's whole-read request (t.Errorf 'after the settle of ..., the whole-read request of #96 names \"\"'). The pass then stamps #96 with no whole read, so subtest 'the issue whose check needs the withheld suite stores what dispatch results reads' fails: that issue's c-build stays unread, and dispatch results reads unread, not pass.",
+ "change": "packages/envoy/internal/dispatch/api/check_states_ci.go, checkStatesListenerCIAt (the legacy settler): a pull request counts as settled where its record is found and this settle's own checks need no read (settled := found && !needsRead), in place of a whole record holding every suite, so a settle that finds what its own issue's checks need clears the request.",
+ "note": "At this head the legacy settler is checkStatesListenerCIAt; the event mode settles through checkStatesCIAt (cievents), which this patch leaves unchanged."
+}

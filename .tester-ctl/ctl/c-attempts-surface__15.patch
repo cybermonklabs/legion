@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..3ef1095d36 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -496,7 +496,7 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
+ 			}
+ 		}
+ 		atHeads[index].answers = answers
+-		if reader.readOnly || s.deps.CIRecords == nil || len(pulls.open) == 0 || recordErr != nil || recorded.Overflowed ||
++		if s.deps.CIRecords == nil || len(pulls.open) == 0 || recordErr != nil || recorded.Overflowed ||
+ 			!ciListsUnheldSuite(read.runs, recorded.HeldSuites) {
+ 			continue
+ 		}

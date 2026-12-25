@@ -1,0 +1,154 @@
+diff --git a/packages/envoy/internal/dispatch/cireconcile/pass.go b/packages/envoy/internal/dispatch/cireconcile/pass.go
+index da7f40373b..122c9c6697 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/pass.go
++++ b/packages/envoy/internal/dispatch/cireconcile/pass.go
+@@ -28,22 +28,19 @@ type unreadHead struct {
+ 	readCarried bool
+ 	wholeAsked  bool
+ 	expired     bool
+-	via         string
+ }
+ 
+ const (
+ 	currentCIStamp = `(h.ci_read_sha is not distinct from h.head_sha
+ 		and h.ci_read_version is not distinct from h.ci_head_version
+ 		and coalesce(h.ci_read_version, 0) > 0)`
+-	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null and lower(h.read_via) <> lower(h.repo))`
+ 	headsQuerySelect = `
+ 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
+-	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false),
+-	  case when ` + wholeReadVia + ` then h.read_via else '' end
++	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false)
+ 	from pull_request_heads h
+ 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
+ 	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
+-	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + `)`
++	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha`
+ 	headsQueryOrder = `
+ 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
+ 	  and not exists (
+@@ -83,7 +80,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
+ 	var heads []unreadHead
+ 	for rows.Next() {
+ 		var head unreadHead
+-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired, &head.via); err != nil {
++		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired); err != nil {
+ 			return nil, held, err
+ 		}
+ 		heads = append(heads, head)
+@@ -540,9 +537,6 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
+ }
+ 
+ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
+-	if head.via != "" {
+-		return r.takeUpWholeReadVia(ctx, writer, head, c)
+-	}
+ 	if _, held := r.givenUp[head.key()]; held {
+ 		c.gaveUp++
+ 		r.giveUp(ctx, writer, head)
+@@ -745,105 +739,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
+ 	return nil
+ }
+ 
+-func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
+-	fail := func(err error) {
+-		githubreads.NoteFailure(ctx, err)
+-		fields := []any{"repository", head.repo, "read_via", head.via, "pr", head.number, "sha", head.sha, "error", err}
+-		if permanentVerifyFailure(err) {
+-			c.gaveUp++
+-			r.Logger.Warn("ci reconcile dropped a whole read through the repository its row was read through: no later read of it mends its failure", fields...)
+-			r.clearWholeRead(ctx, head)
+-			return
+-		}
+-		c.failed++
+-		retry := r.headFailed(head, r.clock())
+-		r.Logger.Warn("ci reconcile did not read a head whole through the repository its row was read through", append(fields, "retry_in", retry.String())...)
+-	}
+-	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.via))
+-	if err != nil {
+-		c.gaveUp++
+-		r.Logger.Warn("ci reconcile dropped a whole read through a repository whose name GitHub does not allow",
+-			"repository", head.repo, "read_via", head.via, "pr", head.number, "error", err)
+-		r.clearWholeRead(ctx, head)
+-		return nil
+-	}
+-	if at := r.limited(ctx, githubapp.AppScope); at != nil {
+-		return at
+-	}
+-	if current, err := r.stillCurrent(ctx, r.Pool, head); err != nil || !current {
+-		if err != nil && !r.cutShort(ctx, c) {
+-			fail(err)
+-		}
+-		return nil
+-	}
+-	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
+-	if at := r.stopAt(err, githubapp.AppScope); at != nil {
+-		return at
+-	}
+-	if err != nil {
+-		if !r.cutShort(ctx, c) {
+-			fail(err)
+-		}
+-		return nil
+-	}
+-	scope := r.GitHub.TokenScope(token)
+-	if at := r.limited(ctx, scopes(scope)...); at != nil {
+-		return at
+-	}
+-	number := strconv.Itoa(head.number)
+-	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
+-	answer, err := r.readWhole(ctx, pull, c)
+-	if err != nil {
+-		if at := r.stopAt(err, scope); at != nil {
+-			return at
+-		}
+-		if !r.cutShort(ctx, c) {
+-			fail(err)
+-		}
+-		return nil
+-	}
+-	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.via, answer.suites); ok {
+-		pull.owner, pull.repo = gitHubOwner, gitHubName
+-	}
+-	before, _ := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
+-	if err := r.readWorkflowRuns(ctx, pull, before, &answer, c); err != nil {
+-		return r.stopAt(err, scope)
+-	}
+-	c.heads++
+-	c.mark(pull)
+-	var changed, landed bool
+-	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+-		return r.stillCurrent(ctx, tx, head)
+-	}, func() {
+-		changed, landed = r.record(ctx, writer, pull, answer)
+-	})
+-	switch {
+-	case err != nil:
+-		if !r.cutShort(ctx, c) {
+-			fail(err)
+-		}
+-		return nil
+-	case !wrote:
+-		return nil
+-	}
+-	if changed {
+-		c.records++
+-	}
+-	if !landed {
+-		c.failed++
+-		r.headFailed(head, r.clock())
+-		return nil
+-	}
+-	if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
+-		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
+-			"repository", head.repo, "read_via", head.via, "pr", head.number, "sha", head.sha, "error", err)
+-		return nil
+-	}
+-	delete(r.headWaits, head.key())
+-	r.clearWholeRead(ctx, head)
+-	return nil
+-}
+-
+ func deadlineText(at pgtype.Timestamptz) string {
+ 	if at.InfinityModifier == pgtype.Infinity {
+ 		return "infinity"

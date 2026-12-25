@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..80628c273b 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -396,6 +396,9 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader,
+ 		owner, repo, recordErr := refs.SplitGitHubRepo(head.Repo)
+ 		if recordErr == nil {
+ 			gate.noteRecords(owner, repo, pulls.numbers, head.HeadSHA)
++			// Planted (c-gate-surface control 5): the gate reads the head's record twice, on the same
++			// counted context, and discards the first answer.
++			_, _ = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
+ 			recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
+ 		}
+ 		at.undecided = ciCaseRecordUndecided

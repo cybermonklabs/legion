@@ -1,0 +1,9 @@
+{
+  "test": "TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp",
+  "run": "^TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp$/^the_merge-(window|bot)_App.s_run_Dispatch_wrote_first_under_another_App.s_newer_run$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/cistore/cistore.go, State.reconcileCIAppRuns: the pruning loop's condition `app == ownApp || app == primary.AppID || run.CheckRunID == primary.CheckRunID` loses `app == ownApp ||`. The listener's write of the window's or the bot's own completion (ownApp = s.ownCheckApp(key), passed by applyCheckRun since 50a38882) then leaves in ChecksByApp the entry that Dispatch's writer, told no App, put there for that App, so the hash does not return to its value before Dispatch's write.",
+  "expect": "merge_window_test.go:334 in both subtests: \"after the listener's completion of run %d, App %s's run of %s among the per-App runs is %+v (held true) and the snapshot %s; want none and the snapshot %s of the record before Dispatch wrote the run\" (run 5 of App 5341305 for merge-window, run 3 of App 5341240 for merge-bot). The check at line 324 (Dispatch's write put the run among the per-App runs) passes first."
+}

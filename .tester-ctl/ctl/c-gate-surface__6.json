@@ -1,0 +1,11 @@
+{
+ "check": "c-gate-surface",
+ "n": 6,
+ "control": "In another, list the head's check runs at the gate: the fake records a check-run listing during the gate's read, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "expect": "assertion no-check-run-listing fails: each gate read at an ACME-1 head sends GET /repos/.../commits/<head>/check-runs to the GitHub fake, so h.listingsAt(ACME-1's heads) > 0. Only window-lists-other-app-pass comes before it, and it reads the window's row alone.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIRecordsAt (the legacy gate read): at a read that names a commit, after reading the record, the gate lists the head's check runs at GitHub (s.readCIRuns) and, where the listing answers, gives the selection the listed runs (RunsWhole) in place of the record's.",
+ "control_v49": "In another, list the head's check runs at the gate: the fake records a check-run listing during the gate's read, for the heads of both issues, and the test fails.",
+ "expect_v49": "At the final head: the no-check-run-listing row fails for the heads of both ACME-1 and ACME-2.",
+ "note": "v53's sentence adds 'for the heads of both issues' (control_v49); the patch lists at every gate read at a head. Legacy mode only: the event subtest's gate reads through readCIRecordAt, which this patch leaves unchanged, so only the legacy part of TestMergeBotResultsReadsRuntime can fail."
+}

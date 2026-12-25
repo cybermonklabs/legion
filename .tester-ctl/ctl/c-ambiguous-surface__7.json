@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 7,
+ "control": "In other copies: leave the runs and the recovery out of the detail of the two-job rows, and those rows fail",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtests 'dispatch results reads ambiguous two jobs of one name in one attempt that disagree, naming each with its attempt', 'dispatch results reads ambiguous a suite whose first attempt holds a fail and a pass of the name and whose second a pass', 'dispatch results reads ambiguous that suite with the first attempt's pass skipped' and 'dispatch results reads that suite ambiguous once its third attempt holds a pass and a skipped run of the name' fail in ambiguousRequireTwoJobs: they still read ambiguous, but the detail names no run URL, no 'attempt N', and neither 'distinct names' nor 'new head'.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.suiteDetail: where every run is placed (two jobs of one name), returns a detail with no runs and no recovery: only the name, place, suite path and workflow run id."
+}

@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/cichecks.go b/packages/envoy/internal/dispatch/cichecks/cichecks.go
+index a9bbbdf856..3094eddf4d 100644
+--- a/packages/envoy/internal/dispatch/cichecks/cichecks.go
++++ b/packages/envoy/internal/dispatch/cichecks/cichecks.go
+@@ -237,9 +237,6 @@ func Decode(appID *int64, appsJSON, entriesJSON, workflowsJSON []byte) (Map, err
+ // AppOf returns the numeric GitHub App id that proves check runs of name:
+ // m.Apps[name] when present, else *m.AppID when set, else GitHubActionsAppID.
+ func (m Map) AppOf(name string) int64 {
+-	if id, ok := m.Apps[name]; ok {
+-		return id
+-	}
+ 	if m.AppID != nil {
+ 		return *m.AppID
+ 	}

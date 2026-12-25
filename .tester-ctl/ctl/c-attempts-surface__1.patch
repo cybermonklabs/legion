@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/webhook/github.go b/packages/envoy/internal/webhook/github.go
+index ca0a39a2aa..2be48e615a 100644
+--- a/packages/envoy/internal/webhook/github.go
++++ b/packages/envoy/internal/webhook/github.go
+@@ -220,16 +220,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
+ 			recordedEvents++
+ 		}
+ 		for _, o := range contracts.GithubSuiteEventObservations(event, payload) {
++			// Planted (c-attempts-surface control 1): no workflow_run delivery is folded into a CI record,
++			// whether it names a pull request or not; the loop still logs and counts each observation
++			// that names one.
+ 			var err error
+-			if o.Number == "" {
+-				var heads []contracts.CIHead
+-				heads, err = ci.RecordSuiteEventHeld(answer, o)
+-				for _, head := range heads {
+-					logSuiteEvent(o, head.Number, true)
+-				}
+-			} else {
+-				err = ci.RecordSuiteEvent(answer, o)
+-			}
+ 			if errors.Is(err, bus.ErrRefused) {
+ 				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
+ 				continue

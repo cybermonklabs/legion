@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 16,
+ "control": "In a sixteenth, list workflow runs where the read sets the request: the fake records /actions/runs during the writer's read, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'dispatch results, a writer's read, reads it unread and asks a whole read, with no GitHub request beyond the head's check-run listing' fails: the requests GitHub got during the writer's read include GET /repos/<rulesRepo>/actions/runs?head_sha=<#99's head> (t.Errorf 'the writer's read sent GitHub ... beyond the listing of ...'s check runs').",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIAtHeads (the legacy results read): right after it appends a head's whole-read request, it mints the repository token and lists the head's workflow runs (s.deps.GitHub.HeadWorkflowRuns, one page), ignoring the answer.",
+ "note": "Placed by hand: patch -F3 put the old hunk between two functions. readCIAtHeads is now the legacy results read alone; the event mode reads through readCIRecordAt, which this patch leaves unchanged."
+}

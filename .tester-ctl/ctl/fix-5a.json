@@ -1,0 +1,9 @@
+{
+  "test": "TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails",
+  "run": "^TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails$",
+  "package": "./internal/dispatch/cireconcile/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/dispatch/cireconcile/pass.go, Reconciler.takeUpHead: the `!ok` branch after `r.carriesHead(...)` returns nil without `if head.stamped { r.leaveUnread(ctx, head) }`. The head's stamp then stays after a failed look. The other leaveUnread call (the `!carried` branch) is not changed.",
+  "expect": "whole_read_test.go:422: \"after a whole read whose look after its writes failed the head is stamped %+v, want ci_read_sha and ci_read_version null\". It fails in all three subtests."
+}

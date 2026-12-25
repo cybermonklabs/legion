@@ -1,0 +1,8 @@
+{
+ "check": "c-map-head",
+ "n": 1,
+ "control": "In a copy of the head, resolve through the newest ci_check_maps row by id in place of the version the head row names: after the move back to A the check reads a pass through C's version, and the test fails.",
+ "test": "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo",
+ "expect": "Subtest 'after the branch moves back to commit A, the check reads the fail of go / race again' fails: ci_check_map_heads names A's version again, but the read takes the repository's newest ci_check_maps row by id, C's (test / test -> go / unit alone), so dispatch results reads pass ci-run:5101 where requireCI wants fail ci-run:5101+5102. The first two rows and the last (the stored rows) still pass.",
+ "change": "packages/envoy/internal/dispatch/cichecks/cichecks.go, ReadHeads: each non-retired head row joins the repository's ci_check_maps row of the highest id (select max(n.id) ... where n.repo = h.repo) in place of the row h.map_id names."
+}

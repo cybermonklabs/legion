@@ -1,0 +1,9 @@
+{
+  "test": "TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove",
+  "run": "^TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove$",
+  "package": "./internal/dispatch/mergebot/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/dispatch/mergebot/bot_view.go, View.takeDigest: drops the field `EventCI bool` and its value `s.EventCIEvidence` from the struct it hashes. A pull request's digest is then the same in both serving modes, so the answer kept from the event-mode passes is given again to the legacy-mode pass.",
+  "expect": "bot_view_takes_test.go:72: \"the pass read in the legacy serving mode read #1's results 2 times in all; want 3, no answer kept from the event mode\". requireHooked at line 70 passes as it does unpatched: the patch does not touch the window's own judging."
+}

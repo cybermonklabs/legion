@@ -1,0 +1,9 @@
+{
+  "test": "TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches",
+  "run": "^TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches$",
+  "package": "./internal/dispatch/mergebot/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/dispatch/mergebot/bot_view.go, View.readRecordVersions (View.Facts calls it): deletes `if _, _, watched := v.Records.Revisions(nil); !watched { return false }`. With no learned key, Facts then gives read facts while the record watch is detached.",
+  "expect": "bot_view_takes_test.go:265 through requirePending (line 354): \"a view whose record watch had not attached completed a pass with no record learned: completed %q, retry at <nil>; want pending with a retry until the watch catches up\". The parent fails before t.Run, so subtest event-snapshot does not run."
+}

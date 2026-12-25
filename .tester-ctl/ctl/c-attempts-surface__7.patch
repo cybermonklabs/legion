@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states.go b/packages/envoy/internal/dispatch/api/check_states.go
+index 5e1574b1f3..1679367651 100644
+--- a/packages/envoy/internal/dispatch/api/check_states.go
++++ b/packages/envoy/internal/dispatch/api/check_states.go
+@@ -918,7 +918,7 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
+ 			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+ 		}
+ 	}
+-	if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
++	if err := delivery.RequestCIWholeReads(ctx, c.pool, nil); err != nil {
+ 		return err
+ 	}
+ 	for _, subject := range wholeReads {

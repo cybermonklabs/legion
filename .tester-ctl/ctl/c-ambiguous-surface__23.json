@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 23,
+ "control": "In another, count a copy as a run: the hand-written fail, re-run and copy row reads ambiguous, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads the pass of a re-run whose copy a third attempt made, a partial re-run of another job' fails: attempt 3's copy of run 2 (same start, end and conclusion) counts, and since it starts in attempt 2's window, attempt 2 holds two runs of copy / test, so the row reads no_result/ambiguous where requireCI wants pass from ci-run:149700002202. The captured partial re-run row also fails: its copy 140792091038 is now the latest of two passes, so it reads pass from ci-run:140792091038, not 140785496313.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.decide: keeps each suite's runs whole (kept := suite) in place of withoutCopies(suite, recordedAttempts(facts.Attempts)), and drops the facts read only that call used."
+}

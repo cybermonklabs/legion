@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/mergebot/bot_view.go b/packages/envoy/internal/dispatch/mergebot/bot_view.go
+index 57c98898e5..73979af3f3 100644
+--- a/packages/envoy/internal/dispatch/mergebot/bot_view.go
++++ b/packages/envoy/internal/dispatch/mergebot/bot_view.go
+@@ -215,9 +215,6 @@ func eventSnapshot(s mergewindow.Snapshot) bool {
+ }
+ 
+ func (v View) readRecordVersions(s mergewindow.Snapshot, facts *mergewindow.BotFacts) bool {
+-	if _, _, watched := v.Records.Revisions(nil); !watched {
+-		return false
+-	}
+ 	facts.Records = map[int]string{}
+ 	for _, pr := range s.PullRequests {
+ 		if records := v.Takes.readAt(takeKey{repo: s.Repo, number: pr.Number}, pr.Head); len(records) > 0 {

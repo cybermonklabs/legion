@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..05dc5b8af0 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -667,7 +667,7 @@ func withoutCopies(suite []Run, attempts []Attempt) []Run {
+ 				break
+ 			}
+ 		}
+-		if alone {
++		if alone = len(members) <= len(attempts); alone {
+ 			for _, member := range members[1:] {
+ 				dropped[member] = true
+ 			}

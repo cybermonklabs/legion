@@ -1,0 +1,9 @@
+{
+  "test": "TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent",
+  "run": "^TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "3m",
+  "change": "internal/cistore/revisions.go, sameStream: deletes `if !current.Created.Equal(began.Created) { return ..., errors.New(\"cistore: the CI record bucket was recreated\") }`. Neither the watch's probe nor its attach then sees a recreated bucket, and the watch stays attached to the old stream.",
+  "expect": "revisions_test.go:354 (testwait.Until): \"testwait: TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent: gave up waiting for the watch to read unwatched once its bucket is recreated 30s before the test binary's deadline; last read: ...\". testwait gives up 30s before the -timeout deadline, so run with -timeout equal to the budget."
+}

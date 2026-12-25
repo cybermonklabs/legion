@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_comparison.go b/packages/envoy/internal/dispatch/api/results_comparison.go
+index 0e4765eef6..66c2dda9e0 100644
+--- a/packages/envoy/internal/dispatch/api/results_comparison.go
++++ b/packages/envoy/internal/dispatch/api/results_comparison.go
+@@ -156,7 +156,12 @@ const noMergedBranch = ""
+ const noDefaultBranchNamed = ""
+ 
+ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+-	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
++	// The check's repository is that of the issue that recorded its newest result, where it holds one.
++	repoIssue := check.IssueKey
++	if len(check.Results) > 0 && check.Results[0].IssueKey != "" {
++		repoIssue = check.Results[0].IssueKey
++	}
++	if repo, answered := c.repositoryOf(ctx, repoIssue); answered && repo != nil {
+ 		check.Repo = *repo
+ 	}
+ 	compared := c.comparedWith(ctx, *check)

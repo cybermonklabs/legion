@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 1,
+ "control": "In a copy of the head, fold no workflow_run delivery: the record lacks the suite's facts, the stored state stays unread, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'a workflow_run delivery that lists a pull request writes its suite's workflow file, event, run id and attempt with its start into that pull request's record, and each action of one attempt keeps the first start a delivery gave' fails in requireSuiteFacts: the record of #91 is not found / holds no facts of suite 910001, since no workflow_run delivery is folded. Subtest 'the head's listener creates the first record of three heads, and the settler settles each from its record' also fails: #95's c-build (and #92's) stays unread, its record lacking suite 950001's facts, where the test wants a pass.",
+ "change": "packages/envoy/internal/webhook/github.go, GitHubHandler: the workflow_run fold loop over contracts.GithubSuiteEventObservations no longer calls ci.RecordSuiteEvent (a delivery that names a pull request) or ci.RecordSuiteEventHeld (one that names none), so no workflow_run delivery's suite facts reach the CI record; the loop still logs and counts each observation that names a pull request.",
+ "note": "Rewritten: the fold now has a second branch (ci.RecordSuiteEventHeld for a workflow_run that names no pull request, added by 3680ea85 and reworked since). To fold no workflow_run delivery, the patch removes both calls, so it also covers the site of control 17."
+}

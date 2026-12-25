@@ -1,0 +1,8 @@
+{
+ "check": "c-pass-control-surface",
+ "n": 1,
+ "control": "In a copy of the head, put main's condition when == before_merge back into refuseMissingNegativeControl: the rows of the after_merge and default_branch checks answer 201 or 200 in place of 400, and the test fails.",
+ "test": "TestResultsRulesRefuseAPassWithNoNegativeControl",
+ "expect": "Subtests '<route> refuses a pass of the after_merge check whose negative_control is absent|empty|spaces alone with 400 NEGATIVE_CONTROL_REQUIRED' and the default_branch ones fail (the record answers 201, the dry runs 200), as do '<route> on a closed issue refuses a pass of the after_merge|default_branch check ...' and 'dispatch result --verdict pass of the after_merge|default_branch check with no --negative-control[ and --dry-run] is refused NEGATIVE_CONTROL_REQUIRED'; the before_merge and no-when rows still pass.",
+ "change": "packages/envoy/internal/dispatch/api/results.go, refuseMissingNegativeControl: takes the check's when again and refuses only when when == docs.CheckWhenBeforeMerge, as main does; its two callers (dryRunCheckResultFrom and recordResultUnderOwnerLocks) pass the resolved check's Attributes.When."
+}

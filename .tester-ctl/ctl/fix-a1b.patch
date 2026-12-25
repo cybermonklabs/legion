@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cireconcile/pass.go b/packages/envoy/internal/dispatch/cireconcile/pass.go
+index da7f40373b..7ccf31851c 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/pass.go
++++ b/packages/envoy/internal/dispatch/cireconcile/pass.go
+@@ -834,7 +834,7 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
+ 		r.headFailed(head, r.clock())
+ 		return nil
+ 	}
+-	if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
++	if err := error(nil); err != nil {
+ 		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
+ 			"repository", head.repo, "read_via", head.via, "pr", head.number, "sha", head.sha, "error", err)
+ 		return nil

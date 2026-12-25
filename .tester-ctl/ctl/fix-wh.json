@@ -1,0 +1,9 @@
+{
+  "test": "TestWorkflowFoldFailureControlsBothCIPublishPaths",
+  "run": "^TestWorkflowFoldFailureControlsBothCIPublishPaths$",
+  "package": "./internal/webhook/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/webhook/github.go, GitHubHandler's suite-event fold: the branch that logs a refused fold (errors.Is(err, bus.ErrRefused)) and goes on is removed, so a permanent refusal fails the delivery like a transient failure.",
+  "expect": "Subtest 'permanent refusal' fails: the handler answers a failure status instead of 200 (the implementer saw 422 vs 200 at github_test.go:1375)."
+}

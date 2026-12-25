@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/mergebot/bot_view.go b/packages/envoy/internal/dispatch/mergebot/bot_view.go
+index ca7d9749d7..53b16bebaa 100644
+--- a/packages/envoy/internal/dispatch/mergebot/bot_view.go
++++ b/packages/envoy/internal/dispatch/mergebot/bot_view.go
+@@ -267,7 +267,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
+ 	var settled func(keys []string) (string, bool)
+ 	if cached {
+ 		if take, keys, held := v.Takes.answer(key, digest, records); held {
+-			v.Takes.noteRead(key, pr.Head, keys)
++			_ = keys
+ 			return take, ""
+ 		}
+ 		settled = fence(records)

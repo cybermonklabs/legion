@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 15,
+ "control": "In another, count by event under a workflows entry too: the LINUX-3358 row with the entry reads absent, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads LINUX-3358's check a pass from check run 149586833002 of the named workflow' fails: run 149586833002 is of run-required-jobs.yaml but its suite's event is workflow_dispatch, so it is dropped with the pull-request.yaml run and the check reads no_result/absent where requireCI wants pass from ci-run:149586833002. The one-run-of-run-required-jobs.yaml row and the rise/fall rows (workflow_dispatch suites of named.yaml) read absent too.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.choose: a run counts under a workflows entry only where its suite is of the named file and contracts.CountedWorkflowEvent(suite.Event) holds."
+}

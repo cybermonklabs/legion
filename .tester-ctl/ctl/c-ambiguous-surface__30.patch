@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..351a0b4de4 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -270,6 +270,7 @@ func (s *selection) decide(name string, counted []Run) Answer {
+ 	newest := slices.MaxFunc(counting, func(a, b Run) int { return cmp.Compare(a.SuiteID, b.SuiteID) })
+ 	latest := slices.MaxFunc(withoutSkipped(counted), byID)
+ 	byLatest := s.suiteOutcome(name, bySuite[latest.SuiteID])
++	return byLatest
+ 	if newest.SuiteID == latest.SuiteID {
+ 		return byLatest
+ 	}

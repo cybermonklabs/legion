@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..5aee516a90 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -308,7 +308,20 @@ func (s *selection) readingsDetail(name string, newest Run, byNewest Answer, lat
+ func (s *selection) suiteOutcome(name string, ran []Run) Answer {
+ 	counting := withoutSkipped(ran)
+ 	latest := counting[len(counting)-1]
+-	if concludedAlike(counting) {
++	// Planted (c-ambiguous-surface control 17): runs that concluded alike decide only where no two of
++	// them stand in one recorded attempt, so two passes in one attempt read as ambiguous.
++	alike := concludedAlike(counting)
++	if alike {
++		facts, _ := s.factsOf(latest)
++		recorded := recordedAttempts(facts.Attempts)
++		seen := map[int]bool{}
++		for _, run := range counting {
++			number := attemptOf(run, recorded)
++			alike = alike && (number == 0 || !seen[number])
++			seen[number] = true
++		}
++	}
++	if alike {
+ 		return decided(latest)
+ 	}
+ 	suite, _ := s.factsOf(latest)

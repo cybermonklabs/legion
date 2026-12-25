@@ -1,0 +1,9 @@
+{
+ "check": "c-map-import-surface",
+ "n": 1,
+ "control": "In a copy of the head, store the file without its rules: each malformed row stores a version, and the test fails.",
+ "test": "TestResultsRulesImportTheMap",
+ "expect": "Each subtest 'dispatch architecture-sync refuses <rule>, logging the refusal, and the version in force stays' fails: the sync stores the malformed file's blob as a new ci_check_maps row and the head row names it, so requireMap reports 'ci_check_maps holds ..., want ...' and 'ci_check_map_heads names ..., want ...', and no 'dispatch: refused the CI checks map' line is logged (want 1). 'dispatch results still reads the check a pass through the version in force' fails too, since the last malformed version maps nothing.",
+ "change": "packages/envoy/internal/dispatch/architecture/ci_checks_map.go, Importer.readCIChecksMap: no longer refuses a file: the size check (notes.CheckSize) is removed, notes.ErrFileTooLarge from DirFiles is ignored, and a file cichecks.Parse refuses becomes a version holding the empty map, which the sync stores and names.",
+ "note": "Re-cut so that each '-' run appears once in the file: Parse's error is renamed parseErr, so the removed Parse lines include the unique Parse call. Same behaviour as the old patch."
+}

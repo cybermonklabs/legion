@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/cistore/reader.go b/packages/envoy/internal/cistore/reader.go
+index fb0f2f40b9..26e9f8e104 100644
+--- a/packages/envoy/internal/cistore/reader.go
++++ b/packages/envoy/internal/cistore/reader.go
+@@ -152,7 +152,6 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
+ 	if err != nil {
+ 		return State{}, false, err
+ 	}
+-	now := r.clock.Now()
+-	var states []State
++	var states []State
+ 	var earliest, latest time.Time
+ 	overflowed := false
+@@ -165,9 +164,6 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
+ 		if err != nil {
+ 			return State{}, false, err
+ 		}
+-		if pastMaxAge(entry.Created(), maxAge, now) {
+-			continue
+-		}
+ 		var state State
+ 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
+ 			return State{}, false, fmt.Errorf("decode the CI record of %s/%s#%s at %s under %s: %w", owner, repo, number, sha, entry.Key(), err)

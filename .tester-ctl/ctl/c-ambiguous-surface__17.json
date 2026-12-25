@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 17,
+ "control": "In another, read two runs of one attempt as ambiguous where both passed: that row reads ambiguous, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads the pass of two jobs of one name in one attempt that both passed' fails: the two passes stand in attempt 1, so the concluded-alike rule does not decide, the attempt holds two jobs, and the row reads no_result/ambiguous where requireCI wants pass from ci-run:149700000902. A pass beside a skipped run in one attempt (row 30) still passes, since only counting runs are matched.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.suiteOutcome: runs that concluded alike decide only where no two counting runs fall in one recorded attempt (attemptOf over recordedAttempts of the latest run's suite); else the attempt rules read two jobs and answer ambiguous."
+}

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261225113000_ci_check_map_heads_owe_read_via.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261225113000_ci_check_map_heads_owe_read_via.up.sql
+index 3872a3e5ff..c21377dcf3 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261225113000_ci_check_map_heads_owe_read_via.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261225113000_ci_check_map_heads_owe_read_via.up.sql
+@@ -25,6 +25,6 @@ begin
+         where lower(h.repo) = new.repo and h.state = 'open'
+         union
+         select lower(h.repo), h.number from pull_request_heads h
+-        where h.read_via is not null and lower(h.read_via) = new.repo and h.state = 'open') pr;
++        where h.read_via is not null and h.state = 'open') pr;
+   return null;
+ end $$;

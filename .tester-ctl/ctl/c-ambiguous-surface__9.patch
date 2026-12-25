@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..c1b9501c69 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -594,8 +594,10 @@ func (s *selection) suiteDetail(name string, suite Suite, ran []Run, numbers []i
+ 	if unplaced {
+ 		recovery = fmt.Sprintf("Earlier attempts of workflow run %d are not recorded, so Dispatch cannot tell a re-run from a second job of that name: a new head decides.", suite.WorkflowRunID)
+ 	}
+-	return fmt.Sprintf("The CI runs named %s at %s, stand in one check suite of %s (workflow run %d) and did not all conclude alike, so none decides: %s. %s",
+-		name, s.head.Place, suite.Path, suite.WorkflowRunID, joinAnd(items), recovery)
++	// Planted (c-ambiguous-surface control 9): the workflows entry is offered for an ambiguity in one
++	// suite too.
++	return fmt.Sprintf("The CI runs named %s at %s, stand in one check suite of %s (workflow run %d) and did not all conclude alike, so none decides: %s. %s The repository's %s can name the workflow whose run proves %s under workflows.",
++		name, s.head.Place, suite.Path, suite.WorkflowRunID, joinAnd(items), recovery, Path, name)
+ }
+ 
+ func (s *selection) factsOf(run Run) (Suite, bool) {

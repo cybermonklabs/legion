@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/cichecks.go b/packages/envoy/internal/dispatch/cichecks/cichecks.go
+index a9bbbdf856..6c096c2ca7 100644
+--- a/packages/envoy/internal/dispatch/cichecks/cichecks.go
++++ b/packages/envoy/internal/dispatch/cichecks/cichecks.go
+@@ -269,7 +269,8 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map,
+ 	rows, err := q.Query(ctx, `
+ 		select h.repo, m.app_id, m.apps, m.entries, m.workflows, m.status_creator_login, m.status_creator_id
+ 		from ci_check_map_heads h
+-		join ci_check_maps m on m.id = h.map_id
++		join ci_check_maps m on h.map_id is not null
++			and m.id = (select max(n.id) from ci_check_maps n where n.repo = h.repo)
+ 		where h.repo = any($1)
+ 	`, keys)
+ 	if err != nil {

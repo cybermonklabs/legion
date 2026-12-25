@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..1e11fdce8b 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -237,8 +237,8 @@ func (s *selection) decide(name string, counted []Run) Answer {
+ 	var ran []Run
+ 	bySuite := map[int64][]Run{}
+ 	for _, suite := range suitesOf(counted) {
+-		facts, _ := s.factsOf(suite[0])
+-		kept := withoutCopies(suite, recordedAttempts(facts.Attempts))
++		// Planted (c-ambiguous-surface control 23): a copy counts as a run.
++		kept := suite
+ 		bySuite[suite[0].SuiteID] = kept
+ 		ran = append(ran, kept...)
+ 	}

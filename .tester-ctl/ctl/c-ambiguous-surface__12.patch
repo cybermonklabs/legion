@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/cireconcile/heads.go b/packages/envoy/internal/dispatch/cireconcile/heads.go
+index 4efb5f1fa5..d986245842 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/heads.go
++++ b/packages/envoy/internal/dispatch/cireconcile/heads.go
+@@ -204,6 +204,11 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
+ 	for _, suite := range actionsSuites(answer.runs) {
+ 		lacking = lacking || !held.HoldsSuite(suite)
+ 	}
++	// Planted (c-ambiguous-surface control 12): the listing runs only where the record holds no suite of
++	// the head's GitHub Actions runs.
++	for _, suite := range actionsSuites(answer.runs) {
++		lacking = lacking && !held.HoldsSuite(suite)
++	}
+ 	if !lacking {
+ 		return nil
+ 	}

@@ -1,0 +1,8 @@
+{
+ "check": "c-map-import-surface",
+ "n": 3,
+ "control": "In a third copy, let a source on another branch read its file and write the head row: the feature-branch row names that branch's version, and the test fails.",
+ "test": "TestResultsRulesImportTheMap",
+ "expect": "Subtest 'a sync of a source on release, beside the enabled source of main, reads no file and leaves the head row as it is' fails: the release source counts as the map's authority, so its sync (or the sync of its import) reads release's .dispatch/ci-checks.yaml, stores its version and points ci_check_map_heads at it; requireMap reports ci_check_maps holding release's blob beside [first, fresh] and the head row naming release's version, not fresh's (and the blob read of release may be listed among the sync's requests).",
+ "change": "packages/envoy/internal/dispatch/architecture/flight.go, Importer.syncOnce: sets authority = authority || defaultBranch != \"\" right after mapAuthority, so a source on any branch reads its file and writes the repository's head row."
+}

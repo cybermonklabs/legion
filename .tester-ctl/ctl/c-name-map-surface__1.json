@@ -1,0 +1,8 @@
+{
+ "check": "c-name-map-surface",
+ "n": 1,
+ "control": "In a copy of the head, resolve through the map before the exact run: the old head's row reads the mapped runs' verdict, and the test fails.",
+ "test": "TestResultsRulesResolveARenamedJobThroughTheMap",
+ "expect": "Subtest 'dispatch results --at the old head reads the old job's run there after the map, not the mapped runs' fail, as the stored state does' fails: after the sync, the old head (which holds 'test / test' run 3101, success) resolves through the map to go / unit 3102 (success) and go / race 3103 (failure), so requireCI reads fail ci-run:3102+3103 where it wants pass ci-run:3101.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.answer: resolves a name through the map whenever the map names it (the !own.held condition is removed), before the name's own run."
+}

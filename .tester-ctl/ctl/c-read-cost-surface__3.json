@@ -1,0 +1,8 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 3,
+ "control": "In a third, have the reconcile's read write nothing from its listing: the fifth head's check stays unread after the pass, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"the head's build runs on a database of its own with the fixture, behind the six leases\" fails in step \"the settle of the fifth head after the pass\": testwait.Until for \"the head's build's stored state of c-build of <fifth issue> at <fifth commit> to read yes (success)\" times out, because the pass listed the fifth head's workflow runs but wrote no suite facts, so the record still lacks the named suite and c-build stays unknown (read_failed). The later subtests then fail at requireRan.",
+ "change": "packages/envoy/internal/dispatch/cireconcile/heads.go, Reconciler.recordWorkflowRuns: no longer calls writer.RecordWorkflowRuns (changed, err are set to false, nil), so nothing from the listing is written."
+}

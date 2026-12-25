@@ -1,0 +1,8 @@
+{
+ "check": "c-attempts-surface",
+ "n": 3,
+ "control": "In a third, let each delivery overwrite the start: the attempt whose completed delivery gives another start takes the second, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'a workflow_run delivery that lists a pull request writes its suite's workflow file, event, run id and attempt with its start into that pull request's record, and each action of one attempt keeps the first start a delivery gave' fails at the requireSuiteFacts after the completed delivery: suite 910001's attempt 1 holds 2026-12-03T09:00:30Z (the completed delivery's start) instead of the first start 09:00:00.",
+ "change": "packages/envoy/internal/cistore/cistore.go, withAttempt: an attempt the record holds takes the delivery's start whenever the start differs (attempts[i].StartedAt == attempt.StartedAt in place of != \"\"), so each delivery overwrites the start."
+}

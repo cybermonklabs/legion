@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/cireconcile/heads.go b/packages/envoy/internal/dispatch/cireconcile/heads.go
+index 4efb5f1fa5..6b5f20d94f 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/heads.go
++++ b/packages/envoy/internal/dispatch/cireconcile/heads.go
+@@ -225,13 +225,6 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
+ }
+ 
+ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
+-	if answer.listed {
+-		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
+-		if !landed {
+-			return changed, false
+-		}
+-		changedRecord = changed
+-	}
+ 	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs)
+ 	if !runsOK {
+ 		return changedRecord || changedRuns, false

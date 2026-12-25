@@ -1,0 +1,9 @@
+{
+  "test": "TestRecordRevisionsScanAgainAfterAReconnectInPlace",
+  "run": "^TestRecordRevisionsScanAgainAfterAReconnectInPlace$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "3m",
+  "change": "internal/cistore/revisions.go, RecordRevisions.watch: in `case <-changed:`, if r.client.Connection() is still the conn the watch opened on (a reconnect in place), the watch sets changed = nil and continues instead of returning. Run then starts no new scan. A replaced connection still returns as before.",
+  "expect": "revisions_test.go:400 (testwait.Receive): \"testwait: TestRecordRevisionsScanAgainAfterAReconnectInPlace: gave up waiting for the watch's scan after the reconnect 30s before the test binary's deadline\". testwait gives up 30s before the -timeout deadline, so run with -timeout equal to the budget."
+}

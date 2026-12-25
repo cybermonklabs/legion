@@ -1,0 +1,9 @@
+{
+  "test": "TestRecordRevisionsOfTwoWatchesOfOneBucketAgree",
+  "run": "^TestRecordRevisionsOfTwoWatchesOfOneBucketAgree$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/cistore/revisions.go, RecordRevisions.Revisions: the version digests the watch's local generation (r.generation) in place of the bucket stream's creation time (r.created.UnixNano()), and each spelling's name without its NATS revision (held[spelling].revision). The version is then built from the process-local generation, not from the stream identity and the surviving keys' revisions. The edit is the 724a control's, at the new context after the len(keys) == 0 return.",
+  "expect": "revisions_test.go:201: \"the watch attached before the writes answered version %s (generation %d) and the one attached after them %s (generation %d); want one version for the same records\". The early watch is at generation 5 or more after its attach and four effective updates; the late watch is at generation 1."
+}

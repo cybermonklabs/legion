@@ -1,0 +1,9 @@
+{
+ "check": "c-name-map-surface",
+ "n": 4,
+ "control": "In a fourth copy, drop the trigger ci_check_map_heads_owe: after the map changes, the stored state keeps the old map's answer, and the test fails.",
+ "test": "TestResultsRulesResolveARenamedJobThroughTheMap",
+ "expect": "Subtest 'dispatch results --at the new head reads the renamed job's check a pass through the map, and the stored state moves to it with no new CI' fails in requireStoredAsRead: the import brings no new CI and, with no trigger, marks no check state owed, so the stored state of c-test at the new head keeps the old map's answer (no_result/absent) while dispatch results reads pass.",
+ "change": "packages/envoy/internal/dispatch/store/migrations/20261223064545_ci_check_maps.up.sql (the migration's name at this head): the two create trigger statements (ci_check_map_heads_owe_insert and ci_check_map_heads_owe_update) are removed and the function ci_check_map_heads_owe is left uncalled; the edit moves the migrations' digest, so the test's database is made fresh from the patched migrations.",
+ "note": "Rewritten: the migration was renamed from 20261216090339_ci_check_maps.up.sql to 20261223064545_ci_check_maps.up.sql; the trigger statements are unchanged."
+}

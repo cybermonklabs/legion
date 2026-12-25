@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/cmd/dispatch/results_rules_e2e_test.go b/packages/envoy/cmd/dispatch/results_rules_e2e_test.go
+index 1c9392163f..31e4d5ae71 100644
+--- a/packages/envoy/cmd/dispatch/results_rules_e2e_test.go
++++ b/packages/envoy/cmd/dispatch/results_rules_e2e_test.go
+@@ -929,6 +929,10 @@ func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
+ 	}
+ 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+ 	for _, name := range rulesBackgroundLeases {
++		if name == "architecture-import" {
++			// The defect: the test takes no lease of architecture-import.
++			continue
++		}
+ 		var taken bool
+ 		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, name).Scan(&taken); err != nil || !taken {
+ 			t.Fatalf("take the lease %s: taken %v, %v", name, taken, err)

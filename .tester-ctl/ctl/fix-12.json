@@ -1,0 +1,9 @@
+{
+  "test": "TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten",
+  "run": "^TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten$/^serving-rollback$",
+  "package": "./internal/dispatch/mergebot/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/dispatch/mergebot/bot_view.go, View.WouldTake: on a cache hit, the kept answer's records are no longer noted as the head's read (v.Takes.noteRead(key, pr.Head, keys) becomes _ = keys). This is the code of ae2c2510.",
+  "expect": "Subtest serving-rollback fails after the record's write: the repository is not judged again ('the write of the record the given-again answer folded judged the repository 0 times; want once'), or #1's results are not read a third time ('read #1's results 2 times in all; want 3')."
+}

@@ -1,0 +1,9 @@
+{
+  "test": "TestACIReconcileAnswersAParentsWholeReadFromItsFork",
+  "run": "^TestACIReconcileAnswersAParentsWholeReadFromItsFork$",
+  "package": "./internal/dispatch/cireconcile/",
+  "tags": "",
+  "budget": "10m",
+  "change": "internal/dispatch/cireconcile/pass.go, takeUpWholeReadVia: the call r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha) is replaced by a nil error, so the fork's whole read marks no issue of the parent's pull request.",
+  "expect": "parent_pull_request_test.go:134: the issues marked since are map[], want map[CIM-1:1]."
+}

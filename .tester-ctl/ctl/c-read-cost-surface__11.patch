@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/api/results.go b/packages/envoy/internal/dispatch/api/results.go
+index 21f378ea9b..0b5136e956 100644
+--- a/packages/envoy/internal/dispatch/api/results.go
++++ b/packages/envoy/internal/dispatch/api/results.go
+@@ -642,7 +642,11 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate
+ 			}
+ 			defer func() { <-s.resultsReads }()
+ 		}
+-		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
++		known := map[string]repositoryAnswer{}
++		if at == "" {
++			known[issueKey] = repo
++		}
++		reader = newComparisonReader(ctx, s, at, known)
+ 		if gate != nil {
+ 			reader.gateHeads = gate.heads
+ 		}

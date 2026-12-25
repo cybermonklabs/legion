@@ -1,0 +1,8 @@
+{
+ "check": "c-attempts-surface",
+ "n": 9,
+ "control": "In a ninth, mark nothing owed when a write adds a suite's facts: the late-delivery head's stored state stays unread, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'once that delivery lands, with no pass released, the stored state follows dispatch results and the head's request is cleared' fails: the late workflow_run delivery of #94's push suite adds only suite 940002's facts, the record watch owes no mark for it and no settle runs, so the stored c-build stays unread while dispatch results reads pass (requireStoredAsResults times out), and the request is not cleared.",
+ "change": "packages/envoy/internal/dispatch/delivery/ci_record_marks.go, recordFacts.see: a new suite, a suite's facts becoming known, a new attempt and a new start no longer count as an addition; only a change of the record's other runs (runsDigest) owes a mark."
+}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..c3de3db14c 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -485,7 +485,7 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
+ 		recorded, recordErr := readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
+ 		answers := cichecks.Select(cichecks.Head{
+ 			Map: ciMaps[refs.RepoKey(head.Repo)], Runs: read.runs, Suites: recorded.Suites,
+-			OpenCurrent: len(pulls.open) > 0, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
++			OpenCurrent: len(pulls.open) > 0 && recorded.Found, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
+ 		}, asked)
+ 		if note := ciRecordNote(head, pulls.numbers, s.deps.CIRecords == nil, recorded, recordErr); note != "" {
+ 			for name, answer := range answers {

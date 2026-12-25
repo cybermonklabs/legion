@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/cistore/cistore.go b/packages/envoy/internal/cistore/cistore.go
+index 24a80891d6..023b060ec1 100644
+--- a/packages/envoy/internal/cistore/cistore.go
++++ b/packages/envoy/internal/cistore/cistore.go
+@@ -998,7 +998,8 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error)
+ 		}
+ 		askedWaits = askedRecordWaits(st, held && stoppedAt(st, now))
+ 	}
+-	carriage.AskedWaits = askedWaits && carriage.Carried
++	_ = askedWaits
++	carriage.AskedWaits = false
+ 	if !carriage.Carried || carriage.Overflowed || listenerReads {
+ 		return carriage, nil
+ 	}

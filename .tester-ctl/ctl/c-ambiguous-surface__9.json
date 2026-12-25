@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 9,
+ "control": "In further copies: offer the workflows entry for every ambiguity, and the one-suite rows fail. Each copy fails the test.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "ambiguousRequireOffer(check, false) fails in the subtests of the one-suite ambiguous rows: 'dispatch results reads ambiguous two jobs of one name in one attempt that disagree, naming each with its attempt' (row 8), the rows 28, 29 and the third attempt of 29 (ambiguousRequireTwoJobs), 'a fail and a later pass of one name in a suite whose first attempt is not recorded' (row 10), the recorded-attempts-[2] row (32), the no-start row (33) and the [1,3] row (36): each detail now holds 'ci-checks.yaml'.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.suiteDetail: the one-suite ambiguity detail ends with \"The repository's .dispatch/ci-checks.yaml can name the workflow whose run proves <name> under workflows.\", as filesDetail does for two files."
+}

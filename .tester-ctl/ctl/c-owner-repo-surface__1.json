@@ -1,0 +1,8 @@
+{
+ "check": "c-owner-repo-surface",
+ "n": 1,
+ "control": "In a copy of the head, resolve repo from the project's default repository alone: the rows of the issue with its own repository and of the issue that takes its parent's fail, naming the default.",
+ "test": "TestResultsRulesNameEachChecksRepository",
+ "expect": "For both reads ('dispatch api reads GET /api/v1/issues/{key}/results' and 'GET /api/v2/issues/{key}/checks'), the subtests 'with check c1 of <child> carrying the child's own repository, which differs from the project's default' and 'with check g1 of <grandchild> carrying the child's repository, which the grandchild takes from its parent' fail with 'carries repo <rulesRepo, the project's default>, want <rulesOwnRepo>'; the k1 and n1 rows still pass.",
+ "change": "packages/envoy/internal/dispatch/api/results_comparison.go, comparisonReader.answer: sets check.Repo from the check's issue's project's default_repo (one query joining issues to projects) in place of repositoryOf, the issue's own, then its nearest ancestor's, then the default."
+}

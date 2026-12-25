@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261223064545_ci_check_maps.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261223064545_ci_check_maps.up.sql
+index 92932c3837..9ff02ad74e 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223064545_ci_check_maps.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223064545_ci_check_maps.up.sql
+@@ -102,9 +102,3 @@ begin
+         where lower(h.repo) = new.repo and h.state = 'open') pr;
+   return null;
+ end $$;
+-
+-create trigger ci_check_map_heads_owe_insert after insert on ci_check_map_heads
+-  for each row when (new.map_id is not null) execute function ci_check_map_heads_owe();
+-create trigger ci_check_map_heads_owe_update after update on ci_check_map_heads
+-  for each row when (old.map_id is distinct from new.map_id)
+-  execute function ci_check_map_heads_owe();

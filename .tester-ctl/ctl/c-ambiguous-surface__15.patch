@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..a7884174d2 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -188,7 +188,8 @@ func (s *selection) choose(name string) choice {
+ 	for _, run := range kept {
+ 		suite, known := s.factsOf(run)
+ 		switch {
+-		case named && known && suite.Path == workflow:
++		// Planted (c-ambiguous-surface control 15): the event rule holds under a workflows entry too.
++		case named && known && suite.Path == workflow && contracts.CountedWorkflowEvent(suite.Event):
+ 			counted = append(counted, run)
+ 		case named && ((known && suite.Path != "") || skipped(run)):
+ 			dropped = append(dropped, run)

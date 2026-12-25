@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 1,
+ "control": "The base's rule in a copy of the head (the run of the highest id of each name, skipped runs, events and workflows ignored): the LINUX-3358 row with the entry passes from check run 149587544943 in place of 149586833002, and the BET-2252 row reads no result, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads LINUX-3358's check a pass from check run 149586833002 of the named workflow' fails: the short-circuit takes the higher id 149587544943 (of pull-request.yaml), so requireCI sees pass from ci-run:149587544943, not ci-run:149586833002. Subtest 'dispatch results reads BET-2252's check a pass from check run 149628693495, not the skipped run of ci-by-hand.yml' fails: the run of the highest id is the skipped 149633837049, so the check reads no_result (skipped) with no result. Rows that need suite facts (the withheld heads, unread) and the ambiguous rows fail too.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.choose: right after the ci-ok rule and before unknownNeeded, returns decided(kept[len(kept)-1]), the App's run of the highest id of the name, with no skipped-run, event, workflow, attempt or needed-facts rule."
+}

@@ -1,0 +1,9 @@
+{
+  "test": "TestACIReconcileAnswersAParentsWholeReadFromItsFork",
+  "run": "^TestACIReconcileAnswersAParentsWholeReadFromItsFork$",
+  "package": "./internal/dispatch/cireconcile/",
+  "tags": "",
+  "budget": "10m",
+  "change": "internal/dispatch/cireconcile/pass.go put back as it is at 32af3746: the heads query does not take up a given-up row whose whole-read request stands with a read_via of another repository, and takeUpHead has no takeUpWholeReadVia.",
+  "expect": "parent_pull_request_test.go:119: 'the pass listed the fork's check runs at acme-upstream/widgets#22416's head 0 times, want once'."
+}

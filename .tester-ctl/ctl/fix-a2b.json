@@ -1,0 +1,9 @@
+{
+  "test": "TestAMapChangeMarksTheCheckStatesOwed",
+  "run": "^TestAMapChangeMarksTheCheckStatesOwed$",
+  "package": "./internal/dispatch/architecture/",
+  "tags": "",
+  "budget": "10m",
+  "change": "Migration 20261225113000_ci_check_map_heads_owe_read_via.up.sql: the second arm drops `lower(h.read_via) = new.repo`, so the trigger marks every open row that has a read_via, whatever repository it names.",
+  "expect": "ci_checks_map_test.go:852: marked [CORE-1 CORE-4 CORE-5 CORE-6], want [CORE-1 CORE-4 CORE-5]."
+}

@@ -1,0 +1,9 @@
+{
+ "check": "c-gate-surface",
+ "n": 2,
+ "control": "In another, drop the map at the gate: the check of the old name reads not passing, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "expect": "assertion old-name-passes-through-map fails: #11's o1 names 'test / test' and its record holds only 'go / unit', so without the map's entry the gate reads o1 absent and #11 is left out for issue_results_not_passed instead of member/beyond_size. other-app-not-passing and ci-app-passes before it still hold (the map's default App is kept, and the test's map names none).",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIRecordsAt (the legacy gate read): the gate's selection gets cichecks.Map{AppID: <the map's AppID>} in place of the repository's map, so the gate reads none of the map's entries, apps or workflows.",
+ "note": "Legacy mode only: the event subtest's gate reads through readCIRecordAt, which this patch leaves unchanged, so only the legacy part of TestMergeBotResultsReadsRuntime can fail."
+}

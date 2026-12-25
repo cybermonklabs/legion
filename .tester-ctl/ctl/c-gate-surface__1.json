@@ -1,0 +1,9 @@
+{
+ "check": "c-gate-surface",
+ "n": 1,
+ "control": "In a copy of the head, answer the gate from the window's names as at the base: the other App's run passes the check, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "expect": "assertion other-app-not-passing fails (t.Fatalf 'assertion other-app-not-passing (c-gate-surface)'): the gate counts #1's passing go-checks run of App 57789 as c1's run, so ACME-1's #1 is no longer left out for issue_results_not_passed. Assertions before it (window-lists-other-app-pass, no-check-run-listing, no-ordinary-read-listing) are untouched.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIRecordsAt (the legacy gate read): before the gate's selection, a copy of the head's CI checks map gives each recorded run's name the App of that run (Apps[run.Name] = run.AppID), so a run of any App proves its name at the gate, as the window's names did at the base.",
+ "note": "Legacy mode only: the event subtest's gate reads through readCIRecordAt, which this patch leaves unchanged, so only the legacy part of TestMergeBotResultsReadsRuntime can fail."
+}

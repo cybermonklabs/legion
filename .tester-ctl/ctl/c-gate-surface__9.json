@@ -1,0 +1,9 @@
+{
+ "check": "c-gate-surface",
+ "n": 9,
+ "control": "In another, make one bucket watch at the gate outside the counting carrier: the consumer creates the test counts exceed the watches that the gate's lines name, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "expect": "assertion record-watches-on-nats fails: each gate read at an ACME-1 head asks the CI bucket's stream for two consumers filtered on $KV.<bucket>.*.*.pr<n>.<sha> while its line names watches=1, so Consumers > WatchesAfter at every head. record-reads-counted before it still holds, since the counted ctx sees one watch and the usual gets.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIRecordsAt (the legacy gate read): right after gate.noteRecords and before its counted read, the gate reads the record once more with readCIRecordedHead on context.Background(), which carries no cistore read count, and discards the answer.",
+ "note": "Placed by hand, as control 5. Legacy mode only: the event subtest's gate reads through readCIRecordAt, which this patch leaves unchanged, so only the legacy part of TestMergeBotResultsReadsRuntime can fail."
+}

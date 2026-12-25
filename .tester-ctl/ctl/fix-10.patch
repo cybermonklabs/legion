@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/cistore/revisions.go b/packages/envoy/internal/cistore/revisions.go
+index 894174872d..97e4b097da 100644
+--- a/packages/envoy/internal/cistore/revisions.go
++++ b/packages/envoy/internal/cistore/revisions.go
+@@ -252,9 +252,6 @@ func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamSta
+ 		}
+ 		r.revisions[folded][key] = at
+ 	}
+-	if r.ageKnown && state.MaxAge != r.maxAge {
+-		r.ageMoved = r.clock.Now()
+-	}
+ 	r.created, r.maxAge, r.ageKnown, r.changed, r.watched = state.Created, state.MaxAge, true, changed, true
+ }
+ 

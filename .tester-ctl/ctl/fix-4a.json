@@ -1,0 +1,9 @@
+{
+  "test": "TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry",
+  "run": "^TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/cistore/cistore.go, Writer.CarriesHead: `carriage.AskedWaits = askedWaits && carriage.Carried` becomes `carriage.AskedWaits = false`. The patch adds `_ = askedWaits` so that the variable stays used and the package compiles.",
+  "expect": "writer_test.go:314, first row, whole scan: \"an asked record no webhook marked, from its whole scan: CarriesHead = {Carried:true ... AskedWaits:false} (<nil>), want carried, AskedWaits true\"."
+}

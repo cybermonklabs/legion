@@ -1,0 +1,9 @@
+{
+ "check": "c-gate-surface",
+ "n": 8,
+ "control": "In another, log nothing for a record_undecided answer: the test finds no log line naming the head and the fact missing, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "expect": "assertion undecided-logged fails: no 'dispatch: merge gate: the listener's CI record cannot decide a check' line names #3's or #5's head with fact 'suite facts missing' or #4's or #6's with 'record overflowed', so unlogged holds all four. The answers are unchanged, so the assertions before it hold.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, logRecordCannotDecide (the legacy gate's log): a line is written only where ciRecordCannotDecide answers and the answer is not read_failed, so a record_undecided answer writes no line; the 'earlier attempts not recorded' line stays.",
+ "note": "Rewritten: logRecordCannotDecide now takes its fact from ciRecordCannotDecide, which the event mode's logEventRecordCannotDecide shares, so the patch changes the legacy caller alone. Legacy mode only: the event subtest's gate reads through readCIRecordAt, which this patch leaves unchanged, so only the legacy part of TestMergeBotResultsReadsRuntime can fail."
+}

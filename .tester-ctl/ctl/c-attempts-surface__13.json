@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 13,
+ "control": "In a thirteenth, decide with no facts at an open pull request's current head that has no record yet: dispatch results passes the lone workflow_dispatch run there, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'dispatch results reads unread a head whose one run of the name, of a workflow_dispatch suite, GitHub lists before the listener has created its record, then absent once the record holds the suite's event' fails: with no record of #100, dispatch results reads c-build as a pass of the lone workflow_dispatch run, where requireCI wants unread for read_failed.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIAtHeads (the legacy results read): the selection is told the head is an open pull request's current head only where the record was found (OpenCurrent: len(pulls.open) > 0 && recorded.Found), so at an open current head with no record yet a lone, concluded-alike suite decides with no facts.",
+ "note": "readCIAtHeads is now the legacy results read alone; the event mode reads through readCIRecordAt, which this patch leaves unchanged."
+}

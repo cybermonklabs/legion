@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 3,
+ "control": "In other copies: take the run of the highest id in a suite, ignoring attempts, and the row of two jobs in one attempt passes",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads ambiguous two jobs of one name in one attempt that disagree, naming each with its attempt' fails: suiteOutcome returns the counting run of the highest id, so the row reads pass from ci-run:149700000802 where ambiguousRequireTwoJobs wants no_result/ambiguous. The other rows that want ambiguous within one suite (28, 29, the third attempt, 10, 32, 33, 36) fail too.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.suiteOutcome: the concludedAlike(counting) test is replaced by len(counting) > 0, so the suite's counting run of the highest id decides before any attempt rule."
+}

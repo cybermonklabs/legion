@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 8,
+ "control": "In other copies: decide a mapped check by its other names alone where one of them is ambiguous, and the R3 row passes.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads ambiguous a check mapped to a name whose runs of two files both passed, beside a pass of its other name' fails: throughMap passes over m1 / test (ambiguous), m2 / test's one pass decides, and old-job reads pass with derived ci-run:149700002403 where requireCI wants no_result/ambiguous.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.throughMap: the CaseAmbiguous case no longer sets ambiguous = true, so a check's other mapped names decide it alone."
+}

@@ -1,0 +1,9 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 1,
+ "control": "In a copy of the head, read the map once for each head: the head's db_calls exceed the base's plus 1 over the four heads, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"the head's db_calls are at most the base's plus 1 for the issue whose checks CI proves and the base's for the issue with none\" fails at step \"the marked read of the issue whose checks CI proves at four heads\": the base's results read sends no map statement and the head's sends four cichecks.ReadHeads statements (one per head, all of rulesRepo) where the head has one, so the head's db_calls exceed the base's plus 1. The setting subtest (two heads, so one map statement more) may fail beside it.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, ciAtHeadsOf (the one map read of all three CI readers, the legacy results read included): calls cichecks.ReadHeads once for each head it reads, with that head's repository alone, and merges the answers, in place of one ReadHeads of every repository among the heads.",
+ "note": "Rewritten: the map read moved out of readCIAtHeads into ciAtHeadsOf, which readCIAtHeads, readCIRecordsAt (legacy gate) and readCIRecordAt (event mode) share. The patch therefore reads the map once per head in all three readers, not in the legacy results read alone. Only the legacy cost test runs with it."
+}

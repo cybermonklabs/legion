@@ -1,0 +1,9 @@
+{
+  "test": "TestAHeadWithAMissedDeliveryIsNeverPublishedSettled",
+  "run": "^TestAHeadWithAMissedDeliveryIsNeverPublishedSettled$/^o_the_window.s_or_the_bot.s_displaced_run_answered_with_no_App,_then_the_listing.s_answer_with_its_App$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/cistore/cistore.go, State.keepRun, found branch (as resolved at a8cab158 on main's keepRun): `kept.AppID = cmp.Or(run.AppID, held.AppID)` becomes `kept.AppID = held.AppID`. The stored copy of a run ID keeps the App it was first stored with, so run 300, stored with no App, does not take the bot's or the window's App from the listing's answer.",
+  "expect": "missed_delivery_test.go:456 in o/merge-bot and o/merge-window: \"after the listing's answer the record keeps the other runs %+v of %s, want run 300 of App %s\" (run 300 held with AppID \"\"). The checks at lines 448 and 451 (no settlement, held for the missing suite 17002) pass first."
+}

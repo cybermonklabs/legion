@@ -1,0 +1,9 @@
+{
+  "test": "TestAMapChangeMarksTheCheckStatesOwed",
+  "run": "^TestAMapChangeMarksTheCheckStatesOwed$",
+  "package": "./internal/dispatch/architecture/",
+  "tags": "",
+  "budget": "10m",
+  "change": "The migration 20261225113000_ci_check_map_heads_owe_read_via.up.sql is deleted, so ci_check_map_heads_owe stays as 20261223064545 made it and marks only rows whose lower(repo) is the map's repository.",
+  "expect": "ci_checks_map_test.go:849: 'the first import marked [CORE-1 CORE-4], want [CORE-1 CORE-4 CORE-5]'."
+}
