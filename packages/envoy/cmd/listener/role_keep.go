@@ -1052,6 +1052,16 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		switch judged.step {
 		case keptCopyWait:
+			// nextKeptCopy answered the lane's first copy past kept, as for a copy the walk ends, so
+			// the cursor moves past no copy to just below it. A later walk then reads from the copy,
+			// and a floor that moves up to it gives up no new stretch before it in a notice of its
+			// own. A stored claim names a copy the cursor write would drop, so it stays.
+			if claimFree := kept != head.cursor.Kept || head.cursor.Claiming == 0 && head.cursor.ForwardUnconfirmed == 0; claimFree && stored.Sequence-1 > kept {
+				if err := lane.write(ctx, bus.KeptRoleCursor{Kept: stored.Sequence - 1}); err != nil {
+					result.end, err = roleKeepWriteFailed(err)
+					return result, err
+				}
+			}
 			result.end, result.waiting = roleKeepCopyWaits, stored.Sequence
 			return result, nil
 		case keptCopyEnd, keptCopyDeadLetter, keptCopyExpiryNotice:

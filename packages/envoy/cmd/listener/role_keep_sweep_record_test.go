@@ -348,7 +348,8 @@ const keptProvenEmptyLine = "listener kept role drain passed a stretch below the
 // no copy of the role: the drain moves the cursor to below the floor with no notice and no count.
 // The control row keeps a copy of the role after the passes, inside the stretch, where no pass
 // read: the drain stores one notice whose stretch holds it, and moves the cursor past it naming
-// that notice.
+// that notice. Each drain then reads the role's newest copy, which waits, and moves the cursor to
+// below it.
 func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -425,26 +426,38 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			}
 			notices := givenUpNotices(t, client, role)
 			counted := gaveUp() - before
-			cursor, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleCursorSubject(role))
+			writes, err := readStored(ctx, client, bus.KeptRoleCursorSubject(role))
 			if err != nil {
-				t.Fatalf("read role %s's cursor: %v", role, err)
+				t.Fatalf("read role %s's cursor writes: %v", role, err)
 			}
+			var cursors []bus.KeptRoleCursor
+			for _, msg := range writes {
+				var cursor bus.KeptRoleCursor
+				if err := json.Unmarshal(msg.Data, &cursor); err != nil {
+					t.Fatalf("decode the cursor write at %d: %v", msg.Sequence, err)
+				}
+				cursors = append(cursors, cursor)
+			}
+			atFloor := slices.IndexFunc(cursors, func(c bus.KeptRoleCursor) bool { return c.Kept == floor-1 })
 			passed := linesIn(harness.logs.String(), keptProvenEmptyLine, map[string]any{"role": role})
-			t.Logf("given-up notices %+v; the floor's counter moved by %d; the cursor is %+v; lines %v", notices, counted, cursor.Cursor, passed)
+			t.Logf("given-up notices %+v; the floor's counter moved by %d; the cursor writes %+v; lines %v", notices, counted, cursors, passed)
+			if atFloor < 0 || cursors[len(cursors)-1].Kept != newest-1 {
+				t.Fatalf("the cursor writes are %+v, want one at %d, one below the floor, and the last at %d, below the newest copy, which waits", cursors, floor-1, newest-1)
+			}
 			if row.copied {
 				if len(notices) != 1 || counted != 1 || len(passed) != 0 {
 					t.Fatalf("the drain wrote %d notices (%+v), counted %d and logged %d passes with no notice, want one notice, one count and no such line: the stretch holds the copy at %d", len(notices), notices, counted, len(passed), copied)
 				}
-				if n := notices[0]; n.From != ended+1 || n.Through != floor-1 || cursor.Cursor.Kept != n.Through || cursor.Cursor.GivenUp != n.MsgID() {
-					t.Fatalf("the notice is %+v and the cursor %+v, want the stretch %d through %d, which holds the copy at %d, and the cursor at its end naming it", n, cursor.Cursor, ended+1, floor-1, copied)
+				if n := notices[0]; n.From != ended+1 || n.Through != floor-1 || cursors[atFloor].GivenUp != n.MsgID() {
+					t.Fatalf("the notice is %+v and the cursor write at its end %+v, want the stretch %d through %d, which holds the copy at %d, named by that write", n, cursors[atFloor], ended+1, floor-1, copied)
 				}
 				return
 			}
 			if len(notices) != 0 || counted != 0 {
 				t.Fatalf("the drain wrote %+v and counted %d, want no notice and no count: the sweep proves the stretch %d through %d holds no copy of role %s", notices, counted, ended+1, floor-1, role)
 			}
-			if cursor.Cursor.Kept != floor-1 || cursor.Cursor.GivenUp != "" {
-				t.Fatalf("the cursor is %+v, want it at %d, one below the floor, naming no notice", cursor.Cursor, floor-1)
+			if cursors[atFloor].GivenUp != "" {
+				t.Fatalf("the cursor write at %d is %+v, want it naming no notice", floor-1, cursors[atFloor])
 			}
 			if len(passed) != 1 || passed[0]["from"] != float64(ended+1) || passed[0]["through"] != float64(floor-1) {
 				t.Fatalf("the drain logged %v, want one line naming the stretch %d through %d", passed, ended+1, floor-1)

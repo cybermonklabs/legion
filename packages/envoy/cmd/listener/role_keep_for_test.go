@@ -215,7 +215,17 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		}
 		copy := copies[0]
 		rig.settle(role)
-		if _, err := rig.client().PublishCursorAt(rig.ctx, "notifications.envoy.kept.for.180.cursor."+role, []byte("{"), 0); err != nil {
+		// The keep's drain may have moved the cursor to just below the copy, which waits for a holder.
+		const cursorSubject = "notifications.envoy.kept.for.180.cursor." + role
+		written, err := readStored(rig.ctx, rig.client(), cursorSubject)
+		if err != nil {
+			t.Fatalf("read the 180-minute cursor: %v", err)
+		}
+		var expected uint64
+		if len(written) != 0 {
+			expected = written[len(written)-1].Sequence
+		}
+		if _, err := rig.client().PublishCursorAt(rig.ctx, cursorSubject, []byte("{"), expected); err != nil {
 			t.Fatalf("write an unreadable 180-minute cursor: %v", err)
 		}
 		sweep := newKeptRoleSweep()
