@@ -17,6 +17,23 @@ The inventory uses the stack's project keys and listener machine ids and denies 
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
+
+At the same two places, the six grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
+`Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host` take these, each under `notifications.envoy.`:
+
+- `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `fanout.>` and `authority.>`;
+
+- `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `control.>` and `hold.barrier`;
+
+- `brokerwake.>`, `mark.*.*`, `mark.owner.>`, `ownerwake.>`, `kept.session.>` and `kept.daemon.>`.
+
+`Host` also takes `kept.fence.>` and `notice.>`, which the other five publish.
+No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
+Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
+
+A broker that runs the auth service logs `auth service denied families` at its start and every minute, with the sorted `denied_families` its own grants refuse to every client but a family's writers.
+`natsgrant.ParseDeniedFamilies` reads the newest such record from a pod's log.
+
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 ### Listener grant

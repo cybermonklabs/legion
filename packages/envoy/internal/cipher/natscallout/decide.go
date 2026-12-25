@@ -57,10 +57,11 @@ type Request struct {
 }
 
 type Decision struct {
-	Name    string
-	Grant   natsgrant.Permissions
-	Owner   natsgrant.ConsumerOwner
-	Expires time.Time
+	Name     string
+	Grant    natsgrant.Permissions
+	Owner    natsgrant.ConsumerOwner
+	Families natsgrant.FamilyGrant
+	Expires  time.Time
 }
 
 const (
@@ -171,8 +172,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 
 func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 	switch entry.Kind {
-	case config.NATSListener, config.NATSWebhookListener:
+	case config.NATSListener:
 		return natsgrant.SessionListenerOwner(entry.MachineID)
+	case config.NATSWebhookListener:
+		return natsgrant.WebhookListenerOwner(entry.MachineID)
 	case config.NATSEdgeListener:
 		return natsgrant.ListenerPairOwner(entry.MachineID)
 	case config.NATSDispatch:
@@ -185,8 +188,19 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.OSSVFindOwner()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumersOwner()
+	case config.NATSTopology:
+		return natsgrant.TopologyOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
+	}
+}
+
+func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
+	switch kind {
+	case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+		return natsgrant.FamilyGrantListener
+	default:
+		return natsgrant.FamilyGrantNone
 	}
 }
 
@@ -440,7 +454,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
-	decision.Owner = ownerOf(*entry)
+	decision.Owner, decision.Families = ownerOf(*entry), familiesOf(entry.Kind)
 	return decision, nil
 }
 

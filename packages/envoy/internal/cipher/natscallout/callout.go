@@ -473,7 +473,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 	if refused != nil {
 		return nil, refused
 	}
-	decision.Grant = protected.Deny(decision.Grant, decision.Owner)
+	decision.Grant = natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
 	}

@@ -20,9 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func protectedInventory(t testing.TB, projects, machines []string) *natsgrant.ProtectedConsumers {
@@ -56,7 +56,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	check := func(t *testing.T, req Request, decision Decision, denied, kept []string, unchanged bool) {
 		t.Helper()
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, req, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, inventory, req, now, decision, nil)
 		require.Nil(t, refused)
 		for _, subject := range denied {
 			require.Contains(t, []string(user.Pub.Deny), subject)
@@ -67,8 +67,11 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 		require.Equal(t, decision.Grant.Publish, []string(user.Pub.Allow))
 		require.Equal(t, decision.Grant.Subscribe, []string(user.Sub.Allow))
 		require.Equal(t, decision.Grant.SubscribeDeny, []string(user.Sub.Deny))
+		require.Equal(t, decision.Grant.PublishDeny, []string(user.Pub.Deny)[:len(decision.Grant.PublishDeny)])
 		if unchanged {
-			require.Equal(t, decision.Grant.PublishDeny, []string(user.Pub.Deny))
+			for _, subject := range []string(user.Pub.Deny)[len(decision.Grant.PublishDeny):] {
+				require.False(t, strings.HasPrefix(subject, "$JS."), "a deny of its own call: %s", subject)
+			}
 		}
 	}
 	for _, kind := range config.NATSServiceKinds() {
@@ -97,6 +100,13 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					owner = natsgrant.ListenerPairOwner(entry.MachineID)
 					denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
 				} else {
+					repairs := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs"
+					if kind == config.NATSWebhookListener {
+						owner = natsgrant.WebhookListenerOwner(entry.MachineID)
+						kept = append(kept, repairs)
+					} else {
+						denied = append(denied, repairs)
+					}
 					kept = append(kept, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 						"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
 						"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.NextRetentionDurable)
@@ -111,6 +121,15 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
+					"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
+				}
+			case config.NATSTopology:
+				owner = natsgrant.TopologyOwner()
+				kept = []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
+					"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
 				}
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
@@ -157,7 +176,8 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events")
 			}
 			if phase == natsgrant.OperatorPhaseHeld {
-				denied = append(denied, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events")
+				denied = append(denied, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
+					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci", "$JS.API.CONSUMER.DELETE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts")
 				current, err := strconv.Atoi(strings.TrimPrefix(bus.RetentionDurable, "keep-to-max-age-g"))
 				require.NoError(t, err)
 				for generation := 1; generation < current; generation++ {
@@ -310,9 +330,9 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 				require.NoError(t, err)
 				_, err = client.RequestWithContext(testnats.Context(t), message.Reply, []byte("+ACK"))
 				require.NoError(t, err)
-				consumer, err := adminJS.Consumer(t.Context(), bus.Stream, "listener-example-machine")
+				legacyJS, err := admin.JetStream(testnats.MaxWait(t))
 				require.NoError(t, err)
-				state, err := consumer.Info(t.Context())
+				state, err := legacyJS.ConsumerInfo(bus.Stream, "listener-example-machine", nats.Context(testnats.Context(t)))
 				require.NoError(t, err)
 				require.Positive(t, state.AckFloor.Consumer)
 			} else {

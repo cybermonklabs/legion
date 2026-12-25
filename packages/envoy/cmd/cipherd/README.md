@@ -58,6 +58,8 @@ and includes every listener, webhook-listener, dispatch and edge-listener entry'
 `BROKER_NATS_SERVICES`.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
+It also logs `auth service denied families` at its start and every minute.
+That record's `denied_families` lists the [protected subject families](../../infra/docs/nats-permissions.md#permission-sets) that the grants of this build deny to every client but their writers.
 Render both variables before deploying a release that requires them; an older release ignores them.
 
 **Introspection and strict readers**

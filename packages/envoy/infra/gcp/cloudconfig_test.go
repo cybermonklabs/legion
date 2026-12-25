@@ -193,15 +193,15 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 		user  gcp.NATSUserArgs
 		grant core.Permissions
 	}{
-		{args.Users[0], core.WithProtectedConsumerDenies(core.HostPermissions("example-host-a"), pc, natsgrant.ListenerPairOwner("example-host-a"))},
+		{args.Users[0], core.WithFamilyDenies(core.WithProtectedConsumerDenies(core.HostPermissions("example-host-a"), pc, natsgrant.ListenerPairOwner("example-host-a")), natsgrant.FamilyGrantHost)},
 		{args.Users[1], core.Permissions{Publish: *args.Users[1].Permissions.Publish.Core(), Subscribe: *args.Users[1].Permissions.Subscribe.Core()}},
-		{args.Users[2], core.WithProtectedConsumerDenies(core.DispatchPermissions("example-dispatch"), pc, natsgrant.DispatchOwner("example-dispatch"))},
-		{args.Users[3], core.WithProtectedConsumerDenies(core.ListenerHostPermissions("example-listener-a"), pc, natsgrant.SessionListenerOwner("example-listener-a"))},
+		{args.Users[2], core.WithFamilyDenies(core.WithProtectedConsumerDenies(core.DispatchPermissions("example-dispatch"), pc, natsgrant.DispatchOwner("example-dispatch")), natsgrant.FamilyGrantListener)},
+		{args.Users[3], core.WithFamilyDenies(core.WithProtectedConsumerDenies(core.ListenerHostPermissions("example-listener-a"), pc, natsgrant.SessionListenerOwner("example-listener-a")), natsgrant.FamilyGrantListener)},
 	} {
 		users = append(users, core.User{Name: row.user.Name, NKey: row.user.NKey,
 			Publish: &row.grant.Publish, Subscribe: &row.grant.Subscribe, HasSeed: true})
 	}
-	listener := core.WithProtectedConsumerDenies(core.ListenerPermissions(args.Hostname), pc, natsgrant.SessionListenerOwner(args.Hostname))
+	listener := core.WithFamilyDenies(core.WithProtectedConsumerDenies(core.ListenerPermissions(args.Hostname), pc, natsgrant.SessionListenerOwner(args.Hostname)), natsgrant.FamilyGrantListener)
 	session := core.SessionPermissions()
 	users = append(users,
 		core.User{Name: args.Hostname, NKey: keyListener, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true, Label: "listener"},

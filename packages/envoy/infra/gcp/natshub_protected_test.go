@@ -72,12 +72,14 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 	require.Contains(t, gke.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project%2")
 	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
 	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
+	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs")
 	require.Equal(t, core.WebhookListenerHostPermissions("gke").Publish.Allow, gke.Publish.Allow)
 	require.Equal(t, core.WebhookListenerHostPermissions("gke").Subscribe, gke.Subscribe)
 	plain := protectedHubRules(t, auth, "edge-a")
 	require.Contains(t, plain.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
 	require.NotContains(t, plain.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-edge-a")
 	require.NotContains(t, plain.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
+	require.Contains(t, plain.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs")
 	require.Equal(t, core.ListenerHostPermissions("edge-a").Publish.Allow, plain.Publish.Allow)
 	require.Contains(t, protectedHubRules(t, auth, "envoy-hub").Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
 
@@ -98,8 +100,8 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]core.Permissions{
-		"dispatch":   core.DispatchPermissions("dispatch"),
-		"host-a":     core.HostPermissions("host-a"),
+		"dispatch":   core.WithFamilyDenies(core.DispatchPermissions("dispatch"), natsgrant.FamilyGrantListener),
+		"host-a":     core.WithFamilyDenies(core.HostPermissions("host-a"), natsgrant.FamilyGrantHost),
 		"clickhouse": core.ClickHousePermissions(),
 		"explicit":   {Publish: *explicit.Permissions.Publish.Core(), Subscribe: *explicit.Permissions.Subscribe.Core()},
 	} {
@@ -136,9 +138,9 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 			var want core.Permissions
 			switch kind {
 			case "dispatchMachineId":
-				user.DispatchMachineID, want = pulumi.StringRef("dispatch"), core.DispatchPermissions("dispatch")
+				user.DispatchMachineID, want = pulumi.StringRef("dispatch"), core.WithFamilyDenies(core.DispatchPermissions("dispatch"), natsgrant.FamilyGrantListener)
 			case "machineId":
-				user.MachineID, want = pulumi.StringRef("host-a"), core.HostPermissions("host-a")
+				user.MachineID, want = pulumi.StringRef("host-a"), core.WithFamilyDenies(core.HostPermissions("host-a"), natsgrant.FamilyGrantHost)
 			case "clickHouse":
 				user.ClickHouse, want = true, core.ClickHousePermissions()
 			case "permissions":
@@ -214,7 +216,7 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 		user.MachineID = pulumi.StringRef("host-b")
 		auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, protectedHubArgs())
 		require.NoError(t, err)
-		require.Equal(t, core.HostPermissions("host-b"), protectedHubRules(t, auth, "host-b"))
+		require.Equal(t, core.WithFamilyDenies(core.HostPermissions("host-b"), natsgrant.FamilyGrantHost), protectedHubRules(t, auth, "host-b"))
 	})
 	for _, path := range []string{"projects", "listenerMachineIds"} {
 		t.Run("seed in "+path, func(t *testing.T) {

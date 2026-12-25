@@ -19,6 +19,7 @@ import (
 type protectedTestName struct {
 	name, family, key string
 	generation        int
+	stream            string
 }
 
 type protectedTestCall struct {
@@ -36,7 +37,11 @@ func protectedTestNames() []protectedTestName {
 	}
 	names = append(names,
 		protectedTestName{name: "dispatch-ci", family: "dispatch-reader"},
+		protectedTestName{name: "dispatch-ci-notifications", family: "dispatch-reader"},
+		protectedTestName{name: "dispatch-ci", family: "provisioned", stream: "ENVOY_CI_COPIES"},
+		protectedTestName{name: "dispatch-ci-receipts", family: "provisioned", stream: "ENVOY_CI_RECEIPTS"},
 		protectedTestName{name: "merge-bot-runner-events", family: "dispatch-reader"},
+		protectedTestName{name: "listener-ci-repairs", family: "ci-repairs"},
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},
 		protectedTestName{name: "ossv-find-builder", family: "ossv-find"},
 	)
@@ -61,16 +66,20 @@ func protectedTestNames() []protectedTestName {
 	return names
 }
 
-func protectedTestCalls(name string) []protectedTestCall {
+func protectedTestCalls(name protectedTestName) []protectedTestCall {
 	const api = "$JS.API.CONSUMER."
-	const stream = "ENVOY_NOTIFICATIONS."
+	stream := "ENVOY_NOTIFICATIONS."
+	if name.stream != "" {
+		stream = name.stream + "."
+	}
+	durable := stream + name.name
 	return []protectedTestCall{
-		{"create", []string{api + "CREATE." + stream + name, api + "CREATE." + stream + name + ".>", api + "DURABLE.CREATE." + stream + name}},
-		{"delete", []string{api + "DELETE." + stream + name}},
-		{"pause", []string{api + "PAUSE." + stream + name}},
-		{"reset", []string{api + "RESET." + stream + name}},
-		{"pull", []string{api + "MSG.NEXT." + stream + name}},
-		{"ack", []string{"$JS.ACK." + stream + name + ".>", "$JS.ACK._.*." + stream + name + ".>"}},
+		{"create", []string{api + "CREATE." + durable, api + "CREATE." + durable + ".>", api + "DURABLE.CREATE." + durable}},
+		{"delete", []string{api + "DELETE." + durable}},
+		{"pause", []string{api + "PAUSE." + durable}},
+		{"reset", []string{api + "RESET." + durable}},
+		{"pull", []string{api + "MSG.NEXT." + durable}},
+		{"ack", []string{"$JS.ACK." + durable + ".>", "$JS.ACK._.*." + durable + ".>"}},
 	}
 }
 
@@ -90,6 +99,11 @@ func protectedTestReaches(publish, forms []string) bool {
 
 func protectedTestKeeps(owner, key string, name protectedTestName, call string, current int) bool {
 	switch owner {
+	case "webhook-listener":
+		if name.family == "ci-repairs" {
+			return call == "create" || call == "pull" || call == "ack"
+		}
+		fallthrough
 	case "session-listener":
 		if name.family == "clickhouse" && call == "create" || name.family == "retention" && (call == "create" || call == "delete") {
 			return true
@@ -104,6 +118,9 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		if name.family == "dispatch-reader" {
 			return call == "create" || call == "pull" || call == "ack"
 		}
+		if name.family == "provisioned" {
+			return call == "pull" || call == "ack"
+		}
 		return protectedTestKeeps("listener-pair", key, name, call, current)
 	case "daemon":
 		return name.family == "daemon" && (call == "create" || call == "pull" || call == "ack")
@@ -117,6 +134,8 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		return name.family == "ossv-find" && (call == "pull" || call == "ack")
 	case "ossv-find-consumers":
 		return name.family == "ossv-find" && call == "create"
+	case "topology":
+		return name.family == "provisioned" && call == "create"
 	}
 	return false
 }
@@ -135,7 +154,7 @@ func protectedTestExpected(p natsgrant.Permissions, owner, key string, current i
 		seen[deny] = true
 	}
 	for _, name := range protectedTestNames() {
-		for _, call := range protectedTestCalls(name.name) {
+		for _, call := range protectedTestCalls(name) {
 			if protectedTestKeeps(owner, key, name, call.kind, current) || !protectedTestReaches(p.Publish, call.forms) {
 				continue
 			}
@@ -195,6 +214,8 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.OSSVFindOwner(), "ossv-find"
 			case "OSSVFindConsumers()":
 				owner, kind = natsgrant.OSSVFindConsumersOwner(), "ossv-find-consumers"
+			case "Topology()":
+				owner, kind = natsgrant.TopologyOwner(), "topology"
 			case "ProofFrontier(AB2, INFRA)":
 				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
 			case "Operator(held)":
@@ -206,8 +227,10 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 			default:
 				for _, machine := range machines {
 					switch label {
-					case "Listener(" + machine + ")", "ListenerHost(" + machine + ")", "WebhookListener(" + machine + ")", "WebhookListenerHost(" + machine + ")":
+					case "Listener(" + machine + ")", "ListenerHost(" + machine + ")":
 						owner, kind, key = natsgrant.SessionListenerOwner(machine), "session-listener", machine
+					case "WebhookListener(" + machine + ")", "WebhookListenerHost(" + machine + ")":
+						owner, kind, key = natsgrant.WebhookListenerOwner(machine), "webhook-listener", machine
 					case "Host(" + machine + ")", "Edge(" + machine + ", AB2, INFRA)":
 						owner, kind, key = natsgrant.ListenerPairOwner(machine), "listener-pair", machine
 					case "Dispatch(" + machine + ")":
@@ -225,7 +248,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 			added := got.PublishDeny[len(grant.PublishDeny):]
 			require.Empty(t, protectedTestCheck(want, added))
 			require.True(t, slices.Equal(want, added), "name, call and form order; each added subject once")
-			for _, call := range protectedTestCalls("s-ses_a") {
+			for _, call := range protectedTestCalls(protectedTestName{name: "s-ses_a"}) {
 				for _, form := range call.forms {
 					for _, deny := range added {
 						require.False(t, natsserver.SubjectsCollide(form, deny), "session call %s denied by %s", form, deny)
@@ -259,6 +282,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		owner     natsgrant.ConsumerOwner
 	}{
 		{"session-listener", "hub-a", natsgrant.SessionListenerOwner("hub-a")},
+		{"webhook-listener", "host.example", natsgrant.WebhookListenerOwner("host.example")},
 		{"listener-pair", "host.example", natsgrant.ListenerPairOwner("host.example")},
 		{"dispatch", "hub-a", natsgrant.DispatchOwner("hub-a")},
 		{"daemon", "", natsgrant.DaemonOwner()},
@@ -269,6 +293,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"clickhouse", "", natsgrant.ClickHouseOwner()},
 		{"ossv-find", "", natsgrant.OSSVFindOwner()},
 		{"ossv-find-consumers", "", natsgrant.OSSVFindConsumersOwner()},
+		{"topology", "", natsgrant.TopologyOwner()},
 	} {
 		require.Equal(t, protectedTestExpected(all, row.kind, row.key, current), pc.Deny(all, row.owner).PublishDeny, "%s %s", row.kind, row.key)
 	}

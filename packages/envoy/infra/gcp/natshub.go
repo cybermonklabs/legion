@@ -404,19 +404,22 @@ type userKind struct {
 	set   bool
 	fixed []string
 	grant func(string) core.Permissions
+	owner func(string) natsgrant.ConsumerOwner
 }
 
 func userKinds(u NATSUserArgs) [6]userKind {
-	listenerHost := core.ListenerHostPermissions
+	listenerHost, listenerOwner := core.ListenerHostPermissions, natsgrant.SessionListenerOwner
 	if u.GitHubWebhook {
-		listenerHost = core.WebhookListenerHostPermissions
+		listenerHost, listenerOwner = core.WebhookListenerHostPermissions, natsgrant.WebhookListenerOwner
 	}
 	return [6]userKind{
-		{input: "machineId", id: u.MachineID, set: u.MachineID != nil, grant: core.HostPermissions},
-		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: listenerHost},
-		{input: "dispatchMachineId", id: u.DispatchMachineID, set: u.DispatchMachineID != nil, fixed: core.DispatchReservedDurables(), grant: core.DispatchPermissions},
-		{input: "daemon", set: u.Daemon, grant: func(string) core.Permissions { return core.DaemonPermissions() }},
-		{input: "clickHouse", set: u.ClickHouse, grant: func(string) core.Permissions { return core.ClickHousePermissions() }},
+		{input: "machineId", id: u.MachineID, set: u.MachineID != nil, grant: core.HostPermissions, owner: natsgrant.ListenerPairOwner},
+		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: listenerHost, owner: listenerOwner},
+		{input: "dispatchMachineId", id: u.DispatchMachineID, set: u.DispatchMachineID != nil, fixed: core.DispatchReservedDurables(), grant: core.DispatchPermissions, owner: natsgrant.DispatchOwner},
+		{input: "daemon", set: u.Daemon, grant: func(string) core.Permissions { return core.DaemonPermissions() },
+			owner: func(string) natsgrant.ConsumerOwner { return natsgrant.DaemonOwner() }},
+		{input: "clickHouse", set: u.ClickHouse, grant: func(string) core.Permissions { return core.ClickHousePermissions() },
+			owner: func(string) natsgrant.ConsumerOwner { return natsgrant.ClickHouseOwner() }},
 		{input: "permissions", set: u.Permissions != nil, grant: func(string) core.Permissions {
 			return core.Permissions{Publish: *u.Permissions.Publish.Core(), Subscribe: *u.Permissions.Subscribe.Core()}
 		}},
@@ -505,6 +508,7 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		if err != nil {
 			return core.Authorization{}, err
 		}
+		perms = core.WithFamilyDenies(perms, protectedUserKinds[kind.input].families)
 		auth.Users = append(auth.Users, core.User{
 			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
 		})
@@ -523,6 +527,7 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 				"protectedConsumers is required for the hub's seeded listener: its grant can reach protected consumers")
 		}
 		perms := core.WithProtectedConsumerDenies(core.ListenerPermissions(l.machineID), pc, natsgrant.SessionListenerOwner(l.machineID))
+		perms = core.WithFamilyDenies(perms, natsgrant.FamilyGrantListener)
 		auth.Users = append(auth.Users, core.User{
 			Name: l.machineID, NKey: l.nkey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
 			Label: "listener",

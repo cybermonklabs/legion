@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const protectedRetentionCeiling = 32
@@ -18,6 +20,8 @@ type consumerFamily uint8
 const (
 	consumerDispatch consumerFamily = iota
 	consumerDispatchReader
+	consumerProvisioned
+	consumerCIRepairs
 	consumerClickHouse
 	consumerOSSVFind
 	consumerRetention
@@ -70,6 +74,7 @@ type consumerOwnerKind uint8
 const (
 	ownerNone consumerOwnerKind = iota
 	ownerSessionListener
+	ownerWebhookListener
 	ownerListenerPair
 	ownerDispatch
 	ownerDaemon
@@ -78,6 +83,7 @@ const (
 	ownerProofFrontier
 	ownerOSSVFind
 	ownerOSSVFindConsumers
+	ownerTopology
 )
 
 type ConsumerOwner struct {
@@ -89,6 +95,10 @@ type ConsumerOwner struct {
 
 func SessionListenerOwner(machineID string) ConsumerOwner {
 	return ConsumerOwner{kind: ownerSessionListener, machineID: machineID}
+}
+
+func WebhookListenerOwner(machineID string) ConsumerOwner {
+	return ConsumerOwner{kind: ownerWebhookListener, machineID: machineID}
 }
 
 func ListenerPairOwner(machineID string) ConsumerOwner {
@@ -121,6 +131,10 @@ func OSSVFindOwner() ConsumerOwner {
 
 func OSSVFindConsumersOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerOSSVFindConsumers}
+}
+
+func TopologyOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerTopology}
 }
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -163,13 +177,17 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc := &ProtectedConsumers{
 		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names:              make([]protectedConsumer, 0, 42+2*len(listenerMachineIDs)+13*len(projects)),
+		names:              make([]protectedConsumer, 0, 46+2*len(listenerMachineIDs)+13*len(projects)),
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
 	}
 	pc.add(bus.DispatchCIDurable, consumerDispatchReader, "", 0)
+	pc.add(bus.DispatchCINotificationsDurable, consumerDispatchReader, "", 0)
+	pc.addOn(topology.CICopiesStream, bus.DispatchCIDurable, consumerProvisioned, "", 0)
+	pc.addOn(topology.CIReceiptsStream, cievidence.ReceiptsDurable, consumerProvisioned, "", 0)
 	pc.add(bus.DispatchMergeBotRunnerDurable, consumerDispatchReader, "", 0)
+	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
@@ -202,18 +220,22 @@ func (pc *ProtectedConsumers) addPair(name string, family consumerFamily, key st
 }
 
 func (pc *ProtectedConsumers) add(name string, family consumerFamily, key string, generation int) {
+	pc.addOn(bus.Stream, name, family, key, generation)
+}
+
+func (pc *ProtectedConsumers) addOn(stream, name string, family consumerFamily, key string, generation int) {
 	const consumerAPI = jsAPI + "CONSUMER."
-	const stream = bus.Stream + "."
+	durable := stream + "." + name
 	pc.names = append(pc.names, protectedConsumer{family: family, key: key, generation: generation, forms: [9]string{
-		consumerAPI + "CREATE." + stream + name,
-		consumerAPI + "CREATE." + stream + name + ".>",
-		consumerAPI + "DURABLE.CREATE." + stream + name,
-		consumerAPI + "DELETE." + stream + name,
-		consumerAPI + "PAUSE." + stream + name,
-		consumerAPI + "RESET." + stream + name,
-		consumerAPI + "MSG.NEXT." + stream + name,
-		jsAck + stream + name + ".>",
-		jsAck + "_.*." + stream + name + ".>",
+		consumerAPI + "CREATE." + durable,
+		consumerAPI + "CREATE." + durable + ".>",
+		consumerAPI + "DURABLE.CREATE." + durable,
+		consumerAPI + "DELETE." + durable,
+		consumerAPI + "PAUSE." + durable,
+		consumerAPI + "RESET." + durable,
+		consumerAPI + "MSG.NEXT." + durable,
+		jsAck + durable + ".>",
+		jsAck + "_.*." + durable + ".>",
 	}})
 }
 
@@ -227,6 +249,11 @@ func (pc *ProtectedConsumers) ListenerMachineIDs() []string {
 
 func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration int) consumerCalls {
 	switch owner.kind {
+	case ownerWebhookListener:
+		if name.family == consumerCIRepairs {
+			return consumerReaderCalls
+		}
+		fallthrough
 	case ownerSessionListener:
 		if name.family == consumerClickHouse {
 			return consumerCreate
@@ -245,6 +272,9 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		}
 		if name.family == consumerDispatchReader {
 			return consumerReaderCalls
+		}
+		if name.family == consumerProvisioned {
+			return consumerPull | consumerAck
 		}
 	case ownerDaemon:
 		if name.family == consumerDaemon {
@@ -268,6 +298,10 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		}
 	case ownerOSSVFindConsumers:
 		if name.family == consumerOSSVFind {
+			return consumerCreate
+		}
+	case ownerTopology:
+		if name.family == consumerProvisioned {
 			return consumerCreate
 		}
 	}

@@ -1,0 +1,170 @@
+//go:build unix
+
+package natsgrant_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	nats "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+const earlyFamilyStream = "EARLY_FAMILIES"
+
+func earlyFamilySubjects() map[string][]string {
+	return map[string][]string{
+		"notifications.envoy.mailbox.>":          {"notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b"},
+		"notifications.envoy.agentinput.cut":     {"notifications.envoy.agentinput.cut"},
+		"notifications.envoy.context.>":          {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
+		"notifications.envoy.retire.>":           {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
+		"notifications.envoy.fanout.>":           {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
+		"notifications.envoy.authority.>":        {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
+		"notifications.envoy.deadletter.*.*":     {"notifications.envoy.deadletter.s.c"},
+		"notifications.envoy.deadletter.r.*.*":   {"notifications.envoy.deadletter.r.INFRA.r"},
+		"notifications.envoy.catchup.witness":    {"notifications.envoy.catchup.witness"},
+		"notifications.envoy.catchup.visibility": {"notifications.envoy.catchup.visibility"},
+		"notifications.envoy.control.>":          {"notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
+		"notifications.envoy.hold.barrier":       {"notifications.envoy.hold.barrier"},
+		"notifications.envoy.brokerwake.>":       {"notifications.envoy.brokerwake.s", "notifications.envoy.brokerwake.a.b"},
+		"notifications.envoy.mark.*.*":           {"notifications.envoy.mark.INFRA.s"},
+		"notifications.envoy.mark.owner.>":       {"notifications.envoy.mark.owner.o.s.x"},
+		"notifications.envoy.ownerwake.>":        {"notifications.envoy.ownerwake.o", "notifications.envoy.ownerwake.a.b"},
+		"notifications.envoy.kept.session.>":     {"notifications.envoy.kept.session.s", "notifications.envoy.kept.session.a.b"},
+		"notifications.envoy.kept.daemon.>":      {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
+	}
+}
+
+func TestEarlyFamilyServer(t *testing.T) {
+	const machine = "m"
+	subjects := earlyFamilySubjects()
+	for _, row := range earlyFamilyRows() {
+		if row.hostOnly {
+			continue
+		}
+		require.NotEmpty(t, subjects[row.deny], "no subject of %s", row.deny)
+		alone := subjects[row.deny][0]
+		for _, other := range earlyFamilyRows() {
+			require.Equal(t, other.deny == row.deny, natsserver.SubjectMatchesFilter(alone, other.deny), "%s against %s", alone, other.deny)
+		}
+	}
+	const notice, fence = "notifications.envoy.notice._.s", "notifications.envoy.kept.fence.r"
+
+	var users []testnats.GrantedUser
+	seeds := make(map[string]string)
+	add := func(name string, grant natsgrant.Permissions) {
+		seed, public := testnats.User(t)
+		seeds[name] = seed
+		users = append(users, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(grant)})
+	}
+	listener := func(grant natsgrant.Permissions) natsgrant.Permissions {
+		return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
+	}
+	add("Listener", listener(natsgrant.Listener(machine)))
+	add("ListenerHost", listener(natsgrant.ListenerHost(machine)))
+	add("WebhookListener", listener(natsgrant.WebhookListener(machine)))
+	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine)))
+	add("Dispatch", listener(natsgrant.Dispatch(machine)))
+	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
+	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
+	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
+	issued := make(map[string]natsgrant.Permissions)
+	for _, builder := range natsgrant.Builders() {
+		issued[builder.Name] = builder.Grant
+		add("issued "+builder.Name, builder.Grant)
+	}
+	server := testnats.StartGranted(t, users...)
+	admin := testnats.Connect(t, server.AdminURL)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
+		Subjects: []string{"notifications.envoy.>", "notifications.legion.*.wake", "private.>"}})
+	require.NoError(t, err)
+	stored := func(subject string) bool {
+		_, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
+		if err != nil {
+			require.ErrorIs(t, err, nats.ErrMsgNotFound)
+		}
+		return err == nil
+	}
+	publish := func(conn *nats.Conn, name, subject string) {
+		t.Helper()
+		client, err := conn.JetStream(testnats.MaxWait(t))
+		require.NoError(t, err)
+		ack, err := client.Publish(subject, []byte(name), nats.Context(testnats.Context(t)))
+		require.NoError(t, err, "%s publishes %s", name, subject)
+		require.Equal(t, earlyFamilyStream, ack.Stream)
+		last, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
+		require.NoError(t, err)
+		require.Equal(t, name, string(last.Data), "%s", subject)
+	}
+
+	for _, name := range six {
+		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
+		for _, row := range earlyFamilyRows() {
+			for _, subject := range subjects[row.deny] {
+				intakePublishRefused(t, conn, errs, subject, name)
+				require.False(t, stored(subject), "%s's %s is stored", name, subject)
+			}
+		}
+		if name == "Host" {
+			for _, subject := range []string{notice, fence} {
+				intakePublishRefused(t, conn, errs, subject, name)
+				require.False(t, stored(subject), "Host's %s is stored", subject)
+			}
+		}
+	}
+	for _, name := range six {
+		if name == "Host" {
+			continue
+		}
+		conn, _ := intakeSeedConnection(t, server.URL(), seeds[name])
+		publish(conn, name, notice)
+		publish(conn, name, fence)
+	}
+	writer, _ := intakeSeedConnection(t, server.URL(), seeds["writer"])
+	for _, row := range earlyFamilyRows() {
+		for _, subject := range subjects[row.deny] {
+			publish(writer, "writer", subject)
+		}
+	}
+
+	samples := map[string][]string{
+		"notifications.envoy.kept.fence.>":      {fence},
+		"notifications.envoy.notice.>":          {notice},
+		"notifications.legion.*.wake":           {"notifications.legion.INFRA.wake"},
+		"private.*.notifications.legion.*.wake": {"private.INFRA.notifications.legion.INFRA.wake"},
+	}
+	published := make(map[string]bool)
+	for _, row := range earlyFamilyRows() {
+		candidates := slices.Concat(samples[row.deny], subjects[row.deny])
+		for _, name := range row.writers {
+			if strings.HasPrefix(name, "kind:") || strings.HasPrefix(name, "static:") {
+				continue
+			}
+			grant, ok := issued[name]
+			require.True(t, ok, "%s names %s, which Builders() lacks", row.capture, name)
+			index := slices.IndexFunc(candidates, func(subject string) bool {
+				return natsserver.SubjectMatchesFilter(subject, row.capture) && slices.ContainsFunc(grant.Publish, func(allow string) bool {
+					return natsserver.SubjectMatchesFilter(subject, allow)
+				})
+			})
+			if index < 0 {
+				continue
+			}
+			conn, _ := intakeSeedConnection(t, server.URL(), seeds["issued "+name])
+			publish(conn, "issued "+name, candidates[index])
+			published[name+" "+candidates[index]] = true
+		}
+	}
+	for _, name := range six[:5] {
+		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake"} {
+			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
+		}
+	}
+}

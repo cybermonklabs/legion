@@ -21,18 +21,18 @@ func (p *ProtectedConsumersArgs) Annotate(a infer.Annotator) {
 }
 
 type protectedUserKind struct {
-	owner    func(string) natsgrant.ConsumerOwner
+	families natsgrant.FamilyGrant
 	required bool
 	listed   bool
 	explicit bool
 }
 
 var protectedUserKinds = map[string]protectedUserKind{
-	"machineId":         {owner: natsgrant.ListenerPairOwner},
-	"listenerMachineId": {owner: natsgrant.SessionListenerOwner, required: true, listed: true},
-	"dispatchMachineId": {owner: natsgrant.DispatchOwner, listed: true},
-	"daemon":            {owner: func(string) natsgrant.ConsumerOwner { return natsgrant.DaemonOwner() }, required: true},
-	"clickHouse":        {owner: func(string) natsgrant.ConsumerOwner { return natsgrant.ClickHouseOwner() }},
+	"machineId":         {families: natsgrant.FamilyGrantHost},
+	"listenerMachineId": {families: natsgrant.FamilyGrantListener, required: true, listed: true},
+	"dispatchMachineId": {families: natsgrant.FamilyGrantListener, listed: true},
+	"daemon":            {required: true},
+	"clickHouse":        {},
 	"permissions":       {explicit: true},
 }
 
@@ -67,8 +67,8 @@ func protectedUserPermissions(kind userKind, id string, pc *natsgrant.ProtectedC
 		return kind.grant(id), nil
 	}
 	var owner natsgrant.ConsumerOwner
-	if policy.owner != nil {
-		owner = policy.owner(id)
+	if kind.owner != nil {
+		owner = kind.owner(id)
 	}
 	return core.WithProtectedConsumerDenies(kind.grant(id), pc, owner), nil
 }

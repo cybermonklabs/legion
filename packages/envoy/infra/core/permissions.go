@@ -20,6 +20,13 @@ func WithProtectedConsumerDenies(p Permissions, pc *natsgrant.ProtectedConsumers
 	}, owner))
 }
 
+func WithFamilyDenies(p Permissions, grant natsgrant.FamilyGrant) Permissions {
+	return rules(natsgrant.FamilyDeny(natsgrant.Permissions{
+		Publish: p.Publish.Allow, PublishDeny: p.Publish.Deny,
+		Subscribe: p.Subscribe.Allow, SubscribeDeny: p.Subscribe.Deny,
+	}, grant))
+}
+
 func ListenerPermissions(machineID string) Permissions {
 	return rules(natsgrant.Listener(machineID))
 }
