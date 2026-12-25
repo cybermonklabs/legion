@@ -2904,11 +2904,16 @@ func TestMarksVCopy15CR52(t *testing.T) {
 	t.Parallel()
 	t.Run("an empty envoy_fanout while envoy_session_ends was recovered too", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
+		slog.SetLogLoggerLevel(slog.LevelDebug)
 		f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 		r.AwaitMarksOn(t, f)
 		const sid = "ses_cr52_empty"
 		crcContext(t, r, sid)
+		em0, _ := r.lastAt(t, "KV_"+native.MarksBucket, "$KV."+native.MarksBucket+"."+native.EndsIdentityKey)
+		slog.Info("diag before stop", "marks_ends_identity", string(em0.Data), "seq", em0.Sequence, "ends_stream", r.StreamIdentity(t, "KV_"+native.EndsBucket))
 		f.Stop(t)
+		em1, _ := r.lastAt(t, "KV_"+native.MarksBucket, "$KV."+native.MarksBucket+"."+native.EndsIdentityKey)
+		slog.Info("diag after stop", "marks_ends_identity", string(em1.Data), "seq", em1.Sequence)
 		ends, fanoutID := id.New(), id.New()
 		fanouttest.RecreateBucket(t, r.Ops, native.EndsBucket, r.partitions, ends, "recover-ends-"+ends)
 		fanouttest.RecreateBucket(t, r.Ops, native.FanoutBucket, r.partitions, fanoutID, "empty-start-"+fanoutID)
@@ -2916,16 +2921,30 @@ func TestMarksVCopy15CR52(t *testing.T) {
 		w := &crcKeyWatch{}
 		w.watch(t, r, native.FanoutBucket, native.EndsIdentityKey, native.AnsweredKeyPrefix+">")
 		w.watch(t, r, native.MarksBucket, native.EndsIdentityKey)
-		f = r.StartFanout(t, 0, r.FanoutOptions("fanout-b"))
+		em2, _ := r.lastAt(t, "KV_"+native.MarksBucket, "$KV."+native.MarksBucket+"."+native.EndsIdentityKey)
+		slog.Info("diag before fanout-b", "marks_ends_identity", string(em2.Data), "seq", em2.Sequence, "ends_stream", r.StreamIdentity(t, "KV_"+native.EndsBucket))
+		f = r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-b", CopyHooks{Marks: scan.MarksHooks{AtZeroStep: func(step string) {
+			slog.Info("diag zero step", "step", step)
+		}}}))
 		key := testwait.Until(t, "wake-key created again after the empty start", func() (native.WakeKeyValue, bool) {
 			v, _, ok := crcWakeKeyRead(t, r)
 			return v, ok
 		})
 		want := marks.RestoreWakeID(key.Key[:], nativeaccounts.RigOwner, native.EndsBucket, ends)
-		testwait.Until(t, "the restore wake of the recovered envoy_session_ends", func() ([]string, bool) {
-			ids := crcWakeIDs(crcRestoreWakes(t, r, nativeaccounts.RigOwner))
-			return ids, slices.Contains(ids, want)
-		})
+		for deadline := time.Now().Add(2 * time.Minute); !slices.Contains(crcWakeIDs(crcRestoreWakes(t, r, nativeaccounts.RigOwner)), want); time.Sleep(time.Second) {
+			if time.Now().After(deadline) {
+				ef, _ := r.FanoutAt(t, native.EndsIdentityKey)
+				em, _ := r.lastAt(t, "KV_"+native.MarksBucket, "$KV."+native.MarksBucket+"."+native.EndsIdentityKey)
+				rec, _ := r.FanoutAt(t, native.MarksReconciledKey)
+				gen, _ := r.lastAt(t, "KV_"+native.MarksBucket, "$KV."+native.MarksBucket+"."+native.ReconcileGenKey)
+				var writes []string
+				for _, k := range w.seen(func(crcKeyWrite) bool { return true }) {
+					writes = append(writes, fmt.Sprintf("%s/%s at %s %q", k.bucket, k.key, k.at.Format(time.RFC3339Nano), k.value))
+				}
+				t.Fatalf("diag: no ends restore wake %s; restore wakes %+v; ends stream %s (case's %s); ends-identity fanout %q marks %q; marks-reconciled %q; reconcile-gen %q; wake-key %+v; writes %q",
+					want, crcRestoreWakes(t, r, nativeaccounts.RigOwner), r.StreamIdentity(t, "KV_"+native.EndsBucket), ends, ef.Data, em.Data, rec.Data, gen.Data, key, writes)
+			}
+		}
 		answered := testwait.Until(t, "the end answered under the new identity", func() ([]time.Time, bool) {
 			got := crcEndAnswerTimes(t, r, sid)
 			return got, len(got) == 1
