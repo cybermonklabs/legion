@@ -59,12 +59,12 @@ func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
 	rig.rt.FailPodDrift(errRoundRead)
 	rig.clockAt(podUpdateBound.Add(time.Minute))
 	rig.sweepsSettled(2)
-	notices := rig.notices()
-	if len(notices) != 1 || notices[0].Update == nil {
-		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice", notices)
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
+		t.Fatalf("past the bound the stall was logged %+v, want one line", stalls)
 	}
-	if got := notices[0].Update.Reasons; got != termsRestated {
-		t.Errorf("the notice names reasons %q, want the restated terms %q", got, termsRestated)
+	if got := stalls[0].Reasons; got != termsRestated {
+		t.Errorf("the stall names reasons %q, want the restated terms %q", got, termsRestated)
 	}
 }
 
@@ -74,12 +74,12 @@ func TestThePodlessLateRoundNoticeStatesTheRestatedTerms(t *testing.T) {
 	rig.restated()
 	rig.clockAt(podUpdateBound.Add(time.Minute))
 	rig.sweepsSettled(2)
-	notices := rig.notices()
-	if len(notices) != 1 || notices[0].Update == nil {
-		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice", notices)
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
+		t.Fatalf("past the bound the stall was logged %+v, want one line", stalls)
 	}
-	if got := notices[0].Update.Reasons; got != termsRestated {
-		t.Errorf("the notice names reasons %q, want the restated terms %q", got, termsRestated)
+	if got := stalls[0].Reasons; got != termsRestated {
+		t.Errorf("the stall names reasons %q, want the restated terms %q", got, termsRestated)
 	}
 }
 

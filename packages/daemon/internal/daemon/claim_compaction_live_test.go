@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -77,7 +76,7 @@ func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)
 	r.step("step2-the-operator-compacts-a-phase-worker-the-ladder-holds", r.operatorCompactsAPhaseWorker)
-	r.step("step3-the-controller-compacts-and-the-run-of-errors-is-told-a-second-time", r.controllerCompactsAndIsToldTwice)
+	r.step("step3-the-controller-compacts-and-resets-the-provider-error-count", r.controllerCompactsAndResetsCount)
 	r.step("step4-a-root-architect-that-owes-no-task-is-sent-nothing-and-says-already-compacted", r.architectIsSentNothing)
 	r.step("step5-a-held-summary-outlasts-the-rpc-timeout-and-refuses-a-fresh-session", r.heldSummaryOutlastsTheTimeout)
 	r.step("step6-every-refusal-gets-its-own-message-through-both-doors", r.everyRefusalGetsItsMessage)
@@ -127,6 +126,7 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	r.rt.overlays = func(token claim.Token) []string { return r.overlays[token] }
 
 	r.seed()
+	watchProviderErrorWrites(&r.liveAgentProof)
 	r.daemon = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
 	r.registerController()
@@ -378,18 +378,17 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		r.pane(token).stand.turnsHolding(marker))
 }
 
-func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
+func (r *claimCompactionLive) controllerCompactsAndResetsCount() {
 	t := r.t
 	token := r.token(r.notice, claim.RoleImplementer)
+	r.notices.holds(string(r.token(r.notice, claim.RoleArchitect)), "ses-compaction-architect")
 	r.awaitReady(token)
 	r.awaitStartTaskAnswered(token)
 	r.answeredTurn(token, "WARM")
 	for run := 1; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	r.awaitControllerNotices(r.notice, 1)
-	told := r.controllerNotices(r.notice)
-	r.note("the project's controller was told once on %s: %q", notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), told[0])
+	awaitStoredProviderErrors(&r.liveAgentProof, token, 6)
 	if held := r.claim(token); held.State == string(supervise.StateFailed) {
 		t.Fatalf("%s failed after six refused turns whose 529 can clear: %+v", token, held)
 	}
@@ -415,12 +414,8 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	for run := 2; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	r.awaitControllerNotices(r.notice, 2)
-	told = r.controllerNotices(r.notice)
-	if told[1] != told[0] {
-		r.note("the second notice reads %q", told[1])
-	}
-	r.note("after six more refused turns the controller was told a second time, which only the compaction's count reset allows")
+	awaitStoredProviderErrors(&r.liveAgentProof, token, 6)
+	r.note("after compaction, the claim recorded six new provider errors")
 }
 
 func (r *claimCompactionLive) architectIsSentNothing() {
@@ -1066,36 +1061,6 @@ func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.
 		r.t.Fatalf("the fresh session of %s resumed %s, and a fresh session keeps no session at all", token, last.ResumeSessionFile)
 	}
 	return now
-}
-
-func (r *claimCompactionLive) controllerNotices(issue string) []string {
-	r.t.Helper()
-	want := noticeSummary(record.ProviderErrorsNotice, issue)
-	var reasons []string
-	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))) {
-		if published.Message != want {
-			continue
-		}
-		var payload struct {
-			Kind   string `json:"kind"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			r.t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
-		}
-		reasons = append(reasons, payload.Reason)
-	}
-	return reasons
-}
-
-func (r *claimCompactionLive) awaitControllerNotices(issue string, count int) {
-	r.t.Helper()
-	r.await(fmt.Sprintf("%s's provider-errors notices to number %d", issue, count), 3*time.Minute, func() bool {
-		return len(r.controllerNotices(issue)) >= count
-	})
-	if got := r.controllerNotices(issue); len(got) != count {
-		r.t.Fatalf("the controller was told %d times about %s, want %d: %v", len(got), issue, count, got)
-	}
 }
 
 type compactionEntry struct {

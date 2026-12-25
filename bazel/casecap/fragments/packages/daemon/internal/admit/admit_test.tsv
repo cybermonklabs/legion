@@ -367,7 +367,6 @@
 ["TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite"]	300
 ["TestBootReconcileAdoptsAQueuedRootUnderALiveTree"]	300
 ["TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot"]	300
-["TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits"]	300
 ["TestEachPathThatOpensAGenerationSaysItsPlan"]	300
 ["TestEachRepairStartsTheStepOfItsOwnClaimAndRow"]	300
 ["TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject"]	300
@@ -562,7 +561,6 @@
 ["TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim"]	300
 ["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]	300
 ["TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite"]	300
-["TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice"]	300
 ["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]	300
 ["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]	300
 ["TestUnregisteredStepHoldsTheWorkAndRaisesNoWait"]	300

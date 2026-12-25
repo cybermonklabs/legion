@@ -651,15 +651,21 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 
 	lateFail := r.record("fail", r.standIn.commitOnMain(doneByChecksLateFailCommit))
 	r.awaitResultFact(lateFail)
+	architect, err := claim.NewToken(r.project, first, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var notices []listenerPublish
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the controller's closed-check-failed notice", func() bool {
-		notices = r.controllerNotices(string(record.ClosedCheckFailedNotice))
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect's late check-failure notice", func() bool {
+		notices = r.roleNotices(architect, "closed-check-failed")
 		return len(notices) > 0
 	})
-	if len(notices) != 1 {
-		t.Fatalf("the controller was told %d closed-check-failed notices, want one: %+v", len(notices), notices)
+	if len(notices) != 1 || !strings.Contains(notices[0].Payload, lateFail) {
+		t.Fatalf("the architect was told %+v, want one notice naming result %s", notices, lateFail)
 	}
-	t.Logf("the controller was told once: %s, %s", notices[0].Message, notices[0].Payload)
+	if copies := r.roleNotices(claim.ControllerToken(r.project), "closed-check-failed"); len(copies) != 0 {
+		t.Fatalf("the controller received %+v, want none", copies)
+	}
 	r.awaitIssue(first, "the fail after the close", inPhase(phase.Done))
 }
 

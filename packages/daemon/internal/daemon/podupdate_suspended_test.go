@@ -313,21 +313,21 @@ func TestAnUpdateRoundStillWaitsPastItsBoundForAnOperatorSuspension(t *testing.T
 		if calls := rig.replacements(); len(calls) != 0 {
 			t.Fatalf("at %s the pod was replaced %d times under the operator's suspension of the tester (bound %s)", at, len(calls), podUpdateBound)
 		}
-		if notices := rig.notices(); at.Before(podUpdateBound) && len(notices) != 0 {
-			t.Fatalf("at %s, before the bound, the controller was told %+v", at, notices)
+		if stalls := rig.stalls(); at.Before(podUpdateBound) && len(stalls) != 0 {
+			t.Fatalf("at %s, before the bound, the stall was logged %+v", at, stalls)
 		}
 	}
-	notices := rig.notices()
-	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended") {
-		t.Fatalf("the controller was told %+v, want one notice naming the operator's suspension", notices)
+	stalls := rig.stalls()
+	if len(stalls) != 1 || !strings.Contains(stalls[0].Reason, "An operator suspended") {
+		t.Fatalf("the stall was logged %+v, want one line naming the operator's suspension", stalls)
 	}
-	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: true, claim.RoleTester: false})
+	wantWaiting(t, stalls[0], map[claim.Role]bool{claim.RoleImplementer: true, claim.RoleTester: false})
 
 	rig.resumeInPod(claim.RoleTester)
 	rig.signal(claim.RoleTester, "e4f5a6b")
 	rig.awaitReplacement(1, "once the operator resumed the tester and it answered")
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the controller was told %d times, want the one notice: %+v", len(notices), notices)
+	if stalls := rig.stalls(); len(stalls) != 1 {
+		t.Fatalf("the stall was logged %d times, want the one line: %+v", len(stalls), stalls)
 	}
 }
 

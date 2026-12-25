@@ -13,7 +13,7 @@ import (
 
 const closedBefore = "LEGION-210"
 
-func TestAFailAfterACloseOnChecksTellsTheControllerOnce(t *testing.T) {
+func TestAFailAfterACloseOnChecksNotifiesOnlyTheArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	seedAt(t, rig.pool, record.Issue{Key: closedBefore, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: closedBefore,
@@ -37,8 +37,8 @@ func TestAFailAfterACloseOnChecksTellsTheControllerOnce(t *testing.T) {
 		}
 	}
 	rig.stands(waitRoot, phase.Done, "done")
-	if got, want := issueOutboxKinds(t, rig, waitRoot), append(slices.Clone(queued), "controller_notice"); !slices.Equal(got, want) {
-		t.Fatalf("%s's outbox after the fail = %v, want %v: the controller's notice and nothing else", waitRoot, got, want)
+	if got, want := issueOutboxKinds(t, rig, waitRoot), append(slices.Clone(queued), "notice"); !slices.Equal(got, want) {
+		t.Fatalf("%s's outbox after the fail = %v, want %v: only the architect's notice", waitRoot, got, want)
 	}
 
 	queued = issueOutboxKinds(t, rig, closedBefore)
@@ -73,6 +73,5 @@ func issueOutboxKinds(t *testing.T, rig *waitRig, issue string) []string {
 
 func closedCheckFailedReasons(t *testing.T, rig *waitRig, issue string) []string {
 	t.Helper()
-	return outboxStrings(t, rig.pool, "select payload->>'reason' from outbox where kind = 'controller_notice' and payload->>'kind' = '"+
-		string(record.ClosedCheckFailedNotice)+"' and issue = $1 order by id", issue)
+	return outboxStrings(t, rig.pool, "select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'closed-check-failed' and issue = $1 order by id", issue)
 }

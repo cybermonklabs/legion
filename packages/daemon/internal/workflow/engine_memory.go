@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -89,7 +90,7 @@ func kernelKillLead(report shimwire.LauncherMemoryKill) string {
 		codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.CounterBytes), binarySize(report.LimitBytes))
 }
 
-func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.ControllerMemoryGuardKill) (intake.Result, error) {
+func (e *Engine) controllerMemoryGuardKill(ctx context.Context, _ pgx.Tx, fact intake.ControllerMemoryGuardKill) (intake.Result, error) {
 	report := fact.Report
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {
@@ -100,48 +101,13 @@ func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact 
 			"role", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID, "cause", report.Cause)
 		return intake.Result{}, nil
 	}
-	var note, told string
-	switch report.Cause {
-	case shimwire.MemoryKillCauseKernel:
-		note, told = controllerKernelKillNote(report), "workflow: the controller whose program the pod's kernel stopped is told why"
-	case shimwire.MemoryKillCauseKernelProtected:
-		note, told = controllerKernelProtectedKillNote(report), "workflow: the controller is told why the pod's kernel stopped one of the processes that run its session"
-	default:
-		note, told = controllerMemoryGuardNote(report), "workflow: the controller whose program the memory guard ended is told why"
-	}
-	if err := e.enqueue(ctx, tx, e.cfg.Project, record.ControllerNotice(record.Notice{
-		Kind: record.MemoryGuardKillNotice, Role: claim.RoleController, Reason: note})); err != nil {
-		return intake.Result{}, err
-	}
-	e.logOnCommit(ctx, told,
-		"role", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID,
-		"cause", report.Cause, "sizeBytes", report.SizeBytes, "readingBytes", report.ReadingBytes, "counterBytes", report.CounterBytes,
-		"limitBytes", report.LimitBytes)
+	pg.OnCommit(ctx, func() {
+		e.log.Error("workflow: the memory guard stopped a process in the controller's pod",
+			"claim", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence,
+			"executable", report.Executable, "pid", report.PID, "sizeBytes", report.SizeBytes,
+			"limitBytes", report.LimitBytes, "cause", report.Cause)
+	})
 	return intake.Result{}, nil
-}
-
-const (
-	controllerMemoryKillGoesOn   = "Your session and the pod's other processes go on. "
-	controllerMemoryKillRunAgain = "Do not run the same program again unchanged: bound its output (a page, a limit, a stream), " +
-		"or send heavy work where your deployment's instructions say."
-)
-
-const controllerKernelProtectedKillEnd = "It was one of the processes that run your session, not a command you ran. " +
-	"If it was your agent, your turn ended with it, and so did every command it was running. " +
-	"The daemon then starts the same session again, as it does after any exit of your session's process. " +
-	"Bound the output of what you run (a page, a limit, a stream), and send heavy work where your deployment's instructions say."
-
-func controllerMemoryGuardNote(report shimwire.LauncherMemoryKill) string {
-	return "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
-		memoryGuardHeldSentence(report) + controllerMemoryKillGoesOn + controllerMemoryKillRunAgain
-}
-
-func controllerKernelKillNote(report shimwire.LauncherMemoryKill) string {
-	return kernelKillLead(report) + controllerMemoryKillGoesOn + controllerMemoryKillRunAgain
-}
-
-func controllerKernelProtectedKillNote(report shimwire.LauncherMemoryKill) string {
-	return kernelKillLead(report) + controllerKernelProtectedKillEnd
 }
 
 func codeSpan(text string) string {

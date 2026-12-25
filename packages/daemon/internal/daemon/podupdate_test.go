@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -570,6 +569,54 @@ func (r *podUpdateRig) notices() []record.ControllerNotice {
 	return notices
 }
 
+func (r *podUpdateRig) wantNoControllerNotice(what string) {
+	r.t.Helper()
+	if rows := r.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
+		r.t.Fatalf("%s: the outbox holds the controller rows %+v, want none: the daemon queues the controller no notice", what, rows)
+	}
+}
+
+const updateStalledLine = "supervise: an update round is held past its bound"
+
+type loggedStall struct {
+	Msg     string                 `json:"msg"`
+	Issue   string                 `json:"issue"`
+	Round   string                 `json:"round"`
+	Pod     string                 `json:"pod"`
+	Reason  string                 `json:"reason"`
+	Reasons string                 `json:"reasons"`
+	Waiting []record.UpdateWaiting `json:"waiting"`
+}
+
+func (r *podUpdateRig) stalls() []loggedStall {
+	r.t.Helper()
+	r.wantNoControllerNotice("a round held past its bound is only logged")
+	var stalls []loggedStall
+	for line := range strings.SplitSeq(r.logs.String(), "\n") {
+		if !strings.Contains(line, updateStalledLine) {
+			continue
+		}
+		var stall loggedStall
+		if err := json.Unmarshal([]byte(line), &stall); err != nil {
+			r.t.Fatalf("decode the log line %q: %v", line, err)
+		}
+		if stall.Msg == updateStalledLine && stall.Issue == podUpdateIssue {
+			stalls = append(stalls, stall)
+		}
+	}
+	return stalls
+}
+
+func (r *podUpdateRig) wantRoundTold(round string, roles ...claim.Role) {
+	r.t.Helper()
+	for _, role := range roles {
+		if c := r.claimOf(role); c.UpdateRound != round || c.UpdateToldAt == nil {
+			r.t.Errorf("the %s is in round %q with the told mark %v, want round %s marked told: the mark keeps the stall to one line a round",
+				role, c.UpdateRound, c.UpdateToldAt, round)
+		}
+	}
+}
+
 func (r *podUpdateRig) messages() []string {
 	r.t.Helper()
 	var bodies []string
@@ -779,8 +826,8 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	rig.clockAt(podUpdateBound.Add(-time.Minute))
 	rig.tick()
 
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("at %s, a minute before the bound %s, the controller was told %d times, want none", rig.clock.Now(), podUpdateBound, len(notices))
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("at %s, a minute before the bound %s, the stall was logged %+v, want nothing", rig.clock.Now(), podUpdateBound, stalls)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("at %s ReplacePod was called %d times with an operator-suspended claim pinning the round", rig.clock.Now(), len(calls))
@@ -789,32 +836,29 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times, want once", rig.clock.Now(), len(notices))
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
+		t.Fatalf("at the bound %s the stall was logged %d times, want once: %+v", rig.clock.Now(), len(stalls), stalls)
 	}
-	notice := notices[0]
-	if notice.Kind != record.UpdateStalledNotice || notice.Update == nil {
-		t.Fatalf("the notice is %+v, want an update-stalled notice carrying its round", notice)
+	stall := stalls[0]
+	if stall.Round != podUpdateRound || stall.Pod != podUpdatePod {
+		t.Errorf("the stall names round %q of pod %q, want %q of %q", stall.Round, stall.Pod, podUpdateRound, podUpdatePod)
 	}
-	if notice.Update.Round != podUpdateRound || notice.Update.Pod != podUpdatePod {
-		t.Errorf("the notice names round %q of pod %q, want %q of %q", notice.Update.Round, notice.Update.Pod, podUpdateRound, podUpdatePod)
+	if want := recordedReasons(podUpdateDrift, "disk"); stall.Reasons != want {
+		t.Errorf("the stall names reasons %q, want %q", stall.Reasons, want)
 	}
-	if want := recordedReasons(podUpdateDrift, "disk"); notice.Update.Reasons != want {
-		t.Errorf("the notice names reasons %q, want %q", notice.Update.Reasons, want)
+	if !strings.Contains(stall.Reason, "An operator suspended") || !strings.Contains(stall.Reason, string(claim.RoleImplementer)) {
+		t.Errorf("the stall says %q, want it to name the operator's suspension of the implementer", stall.Reason)
 	}
-	if !strings.Contains(notice.Reason, "An operator suspended") || !strings.Contains(notice.Reason, string(claim.RoleImplementer)) {
-		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notice.Reason)
-	}
-	wantWaiting(t, notice, map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleTester: true})
-	wantNoRefusedNotice(t, rig)
+	wantWaiting(t, stall, map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleTester: true})
+	rig.wantRoundTold(podUpdateRound, claim.RoleImplementer, claim.RoleTester)
 
 	rig.clockAt(podUpdateBound.Add(time.Hour))
 	rig.tick()
 	rig.tick()
 
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("at %s the controller had been told %d times, want once per round", rig.clock.Now(), len(notices))
+	if stalls := rig.stalls(); len(stalls) != 1 {
+		t.Fatalf("at %s the stall had been logged %d times, want once per round", rig.clock.Now(), len(stalls))
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("at %s, an hour past the bound, ReplacePod was called %d times under an operator's suspension", rig.clock.Now(), len(calls))
@@ -843,28 +887,27 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("at the bound %s ReplacePod was called %d times under the controller's holds", podUpdateBound, len(calls))
 	}
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times, want once", podUpdateBound, len(notices))
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
+		t.Fatalf("at the bound %s the stall was logged %d times, want once", podUpdateBound, len(stalls))
 	}
 	if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
-		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
+		t.Fatalf("the sweep wrote %d architect notices, want none: a held round is only logged", len(rows))
 	}
-	reason := notices[0].Reason
+	reason := stalls[0].Reason
 	implementer, reviewer := holdName(t, claim.RoleImplementer), holdName(t, claim.RoleReviewer)
 	for _, want := range []string{
 		"The controller suspended " + implementer + " (suspended), " + reviewer + " (suspended). The controller can resume them.",
 		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
 	} {
 		if !strings.Contains(reason, want) {
-			t.Errorf("the notice says %q, want it to say %q", reason, want)
+			t.Errorf("the stall says %q, want it to say %q", reason, want)
 		}
 	}
 	if strings.Contains(strings.ToLower(reason), "operator") {
-		t.Errorf("the notice says %q, which names the operator for holds the controller placed", reason)
+		t.Errorf("the stall says %q, which names the operator for holds the controller placed", reason)
 	}
-	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleReviewer: false, claim.RoleTester: true})
-	wantNoRefusedNotice(t, rig)
+	wantWaiting(t, stalls[0], map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleReviewer: false, claim.RoleTester: true})
 
 	lines := loggedLines(t, rig.logs.String(), "a suspension that only a resume lifts holds this update round")
 	if len(lines) == 0 {
@@ -950,8 +993,8 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 	if lines := loggedLines(t, rig.logs.String(), podUpdateBoundLine); len(lines) != 0 {
 		t.Errorf("the sweep logged a bounded end %+v for a round its answers ended", lines)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v; a round that finishes by itself needs no one", notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("the stall was logged %+v; a round that finishes by itself is not held", stalls)
 	}
 }
 
@@ -1255,8 +1298,8 @@ func TestPodUpdateEndsAGonePodsRoundWithNoMessageWhenEveryWorkerAnswered(t *test
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q; every worker of the round had answered, so the pod took nothing unpushed with it", messages)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round that ended with nothing lost", notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("the stall was logged %+v of a round that ended with nothing lost", stalls)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times for a pod that is not there", len(calls))
@@ -1288,8 +1331,8 @@ func TestPodUpdateKeepsARoundWhoseLiveClaimStopsRecordingItsLivePod(t *testing.T
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q of a pod that is still there", messages)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round one sweep away from its replacement", notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("the stall was logged %+v of a round one sweep away from its replacement", stalls)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
 		t.Fatalf("the claim after the sweep = round %q answered=%t, want the round open on it and its answer standing",
@@ -1385,8 +1428,8 @@ func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testin
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q; every worker of the round had answered, so the pod took nothing unpushed with it", messages)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round that ended with nothing lost", notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("the stall was logged %+v of a round that ended with nothing lost", stalls)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times for a pod that is not there", len(calls))
@@ -1585,8 +1628,8 @@ func TestPodUpdateIgnoresARetiredClaimsLeftoverRound(t *testing.T) {
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written on %d times over four ticks: %q", len(messages), messages)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %d times about a retired claim's leftover round", len(notices))
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("the stall was logged %d times about a retired claim's leftover round", len(stalls))
 	}
 }
 
@@ -1633,8 +1676,8 @@ func TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.tick()
 
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %d times about a claim that is still launching: %+v", len(notices), notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("the stall was logged %d times about a claim that is still launching: %+v", len(stalls), stalls)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was told to drain the pod for a claim that is still launching: %q", messages)
@@ -1715,8 +1758,8 @@ func TestPodUpdateReadsAReleasedPodAsNoPodRatherThanAPodThatWent(t *testing.T) {
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue was told a released pod went with unpushed work: %q", messages)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the controller was told about a released pod: %+v", notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Errorf("the stall of a released pod was logged: %+v", stalls)
 	}
 }
 
@@ -1760,8 +1803,8 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 	rig.tick()
 
 	rig.awaitReplacement(1, "for the one attempt that failed")
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("at %s, before the bound %s, the controller was told %d times", rig.clock.Now(), podUpdateBound, len(notices))
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("at %s, before the bound %s, the stall was logged %d times", rig.clock.Now(), podUpdateBound, len(stalls))
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 		t.Fatalf("the round = %q after a failed replacement, want it still open", c.UpdateRound)
@@ -1770,19 +1813,19 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times about a replacement that keeps failing, want once", rig.clock.Now(), len(notices))
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
+		t.Fatalf("at the bound %s the stall of a replacement that keeps failing was logged %d times, want once", rig.clock.Now(), len(stalls))
 	}
-	if !strings.Contains(notices[0].Reason, "The pod replacement failed.") || !strings.Contains(notices[0].Reason, "the api server refused the suspension") {
-		t.Errorf("the notice says %q, want the failure and the error the runtime gave", notices[0].Reason)
+	if !strings.Contains(stalls[0].Reason, "The pod replacement failed.") || !strings.Contains(stalls[0].Reason, "the api server refused the suspension") {
+		t.Errorf("the stall says %q, want the failure and the error the runtime gave", stalls[0].Reason)
 	}
-	wantAnswered(t, notices[0], claim.RoleImplementer)
-	wantNoRefusedNotice(t, rig)
+	wantAnswered(t, stalls[0], claim.RoleImplementer)
+	rig.wantRoundTold(podUpdateRound, claim.RoleImplementer)
 
 	rig.tick()
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("after a second refusal past the bound the controller had been told %d times, want once per round", len(notices))
+	if stalls := rig.stalls(); len(stalls) != 1 {
+		t.Fatalf("after a second refusal past the bound the stall had been logged %d times, want once per round", len(stalls))
 	}
 }
 
@@ -1800,36 +1843,28 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	rows := rig.rows(record.OutboxKindControllerNotice)
-	if len(rows) != 1 {
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
 		var calls []string
 		for _, call := range rig.rt.Calls() {
 			calls = append(calls, call.Method)
 		}
-		t.Fatalf("the controller was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
-			len(rows), strings.Join(calls, " "), rig.logs.String())
+		t.Fatalf("the stall was logged %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
+			len(stalls), strings.Join(calls, " "), rig.logs.String())
 	}
-	var payload struct {
-		Update struct {
-			Reasons json.RawMessage `json:"reasons"`
-		} `json:"update"`
-	}
-	if err := json.Unmarshal(rows[0].Payload, &payload); err != nil {
-		t.Fatalf("decode the notice: %v", err)
-	}
-	if got, want := string(payload.Update.Reasons), strconv.Quote(recordedReasons(podUpdateTwoReasons)); got != want {
-		t.Fatalf("the notice carries reasons %s, want the one string the round records, %s", got, want)
+	if got, want := stalls[0].Reasons, recordedReasons(podUpdateTwoReasons); got != want {
+		t.Fatalf("the stall names reasons %q, want the one string the round records, %q", got, want)
 	}
 }
 
-func wantAnswered(t *testing.T, notice record.ControllerNotice, roles ...claim.Role) {
+func wantAnswered(t *testing.T, stall loggedStall, roles ...claim.Role) {
 	t.Helper()
-	if notice.Update == nil || len(notice.Update.Waiting) != len(roles) {
-		t.Fatalf("the notice waits on %+v, want %v", notice.Update, roles)
+	if len(stall.Waiting) != len(roles) {
+		t.Fatalf("the stall waits on %+v, want %v", stall.Waiting, roles)
 	}
 	for i, role := range roles {
-		if got := notice.Update.Waiting[i]; got.Role != role || !got.Answered {
-			t.Errorf("the notice lists %+v, want the %s marked as having answered", got, role)
+		if got := stall.Waiting[i]; got.Role != role || !got.Answered {
+			t.Errorf("the stall lists %+v, want the %s marked as having answered", got, role)
 		}
 	}
 }
@@ -1891,8 +1926,8 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 	rig.clockAt(podUpdateBound.Add(-time.Minute))
 	rig.tick()
 
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("at %s, a minute before the bound, the controller was told %d times", rig.clock.Now(), len(notices))
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("at %s, a minute before the bound, the stall was logged %d times", rig.clock.Now(), len(stalls))
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times for a round no claim records a pod of", len(calls))
@@ -1901,23 +1936,22 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times about a round whose issue records no pod, want once", rig.clock.Now(), len(notices))
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
+		t.Fatalf("at the bound %s the stall of a round whose issue records no pod was logged %d times, want once", rig.clock.Now(), len(stalls))
 	}
-	if notices[0].Update == nil || notices[0].Update.Round != podUpdateRound {
-		t.Fatalf("the notice carries %+v, want the round it is of", notices[0].Update)
+	if stalls[0].Round != podUpdateRound {
+		t.Fatalf("the stall names the round %q, want %s", stalls[0].Round, podUpdateRound)
 	}
-	if waiting := notices[0].Update.Waiting; len(waiting) != 1 ||
+	if waiting := stalls[0].Waiting; len(waiting) != 1 ||
 		waiting[0].Role != claim.RoleImplementer || waiting[0].State != string(supervise.StateSuspended) {
-		t.Fatalf("the notice waits on %+v, want the suspended implementer alone", notices[0].Update.Waiting)
+		t.Fatalf("the stall waits on %+v, want the suspended implementer alone", stalls[0].Waiting)
 	}
-	if !strings.Contains(notices[0].Reason, "An operator suspended") || !strings.Contains(notices[0].Reason, string(claim.RoleImplementer)) {
-		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notices[0].Reason)
+	if !strings.Contains(stalls[0].Reason, "An operator suspended") || !strings.Contains(stalls[0].Reason, string(claim.RoleImplementer)) {
+		t.Errorf("the stall says %q, want it to name the operator's suspension of the implementer", stalls[0].Reason)
 	}
-	wantNoRefusedNotice(t, rig)
 	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written on %d times: %q. The operator reads this round through the notice", len(messages), messages)
+		t.Fatalf("the issue was written on %d times: %q. The operator reads this round through the daemon's log", len(messages), messages)
 	}
 
 	rig.clockAt(podUpdateBound.Add(time.Hour))
@@ -1926,8 +1960,8 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 		t.Fatalf("at %s ReplacePod called %d times under the operator's suspension", rig.clock.Now(), len(calls))
 	}
 
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the controller was told %d times over two bounds, want once per round", len(notices))
+	if stalls := rig.stalls(); len(stalls) != 1 {
+		t.Fatalf("the stall was logged %d times over two bounds, want once per round", len(stalls))
 	}
 }
 
@@ -2138,8 +2172,8 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	if asked.Pending != nil {
 		t.Fatalf("the Claude Code worker holds %+v, want no task: the round's ask is a message on its topic", asked.Pending)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v about a worker the round carries by itself", notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("the stall was logged %+v about a worker the round carries by itself", stalls)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q, want no drain asked of anybody", messages)
@@ -2179,8 +2213,8 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 		rig.tick()
 	}
 
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %d times about a round every worker answered: %+v", len(notices), notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Fatalf("the stall was logged %d times about a round every worker answered: %+v", len(stalls), stalls)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written on %d times: %q", len(messages), messages)
@@ -2206,17 +2240,16 @@ func TestPodUpdatePodlessNoticeMarksWhichWorkersAnswered(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times about a podless round an operator holds, want once", rig.clock.Now(), len(notices))
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
+		t.Fatalf("at the bound %s the stall of a podless round an operator holds was logged %d times, want once", rig.clock.Now(), len(stalls))
 	}
-	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: true, claim.RoleTester: false})
+	wantWaiting(t, stalls[0], map[claim.Role]bool{claim.RoleImplementer: true, claim.RoleTester: false})
 	for _, want := range []string{"No claim of this issue records a process in a pod", "An operator suspended", string(claim.RoleTester)} {
-		if !strings.Contains(notices[0].Reason, want) {
-			t.Errorf("the notice says %q, want it to say %q", notices[0].Reason, want)
+		if !strings.Contains(stalls[0].Reason, want) {
+			t.Errorf("the stall says %q, want it to say %q", stalls[0].Reason, want)
 		}
 	}
-	wantNoRefusedNotice(t, rig)
 }
 
 func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *testing.T) {
@@ -2469,9 +2502,8 @@ func TestPodUpdateDecidesAGonePodsRoundRatherThanWaitForATurnInThePodThatReplace
 	if lines := loggedLines(t, rig.logs.String(), overAGonePod); len(lines) != 1 {
 		t.Errorf("the sweep ended the round over a gone pod %d times, want once: %+v", len(lines), lines)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the controller was told %q, over %+v: the round it names is of a pod that is gone, and nothing of that round waits on a turn",
-			notices[0].Reason, notices[0].Update)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Errorf("the stall was logged %+v: the round it names is of a pod that is gone, and nothing of that round waits on a turn", stalls)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue was written %q; every worker of the round had answered before its pod went", messages)
@@ -2744,8 +2776,8 @@ func TestPodUpdateTellsTheIssueNothingWhenAnAnsweredWorkerTakesATurnInTheNewPod(
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q; every worker of the round had answered before its pod went", messages)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the controller was told %+v of a round that ended with nothing lost", notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Errorf("the stall was logged %+v of a round that ended with nothing lost", stalls)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Errorf("ReplacePod called %d times for a pod that is already gone", len(calls))
@@ -2788,8 +2820,8 @@ func TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensi
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q; every worker of the round had answered before the replacement took its pod", messages)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the controller was told %+v of a round whose pod the replacement took", notices)
+	if stalls := rig.stalls(); len(stalls) != 0 {
+		t.Errorf("the stall was logged %+v of a round whose pod the replacement took", stalls)
 	}
 	if calls := rig.replacements(); len(calls) != 1 {
 		t.Errorf("the pod was replaced %d times, want the one call that timed out: the pod it names is gone", len(calls))

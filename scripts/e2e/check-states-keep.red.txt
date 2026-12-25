@@ -7,7 +7,7 @@ go packages/envoy/internal/dispatch/model ^TestTheCICaseTagIsContractsList$ pack
 go packages/envoy/cicase ^TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown$ packages/envoy/cicase/cicase_test.go
 go packages/daemon/internal/intake ^TestTheIntakeDecodesACheckStateChangedEvent$ packages/daemon/internal/intake/decode_check_state_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/intake ^TestIssueOfAnswersEachFactThatNamesOneIssue$ packages/daemon/internal/intake/fact_issue_test.go
-go packages/daemon/internal/intake ^TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound$ packages/daemon/internal/intake/giveup_inventory_test.go
+go packages/daemon/internal/intake ^TestEveryFactTypeTheDecoderReturnsHasAFailureDisposition$ packages/daemon/internal/intake/giveup_inventory_test.go
 go packages/daemon/internal/record ^TestHeadStatesReadsEachCheckAsItWasPut$ packages/daemon/internal/record/check_states_test.go
 go packages/daemon/internal/record ^TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead$ packages/daemon/internal/record/check_states_test.go
 go packages/daemon/internal/record ^TestTheCheckStatesCursorIsRaisedAndNeverLowered$ packages/daemon/internal/record/check_states_test.go

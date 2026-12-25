@@ -40,10 +40,6 @@
 ["TestAGateAnswerIsOpenClosedOrNull"]	300
 ["TestAGateWaitsOnASeedOnlyWhereEachFieldMatches"]	300
 ["TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves"]	300
-["TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext"]	300
-["TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt"]	300
-["TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext"]	300
-["TestAGiveUpWithNoControllerRegisteredGetsNoNotice"]	300
 ["TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack"]	300
 ["TestAHeldTaskKeepsItsPlaceAndItsReason"]	300
 ["TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt"]	300
@@ -75,7 +71,6 @@
 ["TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt"]	300
 ["TestANextChangeFoldsTheRowsOfEachRoleItClears"]	300
 ["TestANextChangesTaskTakesNoNameAnEarlierGenerationGave"]	300
-["TestANoticeNamesAtMostAHundredGiveUps"]	300
 ["TestANumberedNameIsOneNoKeyAgentOrRoleHolds"]	300
 ["TestANumberedNameOnlyAgentsWithNoKeyHeldIsGivenAgain"]	300
 ["TestAParentlessChildsCloseAndStatusChangeReachTheTreeRoot"]	300
@@ -297,7 +292,6 @@
 ["TestDueRowsListsOnlyTheRowsALaneMayRunNow"]	300
 ["TestEachArchitectWakeArmSaysWordsOfItsOwn"]	300
 ["TestEachClearOfAGenerationDeletesTheReviewAssignment"]	300
-["TestEachGiveUpIsCountedInExactlyOneNotice"]	300
 ["TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask"]	300
 ["TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads"]	300
 ["TestEachSecondAgentOfARoleRunsInItsNamesClaim"]	300
@@ -515,7 +509,7 @@
 ["TestTheCloseJudgeAnswersARowItsTermAnswers"]	300
 ["TestTheCloseJudgeMeetsTheRuleCases"]	300
 ["TestTheCloseNeverClosesOverAnUnmergedHead"]	300
-["TestTheClosedCheckFailedNoticeIsTheControllersAlone"]	300
+["TestTheClosedCheckFailedNoticeIsAnArchitectNotice"]	300
 ["TestTheConfirmationIsUsedOnce"]	300
 ["TestTheCopyChangesOnlyOnANewerReading"]	300
 ["TestTheCopyIndexesItsParentColumn"]	300

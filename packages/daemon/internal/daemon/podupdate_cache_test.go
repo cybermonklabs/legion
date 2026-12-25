@@ -74,8 +74,8 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 	if got := rig.claimOf(role).UpdateRound; got != podUpdateRound || len(rig.replacements()) != 0 {
 		t.Fatalf("while the replacement's cache was cold again, round = %q and replacements = %d; want the same round and no replacement", got, len(rig.replacements()))
 	}
-	if notices := rig.notices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, newRepo.String()) {
-		t.Fatalf("late-round notices = %+v; want one naming the unready replacement cache", notices)
+	if stalls := rig.stalls(); len(stalls) != 1 || !strings.Contains(stalls[0].Reason, newRepo.String()) {
+		t.Fatalf("the stall was logged %+v; want one line naming the unready replacement cache", stalls)
 	}
 
 	ready[newRepo] = true
@@ -170,15 +170,15 @@ func TestAnUnreadRepositoryDoesNotSpendTheRoundsLateCacheNotice(t *testing.T) {
 	if got := rig.claimOf(role).UpdateRound; got != podUpdateRound || len(rig.replacements()) != 0 {
 		t.Fatalf("while the repository was unreadable, round = %q and replacements = %d; want the same round and no replacement", got, len(rig.replacements()))
 	}
-	if got := rig.notices(); len(got) != 0 {
-		t.Fatalf("an unread issue record consumed the round's late notice: %+v", got)
+	if got := rig.stalls(); len(got) != 0 {
+		t.Fatalf("an unread issue record spent the round's stall: %+v", got)
 	}
 
 	rig.s.plan.recordedRepository = readRepository
 	ready[roundTestRepository] = false
 	rig.sweepsSettled(1)
-	if got := rig.notices(); len(got) != 1 || !strings.Contains(got[0].Reason, podUpdateRepo) {
-		t.Fatalf("late notices after reading the record and finding a cold cache = %+v; want one naming that cache", got)
+	if got := rig.stalls(); len(got) != 1 || !strings.Contains(got[0].Reason, podUpdateRepo) {
+		t.Fatalf("the stall after reading the record and finding a cold cache = %+v; want one line naming that cache", got)
 	}
 }
 
@@ -190,7 +190,6 @@ func TestTheCacheOpeningNoticeKeepsItsAgeAcrossALimitedSweep(t *testing.T) {
 	wait := errors.New("the replacement repository cache is failing")
 	rig.s.runtime = &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt}, wait: wait}
 	rig.sweepsSettled(1)
-	rig.clock.advance(podUpdateGrace - time.Second)
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	other := rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
 	rig.sweepsSettled(1)
@@ -200,15 +199,8 @@ func TestTheCacheOpeningNoticeKeepsItsAgeAcrossALimitedSweep(t *testing.T) {
 	if got := rig.s.podUpdateRoundsView().WaitingOnMaxOpenRounds; len(got) != 1 || got[0] != podUpdateIssue {
 		t.Fatalf("issues held by the limit = %v, want %s alone", got, podUpdateIssue)
 	}
-	if got := rig.podWaitHeldReasons(); len(got) != 0 {
-		t.Fatalf("the controller got %q before the hold reached the grace period", got)
-	}
-
-	rig.clock.advance(time.Second)
-	rig.s.cfg.PodUpdateMaxOpenRounds = nil
-	rig.sweepsSettled(1)
-	if got := rig.podWaitHeldReasons(); len(got) != 1 || !strings.Contains(got[0], wait.Error()) {
-		t.Fatalf("notices at the original hold's deadline = %q; want one naming the cache", got)
+	if c := rig.claimOf(role); c.UpdateRound != "" {
+		t.Fatalf("the %s records round %q while the cache and then the limit held it back, want none", role, c.UpdateRound)
 	}
 }
 
@@ -225,37 +217,9 @@ func TestAWaitingStartHearsWhyTheReplacementRepositoryIsUnread(t *testing.T) {
 	}
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the replacement repository is unread", claim.RoleImplementer)
-	told := rig.wantPodWaitToldOnce("two sweeps with the repository unread", checkerRole)
-	if !strings.Contains(told, "the repository record cannot be read") || strings.Contains(told, "cache check") {
-		t.Fatalf("the notice should name the repository read, not a cache check; got %q", told)
-	}
-}
-
-func TestTheCacheOpeningNoticeStartsOverAfterBreakingDriftGoesAway(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	wait := errors.New("the replacement repository cache is failing")
-	rig.s.runtime = &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt}, wait: wait}
-	floor := driftOf(runtime.DriftFloor)
-	rig.driftsBy(floor)
-	rig.sweepsSettled(1)
-
-	for i := range 2 {
-		rig.driftsBy(driftOf(runtime.DriftImage))
-		rig.sweepsSettled(1)
-		rig.clock.advance(podUpdateGrace + time.Second)
-		rig.driftsBy(floor)
-		rig.sweepsSettled(1)
-		rig.clock.advance(podUpdateGrace - time.Second)
-		rig.sweepsSettled(1)
-		if got := rig.podWaitHeldReasons(); len(got) != i {
-			t.Fatalf("notices before the returned drift has been held for the grace period = %q; want %d earlier notices", got, i)
-		}
-		rig.clock.advance(time.Second)
-		rig.sweepsSettled(2)
-		if got := rig.podWaitHeldReasons(); len(got) != i+1 || !strings.Contains(got[i], wait.Error()) {
-			t.Fatalf("notices at the new hold's deadline = %q; want %d with the last naming the cache", got, i+1)
-		}
+	rig.wantOpeningWait(repositoryUnreadOpeningLine, "error", "the repository record cannot be read")
+	if waits := loggedMessages(t, rig.logs.String(), cacheOpeningWaitLine); len(waits) != 0 {
+		t.Fatalf("the sweeps logged a cache wait %+v, want the repository read named, not a cache check", waits)
 	}
 }
 
@@ -278,21 +242,12 @@ func TestBreakingDriftWaitsForARepositoryAndTellsTheControllerWithoutAWaitingRol
 				return tc.repository, tc.readErr
 			}
 			rig.sweepsSettled(1)
-			rig.clock.advance(podUpdateGrace - time.Second)
-			rig.sweepsSettled(1)
-			if got := rig.podWaitHeldNotices(); len(got) != 0 {
-				t.Fatalf("noticed an unread replacement repository before the grace period: %+v", got)
-			}
-			rig.clock.advance(time.Second)
+			rig.clock.advance(podUpdateGrace)
 			rig.sweepsSettled(2)
 			rig.wantNoRound("while the replacement repository is unread")
-			notices := rig.podWaitHeldNotices()
-			if len(notices) != 1 || notices[0].Role != "" {
-				t.Fatalf("notices at the repository read hold's deadline = %+v; want one with no waiting role", notices)
-			}
-			reason := notices[0].Reason
-			if !strings.Contains(reason, tc.want) || !strings.Contains(reason, podUpdatePod) || strings.Contains(reason, "cache check") {
-				t.Fatalf("notice %q should name the issue pod and the failed repository read, not the cache", reason)
+			rig.wantOpeningWait(repositoryUnreadOpeningLine, "error", tc.want)
+			if waits := loggedMessages(t, rig.logs.String(), cacheOpeningWaitLine); len(waits) != 0 {
+				t.Fatalf("the sweeps logged a cache wait %+v, want the failed repository read named, not the cache", waits)
 			}
 		})
 	}

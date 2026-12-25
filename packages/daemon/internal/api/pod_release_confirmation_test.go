@@ -53,14 +53,9 @@ func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Tim
 		if err != nil {
 			t.Fatalf("encode the architect's notice: %v", err)
 		}
-		controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: words}, at)
-		if err != nil {
-			t.Fatalf("encode the controller's notice: %v", err)
-		}
 		decline.NoReader = &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}
 	}
 	if _, err := h.store.DeclineLeftPodClose(context.Background(), testProject, issue, decline); err != nil {
 		t.Fatalf("decline the close of %s's pod %s for %s: %v", issue, pod, reason, err)
@@ -512,8 +507,46 @@ func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 		t.Fatalf("the confirmation answered %+v, want one observation and one confirmation", view)
 	}
 	o, c := &view.Observations[0], &view.Confirmations[0]
-	o.ArchitectNotice.OutboxID, o.ControllerNotice.OutboxID = 41, 42
-	o.ArchitectNotice.NextAt, o.ControllerNotice.NextAt = new(observed), new(observed)
+	o.ArchitectNotice.OutboxID, o.ArchitectNotice.NextAt = 41, new(observed)
 	c.ID, c.ConfirmedAt = 3, observed.Add(time.Hour)
 	golden(t, "pod-release-confirmation.json", view)
+}
+
+func TestPodReleaseRecordsCarryAControllerNoticeOnlyWhereAnEarlierReleaseQueuedOne(t *testing.T) {
+	t.Parallel()
+	h := newPodReleaseHarness(t)
+	const issue = "LEGION-208"
+	const outcome = "not delivered: no controller holds the role"
+	observed := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
+	h.runtime.ScriptIssuePod(issue, "pod-a")
+	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, observed)
+	if _, err := h.store.Pool().Exec(context.Background(), `insert into workspace_no_reader_observations
+		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id, controller_outcome)
+		values ($1, $2, 'pod-0', 'update_round', '{"architect: the shim refused workspace-work in a response frame"}', $3, 900001, 900002, $4)`,
+		testProject, issue, observed.Add(-time.Hour), outcome); err != nil {
+		t.Fatalf("seed the observation of pod-0 that an earlier release recorded with its controller's notice: %v", err)
+	}
+	response := h.operator(http.MethodGet, podReleaseRecordsRoute+"?issue="+issue, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read of %s's records = %d, want 200; body %s", issue, response.Code, response.Body)
+	}
+	var records struct {
+		Observations []map[string]json.RawMessage `json:"observations"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &records); err != nil || len(records.Observations) != 2 {
+		t.Fatalf("the records of %s = %s, %v; want the observations of pod-a and pod-0", issue, response.Body, err)
+	}
+	fresh, earlier := records.Observations[0], records.Observations[1]
+	if _, carried := fresh["controllerNotice"]; carried || fresh["architectNotice"] == nil {
+		t.Fatalf("the observation of pod-a = %s, want its architectNotice and no controllerNotice key: no controller notice was queued", response.Body)
+	}
+	var controller struct {
+		OutboxID int64  `json:"outboxId"`
+		Queued   bool   `json:"queued"`
+		Outcome  string `json:"outcome"`
+	}
+	if err := json.Unmarshal(earlier["controllerNotice"], &controller); err != nil ||
+		controller.OutboxID != 900002 || controller.Queued || controller.Outcome != outcome {
+		t.Fatalf("the controllerNotice of pod-0 = %s, %v; want row 900002, no longer queued, with the outcome %q", earlier["controllerNotice"], err, outcome)
+	}
 }

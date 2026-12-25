@@ -1200,7 +1200,7 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends the controller one `closed-check-failed` notice.
+If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends the issue's own architect one `closed-check-failed` notice, kept for that role's next session where the architect stopped with its finished tree.
 The issue stays closed, and the daemon does not open an ask.
 
 **New work on a merged issue.**
@@ -1227,8 +1227,7 @@ A request of the controller or of an architect ends so when the owner withdraws 
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
-Where it finds none, it starts nothing and tells the controller (`merge-unread`).
-The first reconciliation pass of each later UTC day repeats the notice while the request still waits.
+Where it finds none, it starts nothing and tells the issue's architect once (`merge-unread`).
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
@@ -1326,7 +1325,7 @@ after release. No controller resume is needed, including for a done issue or a l
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
-If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once for that check.
+If a closed tree or a pod that needs operator action prevents the start, Legion queues one `production-check-held` notice for that check to the issue's own architect, and none to the controller.
 At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
 When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
 The check still tries its last look at its bound.
