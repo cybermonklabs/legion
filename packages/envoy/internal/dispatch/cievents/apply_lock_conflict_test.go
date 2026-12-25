@@ -375,3 +375,35 @@ func TestALockConflictInARetryLaterNeverParksARowAtTheAttemptCap(t *testing.T) {
 		t.Errorf("the row at the attempt cap is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
 	}
 }
+
+// A message whose handler answers a lock conflict inside Held is handed back, not parked, whether
+// the message can be held or not: the message that cannot be held is no poison message, since its
+// handler held nothing, and the one that can is no held message, since the conflict ended its
+// writes. Mutant: Held read before the lock conflict (both cases park the message poison; fails).
+func TestALockConflictInAHeldAnswerIsHandedBack(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	for i, c := range []struct {
+		name    string
+		canHold bool
+	}{{"a message that can be held", true}, {"a message that cannot", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			seq := uint64(20 + i)
+			registry := NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_held_conflict", Version: 1,
+				Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
+					return Applied{}, fmt.Errorf("%w: %w", Held, raising("40P01")(ctx, tx))
+				}})
+			raw := deliveryRaw(t, fakeKind, applyEpoch, seq, fmt.Sprintf("delivery-held-%d", seq), `{}`)
+			if !c.canHold {
+				raw.CanHold, raw.Hold = nil, nil
+			}
+			result, err := applyAlone(t, pool, registry, raw)
+			if !store.ReadSQLState(err).Is("40P01") || result.Parked != "" {
+				t.Errorf("the apply alone whose handler answered a deadlock in Held = %+v, %v; want SQLSTATE 40P01 returned and nothing parked", result, err)
+			}
+			if row, ok := readParked(t, pool, applyEpoch, seq); ok {
+				t.Errorf("the message whose handler answered a deadlock in Held is parked: %+v", row)
+			}
+		})
+	}
+}
