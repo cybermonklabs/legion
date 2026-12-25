@@ -2,6 +2,7 @@ load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
 
 ci_tools_excerpt(
     name = "quint_pin_row",
@@ -96,7 +97,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ],
+    ] + AGENTSESSION_PART_IDS,
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -106,7 +107,23 @@ with_tools_test(
     tools = [
         "git",
         "go",
+        "jq",
         "source_tree",
+    ],
+)
+
+agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
+
+# keep
+exports_files(
+    ["manifest.json"],
+    visibility = [
+        "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+        "//tools/models/internal/selection:__pkg__",
     ],
 )
 
@@ -149,7 +166,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "manifest.json",
         "role-epoch/README.md",
         "role-epoch/faults/destination-keeps-stale-epoch.patch",
         "role-epoch/faults/destination-skips-check.patch",
@@ -205,6 +221,7 @@ workspace_sources(name = "tree")
 filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
+        "agentsession/**",
         "delivery-promise/**",
         "dispatch-intake/**",
         "notice-delivery/**",

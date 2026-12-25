@@ -61,8 +61,9 @@ body: |-
   Two code rules under `internal/lint`, which each Go package's build runs (nogo) and
   `//packages/envoy:code_rules_vet` reports, hold the fence: `fencewrite` reports each bare pool
   write and each shared-pool transaction begun on a context that is not the request's on the path
-  of a write route a Legion daemon reaches the fence on (its handler, its Replay, the layers inside
-  the fence and the work it leaves running); `fencewriter` reports a write of `legion_fences`
+  of a write route a Legion daemon reaches the fence on (its handler, keyed callbacks, the layers
+  inside the fence and the work it leaves running), including pool transactions behind database
+  interfaces; `fencewriter` reports a write of `legion_fences`
   outside `legion.RaiseFence`'s file. A test of package api holds each write route the daemon's
   client (each non-test Go file of `packages/daemon/internal/dispatch`) calls to one `fencewrite`
   walks, and fails on a send of the client it cannot read.
@@ -71,6 +72,8 @@ body: |-
   The fence model runs its generated-trace replay and planted faults within a 60-second Bazel
   target. Bazel supplies its model tools, its replay binary and each Go fault's patched replay
   binary.
+  A raise's originating setup failure before a model comparison makes the replay unavailable,
+  rather than counting as a caught fault.
 time: 2026-12-03T02:02:28Z
 custom:
   Issue: pr6854

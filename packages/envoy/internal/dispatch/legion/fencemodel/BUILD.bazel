@@ -32,6 +32,9 @@ go_model_test(
     size = "small",
     command = [
         "bash",
+        "packages/envoy/internal/dispatch/legion/fencemodel/run.sh",
+        "$(rlocationpath :fencemodel_test)",
+        "bash",
         "tests/models/matrix-leg.sh",
         "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",

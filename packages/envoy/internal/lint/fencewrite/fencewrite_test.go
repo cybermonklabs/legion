@@ -40,9 +40,10 @@ func at(file string, line int, function, what string) string {
 // /api/v2), each bare write is reported where it is made: in a handler; in the work a handler hands
 // the server's background tracker; in the Replay a call in a row's declaration builds, and in the
 // callback a call that call is handed returns (replayUpload's), and so in each replay keyedReplays
-// builds (replayKeptUpload's), which no route's declaration names; in the Reread, the RefuseKey
-// and the KeyedFor a row's declaration names (rereadCommentReply, refuseClaimKey,
-// patchIssueKeyedRoute); in a function written into a field of keyedRoute that no call reaches
+// builds (replayKeptUpload's), which no route's declaration names; in the Reread, the RefuseKey,
+// the KeyedFor, the AuthorizeRequestKey and the AuthorizeStoredSuccess a row's declaration names
+// (rereadCommentReply, refuseClaimKey, patchIssueKeyedRoute, authorizeClaimKey,
+// authorizeStoredIssue); in a function written into a field of keyedRoute that no call reaches
 // (refuseStatusKey); in a layer
 // routeLayers puts inside fenceDaemonWrites, in one whose call's result is only handed to such a
 // layer (reportsContextEnd), and in one handed in turn to that one (routeOwnHandler's
@@ -61,7 +62,9 @@ func at(file string, line int, function, what string) string {
 // outside the fence's check, also where a layer inside it
 // hands back the handler it is handed (passReads); the stops; the allowed functions; the shared
 // pool's transactions on the request's context; the Replay a declaration names that writes in a
-// transaction; a callback held in a variable of the same name that fills a field no route runs
+// transaction; the AuthorizeRequestKey and AuthorizeStoredSuccess callbacks that write in
+// transactions (authorizeFencedClaim, authorizeFencedStoredIssue); a callback held in a variable of
+// the same name that fills a field no route runs
 // (startMentionLog); and one handed to an interface method whose one implementation stores it in
 // the field a route runs (startLater), since a call of an interface method fills no
 // implementation's field.
@@ -91,9 +94,14 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/refusals.go", 13, "api.server.refuseClaimKey", "a bare write: update claims set refused = true"),
 		at("api/refusals.go", 24, "api.server.patchIssueKeyedRoute", "a bare write: update issues set keyed = true"),
 		at("api/refusals.go", 35, "api.server.refuseStatusKey", "a bare write: update issues set refused = true"),
+		at("api/refusals.go", 41, "api.server.authorizeClaimKey", "a bare write: update claims set authorized = true"),
+		at("api/refusals.go", 48, "api.server.authorizeStoredIssue", "a bare write: update issues set released = true"),
 		at("api/server.go", 47, "the function literal at internal/dispatch/api/server.go:45 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
 		at("api/server.go", 104, "the function literal at internal/dispatch/api/server.go:102 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
 		at("api/server.go", 111, "the function literal at internal/dispatch/api/server.go:109 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
+		at("api/coordination.go", 16, "api.server.postCoordination", "a bare write: insert into going_requests (id) values ('business-write')"),
+		at("duty/hold.go", 29, "duty.Hold.Lapse", "a bare write: update duty_holds set expired = true"),
+		at("duty/hold.go", 33, "duty.Hold.SetToken", "a bare write: update duty_holds set token = 'changed'"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
@@ -162,17 +170,32 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("docs/docs.go", 70, "docs.Service.removeRoom", "the parameter ctx, which the function literal at internal/dispatch/docs/docs.go:58 in docs.Service.closeElsewhere's call at internal/dispatch/docs/docs.go:59, "+
 			"which hands it "+background("docs/docs.go", 59)),
 		tx("api/clocked.go", 26, "api.server.postClocked", background("api/clocked.go", 24)),
+		tx("api/interface_begins.go", 25, "api.server.postInterfaced", background("api/interface_begins.go", 25)),
+		tx("api/interface_begins.go", 26, "api.server.postInterfaced", background("api/interface_begins.go", 26)),
+		tx("api/interface_begins.go", 27, "api.server.postInterfaced", background("api/interface_begins.go", 27)),
+		tx("api/interface_begins.go", 28, "api.server.postInterfaced", background("api/interface_begins.go", 28)),
+		tx("api/interface_begins.go", 45, "api.server.beginWrapped", "the parameter ctx, which api.server.postInterfaced's call at internal/dispatch/api/interface_begins.go:29, which hands it "+background("api/interface_begins.go", 29)),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
 }
 
-// A reread keyedRereads names for a /api/v1 route in a form the route reader cannot read (the
-// comment reply's function literal) is reported at its value, as a Reread the rule cannot tell.
-func TestEachRereadTheRouteReaderCannotReadIsReported(t *testing.T) {
+// Keyed callbacks the route reader cannot read are reported at their values: a function literal
+// in keyedRereads, AuthorizeRequestKey or AuthorizeStoredSuccess, rather than a method.
+func TestEachKeyedCallbackTheRouteReaderCannotReadIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), unread)
-	linttest.Expect(t, got, "cmd/tool: internal/dispatch/api/rereads.go:16: fencewrite: the route reader cannot read the Reread of a route of package api "+
-		"(a keyedRereads value for POST /api/v1/comments/{id}/reply that is no method of package api, as (*server).name or s.name writes one), "+
-		"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs")
+	want := []string{
+		"cmd/tool: internal/dispatch/api/rereads.go:16: fencewrite: the route reader cannot read the Reread of a route of package api " +
+			"(a keyedRereads value for POST /api/v1/comments/{id}/reply that is no method of package api, as (*server).name or s.name writes one), " +
+			"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs",
+		"cmd/tool: internal/dispatch/api/routes_table.go:179: fencewrite: the route reader cannot read the AuthorizeRequestKey of a route of package api " +
+			"(a AuthorizeRequestKey that is no method of package api, as (*server).name or s.name writes one), " +
+			"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs",
+		"cmd/tool: internal/dispatch/api/routes_table.go:180: fencewrite: the route reader cannot read the AuthorizeStoredSuccess of a route of package api " +
+			"(a AuthorizeStoredSuccess that is no method of package api, as (*server).name or s.name writes one), " +
+			"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs",
+	}
+	slices.Sort(want)
+	linttest.Expect(t, got, want...)
 }

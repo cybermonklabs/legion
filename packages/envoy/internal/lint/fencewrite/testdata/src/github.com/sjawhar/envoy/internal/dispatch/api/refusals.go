@@ -34,3 +34,27 @@ func (s *server) statusKeyedRoute() keyedRoute {
 func (s *server) refuseStatusKey(w http.ResponseWriter, r *http.Request, err error) {
 	_ = s.pool.Exec(r.Context(), "update issues set refused = true")
 }
+
+// authorizeClaimKey judges a request's key before the keyed layer reads it, the
+// AuthorizeRequestKey its declaration names, with a bare write.
+func (s *server) authorizeClaimKey(w http.ResponseWriter, r *http.Request) bool {
+	_ = s.pool.Exec(r.Context(), "update claims set authorized = true")
+	return true
+}
+
+// authorizeStoredIssue judges a kept answer before the keyed layer sends it again, the
+// AuthorizeStoredSuccess its declaration names, with a bare write.
+func (s *server) authorizeStoredIssue(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	_ = s.pool.Exec(r.Context(), "update issues set released = true")
+	return true
+}
+
+func (s *server) authorizeFencedClaim(w http.ResponseWriter, r *http.Request) bool {
+	s.writeComment(r.Context())
+	return true
+}
+
+func (s *server) authorizeFencedStoredIssue(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	s.writeComment(r.Context())
+	return true
+}

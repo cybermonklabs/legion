@@ -62,17 +62,20 @@ var Allowed = []Exception{
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.renewRequestKey"}, Reason: "the keyed layer's renewal of the request's key's lease while the handler runs"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.settleRequestKey"}, Reason: "the keyed layer's stored answer of the request's key, after the handler answered"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.releaseRequestKey"}, Reason: "the keyed layer's release of the request's key, which a refused write must still make"},
+	{Function: Function{File: "internal/dispatch/duty/hold.go", Name: "TryHold"}, Reason: "takes the server-owned short-card scheduling slot in duty_holds, not a change of the daemon's request"},
+	{Function: Function{File: "internal/dispatch/duty/hold.go", Name: "Hold.renew"}, Reason: "renews the server-owned duty_holds scheduling slot on a context that carries no request values"},
+	{Function: Function{File: "internal/dispatch/duty/hold.go", Name: "Hold.Release"}, Reason: "releases the server-owned duty_holds scheduling slot after the card ends, including after a refused or cancelled request"},
 }
 
 // Reached are the functions behind the daemon's routes the walk must reach: the writes of an
-// issue, an artifact, a message and a claim, and the going run's records of its posts and its
+// issue, an artifact, a message and a claim, and the going run's records of its sources and its
 // searches.
 var Reached = []Function{
 	{File: "internal/dispatch/api/issue_patch_rank.go", Name: "server.writeIssue"},
 	{File: "internal/dispatch/api/artifacts.go", Name: "server.storeArtifact"},
 	{File: "internal/dispatch/api/messages.go", Name: "server.createStoredMessage"},
 	{File: "internal/dispatch/api/issue_claim.go", Name: "server.claimWrite"},
-	{File: "internal/dispatch/api/going.go", Name: "server.recordGoingPosts"},
+	{File: "internal/dispatch/api/going.go", Name: "server.recordGoingSources"},
 	{File: "internal/dispatch/api/search_record.go", Name: "server.insertSearchRecord"},
 }
 
@@ -102,6 +105,7 @@ var unreadFields = []string{
 	routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOAuthScopes,
 	routes.FieldOAuthAlternative, routes.FieldWriteClass, routes.FieldScope, routes.FieldRaisesFence,
 	routes.FieldReplay, routes.FieldReread, routes.FieldRefuseKey, routes.FieldKeyedFor,
+	routes.FieldAuthorizeRequestKey, routes.FieldAuthorizeStoredSuccess,
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -219,7 +223,7 @@ func routeOf(route routes.Route) Route {
 
 func beside(p *program.Program, api *program.Package, declaration *routes.Declaration) []*program.Func {
 	found := replays(p, api, declaration)
-	for _, name := range []string{declaration.Reread, declaration.RefuseKey, declaration.KeyedFor} {
+	for _, name := range []string{declaration.Reread, declaration.RefuseKey, declaration.KeyedFor, declaration.AuthorizeRequestKey, declaration.AuthorizeStoredSuccess} {
 		if fn := p.Method(name); fn != nil {
 			found = append(found, fn)
 		}

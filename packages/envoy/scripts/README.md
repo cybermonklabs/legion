@@ -442,6 +442,12 @@ The image's temporary setup server can answer on the Unix socket while Postgres'
 `approve-check.sh` reads its `dev-stack.sh` banner through that reader but leaves `PATH` unchanged.
 A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if an earlier step failed.
 
+`lib/await.sh` holds the waits of `dev-broker.sh`, `dev-airlock.sh` and `airlock-check.sh`.
+A wait has no time limit of its own: it ends at its fact, at the exit of a process it watches, or when the caller stops the script, and a stopped script prints the wait it was in (`dev-broker: stopped while waiting for …`).
+What the broker's code has already done by the end of a wait is read once, so a broker that does it late fails: the grant once the approval page has answered, the proxy's address once the metrics port's is logged, and the lines of k47's refused calls once those of its allowed calls are there.
+k47 sends its refused calls first for that: the broker logs a refusal before it answers it, and a call that it carried only after.
+`airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container
@@ -542,9 +548,9 @@ so it drives days of a broker's life without a restart, and makes each call at a
 clock with `openssl s_client` under `agent-secrets`, through the grant's own proxy URL,
 verifying the chain the broker presented against the test root alone at that moment
 (`-attime`). A step that needs another broker starts one beside the stack's, with the stack
-broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start, its
-banner reading and the extra-broker launch are `lib/check-stack.sh`, which `judge-check.sh`
-sources too.
+broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start and
+stop, its banner reading and the extra-broker launch are `lib/check-stack.sh`, which
+`judge-check.sh` sources too.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain-check.sh [k27|k21|compat]
@@ -1123,10 +1129,9 @@ Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a p
 `lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
 `lastseqfault_tests` (`lastseqfault.bzl`) makes their targets, `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/` and `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/`: each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
 Every trial starts three servers of its own, and a target holds one trial because two of a listener case, or of the role claim, can pass the 30 s that `testwait` leaves on a loaded runner.
-The role claim's lasting faults before its second writer's reads, and after them in its before-landing case, wait out that writer's 15 s write and the restart of each member whose JetStream the fault turned off: its four every-copy trials of that kind take 30-54 s each, past a small target's budget, so no target runs them: `lastseqfault-outside.sh` runs the trials `lastseqfault-outside.txt` lists, with the same expectations and `LASTSEQFAULT_REQUIRE=1`, and the `outside` list of `lastseqfault_tests` makes no target for them. No CI job runs the script; run it as a user that is not root:
-`LASTSEQFAULT_REPORT=<file> packages/envoy/scripts/lastseqfault-outside.sh`.
+Four role-claim trials limit the second writer's wait to 2 s in the test: the every-copy fault before reads in the after-landing case and after reads in the before-landing case. In the before-landing case, the wait starts when the harness observes the held publish. On Linux, their file-backed stores use `/dev/shm`, so they still make the same files unreadable and check the declared harms after every copy recovers.
 Each target is `small`, with go test's timeout at Bazel's own (`TEST_TIMEOUT`, which `checkout.sh` expands), as rules_go sets a Go test's, so `testwait` gives up with every goroutine's stack 30 s before it; it takes no deadline, since `forced-order.sh` keeps 60 s of one for a goroutine dump.
-Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming every target's trial, and `LASTSEQFAULT_OUTSIDE` naming `lastseqfault-outside.txt`, each line of which the census adds; `Run` then runs no trial and fails unless each trial of its case is in exactly one of them, so a new case or trial fails the census until a target or the script runs it, and so does a trial `outside` names that the file does not.
+Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming the trial targets. It fails unless exactly one target runs each trial; the census itself runs no trial.
 The targets are tagged `merge-group-placement`, which no route's selection reads, and `no-sandbox`, whose `external` tag keeps them off a pull request's run; as Bazel caches no external test, every merge group runs them side by side.
 They run in the checkout, where the report reads `HEAD`.
 The merge group requires them from the merge that adds them on.
@@ -1140,7 +1145,7 @@ deletes the candidate only once its votes are released and it is led: no member 
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
-`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
+`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
@@ -1976,6 +1981,26 @@ base's. A copy answers in whatever time the machine and its load allow, so the b
 never a fixed number of milliseconds.
 
 See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
+
+`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on one copy, which
+may also be a seeded database (`cmd/dispatch-seed`). It copies this checkout's
+`TestSearchReadsOnCorpus` into the base, so both are measured by the same test, runs it from each,
+and puts the base's own copy back. For a common, a medium and a rare word, a five-word question and
+a 30-word sentence chosen from the copy's own words (words as written, none of them a stop word), the
+test runs a full search and a `keywords_only` search for a page of 20 and reads, under
+`explain (analyze, buffers, serialize)`, the shared hit and read blocks of the fused statement and
+of the keyword statement that ran. It replays each statement in a transaction with the settings the
+server sent before it, and stops if any setting of that build's own `searchMeaningScan` or
+`searchKeywordScan` does not hold there. Every query's meaning half uses one stored vector, so the
+test serves a comparison of two builds, not a measure of meaning search. The script prints both
+checkouts' blocks for each statement and query, and exits 1 when this checkout reads more than the
+base for any of them or the two did not read the same queries. It prints numbers, query classes and
+salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
+of dispatch://INFRA-5540.
+
+```bash
+DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
+```
 
 ## Measuring the card on a fixed set of questions
 
@@ -3279,8 +3304,8 @@ boots the binary against `DATABASE_URL` with the command bar's model group
 (`DISPATCH_COMMAND_BAR_MODEL_*`) pointed at that model, reads `GET /api/v1/going/capability` and
 refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}`,
 seeds a project and an issue whose own text is worth citing through the API as the identity
-header's person, asks a question of that issue over `POST /api/v1/going/requests` and prints the
-run's id and `ends_at`, then prints every frame of `GET /api/v1/going/requests/{id}/stream` as
+header's person, asks a question of that issue over `POST /api/v2/going-requests` and prints the
+run's id and `ends_at`, then prints every frame of `GET /api/v2/going-requests/{id}/stream` as
 `<elapsed ms> <event> <data>` as it arrives, so two builds' runs diff, with the first `text`
 frame's arrival on a line of its own. It ends `going-smoke: OK` only when the stream carried at
 least one `text` frame, exactly one `item` frame naming the seeded issue and exactly one terminal

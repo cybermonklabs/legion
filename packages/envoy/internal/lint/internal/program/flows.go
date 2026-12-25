@@ -255,8 +255,7 @@ func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	}
 	if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok {
 		if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && (selection.Kind() == types.MethodVal || selection.Kind() == types.MethodExpr) {
-			if method, ok := selection.Obj().(*types.Func); ok && (method.Name() == "Begin" || method.Name() == "BeginTx") &&
-				namedPath(method.Signature().Recv().Type()) == SharedPool {
+			if method, ok := selection.Obj().(*types.Func); ok && poolBegin(selection.Recv(), method.Name()) {
 				return args[0], true
 			}
 		}
@@ -265,10 +264,41 @@ func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	if called == nil || called.Pkg() == nil || called.Pkg().Path() != pgxPackage || (called.Name() != "BeginFunc" && called.Name() != "BeginTxFunc") {
 		return nil, false
 	}
-	if len(args) > 1 && namedPath(b.pass.TypesInfo.TypeOf(args[1])) == SharedPool {
+	method := "Begin"
+	if called.Name() == "BeginTxFunc" {
+		method = "BeginTx"
+	}
+	if len(args) > 1 && poolBegin(b.pass.TypesInfo.TypeOf(args[1]), method) {
 		return args[0], true
 	}
 	return nil, false
+}
+
+func poolBegin(receiver types.Type, name string) bool {
+	if name != "Begin" && name != "BeginTx" {
+		return false
+	}
+	if namedPath(receiver) == SharedPool {
+		return true
+	}
+	if !mayHoldPool(receiver) {
+		return false
+	}
+	method, _, _ := types.LookupFieldOrMethod(receiver, true, nil, name)
+	fn, ok := method.(*types.Func)
+	if !ok {
+		return false
+	}
+	signature := fn.Signature()
+	parameters, results := signature.Params(), signature.Results()
+	count := 1
+	if name == "BeginTx" {
+		count = 2
+	}
+	return !signature.Variadic() && parameters.Len() == count && isContext(parameters.At(0).Type()) &&
+		(count == 1 || namedPath(parameters.At(1).Type()) == pgxPackage+".TxOptions") &&
+		results.Len() == 2 && namedPath(results.At(0).Type()) == pgxPackage+".Tx" &&
+		types.Identical(results.At(1).Type(), types.Universe.Lookup("error").Type())
 }
 
 func namedPath(t types.Type) string {

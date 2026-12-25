@@ -76,9 +76,9 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 		return goingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into going_requests (id, author, project, words, created_at, ends_at)
-		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6)
-	`, run.ID, stored, project, words, run.At, run.EndsAt); err != nil {
+		insert into going_requests (id, author, project, words, created_at, ends_at, card_person)
+		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6, $7)
+	`, run.ID, stored, project, words, run.At, run.EndsAt, shortCardPerson(run.Author)); err != nil {
 		return goingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -128,7 +128,12 @@ const goingFrameRow = `
 	on conflict do nothing
 	returning sequence`
 
-func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (int, error) {
+type goingFrameStore interface {
+	Begin(context.Context) (pgx.Tx, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
 		return 0, err
@@ -178,7 +183,7 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 	return sequence, nil
 }
 
-func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string) (pgx.Tx, error) {
+func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string) (pgx.Tx, error) {
 	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
@@ -216,7 +221,7 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	return nil
 }
 
-func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (goingEvent, error) {
+func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (goingEvent, error) {
 	if !event.Terminal() {
 		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
@@ -239,7 +244,7 @@ func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event 
 	return goingEvent{}, fmt.Errorf("end going run %s: %d writes each lost their sequence", requestID, goingTerminalWrites)
 }
 
-func readGoingTerminalEvent(ctx context.Context, pool *store.Pool, requestID string) (goingEvent, error) {
+func readGoingTerminalEvent(ctx context.Context, pool goingFrameStore, requestID string) (goingEvent, error) {
 	return scanGoingEvent(pool.QueryRow(ctx, `
 		select `+goingEventColumns+`
 		from going_events
@@ -302,9 +307,14 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+	if len(hits) == 0 {
+		return nil
+	}
+	kinds, ids := make([]string, 0, len(hits)), make([]string, 0, len(hits))
 	var comments, messages []string
 	for _, hit := range hits {
+		kinds, ids = append(kinds, hit.Kind), append(ids, hit.ID)
 		if _, given := texts[hit.Key()]; !given {
 			continue
 		}
@@ -315,15 +325,17 @@ func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []
 			messages = append(messages, hit.ID)
 		}
 	}
-	if len(comments) == 0 && len(messages) == 0 {
-		return nil
-	}
 	return s.execRecord(ctx, `
+		with sources as (
+			insert into going_request_sources (request_id, kind, item_id)
+			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
+			on conflict do nothing
+		)
 		insert into going_request_posts (request_id, comment_id, message_id)
-		select $1::uuid, post, null::uuid from unnest($2::uuid[]) as post
+		select $1::uuid, post, null::uuid from unnest($4::uuid[]) as post
 		union all
-		select $1::uuid, null::uuid, post from unnest($3::uuid[]) as post
-	`, requestID, comments, messages)
+		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
+	`, requestID, kinds, ids, comments, messages)
 }
 
 func scanGoingRequest(row pgx.Row) (goingRequest, error) {

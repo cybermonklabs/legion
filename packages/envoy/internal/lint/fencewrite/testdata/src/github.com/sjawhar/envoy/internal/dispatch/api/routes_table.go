@@ -36,18 +36,20 @@ type routeDecl struct {
 }
 
 type routeRow struct {
-	Method           string
-	Pattern          string
-	Handler          http.HandlerFunc
-	Versions         routeVersions
-	OAuthScopes      routeScopeSet
-	OAuthAlternative scopeRule
-	Scope            writeScope
-	Replay           keyedReplay
-	Reread           keyedReread
-	RefuseKey        func(http.ResponseWriter, *http.Request, error)
-	KeyedFor         func(*http.Request) (keyedRoute, bool)
-	RaisesFence      bool
+	Method                 string
+	Pattern                string
+	Handler                http.HandlerFunc
+	Versions               routeVersions
+	OAuthScopes            routeScopeSet
+	OAuthAlternative       scopeRule
+	Scope                  writeScope
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	Replay                 keyedReplay
+	Reread                 keyedReread
+	RefuseKey              func(http.ResponseWriter, *http.Request, error)
+	KeyedFor               func(*http.Request) (keyedRoute, bool)
+	RaisesFence            bool
 }
 
 var routeRegistry []routeDecl
@@ -147,11 +149,13 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/claims", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2, RefuseKey: s.refuseClaimKey}
+	return routeRow{Method: http.MethodPost, Pattern: "/claims", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2, RefuseKey: s.refuseClaimKey,
+		AuthorizeRequestKey: s.authorizeClaimKey}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPatch, Pattern: "/issues/{key}", Handler: s.patchIssue, Scope: scopeProject, Versions: onlyV2, KeyedFor: s.patchIssueKeyedRoute}
+	return routeRow{Method: http.MethodPatch, Pattern: "/issues/{key}", Handler: s.patchIssue, Scope: scopeProject, Versions: onlyV2, KeyedFor: s.patchIssueKeyedRoute,
+		AuthorizeStoredSuccess: s.authorizeStoredIssue}
 })
 
 type routeAuth string
@@ -164,3 +168,22 @@ const (
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/subscriptions", Handler: (*server).postSubscription, WriteClass: scopeProject, Auth: authBrowser})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/devices", Handler: (*server).postDevice, WriteClass: scopeProject, Auth: authAny})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/fenced-claims", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
+		AuthorizeRequestKey: s.authorizeFencedClaim, AuthorizeStoredSuccess: s.authorizeFencedStoredIssue}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/unread-claims", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
+		AuthorizeRequestKey:    func(http.ResponseWriter, *http.Request) bool { return true },
+		AuthorizeStoredSuccess: func(http.ResponseWriter, *http.Request, []byte) bool { return true }}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/interfaced", Handler: s.postInterfaced, Scope: scopeProject, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/coordination", Handler: s.postCoordination, Scope: scopeProject, Versions: onlyV2}
+})

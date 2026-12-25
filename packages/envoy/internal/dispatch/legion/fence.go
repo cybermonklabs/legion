@@ -249,12 +249,25 @@ type RaiseResult struct {
 	Fence  Fence
 }
 
-// RaiseHooks are a test's barriers in a raise (RaiseFence); each may be nil. BeforeLocks runs once
-// the raise's read at once has found its epoch above the fence, before the raise's transaction
-// takes its first lock; AfterGate runs once it holds the gate, between the gate and its commit.
+// RaiseHooks are a test's barriers and failure observer in a raise (RaiseFence); each may be nil.
+// BeforeLocks runs after the initial read and before BeginTx; AfterGate holds the gate before
+// commit. SetupFailed identifies errors originating in the initial read, transaction start,
+// activation setup or registry read, excluding lock-timeout refusals and gate or post-gate errors.
 type RaiseHooks struct {
 	BeforeLocks func()
 	AfterGate   func()
+	SetupFailed func(error)
+}
+
+func (h RaiseHooks) setupFailed(err error) {
+	if err == nil || h.SetupFailed == nil {
+		return
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return
+	}
+	h.SetupFailed(err)
 }
 
 const (
@@ -293,6 +306,7 @@ const (
 // fencewriter analyzer, under internal/lint).
 func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int64, by string, hooks RaiseHooks) (RaiseResult, error) {
 	read, err := ReadFence(ctx, pool, project)
+	hooks.setupFailed(err)
 	if err != nil {
 		return RaiseResult{}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)
 	}
@@ -311,6 +325,7 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
+		hooks.setupFailed(err)
 		return failed(fmt.Errorf("begin: %w", err))
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
@@ -318,10 +333,12 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	store.QueueExec(batch, "bound its lock waits", raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))
 	store.QueueLockWait(batch, "take the fence's activation lock", raiseActivation, FenceActivationNamespace, FenceActivationKey)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		hooks.setupFailed(err)
 		return failed(err)
 	}
 	earlier, err := processes.EarlierFenceBuilds(ctx, tx)
 	if err != nil {
+		hooks.setupFailed(err)
 		return failed(err)
 	}
 	if len(earlier) > 0 {

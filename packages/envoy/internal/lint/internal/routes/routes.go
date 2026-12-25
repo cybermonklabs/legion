@@ -44,24 +44,26 @@ const APIPackage = report.ModulePath + "/internal/dispatch/api"
 // The fields of a declaration the reader reads, which an Unread names. FieldWriteClass is
 // routeDecl's name of the write class, and FieldScope routeRow's.
 const (
-	FieldMethod       = "Method"
-	FieldPattern      = "Pattern"
-	FieldHandler      = "Handler"
-	FieldOAuthScopes  = "OAuthScopes"
-	FieldTestHook     = "TestHook"
-	FieldVersions     = "Versions"
-	FieldOfINFRA979   = "OfINFRA979"
-	FieldQuery        = "Query"
-	FieldBody         = "Body"
-	FieldShape        = "Shape"
-	FieldNoRequestKey = "NoRequestKey"
-	FieldWriteClass   = "WriteClass"
-	FieldScope        = "Scope"
-	FieldReplay       = "Replay"
-	FieldReread       = "Reread"
-	FieldRefuseKey    = "RefuseKey"
-	FieldKeyedFor     = "KeyedFor"
-	FieldRaisesFence  = "RaisesFence"
+	FieldMethod                 = "Method"
+	FieldPattern                = "Pattern"
+	FieldHandler                = "Handler"
+	FieldOAuthScopes            = "OAuthScopes"
+	FieldTestHook               = "TestHook"
+	FieldVersions               = "Versions"
+	FieldOfINFRA979             = "OfINFRA979"
+	FieldQuery                  = "Query"
+	FieldBody                   = "Body"
+	FieldShape                  = "Shape"
+	FieldNoRequestKey           = "NoRequestKey"
+	FieldWriteClass             = "WriteClass"
+	FieldScope                  = "Scope"
+	FieldReplay                 = "Replay"
+	FieldReread                 = "Reread"
+	FieldRefuseKey              = "RefuseKey"
+	FieldKeyedFor               = "KeyedFor"
+	FieldAuthorizeRequestKey    = "AuthorizeRequestKey"
+	FieldAuthorizeStoredSuccess = "AuthorizeStoredSuccess"
+	FieldRaisesFence            = "RaisesFence"
 )
 
 // FieldOAuthAlternative is the field of a declaration the reader reads into ControllerRule, and
@@ -74,34 +76,36 @@ const (
 var readFields = map[string][]string{
 	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldAuth, FieldShape, FieldTestHook, FieldWriteClass},
 	"routeRow": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldAuth, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody,
-		FieldNoRequestKey, FieldScope, FieldReplay, FieldReread, FieldRefuseKey, FieldKeyedFor, FieldRaisesFence},
+		FieldNoRequestKey, FieldScope, FieldReplay, FieldReread, FieldRefuseKey, FieldKeyedFor, FieldAuthorizeRequestKey, FieldAuthorizeStoredSuccess, FieldRaisesFence},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
 // why no rule about routes depends on it: none changes a route's method, pattern, handler or
 // scopes, the versions that serve it, whether the decoder reads it, its query and body types,
 // whether register keys it, its write class, the functions its keyed write runs beside its
-// handler (Replay, Reread, RefuseKey, KeyedFor), or whether it is the raise of the Legion fence.
+// handler (Replay, Reread, RefuseKey, KeyedFor, AuthorizeRequestKey, AuthorizeStoredSuccess),
+// or whether it is the raise of the Legion fence.
 // The reader lists as unreadable each field of either struct that it neither reads nor names
 // here, so a field that comes to decide one of those, as NoRequestKey decides keyedMethod, is
 // reported by every rule about routes until the reader reads it.
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
-		"Description":         "the route's prose",
-		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
-		"Successor":           "the /api/v2 route its Link header names",
-		"ID":                  "what the {id} of its pattern names",
-		"Read":                "the read class of a GET route",
-		"ResultsScope":        "that a results token may call it",
-		"CreatesCredential":   "that a box sign-in with approve cannot call it",
-		"ApproveOnly":         "that an approve-only token may call it",
-		"ApproveState":        "the state an approve-only token may send its successor",
-		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
-		"WritesContent":       "that it writes a document's content, which the delete-count check and its tests read",
-		"Sight":               "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
-		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
-		"DelegationState":     "the one state of a successor with several that a delegated token may send",
-		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
+		"Description":           "the route's prose",
+		"VariesOnAsks":          "that its answer depends on the Dispatch-Asks header",
+		"Successor":             "the /api/v2 route its Link header names",
+		"ID":                    "what the {id} of its pattern names",
+		"Read":                  "the read class of a GET route",
+		"ResultsScope":          "that a results token may call it",
+		"CreatesCredential":     "that a box sign-in with approve cannot call it",
+		"ApproveOnly":           "that an approve-only token may call it",
+		"ApproveState":          "the state an approve-only token may send its successor",
+		"ApproveApprovalAsks":   "that an approve-only token may answer an approval request",
+		"Sight":                 "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
+		"ResolvesQueryIDPrefix": "that its handler answers a short id its query names, which two items or more carry, 409 ID_AMBIGUOUS",
+		"Delegation":            "the one text answer operation a delegated token may call on it, and on its successor",
+		"DelegationState":       "the one state of a successor with several that a delegated token may send",
+		"DelegationRead":        "that a delegated token may call this computation, which stores nothing",
+		"WritesContent":         "that it writes a document's content, which the delete-count check and its tests read",
 	},
 	"routeRow": {
 		"Description":             "the route's prose",
@@ -177,31 +181,33 @@ func (t *Table) String() string {
 // Declaration is one route as its file declares it, with the reread that keyedRereads, in
 // package api's request_keys.go, names for it (Reread).
 type Declaration struct {
-	Site           report.Site
-	Row            bool
-	Method         string
-	Pattern        string
-	Handler        string
-	Scopes         []string
-	ControllerRule bool
-	Browser        bool
-	TestHook       bool
-	OfINFRA979     bool
-	OnlyV2         bool
-	NoRequestKey   bool
-	RaisesFence    bool
-	Scope          string
-	Replay         string
-	ReplaySite     report.Site
-	Reread         string
-	RefuseKey      string
-	KeyedFor       string
-	Query          string
-	BodyKind       string
-	Request        string
-	Multipart      bool
-	Arms           []Arm
-	Unread         []Unread
+	Site                   report.Site
+	Row                    bool
+	Method                 string
+	Pattern                string
+	Handler                string
+	Scopes                 []string
+	ControllerRule         bool
+	Browser                bool
+	TestHook               bool
+	OfINFRA979             bool
+	OnlyV2                 bool
+	NoRequestKey           bool
+	RaisesFence            bool
+	Scope                  string
+	Replay                 string
+	ReplaySite             report.Site
+	Reread                 string
+	RefuseKey              string
+	KeyedFor               string
+	AuthorizeRequestKey    string
+	AuthorizeStoredSuccess string
+	Query                  string
+	BodyKind               string
+	Request                string
+	Multipart              bool
+	Arms                   []Arm
+	Unread                 []Unread
 }
 
 // Arm is one arm of a union body: the value of the member that picks it, and the type it is
@@ -263,6 +269,7 @@ func (d *Declaration) String() string {
 	for _, named := range []struct{ name, value string }{
 		{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}, {"scope", d.Scope},
 		{"replay", d.Replay}, {"reread", d.Reread}, {"refusekey", d.RefuseKey}, {"keyedfor", d.KeyedFor},
+		{"authorizerequestkey", d.AuthorizeRequestKey}, {"authorizestoredsuccess", d.AuthorizeStoredSuccess},
 	} {
 		if named.value != "" {
 			fmt.Fprintf(&text, " %s=%s", named.name, short(named.value))
@@ -733,7 +740,8 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		for _, method := range []struct {
 			field string
 			into  *string
-		}{{FieldReread, &declaration.Reread}, {FieldRefuseKey, &declaration.RefuseKey}, {FieldKeyedFor, &declaration.KeyedFor}} {
+		}{{FieldReread, &declaration.Reread}, {FieldRefuseKey, &declaration.RefuseKey}, {FieldKeyedFor, &declaration.KeyedFor},
+			{FieldAuthorizeRequestKey, &declaration.AuthorizeRequestKey}, {FieldAuthorizeStoredSuccess, &declaration.AuthorizeStoredSuccess}} {
 			value, ok := fields[method.field]
 			if !ok || r.isNil(value) {
 				continue

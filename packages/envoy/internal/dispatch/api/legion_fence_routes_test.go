@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/lint/daemonclient"
 	"github.com/sjawhar/envoy/internal/lint/fencewrite"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -252,7 +253,7 @@ type daemonClientWrite struct {
 
 func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 	t.Helper()
-	clientCalls, problems, err := daemonclient.Read(repositoryRoot(t))
+	clientCalls, problems, err := daemonclient.Read(testcheckout.RepositoryRoot(t))
 	if err != nil {
 		t.Fatalf("read the daemon's client: %v", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -179,8 +180,9 @@ type raise struct {
 }
 
 type raised struct {
-	result legion.RaiseResult
-	err    error
+	result   legion.RaiseResult
+	err      error
+	setupErr error
 }
 
 type queuedWrite struct {
@@ -423,6 +425,7 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 		queued, proceed, reached, release, done := rs.queued, rs.proceed, rs.reached, rs.release, rs.done
 		go func() {
 			defer cancel()
+			var setupErr error
 			result, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{
 				BeforeLocks: func() {
 					close(queued)
@@ -435,13 +438,17 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 					close(reached)
 					<-release
 				},
+				SetupFailed: func(err error) { setupErr = err },
 			})
-			done <- raised{result, err}
+			done <- raised{result: result, err: err, setupErr: setupErr}
 		}()
 		held, out := reachedOrDone(r.t, fmt.Sprintf("the raise to %d to answer at once or stop before its first lock", epoch), queued, done)
 		if held {
 			rs.state = "waiting"
 			return nil
+		}
+		if out.setupErr != nil {
+			return unavailable("prepare RaiseFence to %d before its first lock: %w", epoch, out.setupErr)
 		}
 		committed, err := r.fence()
 		if err != nil {
@@ -464,6 +471,9 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 		held, out := reachedOrDone(r.t, fmt.Sprintf("the raise to %d to hold the gate", epoch), rs.reached, rs.done)
 		if !held {
 			rs.state = "answered"
+			if out.setupErr != nil {
+				return unavailable("prepare RaiseFence to %d before its gate: %w", epoch, out.setupErr)
+			}
 			return fmt.Errorf("the model grants the raise to %d the gate, and RaiseFence answered %+v, %v before it held it", epoch, out.result, out.err)
 		}
 		rs.state = "holding"
@@ -592,16 +602,20 @@ func (r *replay) probe() error {
 func (r *replay) probeRaise(epoch int64, holder string) error {
 	ctx, cancel := context.WithCancel(r.ctx)
 	defer cancel()
-	reached, done := make(chan struct{}), make(chan error, 1)
+	reached, done := make(chan struct{}), make(chan raised, 1)
 	go func() {
-		_, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{AfterGate: func() {
-			close(reached)
-			<-ctx.Done()
-		}})
-		done <- err
+		var setupErr error
+		result, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{
+			AfterGate: func() {
+				close(reached)
+				<-ctx.Done()
+			},
+			SetupFailed: func(err error) { setupErr = err },
+		})
+		done <- raised{result: result, err: err, setupErr: setupErr}
 	}()
 	var tookGate, answered bool
-	var answer error
+	var answer raised
 	waiters := r.untilWaiters(fmt.Sprintf("the probe's RaiseFence to %d to queue for the gate %s holds", epoch, holder), func(waiters []gateWaiter) bool {
 		select {
 		case <-reached:
@@ -616,17 +630,20 @@ func (r *replay) probeRaise(epoch int64, holder string) error {
 	switch {
 	case tookGate:
 		cancel()
-		err := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end", epoch), done)
-		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence took it (and then answered %v)", epoch, holder, err)
+		out := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end", epoch), done)
+		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence took it (and then answered %v)", epoch, holder, out.err)
 	case answered:
-		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence answered %v without waiting for it", epoch, holder, answer)
+		if answer.setupErr != nil {
+			return unavailable("prepare the probe's RaiseFence to %d behind %s: %w", epoch, holder, answer.setupErr)
+		}
+		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence answered %v without waiting for it", epoch, holder, answer.err)
 	case len(waiters) != 1 || waiters[0].mode != "ExclusiveLock":
 		return fmt.Errorf("the probe's RaiseFence to %d behind %s left %+v waiting for the gate, want its one exclusive request", epoch, holder, waiters)
 	}
 	if _, err := r.database.Pool.Exec(r.ctx, `select pg_cancel_backend($1)`, waiters[0].pid); err != nil {
 		return unavailable("cancel the probe's RaiseFence to %d: %w", epoch, err)
 	}
-	if err := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end once cancelled", epoch), done); err == nil {
+	if out := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end once cancelled", epoch), done); out.err == nil {
 		return fmt.Errorf("the probe's RaiseFence to %d behind %s answered no error once cancelled", epoch, holder)
 	}
 	r.untilWaiters(fmt.Sprintf("no backend to wait for the gate of %s after the probe", r.project), func(waiters []gateWaiter) bool {
@@ -647,8 +664,10 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 		done := make(chan raised, 1)
 		r.queuedRaise = done
 		go func() {
-			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{})
-			done <- raised{result, err}
+			var setupErr error
+			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project,
+				legion.RaiseHooks{SetupFailed: func(err error) { setupErr = err }})
+			done <- raised{result: result, err: err, setupErr: setupErr}
 		}()
 	}
 	if len(r.queuedWrites) == 0 && r.queuedRaise == nil {
@@ -669,6 +688,10 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 			select {
 			case out := <-r.queuedRaise:
 				r.queuedRaise = nil
+				if out.setupErr != nil {
+					early = unavailable("prepare the probe's RaiseFence to %d behind its gate: %w", epoch, out.setupErr)
+					return true
+				}
 				early = fmt.Errorf("the probe's RaiseFence answered %+v, %v while the raise to %d held the gate, instead of waiting for it", out.result, out.err, epoch)
 				return true
 			default:
@@ -872,3 +895,174 @@ func integer(value modelreplay.Value) (int64, error) {
 	}
 	return n.Int64(), nil
 }
+
+func TestReplayRaiseSetupFailures(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []string{"ask/read", "gateRaise/begin", "probeRaise/activation", "queueBehind/registry"} {
+		t.Run(failure, func(t *testing.T) {
+			err := replayRaiseControl(t, failure)
+			if err == nil || !strings.Contains(err.Error(), "model replay unavailable:") {
+				t.Fatalf("a raise setup failure answered %v, want an unavailable replay", err)
+			}
+		})
+	}
+	t.Run("gate failure remains a comparison", func(t *testing.T) {
+		err := replayRaiseControl(t, "gateRaise/gate")
+		if err == nil || strings.Contains(err.Error(), "model replay unavailable:") {
+			t.Fatalf("a gate failure answered %v, want a model disagreement", err)
+		}
+	})
+}
+
+func TestReplayRaiseControl(t *testing.T) {
+	t.Parallel()
+	if err := replayRaiseControl(t, os.Getenv("LEGION_FENCE_REPLAY_FAILURE")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func replayRaiseControl(t *testing.T, failure string) error {
+	t.Helper()
+	tracer := &replaySocketFailure{}
+	database := replayDatabase(t)
+	database, _ = storetest.LinkedStore(t, database, tracer)
+	r := newReplay(t, database, "FMCONTROL")
+	defer r.close()
+	armAt, stage := -1, ""
+	switch failure {
+	case "":
+	case "ask/read":
+		armAt, stage = 5, "read"
+	case "gateRaise/begin":
+		armAt, stage = 6, "begin"
+	case "probeRaise/activation":
+		armAt, stage = 7, "activation"
+	case "queueBehind/registry":
+		armAt, stage = 8, "registry"
+	case "gateRaise/gate":
+		armAt, stage = 6, "gate"
+	default:
+		return unavailable("unknown replay control failure %q", failure)
+	}
+	defer func() {
+		if failure != "" && !tracer.didFire() {
+			t.Errorf("the replay never exercised the socket failure %s", failure)
+		}
+	}()
+	for _, state := range replayRaiseControlTrace() {
+		if state.Index == armAt {
+			tracer.arm(stage)
+		}
+		if err := r.step(state); err != nil {
+			return fmt.Errorf("state %d (%s): %w", state.Index, state.Action, err)
+		}
+	}
+	return nil
+}
+
+func replayRaiseControlTrace() []modelreplay.State {
+	rows := []struct {
+		action       string
+		epoch, fence int64
+		phase        string
+		gated        bool
+		seen         int64
+		raises       [3]string
+	}{
+		{"init", 0, 0, "idle", false, -1, [3]string{"idle", "idle", "idle"}},
+		{"ask", 1, 0, "idle", false, -1, [3]string{"waiting", "idle", "idle"}},
+		{"gateRaise", 1, 0, "idle", false, -1, [3]string{"holding", "idle", "idle"}},
+		{"commitRaise", 1, 1, "idle", false, -1, [3]string{"returned", "idle", "idle"}},
+		{"check", 1, 1, "open", false, -1, [3]string{"returned", "idle", "idle"}},
+		{"ask", 2, 1, "open", false, -1, [3]string{"returned", "waiting", "idle"}},
+		{"gateRaise", 2, 1, "open", false, -1, [3]string{"returned", "holding", "idle"}},
+		{"ask", 3, 1, "open", false, -1, [3]string{"returned", "holding", "waiting"}},
+		{"commitRaise", 2, 2, "open", false, -1, [3]string{"returned", "returned", "waiting"}},
+		{"takeGate", 1, 2, "open", true, -1, [3]string{"returned", "returned", "waiting"}},
+		{"readFence", 1, 2, "open", true, 2, [3]string{"returned", "returned", "waiting"}},
+		{"finish", 1, 2, "rolledBack", true, 2, [3]string{"returned", "returned", "waiting"}},
+	}
+	states := make([]modelreplay.State, 0, len(rows))
+	for i, row := range rows {
+		writes, raises := modelreplay.Map{}, modelreplay.Map{}
+		for _, epoch := range epochs {
+			w := modelreplay.Record{"phase": "idle", "gated": false, "seen": big.NewInt(-1), "raisedBefore": big.NewInt(0)}
+			if epoch == 1 {
+				w["phase"], w["gated"], w["seen"] = row.phase, row.gated, big.NewInt(row.seen)
+			}
+			writes = append(writes, modelreplay.Entry{Key: big.NewInt(epoch), Value: w})
+			raises = append(raises, modelreplay.Entry{Key: big.NewInt(epoch), Value: row.raises[epoch-1]})
+		}
+		picks := modelreplay.Record{}
+		if row.action != "init" {
+			key := "r"
+			switch row.action {
+			case "check", "takeGate", "readFence", "finish":
+				key = "w"
+			}
+			picks[key] = modelreplay.Variant{Tag: "Some", Value: big.NewInt(row.epoch)}
+		}
+		states = append(states, modelreplay.State{Index: i, Action: row.action, NondetPicks: picks,
+			Vars: modelreplay.Record{"fence": big.NewInt(row.fence), "writes": writes, "raises": raises}})
+	}
+	return states
+}
+
+type replaySocketFailure struct {
+	mu    sync.Mutex
+	stage string
+	fired bool
+}
+
+func (f *replaySocketFailure) arm(stage string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stage = stage
+}
+
+func (f *replaySocketFailure) didFire() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fired
+}
+
+func (f *replaySocketFailure) breakConnection(conn *pgx.Conn, sql string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var matches bool
+	switch f.stage {
+	case "read":
+		matches = sql == `select epoch, raised_at, raised_by from legion_fences where project_key = $1`
+	case "begin":
+		matches = sql == "begin isolation level read committed"
+	case "activation":
+		matches = sql == `select pg_advisory_xact_lock_shared($1, $2)`
+	case "registry":
+		matches = strings.Contains(sql, "from server_processes") && strings.Contains(sql, "server_process_fence_protocols")
+	case "gate":
+		matches = sql == `select pg_advisory_xact_lock($1, hashtext($2::text))`
+	}
+	if !matches || f.fired {
+		return
+	}
+	f.fired = true
+	_ = conn.PgConn().Conn().Close()
+}
+
+func (f *replaySocketFailure) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	f.breakConnection(conn, data.SQL)
+	return ctx
+}
+
+func (*replaySocketFailure) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (f *replaySocketFailure) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		f.breakConnection(conn, query.SQL)
+	}
+	return ctx
+}
+
+func (*replaySocketFailure) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*replaySocketFailure) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

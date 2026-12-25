@@ -12,52 +12,12 @@ its dependencies that the graph already holds.
 """
 
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
+load("//bazel/control:defs.bzl", "apply_patch")
 
 PATCH_ATTRS = {
     "_go_context_data": attr.label(default = Label("@rules_go//:go_context_data")),
     "_patch": attr.label(default = Label("@patch//:patch"), allow_single_file = True, cfg = "exec"),
 }
-
-_APPLY = """\
-set -euo pipefail
-who=$1
-tool=$2
-patch=$3
-out=$4
-shift 4
-work=$(mktemp -d "${TMPDIR:-/tmp}/go-patch.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-mkdir "$work/tree"
-held=()
-sources=()
-for pair in "$@"; do
-  src=${pair%%=*}
-  rel=${pair#*=}
-  held+=("$rel")
-  if [ "$src" = "$rel" ]; then
-    sources+=("$rel")
-  else
-    mkdir -p "$work/tree/${rel%/*}"
-    cp "$src" "$work/tree/$rel"
-  fi
-done
-if [ "${#sources[@]}" -gt 0 ]; then
-  cp --parents -t "$work/tree" "${sources[@]}"
-fi
-if ! answer=$("$tool" --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$work/tree" < "$patch" 2>&1); then
-  printf '%s: %s does not apply to the package it mutates:\\n%s\\n' "$who" "$patch" "$answer" >&2
-  exit 1
-fi
-(cd "$work/tree" && find . -type f | sed 's|^\\./||' | LC_ALL=C sort) > "$work/after"
-printf '%s\\n' "${held[@]}" | LC_ALL=C sort > "$work/before"
-changed=$(LC_ALL=C comm -3 "$work/before" "$work/after")
-if [ -n "$changed" ]; then
-  printf '%s: %s adds or removes files, where it may change only the files the package holds:\\n%s\\n' "$who" "$patch" "$changed" >&2
-  exit 1
-fi
-mkdir -p "$out"
-cp -R "$work/tree/." "$out/"
-"""
 
 def patched_go_archive(ctx, base, patch, who):
     """The Go library `base` compiled from a copy of its files with `patch` applied.
@@ -74,24 +34,14 @@ def patched_go_archive(ctx, base, patch, who):
       The copy's GoInfo and its GoArchive.
     """
     info = base[GoInfo]
-    files = info.srcs + info.embedsrcs
-    patched = {}
-    for f in files:
-        if f.short_path.startswith("../"):
-            fail("%s: %s is a file of another repository, which a patch from the repository root cannot name" % (ctx.label, f.short_path))
-        patched[f] = ctx.actions.declare_file("%s/%s" % (ctx.label.name, f.short_path))
-    args = ctx.actions.args()
-    args.add(who)
-    args.add(ctx.file._patch)
-    args.add(patch)
-    args.add(patched[files[0]].path.removesuffix(files[0].short_path))
-    args.add_all(["%s=%s" % (f.path, f.short_path) for f in files])
-    ctx.actions.run_shell(
-        command = _APPLY,
-        arguments = [args],
-        inputs = depset(files + [patch, ctx.file._patch], transitive = [ctx.attr._patch[DefaultInfo].default_runfiles.files]),
-        outputs = patched.values(),
-        env = {"PATH": "/usr/bin:/bin"},
+    patched = apply_patch(
+        ctx,
+        patch,
+        info.srcs + info.embedsrcs,
+        who = who,
+        output_dir = ctx.label.name,
+        tool = ctx.file._patch,
+        tool_runfiles = ctx.attr._patch[DefaultInfo].default_runfiles.files,
         mnemonic = "GoPatch",
         progress_message = "%s: applying %s to a copy of %s" % (who, patch.short_path, base.label),
     )

@@ -86,11 +86,11 @@ func (s *server) goingSearch() func(ctx context.Context, q string) error {
 }
 
 func (s *server) goingBodies(run string) func(ctx context.Context, id string) error {
-	return func(ctx context.Context, id string) error { return s.recordGoingPosts(ctx, run) }
+	return func(ctx context.Context, id string) error { return s.recordGoingSources(ctx, run) }
 }
 
-// recordGoingPosts writes in a transaction of its own on its context, the commit mark taken off.
-func (s *server) recordGoingPosts(ctx context.Context, run string) error {
+// recordGoingSources writes in a transaction of its own on its context, the commit mark taken off.
+func (s *server) recordGoingSources(ctx context.Context, run string) error {
 	tx, err := s.pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return err
