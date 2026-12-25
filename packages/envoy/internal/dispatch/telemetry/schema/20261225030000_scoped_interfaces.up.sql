@@ -35,9 +35,24 @@
 --     each with its project as its prefix before the first '-', of any projects;
 --   - events.ci_runs_of(repositories String), of events.ci_runs_public: repositories are owner/name;
 --   - events.dispatch_events_of(issues String, event_ids String), of events.dispatch_events_public:
---     the events of those issues, and only those of event_ids where event_ids is not ''.
+--     the events of those issues, and only those of event_ids where event_ids is not '';
+--   - events.stage_visit_segments_of(project String, issues String), of
+--     events.stage_visit_segments_public: one project's visits, those of issues where issues is not
+--     '' (the store's stage_visit_lost_time and ts_team's own reads). It reads
+--     events.stored_visit_segments as the public view does, with the scope in its WHERE: a view of
+--     the same definer, which a definer's read sees through on 26.12 too (ClickHouse#130552), so
+--     the scope reaches the two stored tables' reads by key.
 -- Each splits its String in the WHERE of the table's read (splitByChar), so the keys still select
 -- the table's granules by its sort key.
+--
+-- events.ci_runs_written_since(since DateTime64(3, 'UTC')) gives events.ci_runs_public's rows written
+-- since since, the store's visit-split marker's cursor read. written_at is in no key of
+-- events.ci_runs, so the table gains a minmax index on it (written_at_minmax): rows are written in
+-- time, so a part written, or merged from parts written, before since holds no granule the read
+-- takes, and the read takes the newer parts alone. A part written before this migration has no index
+-- until a merge writes it again or ALTER TABLE events.ci_runs MATERIALIZE INDEX written_at_minmax, a
+-- mutation REFERENCE.md gives as a one-time step, builds it; until then the read reads that part
+-- whole, with the time in the view's own WHERE.
 --
 -- Dispatch's board read events.issue_segment_figures and events.issue_stage_figures with the
 -- project and the board's issues in its WHERE, which 20261222150030_dispatch_reads says ClickHouse
@@ -59,7 +74,8 @@
 -- the list of grants its own program writes, so each view legion_reader reads here must be added to
 -- that list.
 --
--- Every statement can run again over what it made: CREATE OR REPLACE VIEW and GRANT.
+-- Every statement can run again over what it made: ADD INDEX IF NOT EXISTS, CREATE OR REPLACE VIEW
+-- and GRANT.
 
 CREATE OR REPLACE VIEW events.issue_timeline_scoped
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -225,6 +241,23 @@ WHERE (project, issue_key) IN (SELECT splitByChar('-', k)[1], k FROM (SELECT arr
     AND (type NOT IN ('result.recorded', 'result.retracted') OR JSONExtractString(payload, 'issue') = ''
         OR splitByChar('-', JSONExtractString(payload, 'issue'))[1] IN (SELECT project_key FROM events.public_projects));
 
+ALTER TABLE events.ci_runs ADD INDEX IF NOT EXISTS written_at_minmax written_at TYPE minmax GRANULARITY 1;
+
+CREATE OR REPLACE VIEW events.ci_runs_written_since
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.ci_runs
+WHERE written_at >= {since:DateTime64(3, 'UTC')}
+    AND (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND repository NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.stage_visit_segments_of
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * EXCEPT (private_repo_count)
+FROM events.stored_visit_segments
+WHERE project = {project:String} AND ({issues:String} = '' OR issue_key IN (SELECT arrayJoin(splitByChar(',', {issues:String}))))
+    AND private_repo_count = 0 AND project IN (SELECT project_key FROM events.public_projects)
+    AND (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0;
+
 -- events.issue_segment_figures over events.issue_timeline's read of the stored rows, of one project's
 -- named issues.
 CREATE OR REPLACE VIEW events.issue_segment_figures_of
@@ -259,7 +292,8 @@ GROUP BY project, issue_key, issue_type, stage;
 GRANT ON CLUSTER events SELECT ON events.issue_timeline_scoped, SELECT ON events.issue_intervals_scoped,
     SELECT ON events.issue_state_spans_scoped, SELECT ON events.issue_pull_requests_scoped, SELECT ON events.stage_visits_scoped,
     SELECT ON events.issue_lives_scoped, SELECT ON events.issue_pull_requests_of, SELECT ON events.issue_state_spans_of,
-    SELECT ON events.ci_runs_of, SELECT ON events.dispatch_events_of
+    SELECT ON events.ci_runs_of, SELECT ON events.dispatch_events_of, SELECT ON events.ci_runs_written_since,
+    SELECT ON events.stage_visit_segments_of
     TO legion_reader, legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.issue_segment_figures_of, SELECT ON events.issue_stage_figures_of

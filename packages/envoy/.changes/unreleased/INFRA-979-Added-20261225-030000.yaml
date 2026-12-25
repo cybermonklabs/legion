@@ -8,8 +8,10 @@ body: |-
   `issue_timeline_public`, `issue_intervals_public`, `issue_state_spans_public`,
   `issue_pull_requests_public`, `stage_visits_public` and `issue_lives_public`; the key forms
   `events.issue_pull_requests_of(issues)`, `events.issue_state_spans_of(issues)`,
-  `events.ci_runs_of(repositories)` and `events.dispatch_events_of(issues, event_ids)`, which take
-  keys joined by commas; and the board forms `events.issue_segment_figures_of(project, keys)` and
+  `events.ci_runs_of(repositories)`, `events.dispatch_events_of(issues, event_ids)` and
+  `events.stage_visit_segments_of(project, issues)`, which take keys joined by commas;
+  `events.ci_runs_written_since(since)`, read through a new minmax index on `events.ci_runs`'
+  `written_at`; and the board forms `events.issue_segment_figures_of(project, keys)` and
   `events.issue_stage_figures_of(project, keys)`, which Dispatch's board now reads with bound
   parameters. Migration `20261225030000_scoped_interfaces` makes them.
 time: 2026-12-25T03:00:00Z

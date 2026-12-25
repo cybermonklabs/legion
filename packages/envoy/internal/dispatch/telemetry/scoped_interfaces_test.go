@@ -144,13 +144,13 @@ func scopedStore(t *testing.T) *telemetrytest.Store {
 		scopedFiller, at("12-15 09:00"), wholeIssue(scopedFiller+"-0", "Filler"), scopedFlatFill))
 
 	exec(`INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, conclusion, name, event, run_started_at, updated_at, received_at, written_at) VALUES
-    ('acme/app', 100, 1, 'completed', 3, 'success', 'CI', 'pull_request', '2026-12-15 10:00:00', '2026-12-15 10:10:00', now64(3), now64(3)),
-    ('acme/app', 101, 1, 'completed', 3, 'failure', 'CI', 'pull_request', '2026-12-15 11:00:00', '2026-12-15 11:20:00', now64(3), now64(3)),
-    ('acme/shared', 300, 1, 'completed', 3, 'success', 'Deploy', 'push', '2026-12-15 12:00:00', '2026-12-15 12:05:00', now64(3), now64(3)),
-    ('acme/secret', 400, 1, 'completed', 3, 'success', 'CI', 'push', '2026-12-15 13:00:00', '2026-12-15 13:05:00', now64(3), now64(3))`)
+    ('acme/app', 100, 1, 'completed', 3, 'success', 'CI', 'pull_request', '2026-12-15 10:00:00', '2026-12-15 10:10:00', now64(3), '2026-12-22 00:00:00'),
+    ('acme/app', 101, 1, 'completed', 3, 'failure', 'CI', 'pull_request', '2026-12-15 11:00:00', '2026-12-15 11:20:00', now64(3), '2026-12-22 00:00:00'),
+    ('acme/shared', 300, 1, 'completed', 3, 'success', 'Deploy', 'push', '2026-12-15 12:00:00', '2026-12-15 12:05:00', now64(3), '2026-12-22 00:00:00'),
+    ('acme/secret', 400, 1, 'completed', 3, 'success', 'CI', 'push', '2026-12-15 13:00:00', '2026-12-15 13:05:00', now64(3), '2026-12-22 00:00:00')`)
 	exec(fmt.Sprintf("INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, conclusion, name, event, run_started_at, updated_at, received_at, written_at) "+
 		"SELECT concat('fill/r', toString(number %% 50)), number, 1, 'completed', 3, 'success', 'CI', 'push', "+
-		"toDateTime64('2026-12-15 10:00:00', 3, 'UTC'), toDateTime64('2026-12-15 10:10:00', 3, 'UTC'), now64(3), now64(3) FROM numbers(%d)", scopedFlatFill))
+		"toDateTime64('2026-12-15 10:00:00', 3, 'UTC'), toDateTime64('2026-12-15 10:10:00', 3, 'UTC'), now64(3), toDateTime64('2026-12-20 00:00:00', 3, 'UTC') FROM numbers(%d)", scopedFlatFill))
 	return store
 }
 
@@ -236,6 +236,10 @@ func keyFormsGiveTheirViewsRows(t *testing.T, store *telemetrytest.Store) {
 		{"dispatch_events_of(issues = 'SC-1,SC-2,SX-1', event_ids = '')", "dispatch_events_public", "issue_key IN (" + scopedIssues + ")"},
 		{"dispatch_events_of(issues = 'SC-1,SC-2,SX-1', event_ids = '9701,9704,9705,9801')", "dispatch_events_public",
 			"issue_key IN (" + scopedIssues + ") AND event_id IN (9701, 9704, 9705, 9801)"},
+		{"ci_runs_written_since(since = '2026-12-21 00:00:00')", "ci_runs_public", "written_at >= '2026-12-21 00:00:00'"},
+		{"stage_visit_segments_of(project = 'SC', issues = 'SC-1,SC-2,SX-1')", "stage_visit_segments_public", "project = 'SC' AND issue_key IN (" + scopedIssues + ")"},
+		{"stage_visit_segments_of(project = 'SC', issues = 'SC-2')", "stage_visit_segments_public", "project = 'SC' AND issue_key = 'SC-2'"},
+		{"stage_visit_segments_of(project = 'SC', issues = '')", "stage_visit_segments_public", "project = 'SC'"},
 	} {
 		name, _, _ := strings.Cut(form.call, "(")
 		if got, want := describedColumns(t, store, form.call), describedColumns(t, store, form.public); got != want {
@@ -246,8 +250,11 @@ func keyFormsGiveTheirViewsRows(t *testing.T, store *telemetrytest.Store) {
 	if got := store.Query(t, telemetrytest.Reader, "SELECT event_id FROM events.dispatch_events_of(issues = 'SC-1,SC-2', event_ids = '9701,9704,9705') ORDER BY event_id"); got != "9701\n9704" {
 		t.Errorf("events.dispatch_events_of of events 9701, 9704 and 9705 gives %q, want 9701 and 9704: 9705 records a result on SX-9, a private project's issue", got)
 	}
+	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.stage_visit_segments_of(project = 'SC', issues = 'SC-1')"); got != "0" {
+		t.Errorf("events.stage_visit_segments_of of SC-1 gives %s rows, want none: SC-1 has a pull request of acme/shared, a private project's repository", got)
+	}
 	for _, none := range []string{"issue_pull_requests_of(issues = '-')", "issue_state_spans_of(issues = '-')", "ci_runs_of(repositories = '-')",
-		"dispatch_events_of(issues = '-', event_ids = '')"} {
+		"dispatch_events_of(issues = '-', event_ids = '')", "stage_visit_segments_of(project = 'SC', issues = '-')"} {
 		if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events."+none); got != "0" {
 			t.Errorf("events.%s gives %s rows, want none: '-' names no key", none, got)
 		}
@@ -268,6 +275,12 @@ func keyListFromAWithAlias(t *testing.T, store *telemetrytest.Store) {
 	if got := store.Query(t, telemetrytest.DispatchReader, batch("'NONE'")+"SELECT count() FROM events.issue_pull_requests_of(issues = batch_issues)"); got != "0" {
 		t.Errorf("events.issue_pull_requests_of of an empty batch gives %s rows, want none", got)
 	}
+	sameRows(t, store, telemetrytest.DispatchReader, batch("'SC'")+", (SELECT any(project) FROM events.issue_timeline_rows WHERE issue_key = 'SC-2') AS batch_project "+
+		"SELECT * FROM events.stage_visit_segments_of(project = batch_project, issues = batch_issues)",
+		"SELECT * FROM events.stage_visit_segments_of(project = 'SC', issues = 'SC-1,SC-2')")
+	sameRows(t, store, telemetrytest.DispatchReader, "WITH (SELECT max(written_at) - INTERVAL 1 DAY FROM events.ci_runs WHERE repository = 'acme/app') AS batch_since "+
+		"SELECT * FROM events.ci_runs_written_since(since = batch_since)",
+		"SELECT * FROM events.ci_runs_written_since(since = '2026-12-21 00:00:00')")
 }
 
 func boardFormsGiveTheFigureViewsRows(t *testing.T, store *telemetrytest.Store) {
@@ -294,6 +307,7 @@ func scopedFormsKeepPrivateProjectsOut(t *testing.T, store *telemetrytest.Store)
 		"SELECT count() FROM events.issue_facts WHERE project = 'SX'",
 		"SELECT count() FROM events.dispatch_events WHERE project = 'SX'",
 		"SELECT count() FROM events.ci_runs WHERE repository IN ('acme/secret', 'acme/shared')",
+		"SELECT count() FROM events.stored_visit_segments WHERE project = 'SX'",
 	} {
 		if count(t, store, control) == 0 {
 			t.Fatalf("control: %s gives no row, so a private project has nothing to keep out", control)
@@ -305,7 +319,9 @@ func scopedFormsKeepPrivateProjectsOut(t *testing.T, store *telemetrytest.Store)
 	}
 	reads = append(reads, "issue_pull_requests_of(issues = 'SX-1')", "issue_state_spans_of(issues = 'SX-1')",
 		"ci_runs_of(repositories = 'acme/secret,acme/shared')", "dispatch_events_of(issues = 'SX-1', event_ids = '')",
-		"dispatch_events_of(issues = 'SC-1', event_ids = '9705')")
+		"dispatch_events_of(issues = 'SC-1', event_ids = '9705')", "stage_visit_segments_of(project = 'SX', issues = '')",
+		"stage_visit_segments_of(project = 'SX', issues = 'SX-1')",
+		"ci_runs_written_since(since = '2000-01-01 00:00:00') WHERE repository IN ('acme/secret', 'acme/shared')")
 	for _, read := range reads {
 		for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {
 			if got := store.Query(t, login, "SELECT count() FROM events."+read); got != "0" {
@@ -333,6 +349,9 @@ func scopedFormsReadByKey(t *testing.T, store *telemetrytest.Store) {
 		{telemetrytest.Reader, "issue_state_spans_of(issues = 'SC-1,SC-2')", "issue_state_spans_public", scopedFill},
 		{telemetrytest.Reader, "ci_runs_of(repositories = 'acme/app')", "ci_runs_public", scopedFlatFill},
 		{telemetrytest.Reader, "dispatch_events_of(issues = 'SC-1,SC-2', event_ids = '')", "dispatch_events_public", scopedFlatFill},
+		{telemetrytest.Reader, "ci_runs_written_since(since = '2026-12-21 00:00:00')", "ci_runs_public", scopedFlatFill},
+		{telemetrytest.Reader, "stage_visit_segments_of(project = 'SC', issues = 'SC-2')", "stage_visit_segments_public", scopedFill},
+		{telemetrytest.Reader, "stage_visit_segments_of(project = 'SC', issues = '')", "stage_visit_segments_public", scopedFill},
 		{telemetrytest.DispatchReader, "issue_segment_figures_of(project = 'SC', keys = ['SC-1'])", "issue_segment_figures", scopedFill},
 		{telemetrytest.DispatchReader, "issue_stage_figures_of(project = 'SC', keys = ['SC-1'])", "issue_stage_figures", scopedFill},
 	} {
@@ -375,6 +394,9 @@ func TestEachCopiedScopedFormIsItsViewWithTheScopeAdded(t *testing.T) {
 		{"ci_runs_of", "ci_runs_public", "repository IN (SELECT arrayJoin(splitByChar(',', {repositories:String}))) AND "},
 		{"dispatch_events_of", "dispatch_events_public",
 			issues + "({event_ids:String} = '' OR event_id IN (SELECT toUInt64OrZero(arrayJoin(splitByChar(',', {event_ids:String}))))) AND "},
+		{"ci_runs_written_since", "ci_runs_public", "written_at >= {since:DateTime64(3, 'UTC')} AND "},
+		{"stage_visit_segments_of", "stage_visit_segments_public",
+			"project = {project:String} AND ({issues:String} = '' OR issue_key IN (SELECT arrayJoin(splitByChar(',', {issues:String})))) AND "},
 	} {
 		got := viewBody(migrationStatement(t, "20261225030000_scoped_interfaces.up.sql", "events."+form.name+"\nDEFINER"))
 		if !strings.Contains(got, form.scope) {
