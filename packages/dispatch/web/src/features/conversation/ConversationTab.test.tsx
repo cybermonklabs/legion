@@ -14,8 +14,9 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-cons
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
@@ -39,6 +40,7 @@ import {
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
@@ -77,6 +79,7 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
+import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
@@ -3812,6 +3815,79 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
     stub.restore();
   }
 });
+
+for (const { cause, replaced } of [
+  { cause: "a page's read starts and answers", replaced: false },
+  { cause: "a read of all its pages replaces a page's read and answers", replaced: true },
+]) {
+  test(`the Conversation reads on to its last page when ${cause} within one of TanStack's notifications`, async () => {
+    const viewport = installIntersectionObserver();
+    const written = (id: string, minute: number) =>
+      comment(id, { created_at: `2026-09-20T00:0${minute}:00Z` });
+    const firstPage = [written("newest", 6), written("newer", 5)];
+    const secondPage = [written("older", 4), written("old", 3)];
+    const thirdPage = [written("earlier", 2), written("oldest", 1)];
+    const pages = {
+      first: { ...commentThreadPage(firstPage), before: "older-1", remaining: 4 },
+      "older-1": { ...commentThreadPage(secondPage), before: "older-2", remaining: 2 },
+      "older-2": commentThreadPage(thirdPage),
+    };
+    const walk: string[] = [];
+    const replacedRead = Promise.withResolvers<void>();
+    answerRequests(
+      http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+        const page = new URL(request.url).searchParams.get("before") ?? "first";
+        walk.push(page);
+        if (replaced && walk.length === 1) await replacedRead.promise;
+        return Response.json(pages[page as keyof typeof pages]);
+      })
+    );
+    const stub = stubLists();
+    (api.listCommentThreads as Mock<typeof api.listCommentThreads>).mockRestore();
+    const queryClient = newQueryClient();
+    const pagesKey = conversationCommentsQuery("CORE-1").queryKey;
+    queryClient.setQueryData(pagesKey, { pageParams: [null], pages: [pages.first] });
+    const notifications = holdNotifications();
+
+    try {
+      render(tab({ "CORE-1": issueState() }, true, queryClient));
+      await waitFor(() => expect(walk).toEqual(["older-1"]));
+      if (replaced) void queryClient.invalidateQueries({ queryKey: pagesKey });
+      await waitFor(() => {
+        const state = queryClient.getQueryState(pagesKey);
+        expect({
+          held: notifications.held() > 0,
+          pages: state?.data?.pages.length,
+          read: state?.fetchStatus,
+        }).toEqual({ held: true, pages: replaced ? 1 : 2, read: "idle" });
+      });
+
+      notifications.tell();
+      await waitFor(() =>
+        expect({
+          drawn: [...firstPage, ...secondPage, ...thirdPage]
+            .filter((row) => screen.queryAllByText(row.body).length > 0)
+            .map((row) => row.id),
+          line: screen.queryByText("Loading older comments…") !== null,
+          walk,
+        }).toEqual({
+          drawn: ["newest", "newer", "older", "old", "earlier", "oldest"],
+          line: false,
+          walk: [...(replaced ? ["older-1", "first"] : []), "older-1", "older-2"],
+        })
+      );
+    } finally {
+      replacedRead.resolve();
+      notifications.tell();
+      await act(async () => {
+        cleanup();
+        queryClient.clear();
+      });
+      stub.restore();
+      viewport.restore();
+    }
+  });
+}
 
 const REPLY_GROWTH = 300;
 
