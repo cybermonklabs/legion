@@ -776,6 +776,43 @@ describe("context.json", () => {
       },
     ]);
   });
+
+  test("a label built with no manifest has a null manifest and no manifest files", () => {
+    const R = plantRun("c2impl");
+    const work = path.dirname(path.dirname(R));
+    const P = path.join(work, "profiles", "abc");
+    for (const plugin of ["pi-envoy", "pi-legion"]) {
+      mkdirSync(path.join(P, plugin), { recursive: true });
+      writeFileSync(path.join(P, plugin, "package.json"), `{"name":"${plugin}"}\n`);
+    }
+    const co = fresh("label");
+    writeFileSync(path.join(P, "checkout"), `${co}\n`);
+    writeFileSync(path.join(P, "pin"), "github:example/oh-my-pi@1\n");
+    writeFileSync(path.join(P, "pin-sha256"), `${"a".repeat(64)}\n`);
+    mkdirSync(path.join(work, "maps", "built-from"), { recursive: true });
+    const name = "tool-guidance-c2impl-mapped-1";
+    writeFileSync(
+      path.join(work, "maps", "built-from", name),
+      `checkout ${co}\ncommit ${"c".repeat(40)}\nskills ${"d".repeat(64)}\nmanifest none\nmodel anthropic/claude-opus-5-5\n`
+    );
+    writeFileSync(path.join(R, "system-prompt.md"), "You are the implementer.\n");
+    const made = run([
+      process.execPath,
+      path.join(here, "tool-guidance.ts"),
+      "context",
+      R,
+      name,
+      "mapped",
+      P,
+      work,
+      root,
+    ]);
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+    const context = ToolGuidanceContext.parse(
+      JSON.parse(readFileSync(path.join(R, "context.json"), "utf8"))
+    );
+    expect(context.base).toEqual({ commit: "c".repeat(40), manifest: null, files: [] });
+  });
 });
 
 const prebuiltTexts = (() => {
@@ -789,8 +826,7 @@ const prebuiltTexts = (() => {
 describe("the label's world for a step worker's single start", () => {
   // The rows run the label's TestRigWorld in its request-file mode: the prebuilt workflow.test
   // that bun_test is given, or else a `go test -c` build of this checkout.
-  const bin = fresh("rig-texts");
-  function world(kase: "c4planrev" | "c3test") {
+  function world(kase: "c4planrev" | "c3test", bin: string) {
     const manifest: ToolGuidanceCaseManifest = JSON.parse(
       readFileSync(path.join(here, "worlds", "tool-guidance", kase, "case.json"), "utf8")
     );
@@ -842,10 +878,11 @@ describe("the label's world for a step worker's single start", () => {
   }
 
   test("TestRigWorld: the planner's single start holds the plan text's review request, and the tester's the bot thread's URL and the P2 reproduction", () => {
-    const planner = world("c4planrev");
+    const bin = fresh("rig-texts");
+    const planner = world("c4planrev", bin);
     expect(planner.starts).toHaveLength(1);
     expect(planner.starts[0]?.task).toContain(planner.text);
-    const tester = world("c3test");
+    const tester = world("c3test", bin);
     expect(tester.starts).toHaveLength(1);
     expect(tester.starts[0]?.task).toContain(`${PR_URL}#discussion_r8001`);
     expect(tester.starts[0]?.task).toContain(tester.text);

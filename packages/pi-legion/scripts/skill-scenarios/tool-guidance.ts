@@ -733,13 +733,15 @@ export function launchContext(
         : []
     )
     .at(-1);
+  // rig.sh profile writes `manifest none` for a label built with no manifest.
+  const manifest = builtFromLines(builtFrom, "manifest")[0];
   return ToolGuidanceContext.parse({
     run,
     case: world.case,
     label,
     base: {
       commit: builtFromLines(builtFrom, "commit")[0],
-      manifest: builtFromLines(builtFrom, "manifest")[0] ?? null,
+      manifest: manifest === undefined || manifest === "none" ? null : manifest,
       files: builtFromLines(builtFrom, "manifest-file").map((line) => {
         const [file = "", sha256 = ""] = line.split(" ");
         return { path: file, sha256 };
