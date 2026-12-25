@@ -448,7 +448,7 @@ describe.skipIf(!envoyStackEnabled)(
       });
     }, 300_000);
 
-    test("reconnects after token expiry without sending a credentialless CONNECT", async () => {
+    test("reconnects after two refusals once a token is live again", async () => {
       const rowDeadline = Date.now() + 60_000 - ROW_ROOM_MS;
       let echoed = "";
       const broker = stubBroker(5, (form) => {
