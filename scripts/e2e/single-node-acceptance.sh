@@ -613,8 +613,6 @@ agent_turns() {
 counter_db() { docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tAc "$1"; }
 counter_park_queued() {
   local seen
-  # This release ends a parked issue's sessions ('end_session'); the release before it suspended them
-  # ('suspend'). The proof runs against either, so it reads both names.
   seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
     and row->>'kind' = 'supervise' and row->'payload'->>'op' in ('end_session', 'suspend') and at >= '$1' limit 1") || return 1
   [ "$seen" = 1 ]

@@ -131,8 +131,6 @@ function ownership(capture: Capture): string {
   for (const claim of claims) {
     if (claim.issue !== adopted || claim.role !== "architect" || !previous.includes(claim.session))
       continue;
-    // The old architect's session is ended, and its claim is kept: this release queues the claim
-    // with no process, where the release before it retired the claim.
     requireEvidence(
       claim.state === "failed" || (claim.state === "queued" && claim.locator === undefined),
       `old architect ${claim.session} retains a ${claim.state} claim of ${adopted}` +

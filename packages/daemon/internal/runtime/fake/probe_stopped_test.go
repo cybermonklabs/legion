@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// DEL-3's case (scratch/core-deletions-3/del-3-work/experiment-start-report.md): the daemon ends
-// the default planner task before the plan's task runs, and it requires the runtime to observe the
-// process end (daemon/task_launch.go, supervise/machine.go's "the runtime has not observed the task
-// process end"). A fake that answers Alive for a locator its own stop recorded leaves every such
-// release unfinished, and the test that drives it passes for the wrong reason.
 func TestAStoppedLocatorDoesNotProbeAlive(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
