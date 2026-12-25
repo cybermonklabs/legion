@@ -277,6 +277,41 @@ func TestGoCommandDocumentationIsNotAFileHeader(t *testing.T) {
 	t.Parallel()
 	const src = "// Command example prints a probe result.\npackage main\n"
 	checkRewrite(t, "main.go", src, src)
+	const named = "// legiond runs the Legion daemon.\npackage main\n\nfunc main() {}\n"
+	checkRewrite(t, "entry.go", named, named)
+}
+
+func TestGoPackageClauseKeepsFileDirectivesWithoutKeepingHeaders(t *testing.T) {
+	t.Parallel()
+	const boundary = "//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-1\n"
+	const other = "//custom:check package\n"
+	const pkg = "package main\n"
+	checkRewrite(t, "boot_config.go", "// Remove this file header.\n"+boundary+other+pkg, boundary+other+pkg)
+}
+
+func TestKeepsPackageOverviewInPrimarySource(t *testing.T) {
+	t.Parallel()
+	const overview = "// Observations fold into a per-commit record before its summary is published.\npackage sample\n"
+	checkRewrite(t, "sample.go", overview, overview)
+}
+
+func TestKeepsDocumentationForATestOnlyPackage(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", root)
+	const name = "rules_test.go"
+	const doc = "// Package rules holds the alert expression tests.\npackage rules\n"
+	if err := os.WriteFile(filepath.Join(root, name), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "--", name}} {
+		if _, err := command(root, nil, "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-check", name}, &out); err != nil || out.Len() != 0 {
+		t.Fatalf("check %s = %q, %v; want its package documentation kept", name, out.String(), err)
+	}
 }
 
 func TestGoGateCitationKeepsTheWholeCommentBlock(t *testing.T) {

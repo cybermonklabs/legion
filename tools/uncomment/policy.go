@@ -63,29 +63,45 @@ func goFixture(path string) bool {
 	return ok && (name == "version.go" || strings.HasPrefix(name, "contract_") && !strings.HasSuffix(name, "_test.go"))
 }
 
-func isPackageDoc(name string, f *ast.File) bool {
-	if f.Doc == nil || strings.HasSuffix(name, "_test.go") {
-		return false
+func packageDocPriority(name string, f *ast.File, comment string) int {
+	if comment == "" {
+		return 0
 	}
-	if filepath.Base(name) == "doc.go" {
-		return true
+	isTest := strings.HasSuffix(name, "_test.go")
+	file := filepath.Base(name)
+	if file == "doc.go" {
+		return 4
 	}
-	comment := f.Doc.Text()
-	if f.Name.Name == "main" && strings.HasPrefix(comment, "Command ") {
-		return true
+	if !isTest && f.Name.Name == "main" {
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "main" {
+				return 3
+			}
+		}
+		if strings.HasPrefix(comment, "Command ") {
+			return 2
+		}
 	}
-	text, ok := strings.CutPrefix(comment, "Package ")
-	if !ok {
-		return false
+	if rest, ok := strings.CutPrefix(comment, "Package "); ok {
+		for word := range strings.FieldsSeq(rest) {
+			if strings.TrimSuffix(word, ".") == f.Name.Name {
+				return 2
+			}
+			break
+		}
 	}
-	for word := range strings.FieldsSeq(text) {
-		return strings.TrimSuffix(word, ".") == f.Name.Name
+	if stem, _ := strings.CutSuffix(file, ".go"); !isTest && f.Name.Name != "main" && stem == f.Name.Name {
+		return 1
 	}
-	return false
+	return 0
 }
 
 func packageDocSelector(cwd string, root *os.Root) func(name, pkg string) (bool, error) {
-	directories := make(map[string]map[string]string)
+	type packageDoc struct {
+		path     string
+		priority int
+	}
+	directories := make(map[string]map[string]packageDoc)
 	return func(name, pkg string) (bool, error) {
 		dir := filepath.Dir(name)
 		docs, ok := directories[dir]
@@ -94,11 +110,19 @@ func packageDocSelector(cwd string, root *os.Root) func(name, pkg string) (bool,
 			if err != nil {
 				return false, err
 			}
-			docs = make(map[string]string)
+			testOnly := true
+			for file := range bytes.SplitSeq(list, []byte{0}) {
+				sibling := string(file)
+				if filepath.Dir(sibling) == dir && strings.HasSuffix(sibling, ".go") && !strings.HasSuffix(sibling, "_test.go") {
+					testOnly = false
+					break
+				}
+			}
+			docs = make(map[string]packageDoc)
 			fset := token.NewFileSet()
 			for file := range bytes.SplitSeq(list, []byte{0}) {
 				sibling := string(file)
-				if filepath.Dir(sibling) != dir || !strings.HasSuffix(sibling, ".go") || strings.HasSuffix(sibling, "_test.go") {
+				if filepath.Dir(sibling) != dir || !strings.HasSuffix(sibling, ".go") || (!testOnly && strings.HasSuffix(sibling, "_test.go")) {
 					continue
 				}
 				src, err := root.ReadFile(sibling)
@@ -112,13 +136,20 @@ func packageDocSelector(cwd string, root *os.Root) func(name, pkg string) (bool,
 				if err != nil {
 					return false, err
 				}
-				if isPackageDoc(sibling, f) && (docs[f.Name.Name] == "" || filepath.Base(sibling) == "doc.go") {
-					docs[f.Name.Name] = sibling
+				comment := f.Doc.Text()
+				if f.Name.Name == "main" && comment != "" && !strings.HasSuffix(sibling, "_test.go") && filepath.Base(sibling) != "doc.go" {
+					f, err = parser.ParseFile(fset, sibling, src, parser.SkipObjectResolution|parser.ParseComments)
+					if err != nil {
+						return false, err
+					}
+				}
+				if priority := packageDocPriority(sibling, f, comment); priority > docs[f.Name.Name].priority {
+					docs[f.Name.Name] = packageDoc{path: sibling, priority: priority}
 				}
 			}
 			directories[dir] = docs
 		}
-		return docs[pkg] == name, nil
+		return docs[pkg].path == name, nil
 	}
 }
 

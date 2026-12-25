@@ -72,7 +72,7 @@ func rewriteGo(path string, src []byte, keepPackageDoc func(path, pkg string) (b
 	}
 
 	keep := make(map[*ast.CommentGroup]bool)
-	if isPackageDoc(path, f) {
+	if packageDocPriority(path, f, f.Doc.Text()) != 0 {
 		selected, err := keepPackageDoc(path, f.Name.Name)
 		if err != nil {
 			return nil, err
@@ -138,7 +138,7 @@ func rewriteGo(path string, src []byte, keepPackageDoc func(path, pkg string) (b
 			continue
 		}
 		for _, c := range group.List {
-			if goDirective(c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
+			if goDirective(c.Text) || strings.HasPrefix(c.Text, "//carry:part ") || (group == f.Doc && goDocDirective(c.Text)) {
 				continue
 			}
 			start := fset.PositionFor(c.Pos(), false).Offset
@@ -159,6 +159,25 @@ func goDirective(text string) bool {
 	return begins(text, "//go:", "//line ", "/*line ", "//export ", "//extern ", "//nolint:", "//nolint ") ||
 		begins(commentText(text), "+build ", "Not parallel:", "lint:ignore ", "lint:file-ignore ", "gocyclo:ignore", "gosec:disable", "#nosec") ||
 		commentText(text) == "nolint" || keptForRelease(text) || brittleMark(text)
+}
+
+func goDocDirective(text string) bool {
+	text, ok := strings.CutPrefix(text, "//")
+	if !ok {
+		return false
+	}
+	// Match the directive form that ast.CommentGroup.Text omits from documentation.
+	tool, name, ok := strings.Cut(text, ":")
+	isNameByte := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' }
+	if !ok || tool == "" || name == "" || !isNameByte(name[0]) {
+		return false
+	}
+	for i := range len(tool) {
+		if !isNameByte(tool[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func rewriteShell(path string, src []byte) ([]byte, error) {
