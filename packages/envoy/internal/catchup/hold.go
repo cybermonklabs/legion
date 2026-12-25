@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -65,7 +66,7 @@ func (s *Service) refuseContextHold(ctx context.Context, conn *bus.Client, sid, 
 		return err
 	}
 	if held {
-		return &unavailableError{reason: "context_held", retry: contextHoldRenewEvery}
+		return &unavailableError{reason: "context_held", retry: cmp.Or(s.hooks.holdRenewal, contextHoldRenewEvery)}
 	}
 	return nil
 }
@@ -83,7 +84,7 @@ func contextMaintenanceSubject(subject, ckey string) bool {
 }
 
 func (p *collectionPass) heldCollection(ctx context.Context, a *collection, conn *bus.Client) error {
-	ctx, cancel := context.WithTimeout(ctx, contextHoldContextLimit)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(p.c.s.hooks.contextLimit, contextHoldContextLimit))
 	defer cancel()
 	s := p.c.s
 	previous, revision, held, err := s.contextHold(ctx, conn, a.sid, a.cid)
@@ -106,7 +107,7 @@ func (p *collectionPass) heldCollection(ctx context.Context, a *collection, conn
 	if s.hooks.contextSetAside != nil {
 		s.hooks.contextSetAside(ctx, a.sid, a.cid)
 	}
-	again := time.NewTimer(contextHoldReadAgain)
+	again := time.NewTimer(cmp.Or(s.hooks.readAgain, contextHoldReadAgain))
 	defer again.Stop()
 	select {
 	case <-ctx.Done():
@@ -179,7 +180,7 @@ func (s *Service) renewContextHold(ctx context.Context, conn *bus.Client, held *
 		err := s.hooks.conditional(attempt, kindHoldRenewal, held.subject, held.revision)
 		if err == nil {
 			var revision uint64
-			revision, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: held.subject, Data: held.body, Header: map[string][]string{messageTTLHeader: {contextHoldTTL.String()}}}, "", held.revision)
+			revision, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: held.subject, Data: held.body, Header: map[string][]string{messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", held.revision)
 			if err == nil {
 				held.revision = revision
 			}
@@ -218,7 +219,7 @@ func (p *collectionPass) takeContextHold(ctx context.Context, conn *bus.Client, 
 		if err := s.hooks.conditional(attempt, kindHoldFirst, subject, expected); err != nil {
 			return 0, err
 		}
-		return conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: subject, Data: body, Header: map[string][]string{messageTTLHeader: {contextHoldTTL.String()}}}, "", expected)
+		return conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: subject, Data: body, Header: map[string][]string{messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", expected)
 	}
 	began := time.Now()
 	if revision == 0 {
@@ -234,7 +235,7 @@ func (p *collectionPass) takeContextHold(ctx context.Context, conn *bus.Client, 
 
 func (p *collectionPass) runHeldCollection(parent context.Context, conn *bus.Client, a *collection, held *heldContext) error {
 	s := p.c.s
-	ctx, cancel := context.WithTimeoutCause(parent, contextHoldAttemptLimit, context.DeadlineExceeded)
+	ctx, cancel := context.WithTimeoutCause(parent, cmp.Or(s.hooks.attemptLimit, contextHoldAttemptLimit), context.DeadlineExceeded)
 	ctx, end := context.WithCancelCause(ctx)
 	ctx = context.WithValue(ctx, heldContextKey{}, held)
 	defer cancel()
@@ -242,7 +243,7 @@ func (p *collectionPass) runHeldCollection(parent context.Context, conn *bus.Cli
 	renewed := make(chan struct{})
 	go func() {
 		defer close(renewed)
-		ticker := time.NewTicker(contextHoldRenewEvery)
+		ticker := time.NewTicker(cmp.Or(s.hooks.holdRenewal, contextHoldRenewEvery))
 		defer ticker.Stop()
 		for {
 			select {
@@ -285,7 +286,7 @@ func (p *collectionPass) runHeldCollection(parent context.Context, conn *bus.Cli
 	}
 	s.hooks.bucketWrites(deleteCtx, held.subject)
 	if err := s.hooks.conditional(deleteCtx, kindHoldDelete, held.subject, held.revision); err == nil {
-		_, _ = conn.PublishIfLastSubjectSequence(deleteCtx, contextRecordsStream, bus.SubjectWrite{Subject: held.subject, Header: map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {contextHoldTTL.String()}}}, "", held.revision)
+		_, _ = conn.PublishIfLastSubjectSequence(deleteCtx, contextRecordsStream, bus.SubjectWrite{Subject: held.subject, Header: map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", held.revision)
 	}
 	s.contextHolds.Inc([2]string{"outcome", outcome})
 	s.contextHoldSeconds.Observe(time.Since(held.began).Seconds())

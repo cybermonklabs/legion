@@ -94,8 +94,8 @@ type Config struct {
 	// reads; nil is the program's reader of Dispatch's /healthz at Settings.DispatchHealthURL
 	// (dispatchHealthStep).
 	Step DispatchStep
-	// Ownership reads whether fan-out owns its partitions, which the start check reads; nil is
-	// fanoutready.Read on the replica's storage connection (fanoutOwnership).
+	// Ownership reads whether fan-out owns its partitions, which the start check reads; nil is one
+	// fanoutready.Reader on the replica's storage connection (fanoutOwnership).
 	Ownership PartitionOwnership
 	// HubGate makes the gate of the hub's shared check (bus.HubGate) over the replica's
 	// connections; nil is bus.NewHubGate, under the hub's own rule. Only a test sets it, to a gate
@@ -226,7 +226,8 @@ type Service struct {
 	githubWithheld *metrics.Counter
 	// transferKeyMissing counts the registrations of a moved session refused transfer_pending
 	// because its transfer key is missing or names another transfer: the transfer gate's alert.
-	transferKeyMissing *metrics.Counter
+	transferKeyMissing       *metrics.Counter
+	transferLatchWrittenBack *metrics.Counter
 	// noticeNonceTaken counts the dead letters whose notice's publish was answered as a duplicate
 	// of another message, under the nonce their record held, and which were stored again under a
 	// new nonce.
@@ -300,7 +301,7 @@ type Service struct {
 // New is a catch-up service of cfg, not yet started. It refuses Settings that break the table's
 // rules (Settings), naming the setting.
 func New(cfg Config) (*Service, error) {
-	if err := cfg.Settings.check(); err != nil {
+	if err := cfg.Settings.checkUnder(cmp.Or(cfg.hooks.readWaitBound, waitBound), cmp.Or(cfg.hooks.drainPast, drainPastRequestTime)); err != nil {
 		return nil, err
 	}
 	if cfg.ProfileHistory == nil {
@@ -349,7 +350,7 @@ func New(cfg Config) (*Service, error) {
 		retentionTTL:      retentionTTL,
 		clockSkew:         clockSkew,
 		pinnedRenewBefore: pinnedRenewBefore,
-		passEvery:         collectionEvery,
+		passEvery:         cmp.Or(cfg.hooks.collectionAges.Every, collectionEvery),
 		readers:           make(chan struct{}, topology.CatchupReadersPerReplica),
 		recordIndex:       newRecordIndex(),
 		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
@@ -361,7 +362,7 @@ func New(cfg Config) (*Service, error) {
 		s.step = newDispatchHealthStep(cfg.Settings.DispatchHealthURL)
 	}
 	if s.ownership == nil {
-		s.ownership = fanoutOwnership{s}
+		s.ownership = &fanoutOwnership{s: s}
 	}
 	s.hubGate = cfg.HubGate
 	if s.hubGate == nil {
@@ -414,7 +415,10 @@ func New(cfg Config) (*Service, error) {
 	s.passStarts = newPassStarts(s.registry)
 	s.leaseEvents = newLeaseEvents(s.registry)
 	s.confirmation = newConfirmationWriter(s.registry)
-	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
+	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing, names another transfer than its newest move from legacy to native, or stands at another place than that move where the registration would activate the transfer or write its latch back.")
+	s.transferKeyMissing.Declare()
+	s.transferLatchWrittenBack = s.registry.NewCounter(TransferLatchWrittenBackSeries, "Activation latches that a committing registration of a moved session wrote back from its activated transfer key, where its slot record held none or one below the move's place in the chain: each a latch that envoy_context_records restored without envoy_transfers, or envoy_transfers restored to before the key's end after the collector deleted the slot record, left missing.")
+	s.transferLatchWrittenBack.Declare()
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
@@ -627,7 +631,7 @@ const (
 
 // connect dials urls as identity, presenting the token Settings.NATSTokenFile names, read afresh
 // at each CONNECT. Its keeper moves a reconnecting client to a later token before the presented
-// one lapses; a client made with bus.WithoutReconnect runs none (bus.WithCredential).
+// one lapses; a client made with bus.WithoutReconnect runs none (bus.WithServiceToken).
 func (s *Service) connect(urls []string, name string, identity Identity, options ...bus.ConnectOption) (*bus.Client, error) {
 	client, _, err := s.connectPresenting(urls, name, identity, options...)
 	return client, err
@@ -640,10 +644,9 @@ func (s *Service) connect(urls []string, name string, identity Identity, options
 // (checkHeaderBlock).
 func (s *Service) connectPresenting(urls []string, name string, identity Identity, options ...bus.ConnectOption) (*bus.Client, func() string, error) {
 	reader := &presentedToken{reader: natscred.ServiceFile(s.settings.NATSTokenFile, NATSTokenFileSetting)}
-	credential, keeper := natscred.ServiceAs(reader, string(identity))
 	noEnvironment := func(string) (string, bool) { return "", false }
 	options = append([]bus.ConnectOption{
-		bus.WithName(name), bus.WithEnvironment(noEnvironment), bus.WithCredential(credential, keeper),
+		bus.WithName(name), bus.WithEnvironment(noEnvironment), bus.WithServiceToken(string(identity), reader),
 		bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
 		bus.WithSendCheck(contextRecordsStream, s.checkHeaderBlock),
 	}, options...)

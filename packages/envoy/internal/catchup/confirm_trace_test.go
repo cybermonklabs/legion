@@ -77,13 +77,15 @@ func (s traceSpan) within(at time.Time, after time.Duration) bool {
 }
 
 // checkRecordTrace names each breach of case (u)'s invariants that events, in any order, hold under
-// L l and M m, ordered by when it shows, each once:
+// L l, M m and the writer's read slack, its read interval readEvery and its retry (10 s and 1 s in
+// production, V85's 11 s and 1 s), ordered by when it shows, each once:
 //
 //   - (1) every record names a copy the test stored, by its sequence and the stored time it carries,
 //     which its writer read under that identity, the identity read just before and just after the
 //     read both naming it, at least L + M before the record's publish;
-//   - (2) for each copy Y of the current identity, from L + M + 11 s + the store time after the test
-//     stored Y, the newest record names Y or a later copy of Y's identity, but for (2)'s exceptions;
+//   - (2) for each copy Y of the current identity, from L + M + readEvery + retry + the store time
+//     after the test stored Y, the newest record names Y or a later copy of Y's identity, but for
+//     (2)'s exceptions;
 //   - (3) a replica stores at most one record naming each copy but after a refused or unanswered
 //     publish of its own, or after a record below another's copy or naming another identity became
 //     the newest, and where a copy names a project private with its fan-out applied revision at its
@@ -91,10 +93,10 @@ func (s traceSpan) within(at time.Time, after time.Duration) bool {
 //     an applied revision at r or later, by (2)'s bound.
 //
 // The store time is the covering record's own acked - started, so (2) holds where a try that started
-// by L + M + 11 s after Y stores a record naming Y or later. While a try that started by then has
-// prepared no record, or one naming Y or later, it is in flight, and the copy is judged when it
-// returns; a try held after preparing a lower record holds no other copy's bound.
-func checkRecordTrace(events []traceEvent, l, m time.Duration) []string {
+// by L + M + readEvery + retry after Y stores a record naming Y or later. While a try that started by
+// then has prepared no record, or one naming Y or later, it is in flight, and the copy is judged when
+// it returns; a try held after preparing a lower record holds no other copy's bound.
+func checkRecordTrace(events []traceEvent, l, m, readEvery, retry time.Duration) []string {
 	events = slices.Clone(events)
 	slices.SortStableFunc(events, func(a, b traceEvent) int { return a.at.Compare(b.at) })
 	var breaches []string
@@ -132,26 +134,26 @@ func checkRecordTrace(events []traceEvent, l, m time.Duration) []string {
 				base = span.end
 			}
 		}
-		due := base.Add(l + m + 11*time.Second)
+		due := base.Add(l + m + readEvery + retry)
 		if !restoredAt.IsZero() {
 			for replica := range replicas {
 				first, ok := firstNewRead[replica]
 				if !ok {
 					return time.Time{}, false
 				}
-				if next := first.Add(l + m + time.Second); next.After(due) {
+				if next := first.Add(l + m + retry); next.After(due) {
 					due = next
 				}
 			}
 		}
 		if !graceAt.IsZero() {
-			if next := graceAt.Add(11 * time.Second); next.After(due) {
+			if next := graceAt.Add(readEvery + retry); next.After(due) {
 				due = next
 			}
 		}
 		for _, span := range fullSpans {
 			if span.within(due, 0) {
-				due = span.end.Add(time.Second)
+				due = span.end.Add(retry)
 			}
 		}
 		if fullOpen != nil && !due.Before(*fullOpen) {
@@ -319,16 +321,17 @@ func checkRecordTrace(events []traceEvent, l, m time.Duration) []string {
 // (2)'s bound for a copy passes with no record naming it or a later copy. The check runs on a
 // goroutine of its own, so a seam that records an event inside a replica's try never waits on it.
 type recordTraceChecker struct {
-	t        *testing.T
-	l, m     time.Duration
-	mu       sync.Mutex
-	events   []traceEvent
-	reported map[string]bool
-	changed  chan struct{}
+	t                *testing.T
+	l, m             time.Duration
+	readEvery, retry time.Duration
+	mu               sync.Mutex
+	events           []traceEvent
+	reported         map[string]bool
+	changed          chan struct{}
 }
 
-func newRecordTraceChecker(t *testing.T, l, m time.Duration) *recordTraceChecker {
-	c := &recordTraceChecker{t: t, l: l, m: m, reported: map[string]bool{}, changed: make(chan struct{}, 1)}
+func newRecordTraceChecker(t *testing.T, l, m, readEvery, retry time.Duration) *recordTraceChecker {
+	c := &recordTraceChecker{t: t, l: l, m: m, readEvery: readEvery, retry: retry, reported: map[string]bool{}, changed: make(chan struct{}, 1)}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -364,7 +367,7 @@ func (c *recordTraceChecker) add(e traceEvent) {
 }
 
 func (c *recordTraceChecker) check() {
-	breaches := checkRecordTrace(c.all(), c.l, c.m)
+	breaches := checkRecordTrace(c.all(), c.l, c.m, c.readEvery, c.retry)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, breach := range breaches {
@@ -392,6 +395,7 @@ func (c *recordTraceChecker) all() []traceEvent {
 func TestTheTraceCheckerNamesEachBreach(t *testing.T) {
 	t.Parallel()
 	const l, m = 3 * time.Second, 2 * time.Second
+	const readEvery, retry = 10 * time.Second, time.Second
 	t0 := time.Unix(1_700_000_000, 0)
 	at := func(seconds float64) time.Time { return t0.Add(time.Duration(seconds * float64(time.Second))) }
 	revision := func(n uint64) *uint64 { return &n }
@@ -466,7 +470,7 @@ func TestTheTraceCheckerNamesEachBreach(t *testing.T) {
 		{"a try that ends with no start", with(try(traceTryDone, "a", 7, 7.5)), "(2) try"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got := checkRecordTrace(row.events, l, m)
+			got := checkRecordTrace(row.events, l, m, readEvery, retry)
 			if row.want == "" && len(got) != 0 {
 				t.Fatalf("the checker names %q, want no breach", got)
 			}
@@ -477,7 +481,7 @@ func TestTheTraceCheckerNamesEachBreach(t *testing.T) {
 	}
 	shuffled := with(event(traceTick, 20))
 	slices.Reverse(shuffled)
-	if got := checkRecordTrace(shuffled, l, m); len(got) != 0 {
+	if got := checkRecordTrace(shuffled, l, m, readEvery, retry); len(got) != 0 {
 		t.Fatalf("the checker names %q for events recorded out of order, want no breach", got)
 	}
 }

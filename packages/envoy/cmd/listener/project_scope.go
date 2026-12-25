@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var ErrEdgeNotAdmitted = errors.New("this edge listener does not admit the access token")
@@ -401,6 +402,9 @@ func edgeTopicRule(sessionID string, projects []string, topic string) (reason, o
 	case ownAgentSubject(sessionID, projects, topic):
 		return "", "", ""
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
+		if _, _, _, sid, mergeState := native.ParseMergeStateSubject(topic); mergeState && sid != sessionID {
+			return edgeTopicNotInProject, "", ""
+		}
 		if owner, name, single := githubevent.SubjectRepository(topic); single {
 			return "", owner, name
 		}

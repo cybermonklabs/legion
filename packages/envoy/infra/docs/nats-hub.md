@@ -1685,9 +1685,9 @@ Every store account exports the listeners' prefix under its word, `_INBOX_envoy.
 Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
 `CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the listings of `envoy_private_projects` that Dispatch's writer and every listener but an edge listener make.
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
-At each step the account that holds `ENVOY_CI_COPIES` also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
 So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
 A request's reply comes back through its service import's response under either prefix.
+At each step the account that holds `ENVOY_CI_COPIES` also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
 
 `accountLayoutEdgeMachines` lists the machine ids of the edge listeners whose inbox prefixes the step's delivery exports name.
 Set it from the same edge-listener list as the broker's `BROKER_NATS_SERVICES`, its `edge-listener` entries, so each edge listener the auth service admits has its exports.

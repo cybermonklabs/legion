@@ -239,6 +239,7 @@ type todayRig struct {
 	// filters are the filter subjects of the consumers a reviewed consumer create names one for,
 	// by <stream>.<consumer>.
 	filters              map[string]string
+	directGets           map[string][]string
 	watcher              *rigClient
 	responder, requester *rigStatic
 	family               map[string]*rigStatic
@@ -267,12 +268,13 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 	}
 	watcher := &rigStatic{name: "fixture-today-watcher", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.today.watcher"}, Subscribe: []string{">"}}}
 	d := &todayRig{
-		sides:     map[string]*rigClient{},
-		streams:   map[string]jetstream.Stream{},
-		filters:   map[string]string{},
-		responder: &rigStatic{name: "fixture-today-responder", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$SRV.>", "_INBOX.>"}, Subscribe: []string{"layout.>", "$SRV.>", "_INBOX.>"}}},
-		requester: &rigStatic{name: "fixture-today-requester", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.>"}, Subscribe: []string{"_INBOX.>"}}},
-		family:    map[string]*rigStatic{},
+		sides:      map[string]*rigClient{},
+		streams:    map[string]jetstream.Stream{},
+		filters:    map[string]string{},
+		directGets: map[string][]string{},
+		responder:  &rigStatic{name: "fixture-today-responder", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$SRV.>", "_INBOX.>"}, Subscribe: []string{"layout.>", "$SRV.>", "_INBOX.>"}}},
+		requester:  &rigStatic{name: "fixture-today-requester", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.>"}, Subscribe: []string{"_INBOX.>"}}},
+		family:     map[string]*rigStatic{},
 	}
 	users := []*rigStatic{watcher, d.responder, d.requester}
 	for _, account := range todayListenerAccounts {
@@ -310,18 +312,28 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 		})
 		require.NoError(t, err, "the store side's create of %s", stream)
 		d.streams[stream] = s
-		storeOn(t, d.sides[stream].Conn, d.seed(t, stream), "seed")
 	}
 	for _, op := range crossings {
 		call := todayCallOf(t, op)
 		switch {
 		case call.api == "DIRECT.GET" && call.rest != "":
-			storeOn(t, d.sides[call.stream].Conn, call.rest, "seeded")
+			d.directGets[call.stream] = append(d.directGets[call.stream], call.rest)
 		case call.api == "CONSUMER.CREATE" && call.rest != "":
 			d.filters[call.stream+"."+call.consumer] = call.rest
 		}
 	}
+	for _, stream := range streams {
+		d.seedStream(t, stream)
+	}
 	return d
+}
+
+func (d *todayRig) seedStream(t *testing.T, stream string) {
+	t.Helper()
+	storeOn(t, d.sides[stream].Conn, d.seed(t, stream), "seed")
+	for _, subject := range d.directGets[stream] {
+		storeOn(t, d.sides[stream].Conn, subject, "seeded")
+	}
 }
 
 // todaySubjects are the subjects the test makes stream with: a bucket's keys, the role mailboxes'
@@ -449,57 +461,6 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 		}
 		t.Run("push/"+p.label, func(t *testing.T) { d.pushSwitched(t, d.connectUnder(t, c, todayPrefix(root, p.account)), p) })
 		t.Run("unswitched/"+p.label, func(t *testing.T) { d.pushUnswitched(t, conn, p) })
-	}
-}
-
-// todayOwnKey is a key a listener of machine writes that names that machine or a session, so no
-// reviewed row can carry it, with its bucket. A required key is one every listener's grant admits
-// and no other machine's does.
-type todayOwnKey struct {
-	bucket, key string
-	required    bool
-}
-
-func (k todayOwnKey) subject() string { return "$KV." + k.bucket + "." + k.key }
-
-// todayOwnKeys are machine's lease, a session's last-seen key and a refusal record of machine's
-// durable, the required one.
-func todayOwnKeys(machine string) []todayOwnKey {
-	return []todayOwnKey{
-		{bucket: bus.ListenerStateBucket, key: bus.ListenerLeaseKey(machine)},
-		{bucket: bus.LastSeenBucket, key: bus.LastSeenPrefix + "s1"},
-		{bucket: bus.RefusalsBucket, key: bus.RefusalPrefix(bus.ListenerDurable(machine)) + "d1.s1", required: true},
-	}
-}
-
-// ownKeyWrites: c, a static user of the listener's kind for machine, reaches through CLIENTS'
-// imports each key of todayOwnKeys its rendered grant admits, each required one among them: the
-// bucket's stream info where the grant admits it, the key's write, stored, and the key's direct get,
-// which answers the stored value. Another machine's required keys are refused it, write and get.
-func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *clientsGrant, machine string) {
-	for _, k := range todayOwnKeys(machine) {
-		stream, subject := kvStream(k.bucket), k.subject()
-		if k.required {
-			require.True(t, grant.admits(subject), "%s's grant refuses its own key %s", machine, subject)
-		}
-		if !grant.admits(subject) {
-			continue
-		}
-		if info := "$JS.API.STREAM.INFO." + stream; grant.admits(info) {
-			require.Equal(t, stream, streamInfoName(t, requireAPIAnswer(t, conn.Conn, info, nil).Data))
-		}
-		requireStored(t, conn.Conn, d.streams[stream], subject)
-		get := "$JS.API.DIRECT.GET." + stream + "." + subject
-		require.True(t, grant.admits(get), "%s's grant writes %s and has no direct get of it", machine, subject)
-		answer := requireAPIAnswer(t, conn.Conn, get, nil)
-		require.Empty(t, answer.Header.Get("Status"), "%s found no message: %v", get, answer.Header)
-		require.Equal(t, "stored", string(answer.Data), "%s's value", subject)
-	}
-	for _, k := range todayOwnKeys("another-machine") {
-		if k.required {
-			requireRefusedPublish(t, conn, k.subject(), conn.NewInbox(), []byte("refused"))
-			requireRefusedPublish(t, conn, "$JS.API.DIRECT.GET."+kvStream(k.bucket)+"."+k.subject(), conn.NewInbox(), nil)
-		}
 	}
 }
 
@@ -941,13 +902,13 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		require.Empty(t, msg.Header.Get("Status"), "%s delivered no message: %v", subject, msg.Header)
 		require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+call.stream+"."+call.consumer+"."), "%s delivered %q, no message of its consumer", subject, msg.Reply)
 	case "STREAM.CREATE":
-		// The store side made the stream, so it deletes it, the client's create makes it again with
-		// the store side's configuration, and the store side stores the seed the other operations read.
+		// The store side made the stream, so it deletes it, and the client's create makes it again
+		// with the store side's configuration.
 		require.NoError(t, rigJetStream(t, d.sides[call.stream].Conn).DeleteStream(rigContext(t), call.stream))
 		body, err := json.Marshal(jetstream.StreamConfig{Name: call.stream, Subjects: todaySubjects(t, call.stream), Storage: jetstream.MemoryStorage, AllowDirect: true})
 		require.NoError(t, err)
 		require.Equal(t, call.stream, streamInfoName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
-		storeOn(t, d.sides[call.stream].Conn, d.seed(t, call.stream), "seed")
+		d.seedStream(t, call.stream)
 	case "STREAM.UPDATE":
 		info, err := d.streams[call.stream].Info(rigContext(t))
 		require.NoError(t, err)

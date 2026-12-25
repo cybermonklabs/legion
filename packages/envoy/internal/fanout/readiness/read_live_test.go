@@ -5,6 +5,7 @@ package fanoutready_test
 import (
 	"encoding/json"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -241,6 +242,43 @@ func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
 				}
 			})
 		}
+		t.Run("retry_after_a_newer_entry", func(t *testing.T) {
+			newer, older := encode(t, other), encode(t, ownedBody(4, false))
+			var answers atomic.Int64
+			copyConn := cluster.Connect(t, 2, cluster.Operator)
+			sub, err := copyConn.Subscribe("$JS.API.DIRECT.GET."+stream+"."+readiness, func(msg *natsgo.Msg) {
+				reply := natsgo.NewMsg(msg.Reply)
+				reply.Header.Set(natsgo.JSStream, stream)
+				reply.Header.Set(natsgo.JSSubject, readiness)
+				reply.Header.Set(natsgo.JSTimeStamp, stored.UTC().Format(time.RFC3339Nano))
+				reply.Header.Set(natsgo.JSSequence, "3")
+				reply.Data = newer
+				if answers.Add(1) > 1 {
+					reply.Header.Set(natsgo.JSSequence, "2")
+					reply.Data = older
+				}
+				_ = msg.RespondMsg(reply)
+			})
+			if err != nil {
+				t.Fatalf("subscribe the lagging replica: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			if err := copyConn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the lagging replica's subscription: %v", err)
+			}
+			cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, "$JS.API.DIRECT.GET."+stream+"."+readiness)
+			retrying := new(fanoutready.Reader)
+			for _, want := range []string{"the newer entry of another service", "the older entry the retry reads"} {
+				ownership, err := retrying.Read(testwait.Context(t), reader, stored)
+				if err != nil {
+					t.Fatalf("read %s: %v", want, err)
+				}
+				if ownership.Owned || ownership.Reason == "" {
+					t.Fatalf("one reader answered %+v for %s, want not owned with its reason", ownership, want)
+				}
+			}
+			owned(t, read(t, reader, stored))
+		})
 	})
 	t.Run("refused_read", func(t *testing.T) {
 		stored := put(t, encode(t, ownedBody(4, false)))

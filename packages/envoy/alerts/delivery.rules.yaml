@@ -197,3 +197,23 @@ rules:
       seconds:
         value: 720
         reason: Twenty-four 30-second fan-out passes exceed the 600-second reconcile, the next 30-second pass and a pass record's 60-second freshness; the largest replica wait detects a copy that outlasted all three bounds.
+
+  - name: EnvoyCatchupTransferLatchWrittenBack
+    owner: catchup
+    summary: A registration wrote back a moved session's activation latch after envoy_context_records was restored without envoy_transfers or envoy_transfers was restored to before the transfer key's end after the collector deleted the slot record.
+    expr: 'sum(increase(envoy_catchup_transfer_latch_written_back_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: Only a restore of envoy_context_records without envoy_transfers, or of envoy_transfers after the collector deleted the slot record, leaves a moved session's activated transfer key above its activation latch, so one write-back must alert at its first count even when no follow was lost.
+
+  - name: EnvoyCatchupTransferKeyMissing
+    owner: catchup
+    summary: A moved session's registration was refused because its transfer key is missing or names another transfer or place than its newest move.
+    expr: 'sum(increase(envoy_catchup_transfer_key_missing_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: Normal running cannot raise the counter, since a moved session's transfer key is written prepared before its transition and never deleted, and a newer move replaces it before its own transition, so one count means a restore, an operator write or a fault.

@@ -887,9 +887,10 @@ interface ClosingRow extends VectorRow {
 // too: the longest legal confirmation record and witness, each field at its longest, are the files'
 // longest rows and encode at 322 and 183 bytes, within CATCHUP_CLOSING_RECORD_MAX_BYTES, 512; that
 // longest written with white space to one byte past the bound is refused; and a confirmation
-// record's decoder reads its form first, so a form other than 3 is CatchupUnknownFormError whatever
-// else the record breaks, and every other refusal, a form-3 record with a field of the wrong type
-// among them, is not. L, CATCHUP_SENDING_LIFE_MS, is ten minutes.
+// record's decoder reads its form first, before the text rule too, so a form other than 3 is
+// CatchupUnknownFormError whatever else the record breaks, and every other refusal, a form-3 record
+// with a field of the wrong type or an escaped lone surrogate among them, is not. L,
+// CATCHUP_SENDING_LIFE_MS, is ten minutes.
 test("the closing records encode within their stated bytes, and a confirmation's form is read first", () => {
   expect(CATCHUP_CLOSING_RECORD_MAX_BYTES).toBe(512);
   expect(CATCHUP_SENDING_LIFE_MS).toBe(10 * 60 * 1000);
@@ -938,7 +939,13 @@ test("the closing records encode within their stated bytes, and a confirmation's
     }
   }
   const confirmations = vectors<ClosingRow>("CatchupVisibilityConfirmation").refused;
-  for (const held of ["unknown_form", "unknown_form_wrong_type", "wrong_type"]) {
+  for (const held of [
+    "unknown_form",
+    "unknown_form_wrong_type",
+    "unknown_form_text",
+    "wrong_type",
+    "text",
+  ]) {
     expect({ held, rows: confirmations.some((row) => row.case === held) }).toEqual({
       held,
       rows: true,
@@ -1441,19 +1448,22 @@ test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES
 
 // Spec v51 states the sender budget's sizes: an entry in at most 137 bytes and a separating comma,
 // the record's own fields in at most 50, so 7,000 entries, the most a record holds at the largest
-// burst and rate, in 966,050 bytes. The largest legal entry and record encode within them, a list
-// one entry past the most is refused, and so is an encoding one byte past the record's bound.
+// burst and rate, in 966,050 bytes. The largest legal entry, open, open and marked reused, and
+// charged, and the largest record, each open entry marked reused with its made time kept, encode
+// within them, a list one entry past the most is refused, and so is an encoding one byte past the
+// record's bound.
 test("the largest budget record encodes within v51's sizes, and one past a bound is refused", () => {
   const entry = (n: number): CatchupBudgetEntry => ({
     k: n.toString(16).padStart(64, "0"),
     i: "f".repeat(32),
-    ...(n < CATCHUP_SENDER_BURST_MAX ? { o: JSON_SEQUENCE_MAX } : { c: JSON_SEQUENCE_MAX }),
+    ...(n < CATCHUP_SENDER_BURST_MAX ? { r: JSON_SEQUENCE_MAX } : { c: JSON_SEQUENCE_MAX }),
   });
   const empty: CatchupBudgetRecord = { b: CATCHUP_SENDER_BURST_MAX, t: JSON_SEQUENCE_MAX, e: [] };
   const fields = encodeCatchup("CatchupBudgetRecord", empty).length;
   expect(fields).toBeLessThanOrEqual(CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES);
-  for (const n of [0, CATCHUP_SENDER_BURST_MAX]) {
-    const one = encodeCatchup("CatchupBudgetRecord", { ...empty, e: [entry(n)] }).length;
+  const open: CatchupBudgetEntry = { k: entry(0).k, i: entry(0).i, o: JSON_SEQUENCE_MAX };
+  for (const e of [open, entry(0), entry(CATCHUP_SENDER_BURST_MAX)]) {
+    const one = encodeCatchup("CatchupBudgetRecord", { ...empty, e: [e] }).length;
     expect(one - fields).toBeLessThanOrEqual(CATCHUP_BUDGET_ENTRY_MAX_BYTES);
   }
   const entries = Array.from({ length: CATCHUP_BUDGET_ENTRIES_MAX }, (_, n) => entry(n));

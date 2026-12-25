@@ -209,13 +209,36 @@ var catchupCodecs = map[string]func() catchupCodec{
 	"CatchupDispatchUnfollowAnswer":    codecOf[listenerwire.CatchupDispatchUnfollowAnswer],
 	"CatchupDispatchUnfollowResult":    codecOf[listenerwire.CatchupDispatchUnfollowResult],
 	"CatchupServedMarker":              codecOf[listenerwire.CatchupServedMarker],
-	"CatchupDispatchFollowsRequest":    codecOf[listenerwire.CatchupDispatchFollowsRequest],
+	"CatchupDispatchFollowsRequest":    followsRequestCodec,
 	"CatchupDispatchFollowsAnswer":     codecOf[listenerwire.CatchupDispatchFollowsAnswer],
 	"CatchupVisibilityConfirmation":    codecOf[listenerwire.CatchupVisibilityConfirmation],
 	"CatchupWitness":                   codecOf[listenerwire.CatchupWitness],
 	"CatchupSlotRecord":                codecOf[listenerwire.CatchupSlotRecord],
 	"CatchupContextHold":               codecOf[listenerwire.CatchupContextHold],
 	"CatchupContextByteBudget":         codecOf[listenerwire.CatchupContextByteBudget],
+}
+
+func followsRequestCodec() catchupCodec {
+	codec := codecOf[listenerwire.CatchupDispatchFollowsRequest]()
+	decode := func(raw []byte) error {
+		request, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchFollowsRequest](raw)
+		if err != nil {
+			return err
+		}
+		if _, ok := contracts.TopicOfForms(request.Forms); !ok {
+			return fmt.Errorf("forms %q are not the forms of one topic", request.Forms)
+		}
+		return nil
+	}
+	return catchupCodec{
+		decode: decode,
+		roundTrip: func(raw []byte) ([]byte, error) {
+			if err := decode(raw); err != nil {
+				return nil, err
+			}
+			return codec.roundTrip(raw)
+		},
+	}
 }
 
 // Catch-up's marker on the key served is the one field served_at: with nine fraction digits it
@@ -266,9 +289,10 @@ func readClosingVectors(t *testing.T, name string) (valid, refused []closingRow)
 // longest legal confirmation record and witness, each field at its longest, are the files' longest
 // rows and encode at 322 and 183 bytes, within CatchupClosingRecordMaxBytes, 512; that longest
 // written with white space to one byte past the bound is refused; and DecodeCatchupConfirmation
-// reads the form first, so a form other than 3 is ErrCatchupUnknownForm whatever else the record
-// breaks, and every other refusal, a form-3 record with a field of the wrong type among them, is
-// not. L, contracts.CatchupSendingLife, is ten minutes.
+// reads the form first, before the text rule too, so a form other than 3 is ErrCatchupUnknownForm
+// whatever else the record breaks, and every other refusal, a form-3 record with a field of the
+// wrong type or an escaped lone surrogate among them, is not. L, contracts.CatchupSendingLife, is
+// ten minutes.
 func TestTheClosingRecordsEncodeWithinTheirStatedBytes(t *testing.T) {
 	t.Parallel()
 	if listenerwire.CatchupClosingRecordMaxBytes != 512 || contracts.CatchupSendingLife != 10*time.Minute {
@@ -345,7 +369,7 @@ func TestTheClosingRecordsEncodeWithinTheirStatedBytes(t *testing.T) {
 			t.Errorf("refused %q decodes with error %v; want a refusal that is ErrCatchupUnknownForm: %t", row.Name, err, want)
 		}
 	}
-	for _, c := range []string{"unknown_form", "unknown_form_wrong_type", "wrong_type"} {
+	for _, c := range []string{"unknown_form", "unknown_form_wrong_type", "unknown_form_text", "wrong_type", "text"} {
 		if !held[c] {
 			t.Errorf("CatchupVisibilityConfirmation.json holds no refused row of case %s", c)
 		}
@@ -1545,8 +1569,10 @@ func TestABareRegistrationResultCarriesTheNativeCommitAnswersBytes(t *testing.T)
 // and a separating comma, and the record's own fields in at most CatchupBudgetRecordFieldsMaxBytes,
 // so the largest record, CatchupBudgetEntriesMax entries at the largest burst of 2,000 and the
 // rate's largest of 60,000 a minute, in CatchupBudgetRecordMaxBytes, 966,050 bytes. The largest
-// legal record, its balance the largest burst, every time the largest number, the burst's entries
-// open and the rest charged, encodes within those sizes and is read back; one entry more is
+// entry, open, open and marked reused, and charged, encodes within its size, since the mark leaves
+// the entry's largest encoding unchanged. The largest legal record, its balance the largest burst,
+// every time the largest number, the burst's entries open, each marked reused with its made time
+// kept, and the rest charged, encodes within those sizes and is read back; one entry more is
 // refused by the encoder, and an encoding one byte past CatchupBudgetRecordMaxBytes by the
 // decoder, while one of exactly that many bytes decodes.
 func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
@@ -1561,7 +1587,7 @@ func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
 	entry := func(i int) listenerwire.CatchupBudgetEntry {
 		e := listenerwire.CatchupBudgetEntry{KeyDigest: fmt.Sprintf("%064x", i), Instance: strings.Repeat("f", 32)}
 		if i < listenerwire.CatchupSenderBurstMax {
-			e.OpenMadeMicros = &maximalSeq
+			e.ReusedMadeMicros = &maximalSeq
 		} else {
 			e.ChargedMadeMicros = &maximalSeq
 		}
@@ -1572,11 +1598,13 @@ func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
 	if fields > listenerwire.CatchupBudgetRecordFieldsMaxBytes {
 		t.Errorf("the largest budget record's own fields encode to %d bytes, past %d", fields, listenerwire.CatchupBudgetRecordFieldsMaxBytes)
 	}
-	for _, i := range []int{0, listenerwire.CatchupSenderBurstMax} {
+	open := entry(0)
+	open.OpenMadeMicros, open.ReusedMadeMicros = open.ReusedMadeMicros, nil
+	for _, e := range []listenerwire.CatchupBudgetEntry{open, entry(0), entry(listenerwire.CatchupSenderBurstMax)} {
 		one := record
-		one.Entries = []listenerwire.CatchupBudgetEntry{entry(i)}
+		one.Entries = []listenerwire.CatchupBudgetEntry{e}
 		if size := encodedSize(t, one) - fields; size > listenerwire.CatchupBudgetEntryMaxBytes {
-			t.Errorf("the largest entry %+v encodes to %d bytes, past %d", one.Entries[0], size, listenerwire.CatchupBudgetEntryMaxBytes)
+			t.Errorf("the largest entry %+v encodes to %d bytes, past %d", e, size, listenerwire.CatchupBudgetEntryMaxBytes)
 		}
 	}
 	record.Entries = make([]listenerwire.CatchupBudgetEntry, listenerwire.CatchupBudgetEntriesMax)

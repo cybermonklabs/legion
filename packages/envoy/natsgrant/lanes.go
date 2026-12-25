@@ -23,7 +23,8 @@ func WebhookListenerHost(machineID string) Permissions {
 }
 
 // CICopyAdvisories are the CI copy stream's create and delete advisories, which the webhook
-// listener host subscribes and the server publishes in the account that holds the stream.
+// listener's grants, WebhookListener and WebhookListenerHost, subscribe and the server publishes in
+// the account that holds the stream.
 func CICopyAdvisories() []string {
 	return []string{
 		"$JS.EVENT.ADVISORY.STREAM.CREATED." + topology.CICopiesStream,

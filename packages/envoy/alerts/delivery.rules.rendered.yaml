@@ -110,3 +110,15 @@ groups:
         annotations:
           owner: catchup
           summary: A merged or inherited read has waited more than twelve minutes before one undecided GitHub copy.
+      - alert: EnvoyCatchupTransferLatchWrittenBack
+        expr: sum(increase(envoy_catchup_transfer_latch_written_back_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A registration wrote back a moved session's activation latch after envoy_context_records was restored without envoy_transfers or envoy_transfers was restored to before the transfer key's end after the collector deleted the slot record.
+      - alert: EnvoyCatchupTransferKeyMissing
+        expr: sum(increase(envoy_catchup_transfer_key_missing_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A moved session's registration was refused because its transfer key is missing or names another transfer or place than its newest move.

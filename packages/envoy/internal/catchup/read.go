@@ -113,7 +113,7 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	}
 	// The caller's context, not the stop's: a stop ends the read's wait (readPage) and the read,
 	// admitted before it, still finishes within the drain, bounded by readBounds.
-	ctx, cancel, waitEnds := readBounds(ctx, time.Duration(request.WaitMs)*time.Millisecond)
+	ctx, cancel, waitEnds := readBounds(ctx, min(time.Duration(request.WaitMs)*time.Millisecond, cmp.Or(s.hooks.readWaitBound, waitBound)), cmp.Or(s.hooks.readsBound, readsBound))
 	defer cancel()
 	kind, caller, _ := strings.Cut(strings.TrimPrefix(req.Subject(), readPrefix), ".")
 	var sid, cid string
@@ -215,7 +215,7 @@ func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, 
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDaemonReadAnswer, bool) {
 		return listenerwire.CatchupDaemonReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
-	ctx, cancel, waitEnds := readBounds(storedReadCaller(ctx), time.Duration(request.WaitMs)*time.Millisecond)
+	ctx, cancel, waitEnds := readBounds(storedReadCaller(ctx), min(time.Duration(request.WaitMs)*time.Millisecond, cmp.Or(s.hooks.readWaitBound, waitBound)), cmp.Or(s.hooks.readsBound, readsBound))
 	defer cancel()
 	token := strings.TrimPrefix(req.Subject(), daemonReadPrefix)
 	if subject, err := native.DaemonReadSubject(token); err != nil || subject != req.Subject() {
@@ -347,14 +347,15 @@ func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope co
 // key lists with a project the scope permits, with that project's visibility (permitted), and
 // fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
 // notifications.github.<owner>.<repo> (native.RepositoryAuthoritySubject), and its set in force the
-// one that the replica's applied copy of the pass record names (authoritySet), once the request's
-// own read of ENVOY_CONTROL's newest copy has applied it (newestPass), as the replica's follower
-// applies it. R3's condition holds while that copy decides at the time of the read on the service's
-// clock, within passFreshness (passView.decides), and a project is fresh when the copy names, for
-// it, a successful read whose covered stored time is at most passFreshness before the read
-// (lastRead): the copy itself when its read there succeeded, or the earlier pass record its failed
-// read names as its last success. A key with no set, or whose set lists no repository, sees none,
-// and its subjects are refused alike whether or not a message is stored on them.
+// one that the request's applied copy of the pass record names (authoritySet): the one copy, pinned
+// once the request's own read of ENVOY_CONTROL's newest copy has applied it (newestPass), that the
+// set, each project's visibility and each project's last read all take, so a copy applied meanwhile
+// never lends one of them. R3's condition holds while that copy decides at the time of the read on
+// the service's clock, within passFreshness (passView.decides), and a project is fresh when the copy
+// names, for it, a successful read whose covered stored time is at most passFreshness before the
+// read (lastRead): the copy itself when its read there succeeded, or the earlier pass record its
+// failed read names as its last success. A key with no set, or whose set lists no repository, sees
+// none, and its subjects are refused alike whether or not a message is stored on them.
 func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, subject string) ([]string, error) {
 	key, err := githubKey(subject)
 	if err != nil || key == "" {
@@ -367,10 +368,7 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 	if err != nil {
 		return nil, err
 	}
-	pass, now := s.applied(), s.now()
-	if v.view != nil {
-		pass = *v.view
-	}
+	pass, now := *v.view, s.now()
 	if decides, _ := pass.decides(notifications.stream.identity, now, passFreshness); !decides {
 		return nil, nil
 	}
@@ -436,7 +434,7 @@ func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passV
 	if seq <= notifications.stream.floor {
 		return none, true, nil
 	}
-	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, key, msg)
+	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, notifications.stream.identity, key, msg)
 	if err != nil {
 		return none, false, err
 	}
@@ -491,15 +489,16 @@ type readStart struct {
 }
 
 // readBounds bounds a read from the moment its endpoint takes the request: its wait ends at
-// waitEnds, within wait and never past waitBound, and the ctx it answers ends readsBound after that,
-// or at a stored read's request_time (headWriteBound) where that comes first, so every read the
-// request makes, those that decide its scope and visibility among them, ends within the read's
-// service bound, and a stored read still reading at its request_time answers unavailable then (R7).
+// waitEnds, within wait and never past waitBound, and the ctx it answers ends reads after that,
+// readsBound or a test's own (SetStoredReadReadsBound), or at a stored read's request_time
+// (headWriteBound) where that comes first, so every read the request makes, those that decide its
+// scope and visibility among them, ends within the read's service bound, and a stored read still
+// reading at its request_time answers unavailable then (R7).
 // The start rule on request_time (Values.check) leaves a stored read at least landing_wait past
 // its whole wait for the read made as the wait ends and its read fence after it.
-func readBounds(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc, time.Time) {
+func readBounds(ctx context.Context, wait, reads time.Duration) (context.Context, context.CancelFunc, time.Time) {
 	waitEnds := time.Now().Add(min(wait, waitBound))
-	deadline := waitEnds.Add(readsBound)
+	deadline := waitEnds.Add(reads)
 	if requestTime, ok := ctx.Value(headWriteDeadlineKey{}).(time.Time); ok && requestTime.Before(deadline) {
 		deadline = requestTime
 	}
@@ -726,13 +725,18 @@ func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (nativ
 	}
 	var chain *mailboxChain
 	if r.stream == native.MailboxStream {
-		chain = newMailboxChain(state.identity, cursor, gapKind != "")
+		start := cursor
+		if gapKind == native.GapKindStreamReplaced {
+			start = 0
+		}
+		chain = newMailboxChain(state.identity, start, gapKind != "")
 	}
 	items, _, err := s.readPass(ctx, r, cursor, state.last, budget, nil, chain)
 	if err != nil {
 		return native.StoredReadPage{}, 0, err
 	}
-	if gapKind == "" && len(items) > 0 && items[0].gap {
+	told := gapKind == "" && len(items) > 0 && items[0].gap
+	if told {
 		gapKind = native.GapKindRetention
 	}
 	s.hooks.pagePass(ctx, r.subject, cursor+1, 1, false)
@@ -746,6 +750,9 @@ func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (nativ
 		return native.StoredReadPage{}, 0, err
 	}
 	page.StreamID = state.identity
+	if told {
+		s.countReadMiss(ReadMissMailbox, ReadMissTold)
+	}
 	if gapKind != "" {
 		first := state.last + 1
 		if len(page.Messages) > 0 {
@@ -791,7 +798,7 @@ pass:
 		if err != nil {
 			return nil, false, err
 		}
-		records := []chainRecord{{msg: msg, frame: true}}
+		records := []chainRecord{{msg: msg}}
 		if chain != nil {
 			step, err := s.chainStep(ctx, s.store, chain, msg)
 			if err != nil {
@@ -801,7 +808,8 @@ pass:
 		}
 		for _, record := range records {
 			msg := record.msg
-			if msg.Sequence > through || record.gap && len(items) > 0 {
+			gap := chain != nil && chain.tells(record)
+			if msg.Sequence > through || gap && len(items) > 0 {
 				break pass
 			}
 			next, read = msg.Sequence+1, msg.Sequence
@@ -810,8 +818,8 @@ pass:
 			}
 			item := passItem{
 				item: native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data},
-				kept: record.frame && (r.keep == nil || r.keep(msg)),
-				gap:  record.gap,
+				kept: r.keep == nil || r.keep(msg),
+				gap:  gap,
 			}
 			if known == nil && item.kept {
 				if item.size, err = native.StoredReadItemBytes(item.item); err != nil {

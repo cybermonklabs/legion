@@ -25,6 +25,7 @@
 # TYPE envoy_catchup_stored_reads_total counter
 # TYPE envoy_catchup_stream_lost_messages gauge
 # TYPE envoy_catchup_transfer_key_missing_total counter
+# TYPE envoy_catchup_transfer_latch_written_back_total counter
 # TYPE envoy_catchup_unavailable_answers_total counter
 # TYPE envoy_catchup_visibility_wait_seconds gauge
 # TYPE envoy_catchup_witness_round_trip_seconds gauge

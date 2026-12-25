@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -262,6 +263,7 @@ go_test(
     name = "testnats_test",
     size = "small",
     srcs = [
+        "catchup_cluster_image_test.go",
         "catchup_cluster_images_test.go",
         "catchup_cluster_test.go",
         "catchup_ingress_test.go",
@@ -286,6 +288,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/topology",
+        "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ] + select({
@@ -326,15 +329,25 @@ go_test(
     }),
 )
 
+_HUB_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
+
 # keep
 go_tagged_test(
-    name = "testnats_natslive_test",
+    name = "testnats_natslive_sharded_test",
     of = "testnats_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    deadline = 60,
+    env = {"LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS[_HUB_NATS]},
+    images = [_HUB_NATS],
+    shards = 2,
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = ["requires-docker"],
+)
+
+# keep
+test_suite(
+    name = "testnats_natslive_test",
+    tests = [
+        ":testnats_natslive_sharded_test",
+        ":testnats_natslive_sharded_test_shard_2",
     ],
 )

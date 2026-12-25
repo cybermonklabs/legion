@@ -85,6 +85,15 @@ func contextIDOf(t *testing.T, sid string, index int) string {
 	return ctx
 }
 
+func boundContext(t *testing.T, sid, scope string, projects ...string) testnats.SessionContext {
+	t.Helper()
+	ctx, err := native.ContextID(sid, scope, false, projects)
+	if err != nil {
+		t.Fatalf("the context id of session %s: %v", sid, err)
+	}
+	return testnats.SessionContext{SessionID: sid, ContextID: ctx}
+}
+
 // subject is the subject of the context's verb.
 func (c *contextClient) subject(verb listenerwire.CatchupVerb) string {
 	c.t.Helper()
@@ -890,7 +899,10 @@ func (b *barrier) bothReplicas() bool {
 // either subject, and a registration whose body names another context in fields of no request
 // registers its own subject's context alone, leaving the other registered as it was.
 func TestARegistrationCannotNameAnotherContext(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{bound: []testnats.SessionContext{
+		boundContext(t, rigSession, "person", catchuptest.CopyProject, "OTHER"),
+		boundContext(t, rigSession, "person", catchuptest.CopyProject),
+	}})
 	r.start("a", 0, replicaConfig{})
 	wider := r.contextClient(1, rigSession, "person", catchuptest.CopyProject, "OTHER")
 	wider.registered(alphaTopic)
@@ -964,7 +976,7 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 // supplies, and refuses each that does not hash to the request subject's context authority_mismatch,
 // with no write; the supplied scope that does hash to it registers.
 func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", catchuptest.CopyProject)}})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextClient(1, rigSession, "person", catchuptest.CopyProject)
 	for _, row := range []struct {
@@ -995,7 +1007,11 @@ func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 // fails unavailable, each with its retry.
 func TestEachRegistrationRefusalNamesItsCause(t *testing.T) {
 	const legacySession, failingSession = "ses_refusal_legacy", "ses_refusal_failing"
-	r := newRig(t, rigConfig{sessions: []string{legacySession, failingSession}})
+	var bound []testnats.SessionContext
+	for i := range catchuptest.ContextCap + 1 {
+		bound = append(bound, boundContext(t, rigSession, "person", contextProjects(i)...))
+	}
+	r := newRig(t, rigConfig{sessions: []string{legacySession, failingSession}, bound: bound})
 	histories := catchuptest.NewHistories()
 	histories.Set(legacySession, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}})
 	histories.Fail(failingSession, errors.New("the chain's store did not answer"))
@@ -1964,10 +1980,11 @@ func keptLost(t *testing.T, r *rig, c *contextClient, lost catchuptest.StoredHea
 // registered. A confirmation and a witness record asked of a retirement write nothing either.
 func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T) {
 	type run func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string
-	for _, row := range []struct {
+	rows := []struct {
 		name   string
 		writes bool
 		fences int
+		ownRig bool
 		run    run
 	}{
 		{name: "a follow", fences: 1, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
@@ -1984,7 +2001,7 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			c.tailCheck()
 			return ""
 		}},
-		{name: "a collection record", writes: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
+		{name: "a collection record", writes: true, ownRig: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
 			text, err := listenerwire.EncodeCatchupTopicText(gammaTopic)
 			if err != nil {
 				t.Fatal(err)
@@ -2056,12 +2073,22 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			replacedBy(t, r, c, "the acknowledged registration", acknowledged, admitted(t, "the acknowledged registration", c.registerWith(acknowledged)))
 			return acknowledged.Change
 		}},
-	} {
+	}
+	var sessions []string
+	for i := range len(rows) + 1 {
+		sessions = append(sessions, fmt.Sprintf("ses_lost_head_%02d", i))
+	}
+	shared := newRig(t, rigConfig{sessions: sessions})
+	sharedClock := &collectionClock{}
+	sharedReplica := shared.start("a", 0, replicaConfig{now: sharedClock.now})
+	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
-			clock := &collectionClock{}
-			a := r.start("a", 0, replicaConfig{now: clock.now})
-			c := r.contextOf(1, rigSession, 0)
+			r, a, clock, sid := shared.on(t), sharedReplica, sharedClock, sessions[i]
+			if row.ownRig {
+				r, clock, sid = newRig(t, rigConfig{}), &collectionClock{}, rigSession
+				a = r.start("a", 0, replicaConfig{now: clock.now})
+			}
+			c := r.contextOf(1, sid, 0)
 			lost, marked := lostUnconfirmed(t, r, c, listenerwire.CatchupLostKept)
 			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			fences := publishesOn(t, r, fenceSubject(t, c.sid))
@@ -2082,9 +2109,8 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 		})
 	}
 	t.Run("a confirmation and a witness record asked of a retirement", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		a := r.start("a", 0, replicaConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		r, a := shared.on(t), sharedReplica
+		c := r.contextOf(1, sessions[len(rows)], 0)
 		_, revision, cut := unconfirmedRegistration(t, r, c)
 		v := *r.writer.Head(c.sid, c.ctx).Value
 		v.Status, v.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
@@ -2820,7 +2846,7 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 // bucket, an authority part, a staged part or the head among them; the bucket's stream stores
 // nothing after each request but a landing wait's sync.
 func TestAnAuthorityThatDoesNotHashToTheContextKeepsThePartsInForce(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", contextProjects(0)...)}})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)

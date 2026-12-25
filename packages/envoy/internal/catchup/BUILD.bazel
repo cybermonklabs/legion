@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags hubruletest
 # gazelle:build_tags natslive
@@ -84,6 +85,7 @@ go_library(
         "//packages/envoy/internal/githubevent",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/senderbudget",
@@ -95,12 +97,12 @@ go_library(
         "//packages/envoy/natsurl",
         "//packages/envoy/natsversion",
         "//packages/envoy/topology",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
 go_test(
     name = "catchup_test",
+    size = "small",
     srcs = [
         "absence_anchor_live_test.go",
         "absence_collection_scan_live_test.go",
@@ -142,6 +144,7 @@ go_test(
         "collector_rules_live_test.go",
         "collector_slot_full_live_test.go",
         "collector_slots_live_test.go",
+        "collector_store_again_live_test.go",
         "collector_timescale_live_test.go",
         "commit_hold_live_test.go",
         "confirm_export_test.go",
@@ -190,6 +193,7 @@ go_test(
         "full_store_live_test.go",
         "github_copy_test.go",
         "guard_live_test.go",
+        "head_reads_live_test.go",
         "heads_export_test.go",
         "heads_live_test.go",
         "hold_consumers_live_test.go",
@@ -225,6 +229,7 @@ go_test(
         "parts_export_test.go",
         "parts_live_test.go",
         "pass_ageout_live_test.go",
+        "pinned_batches_live_test.go",
         "pinned_export_test.go",
         "pinned_lifecycle_live_test.go",
         "pinned_live_test.go",
@@ -269,10 +274,13 @@ go_test(
         "served_live_test.go",
         "served_series_test.go",
         "serving_live_test.go",
+        "settings_test.go",
+        "slot_batch_live_test.go",
         "slot_keys_test.go",
         "slot_record_live_test.go",
         "slots_export_test.go",
         "slots_live_test.go",
+        "slots_turn_test.go",
         "start_check_live_test.go",
         "start_export_test.go",
         "start_live_test.go",
@@ -281,6 +289,7 @@ go_test(
         "store_again_live_test.go",
         "store_wait_test.go",
         "stored_read_bound_live_test.go",
+        "stored_read_subscriptions_live_test.go",
         "tail_landing_live_test.go",
         "tail_live_test.go",
         "tail_transfer_challenge_live_test.go",
@@ -291,10 +300,12 @@ go_test(
         "touched_rule_live_test.go",
         "transfer_activation_live_test.go",
         "transfer_follows_form_live_test.go",
+        "transfer_latch_live_test.go",
         "transfer_live_test.go",
         "visibility_wait_live_test.go",
         "visibility_wait_test.go",
         "witness_live_test.go",
+        "writer_auth_hold_live_test.go",
         "writerhold_live_test.go",
     ],
     data = [
@@ -338,26 +349,51 @@ go_test(
     ],
 )
 
-# The longest scaled collection case alone needs about 1,840 s because its request bounds keep
-# real time.
 # keep
 go_tagged_test(
-    name = "catchup_natslive_test",
+    name = "catchup_natslive_sharded_test",
     of = "catchup_test",
-    deadline = 2400,
-    shard_count = 32,
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = [
+        "//packages/envoy/cmd/catchup",
+        "//packages/envoy/cmd/catchup:catchup_natslive",
     ],
+    deadline = 60,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-catchup",
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/catchup)",
+                },
+                {
+                    "flags": [
+                        "-tags",
+                        "natslive",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/catchup:catchup_natslive)",
+                },
+            ],
+        }),
+        "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+    },
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    shards = 846,
+    tag = "natslive",
+    tags = ["requires-docker"],
+)
+
+# keep
+test_suite(
+    name = "catchup_natslive_test",
+    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 847)],
 )
 
 # keep
 go_tagged_test(
     name = "catchup_hubruletest_test",
     of = "catchup_test",
-    deadline = 180,
+    deadline = 60,
     tag = "hubruletest",
     tags = [
         "no-sandbox",

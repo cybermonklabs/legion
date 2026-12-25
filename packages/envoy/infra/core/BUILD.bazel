@@ -1,7 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
+# The layout's live tests are layoutlive_test's alone (below), never core_test's.
 # gazelle:exclude layout_barrier_grants_live_test.go
 # gazelle:exclude layout_ci_copy_advisories_live_test.go
 # gazelle:exclude layout_clickhouse_live_test.go
@@ -10,6 +11,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude layout_family_nonwriter_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
+# gazelle:exclude layout_listener_own_keys_live_test.go
+# gazelle:exclude layout_reader_census_live_test.go
+# gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
@@ -190,8 +194,33 @@ go_tagged_test(
 )
 
 # keep
+_LAYOUTLIVE_PARTS = {
+    "layoutlive_census_reload_test": ["TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload"],
+    "layoutlive_census_test": [
+        "TestNoReaderAccountImportsTheSystemAPIRoute",
+        "TestTheCensusReadsTheDefaultRender",
+    ],
+    "layoutlive_hold_census_test": [
+        "TestTheHoldCensusSeesEveryAccount",
+        "TestTheHoldCensusSeesEveryContainmentAccount",
+    ],
+    "layoutlive_push_test": [
+        "TestARefusedPlacementLetsAPushConsumerLand",
+        "TestNoAimedEphemeralReachesAnotherAccount",
+        "TestNoPushConsumerReachesAnotherAccount",
+    ],
+    "layoutlive_reader_test": ["TestEachReaderAccountReadsItsStoreAccountOnly"],
+}
+
+# The layout's live tests: servers in the test process started from core's own render of each
+# step, through the seam that skips the verifier (export_test.go), with Cipher's real decisions in
+# front of them from the calloutd Bazel built. Gazelle would write their files into core_test and
+# core_natslive_test, so they are excluded above and this rule is written by hand; main_test.go and
+# export_test.go are both targets', so each binary holds one TestMain and the seam.
+# keep
 go_test(
     name = "layoutlive_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "held_helpers_test.go",
@@ -204,6 +233,9 @@ go_test(
         "layout_fanout_live_test.go",
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
+        "layout_listener_own_keys_live_test.go",
+        "layout_reader_census_live_test.go",
+        "layout_reader_live_test.go",
         "layout_todays_operations_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",
@@ -214,8 +246,12 @@ go_test(
         "main_test.go",
         "snapshot_live_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([test for tests in _LAYOUTLIVE_PARTS.values() for test in tests]),
+    ],
     data = glob(["testdata/**"]) + ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":core"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "calloutd",
@@ -225,8 +261,10 @@ go_test(
         }],
     })},  # keep
     race = "on",  # keep
+    shared_inner = True,
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",
@@ -249,3 +287,17 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "layoutlive_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        shared = True,
+    )
+    for name, tests in _LAYOUTLIVE_PARTS.items()
+]

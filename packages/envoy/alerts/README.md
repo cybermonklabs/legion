@@ -1,6 +1,6 @@
 # Alert rules
 
-`delivery.rules.yaml` holds five listener and delivery-probe rules and fourteen catch-up-owned rules.
+`delivery.rules.yaml` holds five listener and delivery-probe rules and sixteen catch-up-owned rules.
 `docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes each series.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
@@ -24,7 +24,7 @@ The file holds one list, `rules`, with these fields:
 | Field | What it holds |
 | --- | --- |
 | `name` | The alert's name |
-| `owner` | Optional policy owner; exactly the fourteen catch-up rules carry `catchup`, and the render writes it as an annotation |
+| `owner` | Optional policy owner; exactly the sixteen catch-up rules carry `catchup`, and the render writes it as an annotation |
 | `summary` | One line a person reads when the alert fires |
 | `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
 | `for` | How long the expression must hold; catch-up-owned durations must be whole minutes, including `0s` for the first matching evaluation |
@@ -152,7 +152,7 @@ There it takes the promtool row's release as data, which `MODULE.bazel`'s `promt
 
 ## Catch-up rules and runbooks
 
-The fourteen rules below carry `owner: catchup`.
+The sixteen rules below carry `owner: catchup`.
 Their parameter values and reasons live beside their expressions in `delivery.rules.yaml`.
 The two log-based policies, `EnvoyCatchupBudgetOverchargeLogged` and `hub-file-store-errors`, are declared by the deployment, not by this rules file.
 Use the incident's project, cluster and namespace for every metric and log query.
@@ -272,6 +272,23 @@ Read the current cause: `control_empty` means an aged-out ENVOY_CONTROL pass sub
 Repair that missing input and inspect the next fan-out pass; a wait may change cause without restarting.
 The wait ends within 72 hours, when retention removes the copy if no earlier decision or floor movement ends it.
 An incident can remain open for up to fifteen minutes after another replica sends the copy.
+
+### EnvoyCatchupTransferLatchWrittenBack
+
+A committing registration of a moved session wrote back the session's activation latch from its `activated` transfer key, since the slot record held no latch or one below the place of the session's newest move in its transition chain.
+Only two restores take that latch: a restore of `envoy_context_records` that `envoy_transfers` did not share, and a restore of `envoy_transfers` to before the transfer key's end after the collector deleted the session's slot record.
+So the rule fires at the first write-back even when no follow was lost.
+The error log line names the session, the transfer and its place, and `confirmed=false` where the commit's answer was lost.
+Confirm which of the two restores ran, and its recovery records; the write-back has already repaired the latch, so later tail reads name the transfer in `session_transfer`.
+
+### EnvoyCatchupTransferKeyMissing
+
+Catch-up refused a moved session's registration `transfer_pending` because the session's key in `envoy_transfers` is missing, names another transfer than the session's newest move from `legacy` to `native`, or stands at another place than that move where the registration would activate the transfer or write its latch back.
+Normal running cannot raise `envoy_catchup_transfer_key_missing_total`: the move tool writes a moved session's transfer key `prepared` before it appends the transition and never deletes it, and a newer move replaces the key before its own transition.
+So a count means a restore of `envoy_transfers` or of the transition chain, an operator's write to the key, or a fault.
+The session's registrations are refused until the key and the chain agree again.
+The error log line names the session and either the transfer the chain names, whether a key was held and the transfer it names, or the key's place and the chain's place.
+Read the session's transfer key and its newest move in the chain, and the restore or write that changed either.
 
 ### hub-file-store-errors
 

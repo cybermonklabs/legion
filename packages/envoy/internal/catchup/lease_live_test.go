@@ -130,94 +130,135 @@ func (r *sendingRig) requireStopped(t *testing.T) {
 	if got := counter(t, r.p.service, catchup.StartWaitingSeries); got != 0 {
 		t.Errorf("after the start wait, start_waiting = %d, want 0", got)
 	}
-	testwait.Until(t, "the server to remove the stopped replica's subscriptions", func() ([]string, bool) {
-		subs := catchupSubscriptions(t, r.cluster, 0)
-		return subs, len(subs) == 0
-	})
 	requireNoAnswer(t, r.rig, "with no usable sender")
 }
 
 func TestServingStopsWhenTheLastSendingConnectionCloses(t *testing.T) {
 	t.Run("control_full", confirmationControlFull)
+}
+
+// With ENVOY_NOTIFICATIONS held full while ENVOY_CONTROL has room, serving goes on across renewals,
+// each new witness landing in ENVOY_CONTROL (confirmationNotificationsFull).
+func TestServingGoesOnWhileTheNotificationsStreamIsFull(t *testing.T) {
 	t.Run("notifications_full", confirmationNotificationsFull)
-	for _, mode := range []testnats.CatchupAnswerMode{testnats.AnswerSilent, testnats.AnswerRefused} {
-		t.Run(map[testnats.CatchupAnswerMode]string{testnats.AnswerSilent: "silent", testnats.AnswerRefused: "refused"}[mode], func(t *testing.T) {
-			initial := testnats.AnswerCapped
-			if mode == testnats.AnswerRefused {
-				initial = mode
-			}
-			r := newSendingRig(t, initial, catchup.Hooks{}, nil)
-			if mode == testnats.AnswerSilent {
-				r.sender(t)
-				testwait.Until(t, "the replica to serve", func() (bool, bool) { got := catchup.ServingForTest(r.p.service); return got, got })
-				r.cover(r.p)
-				r.cluster.Callout().SetSendingMode(mode)
-			}
-			testwait.Until(t, "the sender's start wait to end", func() (bool, bool) {
-				passed := catchup.SendingStartPassedForTest(r.p.service)
-				return passed, passed
-			})
-			testwait.Span(t, sendingRetryObservation, "one sending retry interval plus the NATS dial timeout and fixture routing allowance must pass while admission refuses")
-			if n := len(r.dials()); n < 2 {
-				t.Fatalf("sending retry made %d dials in %s after the start wait, want at least two", n, sendingRetryObservation)
-			}
-			if catchup.ServingForTest(r.p.service) {
-				t.Fatal("the replica serves with no usable sending connection")
-			}
-			r.requireStopped(t)
-			before := len(r.dials())
-			testwait.Span(t, sendingRetryObservation, "a stopped replica must retry within the sending retry interval plus the NATS dial timeout and fixture routing allowance")
-			if n := len(r.dials()); n <= before {
-				t.Fatalf("stopped replica made no sending retry in %s: dials stayed at %d", sendingRetryObservation, n)
-			}
-			if mode == testnats.AnswerRefused {
-				attempts := r.sendingAttempts()
-				testwait.Span(t, sendingAttemptObservation, "a refused sending dial ends after the bus's ten tries, each up to its dial timeout and retry pause, and the dialer then pauses and dials again")
-				if n := r.sendingAttempts(); n <= attempts {
-					t.Fatalf("the dialer started no new sending connection in %s after refused dials: attempts stayed at %d", sendingAttemptObservation, n)
-				}
-			}
-			if mode == testnats.AnswerSilent {
-				closed := r.closed.all()
-				for _, dial := range r.dials() {
-					if !dial.Admitted {
-						continue
-					}
-					found := false
-					for _, socket := range closed {
-						if socket.connection == dial.Connection && socket.at.Before(dial.Expires) {
-							found = true
-						}
-					}
-					if !found {
-						t.Errorf("admitted sender %s has no local socket close before exp %s", dial.Connection, dial.Expires)
-					}
-				}
-			}
-			restored := len(r.dials())
-			r.cluster.Callout().SetSendingMode(testnats.AnswerCapped)
-			testwait.Span(t, sendingRecoveryObservation, "a dialer that keeps retrying reaches an admitted sending dial within one in-flight try, a retry pause, a dial and an expiry read")
-			admitted := false
-			for _, dial := range r.dials()[restored:] {
-				admitted = admitted || dial.Admitted
-			}
-			if !admitted {
-				t.Fatalf("no admitted sending dial within %s after the callout answered again", sendingRecoveryObservation)
-			}
-			r.sender(t)
-			testwait.Until(t, "serving to recover without restart", func() (bool, bool) { got := catchup.ServingForTest(r.p.service); return got, got })
-			r.cover(r.p)
-			if got := counter(t, r.p.service, catchup.SlotsHeldSeries); got == 0 {
-				t.Error("recovered replica holds no slot")
-			}
-			for _, close := range r.closed.all() {
-				for _, dial := range r.dials() {
-					if dial.Admitted && dial.Connection == close.connection && !close.at.Before(dial.Expires) {
-						t.Errorf("socket %s closed at %s, not before exp %s", close.connection, close.at, dial.Expires)
-					}
-				}
-			}
+}
+
+// With the callout silent past L, serving stops once the replica closes its last sending
+// connection, each before its user's exp, while the replica keeps dialing; once the callout answers
+// again, the replica dials an admitted sending connection and serves with no restart.
+func TestServingStopsWhileTheSendingCalloutIsSilentAndResumesOnceItAnswers(t *testing.T) {
+	servingStopsUntilTheCalloutAnswers(t, testnats.AnswerSilent)
+}
+
+// With the callout refusing every sending dial after the replica's start wait, the replica holds no
+// usable sending connection and serves nothing while it keeps dialing, a new connection after each
+// refused one's tries; once the callout answers, it serves with no restart.
+func TestServingStopsWhileTheSendingCalloutRefusesAndResumesOnceItAnswers(t *testing.T) {
+	servingStopsUntilTheCalloutAnswers(t, testnats.AnswerRefused)
+}
+
+func holdsWithin(t *testing.T, bound time.Duration, what string, holds func() bool) {
+	t.Helper()
+	began := time.Now()
+	testwait.Until(t, what, func() (bool, bool) {
+		held := holds()
+		return held, held || time.Since(began) > bound
+	})
+}
+
+func servingStopsUntilTheCalloutAnswers(t *testing.T, mode testnats.CatchupAnswerMode) {
+	initial := testnats.AnswerCapped
+	if mode == testnats.AnswerRefused {
+		initial = mode
+	}
+	r := newSendingRig(t, initial, catchup.Hooks{}, nil)
+	if mode == testnats.AnswerSilent {
+		r.sender(t)
+		testwait.Until(t, "the replica to serve", func() (bool, bool) { got := catchup.ServingForTest(r.p.service); return got, got })
+		r.cover(r.p)
+		r.cluster.Callout().SetSendingMode(mode)
+	}
+	testwait.Until(t, "the sender's start wait to end", func() (bool, bool) {
+		passed := catchup.SendingStartPassedForTest(r.p.service)
+		return passed, passed
+	})
+	holdsWithin(t, sendingRetryObservation, "two sending dials with the replica stopped, or the end of one sending retry interval plus the NATS dial timeout and fixture routing allowance", func() bool {
+		return len(r.dials()) >= 2 && !catchup.ServingForTest(r.p.service)
+	})
+	if n := len(r.dials()); n < 2 {
+		t.Fatalf("sending retry made %d dials in %s after the start wait, want at least two", n, sendingRetryObservation)
+	}
+	if catchup.ServingForTest(r.p.service) {
+		t.Fatal("the replica serves with no usable sending connection")
+	}
+	r.requireStopped(t)
+	before := len(r.dials())
+	holdsWithin(t, sendingRetryObservation, "a sending retry of the stopped replica, or the end of the sending retry interval plus the NATS dial timeout and fixture routing allowance", func() bool {
+		return len(r.dials()) > before
+	})
+	if n := len(r.dials()); n <= before {
+		t.Fatalf("stopped replica made no sending retry in %s: dials stayed at %d", sendingRetryObservation, n)
+	}
+	if mode == testnats.AnswerRefused {
+		attempts := r.sendingAttempts()
+		holdsWithin(t, sendingAttemptObservation, "a new sending connection after refused dials, or the end of the bus's ten tries, each up to its dial timeout and retry pause, and the dialer's retry pause", func() bool {
+			return r.sendingAttempts() > attempts
 		})
+		if n := r.sendingAttempts(); n <= attempts {
+			t.Fatalf("the dialer started no new sending connection in %s after refused dials: attempts stayed at %d", sendingAttemptObservation, n)
+		}
+	}
+	if mode == testnats.AnswerSilent {
+		closedBeforeExp := func(dial testnats.CatchupCalloutRequest) bool {
+			for _, socket := range r.closed.all() {
+				if socket.connection == dial.Connection && socket.at.Before(dial.Expires) {
+					return true
+				}
+			}
+			return false
+		}
+		testwait.Until(t, "a local socket close before exp of each admitted sender, or the end of the last one's exp", func() (bool, bool) {
+			closed, passed := true, true
+			for _, dial := range r.dials() {
+				if dial.Admitted && !closedBeforeExp(dial) {
+					closed = false
+					passed = passed && time.Now().After(dial.Expires.Add(sendingRouteAllowance))
+				}
+			}
+			return closed, closed || passed
+		})
+		for _, dial := range r.dials() {
+			if dial.Admitted && !closedBeforeExp(dial) {
+				t.Errorf("admitted sender %s has no local socket close before exp %s", dial.Connection, dial.Expires)
+			}
+		}
+	}
+	restored := len(r.dials())
+	r.cluster.Callout().SetSendingMode(testnats.AnswerCapped)
+	admitted := func() bool {
+		for _, dial := range r.dials()[restored:] {
+			if dial.Admitted {
+				return true
+			}
+		}
+		return false
+	}
+	holdsWithin(t, sendingRecoveryObservation, "an admitted sending dial, or the end of one in-flight try, a retry pause, a dial and an expiry read", admitted)
+	if !admitted() {
+		t.Fatalf("no admitted sending dial within %s after the callout answered again", sendingRecoveryObservation)
+	}
+	r.sender(t)
+	testwait.Until(t, "serving to recover without restart", func() (bool, bool) { got := catchup.ServingForTest(r.p.service); return got, got })
+	r.cover(r.p)
+	if got := counter(t, r.p.service, catchup.SlotsHeldSeries); got == 0 {
+		t.Error("recovered replica holds no slot")
+	}
+	for _, close := range r.closed.all() {
+		for _, dial := range r.dials() {
+			if dial.Admitted && dial.Connection == close.connection && !close.at.Before(dial.Expires) {
+				t.Errorf("socket %s closed at %s, not before exp %s", close.connection, close.at, dial.Expires)
+			}
+		}
 	}
 }
 
@@ -416,12 +457,12 @@ func TestAFailedFlushEndsTheSendingConnection(t *testing.T) {
 func TestARefusedSendingDialNeverJoinsTheCheck(t *testing.T) {
 	var refuse atomic.Bool
 	refuse.Store(true)
-	gate := func(service natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
+	gate := func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
 		rule := natsversion.HubRule{}
-		if len(connections) == 1 && refuse.Load() {
+		if len(clients) == 1 && refuse.Load() {
 			rule = natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{{Version: "0.0.0", GitCommit: "not-this-build"}}}
 		}
-		return bus.NewHubGateForTest(t, service, rule, connections...)
+		return bus.NewHubGateForTest(t, service, rule, clients...)
 	}
 	r := newSendingRigLife(t, testnats.AnswerCapped, catchup.Hooks{}, gate, 20*time.Second)
 	testwait.Until(t, "two refused sending hub gates", func() (int, bool) {

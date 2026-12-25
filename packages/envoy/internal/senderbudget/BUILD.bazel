@@ -16,19 +16,19 @@ go_library(
     ],
 )
 
+# keep
 go_test(
-    name = "senderbudget_test",
+    name = "senderbudget_sharded_test",
+    size = "small",
     srcs = [
         "budget_live_test.go",
         "budget_proof_live_test.go",
         "export_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 600,  # keep
+    deadline = 60,
     embed = [":senderbudget"],
-    # Its 30 tests took 377 s together on a loaded builds node; four shards keep each well under half
-    # of the deadline.
-    shard_count = 4,  # keep
+    shards = 10,
     # Every test of the package is in a //go:build natslive file (export_test.go holds none), so the
     # target is the natslive build of them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
@@ -52,4 +52,10 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+test_suite(
+    name = "senderbudget_test",
+    tests = [":senderbudget_sharded_test"] + [":senderbudget_sharded_test_shard_%d" % n for n in range(2, 11)],
 )

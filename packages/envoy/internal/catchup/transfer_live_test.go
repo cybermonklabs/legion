@@ -311,8 +311,9 @@ type gateRow struct {
 	name string
 	key  native.TransferState
 	// alert is whether the row raises the transfer gate's alert.
-	alert bool
-	run   func(g *gate)
+	alert      bool
+	writesBack bool
+	run        func(g *gate)
 }
 
 // lower is a start below every transfer key's, which a backdated registration asks.
@@ -452,14 +453,14 @@ var gateRows = []gateRow{
 		c, answer := g.register(0, nil)
 		g.refused(c, answer, listenerwire.CatchupRefusalTransferPending)
 	}},
-	{name: "activated", key: native.TransferActivated, run: func(g *gate) {
+	{name: "activated", key: native.TransferActivated, writesBack: true, run: func(g *gate) {
 		transferID := id.New()
 		g.histories.Set(g.sid, moved(g.t, transferID))
 		g.put(g.key(native.TransferActivated, transferID, ""))
 		c, answer := g.register(0, nil)
 		g.ordinary(c, answer)
 	}},
-	{name: "activated after every record expired", key: native.TransferActivated, run: func(g *gate) {
+	{name: "activated after every record expired", key: native.TransferActivated, writesBack: true, run: func(g *gate) {
 		// A rig of its own, whose ENVOY_NOTIFICATIONS ages records out within seconds.
 		const age = 6 * time.Second
 		g.r = newRig(g.t, rigConfig{sessions: []string{g.sid}, store: func(store *topology.Store) {
@@ -517,7 +518,9 @@ var gateRows = []gateRow{
 	{name: "round trip, moved again under an open key", key: native.TransferOpen, run: func(g *gate) {
 		transferID := id.New()
 		g.histories.Set(g.sid, roundTrip(g.t, transferID))
-		key := g.put(g.key(native.TransferOpen, transferID, ""))
+		key := g.key(native.TransferOpen, transferID, "")
+		key.Commit.Transition.Place = 9
+		key = g.put(key)
 		c, answer := g.register(0, nil)
 		g.activation(c, answer, key)
 	}},
@@ -530,7 +533,9 @@ var gateRows = []gateRow{
 		again := id.New()
 		move := transition(catchup.ProfileNative, 9, moveReason(g.t, again))
 		g.histories.Set(g.sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move})
-		newest := g.put(g.key(native.TransferOpen, again, ""))
+		newest := g.key(native.TransferOpen, again, "")
+		newest.Commit.Transition.Place = 9
+		newest = g.put(newest)
 		c, answer = g.register(1, nil)
 		g.activation(c, answer, newest)
 	}},
@@ -577,7 +582,9 @@ var gateRows = []gateRow{
 // checks the answer, the record the registration stores or that it stores none, and the alert: a
 // missing key, or one that holds another transfer id than the newest move's, moves the counter
 // envoy_catchup_transfer_key_missing_total by one and logs an error naming the session, and no
-// other row moves either.
+// other row moves either. A row whose first registration under an activated key finds the
+// session's slot record without the latch writes the latch back, which moves
+// catchup.TransferLatchWrittenBackSeries by one and logs one error naming the session too.
 func TestTheTransferGateAnswersEachState(t *testing.T) {
 	var sessions []string
 	for i := range gateRows {
@@ -589,17 +596,23 @@ func TestTheTransferGateAnswersEachState(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: sessions[i], keyState: row.key}
 			before := counter(t, a.service, "envoy_catchup_transfer_key_missing_total")
+			writtenBack := counter(t, a.service, catchup.TransferLatchWrittenBackSeries)
 			row.run(g)
 			alerts := counter(t, g.a.service, "envoy_catchup_transfer_key_missing_total") - before
+			writes := counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries) - writtenBack
 			if g.a != a {
 				alerts = counter(t, g.a.service, "envoy_catchup_transfer_key_missing_total")
+				writes = counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries)
 			}
-			want := 0
+			want, wantWrites := 0, 0
 			if row.alert {
 				want = 1
 			}
-			if alerts != int64(want) || g.logs.errorsNaming(g.sid) != want {
-				t.Errorf("the row moved the missing-key counter by %d and logged %d errors naming %s, want %d of each", alerts, g.logs.errorsNaming(g.sid), g.sid, want)
+			if row.writesBack {
+				wantWrites = 1
+			}
+			if alerts != int64(want) || writes != int64(wantWrites) || g.logs.errorsNaming(g.sid) != want+wantWrites {
+				t.Errorf("the row moved the missing-key counter by %d and the latch write-back counter by %d and logged %d errors naming %s, want %d, %d and %d", alerts, writes, g.logs.errorsNaming(g.sid), g.sid, want, wantWrites, want+wantWrites)
 			}
 		})
 	}

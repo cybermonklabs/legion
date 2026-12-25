@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -41,9 +42,12 @@ var ErrBatchBusy = errors.New("bus: the stream refused the batch while other wri
 var ErrBatchUnsent = errors.New("bus: the batch's sending ended before its commit was sent")
 
 // maxOpenBatches is how many atomic batches one client holds open at once; a third waits. A replica
-// writes through one client, so twenty replicas hold at most 40 open on a stream, below the 50 that
-// nats-server v2.15.4 allows each stream (streamDefaultMaxAtomicBatchInflightPerStream).
+// writes through one client, or through clients that share their open batches (ShareOpenBatches), so
+// twenty replicas hold at most 40 open on a stream, below the 50 that nats-server v2.15.4 allows each
+// stream (streamDefaultMaxAtomicBatchInflightPerStream).
 const maxOpenBatches = 2
+
+const openBatchTimeout = 10 * time.Second
 
 // jsAtomicPublishTooManyInflight is nats-server's code for an atomic batch the stream refused at its
 // limit of open batches (JSAtomicPublishTooManyInflight). nats.go names none.
@@ -73,8 +77,11 @@ type batchAnswer struct {
 // it wrote. A batch that ends before its commit, ctx's end among them, leaves an open batch that the
 // stream drops once its batch timeout passes, 10 seconds in nats-server v2.15.4, with nothing
 // stored. The client holds at most maxOpenBatches batches open at once, and a further one waits for
-// one of them to end, or for ctx's end. A batch a message of which the client's WithSendCheck
-// refuses is that check's error, and no message of it is sent.
+// one of them to end, or for ctx's end. A batch ends for the client where none of its messages went
+// out, or once the stream answered its commit or refused one of its messages; any other batch, one
+// whose sending ended or whose answer did not come, the stream may still hold open, and it keeps its
+// place until openBatchTimeout has passed after it returns. A batch a message of which the client's
+// WithSendCheck refuses is that check's error, and no message of it is sent.
 func (c *Client) PublishBatch(ctx context.Context, stream string, msgs []BatchMessage) ([]uint64, error) {
 	return c.PublishBatchSentWithin(ctx, ctx, stream, msgs)
 }
@@ -123,7 +130,14 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 	if err != nil {
 		return nil, named(err)
 	}
-	defer release()
+	var opened, ended bool
+	defer func() {
+		if opened && !ended {
+			time.AfterFunc(openBatchTimeout, release)
+			return
+		}
+		release()
+	}()
 	conn, err := c.liveConnection()
 	if err != nil {
 		return nil, named(err)
@@ -149,6 +163,7 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 		if errors.Is(err, nats.ErrNoResponders) {
 			return nil, false, fmt.Errorf("%w: %w", ErrNoStreamResponder, err)
 		}
+		opened = true
 		return reply, true, err
 	}
 	commit := batch[len(batch)-1]
@@ -158,6 +173,7 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 			return nil, named(c.refused(err, msg))
 		}
 		if len(reply.Data) != 0 {
+			ended = true
 			var answer batchAnswer
 			if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error == nil {
 				return nil, named(fmt.Errorf("the stream answered message %d with %q, want an empty answer", i+1, reply.Data))
@@ -172,6 +188,7 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 	if err != nil {
 		return nil, named(unacknowledged(c.refused(err, commit), sent && sendUnanswered(err)))
 	}
+	ended = true
 	var answer batchAnswer
 	if err := json.Unmarshal(reply.Data, &answer); err != nil {
 		return nil, named(unacknowledged(fmt.Errorf("decode the stream's answer %q: %w", reply.Data, err), true))
@@ -208,6 +225,16 @@ func (c *Client) openBatch(ctx context.Context) (func(), error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// ShareOpenBatches has c's atomic batches count against the open batches of with, which c takes in
+// place of its own before its first batch. Clients that share one client's open batches, as each
+// pinned connection of a replica shares its storage connection's, hold at most maxOpenBatches open
+// among them, so a client that replaces another keeps the places of batches the stream may still
+// hold open from the one before.
+func (c *Client) ShareOpenBatches(with *Client) {
+	with.openBatchesOnce.Do(func() { with.openBatches = make(chan struct{}, maxOpenBatches) })
+	c.openBatchesOnce.Do(func() { c.openBatches = with.openBatches })
 }
 
 // batchRefusal is answer, the stream's refusal of an atomic batch to stream, named as the bus value

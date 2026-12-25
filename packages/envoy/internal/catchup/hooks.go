@@ -149,12 +149,16 @@ type hooks struct {
 	budgetSpeedUp   int64
 	// servedTimer makes each timer of the served key's reads while the replica serves
 	// (keepServed), as passTimer makes the collection's, so only the test moves the minute.
-	servedTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	servedTimer       func(ctx context.Context, d time.Duration) <-chan time.Time
+	registrationTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	followsPublishing func(ctx context.Context)
 	// passEntered is called on a collection pass's goroutine as the pass starts, before its scan,
 	// and passExited as it ends, so a test sees each pass's start and end apart from its timers and
 	// holds a pass at its start.
-	passEntered func(ctx context.Context)
-	passExited  func(ctx context.Context)
+	passEntered    func(ctx context.Context)
+	passExited     func(ctx context.Context)
+	collectorWait  func(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool))
+	collectionAges CollectionAges
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -188,6 +192,20 @@ type hooks struct {
 	// confirmMargin takes the place of M, the margin past L a confirmation's writer waits; zero
 	// keeps M.
 	confirmMargin time.Duration
+	holdTTL       time.Duration
+	holdRenewal   time.Duration
+	attemptLimit  time.Duration
+	readAgain     time.Duration
+	contextLimit  time.Duration
+	readWaitBound time.Duration
+	drainPast     time.Duration
+	answerMinute  time.Duration
+	readsBound    time.Duration
+	slotPingWait  time.Duration
+
+	confirmReadEvery time.Duration
+	confirmRetry     time.Duration
+	peerSampleEvery  time.Duration
 	// passReadFails is asked before each read of ENVOY_CONTROL's pass subject (learnPass), after its
 	// first identity read, and fails the read with the error it answers, nil for none.
 	passReadFails func(ctx context.Context) error
@@ -257,7 +275,8 @@ type hooks struct {
 	// slotTarget takes the place of the share of the replica of rank among n, for each replica a
 	// take round hands slots to, where it answers true, so a test sets the holdings a settle run
 	// starts from.
-	slotTarget func(n, rank int) (int, bool)
+	slotTarget            func(n, rank int) (int, bool)
+	storedReadSubscribing func(subject string, held int) error
 	// retryDraw draws the random number a stored-read refusal's retry interval is taken from
 	// (storedReadRefusal) in place of math/rand/v2's Uint64, so a test fixes the interval.
 	retryDraw func() uint64
@@ -478,6 +497,13 @@ func (h hooks) passExits(ctx context.Context) {
 	if h.passExited != nil {
 		h.passExited(ctx)
 	}
+}
+
+func (h hooks) collectorWaits(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool)) {
+	if h.collectorWait == nil {
+		return func(bool) {}
+	}
+	return h.collectorWait(ctx, step, armed)
 }
 
 // flushEndpoints is flush of the endpoints' subscriptions, or endpointsFlush's answer in its place

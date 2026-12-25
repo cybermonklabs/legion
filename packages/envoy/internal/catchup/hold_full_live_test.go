@@ -27,8 +27,9 @@ type heldWriteResult struct {
 	at      time.Time
 }
 
-func heldFullBucket(t *testing.T) {
+func TestAHeldAttemptAtAFullBucketEndsAtItsFirstRenewalAfterTheHoldLapses(t *testing.T) {
 	r := newRig(t, rigConfig{store: limitedContextRecords})
+	hold := holdTimes{ttl: 6 * time.Second, renewal: 4 * time.Second, attempt: 10 * time.Second, readAgain: 16 * time.Second, bound: 26 * time.Second}
 	clock := &collectionClock{}
 	var armed atomic.Bool
 	var tries atomic.Int64
@@ -37,7 +38,7 @@ func heldFullBucket(t *testing.T) {
 	t.Cleanup(release)
 	var mu sync.Mutex
 	var writes []heldWriteResult
-	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: hold.configure, hooks: catchup.Hooks{
 		CollectionRecordWriting: func(ctx context.Context, _ string) error {
 			if !armed.Load() {
 				return nil
@@ -117,8 +118,8 @@ func heldFullBucket(t *testing.T) {
 	if !refused || renewals < 2 || deletes != 1 {
 		t.Errorf("full-bucket writes: refused=%v renewals=%d deletes=%d, want retries of only renewal and one end-delete", refused, renewals, deletes)
 	}
-	if elapsed := ended.Sub(landed); elapsed < 30*time.Second || elapsed >= 120*time.Second {
-		t.Errorf("attempt ended %s after its last landed put, want its first renewal after the 30-second lapse, before T_a", elapsed)
+	if elapsed := ended.Sub(landed); elapsed < hold.ttl || elapsed >= hold.attempt {
+		t.Errorf("attempt ended %s after its last landed put, want its first renewal after the %s lapse, before T_a %s", elapsed, hold.ttl, hold.attempt)
 	}
 	holdsCounted(t, a.service, "hold_lost")
 	if _, held := collectionKey(t, r, holdKey(t, c)); held {
@@ -137,6 +138,7 @@ func heldFullBucket(t *testing.T) {
 func TestAnUnansweredRenewalSuspendsWritesUntilItLandsOrLosesTheHold(t *testing.T) {
 	for _, landed := range []bool{false, true} {
 		t.Run(fmt.Sprint(landed), func(t *testing.T) {
+			hold := holdTimes{ttl: 12 * time.Second, renewal: 4 * time.Second}
 			r := newRig(t, rigConfig{})
 			clock := &collectionClock{}
 			var armed, unanswered, suspended atomic.Bool
@@ -148,7 +150,7 @@ func TestAnUnansweredRenewalSuspendsWritesUntilItLandsOrLosesTheHold(t *testing.
 			resume := make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			t.Cleanup(release)
-			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+			a := r.start("a", 0, replicaConfig{now: clock.now, configure: hold.configure, hooks: catchup.Hooks{
 				CollectionRecordWriting: func(ctx context.Context, _ string) error {
 					if !armed.Load() {
 						return nil
@@ -242,8 +244,8 @@ func TestAnUnansweredRenewalSuspendsWritesUntilItLandsOrLosesTheHold(t *testing.
 			if len(times) < 2 {
 				t.Fatalf("renewal attempts = %d, want retries", len(times))
 			}
-			if times[0].Sub(last.Time) < 10*time.Second {
-				t.Errorf("first renewal after %s, want at least 10 seconds", times[0].Sub(last.Time))
+			if times[0].Sub(last.Time) < hold.renewal {
+				t.Errorf("first renewal after %s, want at least %s", times[0].Sub(last.Time), hold.renewal)
 			}
 			if times[1].Sub(times[0]) < time.Second {
 				t.Errorf("renewal retry after %s, want at least one second", times[1].Sub(times[0]))
@@ -255,7 +257,7 @@ func TestAnUnansweredRenewalSuspendsWritesUntilItLandsOrLosesTheHold(t *testing.
 					t.Errorf("landed unanswered renewal did not advance revision %d", last.Sequence)
 				}
 			} else {
-				collectionDeleted(t, r, holdKey(t, c), "30s")
+				collectionDeleted(t, r, holdKey(t, c), hold.ttl.String())
 			}
 			holdsCounted(t, a.service, wantOutcome)
 		})
@@ -268,7 +270,7 @@ func TestARefusedHoldDeleteLeavesTheHoldUntilItsTTL(t *testing.T) {
 	var armed atomic.Bool
 	var tries atomic.Int64
 	var deletes atomic.Int64
-	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: heldTimes.configure, hooks: catchup.Hooks{
 		CollectionRecordWriting: func(context.Context, string) error {
 			if armed.Load() && tries.Add(1) == 1 {
 				return bus.ErrSubjectInFlight
@@ -293,7 +295,7 @@ func TestARefusedHoldDeleteLeavesTheHoldUntilItsTTL(t *testing.T) {
 	holdsCounted(t, a.service, "landed")
 	held := collectionPresent(t, r, holdKey(t, c))
 	_, refusal := c.followAs(newChangeID(), betaTopic)
-	holdRefusal(t, refusal)
+	holdRefusal(t, refusal, heldTimes.renewal)
 	if value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHold](held.Data); err != nil || value.Attempt == "" {
 		t.Fatalf("refused delete left %s, %v", held.Data, err)
 	}
@@ -304,7 +306,7 @@ func TestARefusedHoldDeleteLeavesTheHoldUntilItsTTL(t *testing.T) {
 	if deletes.Load() != 1 {
 		t.Errorf("end-delete tried %d times, want once", deletes.Load())
 	}
-	if time.Since(held.Time) < 30*time.Second {
-		t.Error("a refused delete freed the hold before its TTL")
+	if time.Since(held.Time) < heldTimes.ttl {
+		t.Errorf("a refused delete freed the hold before its %s TTL", heldTimes.ttl)
 	}
 }

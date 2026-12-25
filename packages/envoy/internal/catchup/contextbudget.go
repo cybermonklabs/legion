@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -861,21 +860,9 @@ func contextPartUnits(sid, cid string, request native.ContextPartRequest, follow
 }
 
 func (s *Service) budgetWriteRefusal(subject string, err error) error {
-	if errors.Is(err, bus.ErrUnreadableSubject) {
+	if errors.Is(err, bus.ErrUnreadableSubject) || !errors.Is(err, bus.ErrLastSequenceZero) {
 		return err
 	}
-	var refusal *jetstream.APIError
-	if errors.As(err, &refusal) {
-		switch refusal.ErrorCode {
-		case jetstream.JSErrCodeStreamWrongLastSequence:
-			if refusal.Description == "wrong last sequence: 0" {
-				s.countUnreadable(contextRecordsStream)
-				return fmt.Errorf("%w: %w", &bus.UnreadableSubjectError{Stream: contextRecordsStream, Subject: subject}, err)
-			}
-			return fmt.Errorf("%w: %w", bus.ErrWrongLastSequence, err)
-		case jetstream.JSErrCodeStreamWrongLastSequenceConstant:
-			return fmt.Errorf("%w: %w", bus.ErrWrongLastSequence, err)
-		}
-	}
-	return err
+	s.countUnreadable(contextRecordsStream)
+	return fmt.Errorf("%w: %w", &bus.UnreadableSubjectError{Stream: contextRecordsStream, Subject: subject}, err)
 }
