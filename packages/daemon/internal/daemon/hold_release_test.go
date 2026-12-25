@@ -2147,7 +2147,7 @@ func TestFirstBootUsesOnlyStoredEventsBeforeItsNewConsumerAndKeepsTheirReceipts(
 	}
 
 	records := record.NewStore()
-	boot := func(feed *intake.Consumers) *workflowRuntime {
+	boot := func(feed *intake.Consumers) {
 		t.Helper()
 		engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 		admission := admit.New(records, engine, 1, project, log)
@@ -2166,17 +2166,18 @@ func TestFirstBootUsesOnlyStoredEventsBeforeItsNewConsumerAndKeepsTheirReceipts(
 			t.Fatalf("boot listing = %+v (%v), want both roots", issues, err)
 		}
 		reconcileAdmission(t, pool, admission, issues, target, position)
+		drainFixtureRank(t, pool, admission, client, w.handlers...)
 		if !admission.HoldsIssue(old) || !admission.HoldsIssue(undelivered) {
 			t.Fatalf("boot released a root before checking it. Holds: %t/%t", admission.HoldsIssue(old), admission.HoldsIssue(undelivered))
 		}
 		if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
 			t.Fatal(err)
 		}
+		drainFixtureRank(t, pool, admission, client, w.handlers...)
 		if admission.HoldsIssue(old) || !admission.HoldsIssue(undelivered) || !slices.Equal(slotHolders(t, pool), []string{old}) {
-			t.Fatalf("boot proof left holds %t/%t and slots %v, want only the original creation to clear and take a slot",
-				admission.HoldsIssue(old), admission.HoldsIssue(undelivered), slotHolders(t, pool))
+			t.Fatalf("boot proof left holds %t/%t and slots %v, record for %s = %+v; want only the original issue to clear and take a slot",
+				admission.HoldsIssue(old), admission.HoldsIssue(undelivered), slotHolders(t, pool), old, readIssue(t, pool, old))
 		}
-		return w
 	}
 	boot(consumers)
 	receipts, err = intake.Applied(ctx, pool, "dispatch", []string{oldID, undeliveredID})
