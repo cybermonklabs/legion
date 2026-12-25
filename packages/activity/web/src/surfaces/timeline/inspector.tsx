@@ -24,6 +24,7 @@ import {
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions, useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
+import type { SurfaceProps } from "../../surface";
 import { changeEffectHref, mergedPullChange } from "../change-effect/link";
 import { markerTone } from "./plot";
 import {
@@ -300,6 +301,7 @@ export function Inspector({
   headingRef,
   phone,
   reload,
+  ask,
 }: {
   target: Target;
   selection: Selection;
@@ -310,6 +312,7 @@ export function Inspector({
   headingRef: Ref<HTMLHeadingElement>;
   phone: boolean;
   reload: () => void;
+  ask: SurfaceProps["ask"];
 }) {
   const { group } = target;
   const issue = group.kind === "issue" ? group.row : null;
@@ -457,10 +460,34 @@ export function Inspector({
         )}
       </Tabs>
       {dispatchHref !== null && (
-        <footer>
+        <footer className="flex flex-wrap items-center gap-2">
           <a href={dispatchHref} className="text-link">
             Open {group.key} in Dispatch ↗
           </a>
+          <Button
+            type="button"
+            onClick={() =>
+              ask(
+                { scope: { kind: "roots", roots: [group.key] }, window: selection.window },
+                `What happened on ${group.key}?`
+              )
+            }
+          >
+            Ask about this issue
+          </Button>
+          {target.kind === "session" && (
+            <Button
+              type="button"
+              onClick={() =>
+                ask(
+                  { scope: { kind: "roots", roots: [group.key] }, window: selection.window },
+                  `What did session ${target.session.sessionId} on ${target.session.host} do?`
+                )
+              }
+            >
+              Ask about this session
+            </Button>
+          )}
         </footer>
       )}
     </aside>

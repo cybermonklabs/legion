@@ -8,6 +8,7 @@ import type { Sources } from "../sources/types";
 import { loadActivityPointsSlice } from "./activity-index";
 import { type Model, migrate, openModel, openReadModel, type RefreshStep } from "./index";
 import { belongingPeriods } from "./session-spans";
+import { readWork, type Work } from "./work-sums";
 
 const first = { from: 0, to: 100, observedAt: 200 };
 const second = { from: 20, to: 120, observedAt: 300 };
@@ -754,8 +755,27 @@ test("records each host-qualified interval proof only if that version was read",
       ];
     },
   };
+  let workSeenByRefreshStep: Work[] = [];
+  const readPreparedWork: RefreshStep = {
+    async prepare({ from, to }) {
+      return (db) => {
+        workSeenByRefreshStep = readWork(
+          db,
+          `WITH population AS (
+            SELECT 'sample' AS rowKey, 'lagging' AS host, 'valid' AS session_id,
+              NULL AS from_at, NULL AS to_at
+          )`,
+          { from, to }
+        );
+        return undefined;
+      };
+    },
+  };
   try {
-    await model.refresh(data, first, signal());
+    await model.refresh(data, first, signal(), [readPreparedWork]);
+    expect(workSeenByRefreshStep).toEqual([
+      { rowKey: "sample", state: "model", classifier: "r1", ms: 20 },
+    ]);
     expect(
       model.db.query("SELECT host, session_id, complete_through FROM session_work_coverage").all()
     ).toEqual([{ host: "lagging", session_id: "valid", complete_through: 95 }]);

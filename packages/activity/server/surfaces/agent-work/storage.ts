@@ -424,9 +424,10 @@ async function prepare(
   return (db, id) => {
     if (previous && warmScope) {
       const current = db
-        .query<{ id: string }, []>(`SELECT g.id FROM generation g
-        JOIN agent_work_generation a ON a.id = g.id AND a.buckets_id = g.id AND a.complete_from IS NOT NULL`)
-        .get();
+        .query<{ id: string }, [string, string]>(`SELECT a.id FROM agent_work_generation a
+        WHERE a.id = ?1 AND a.buckets_id = ?1 AND a.complete_from IS NOT NULL
+          AND EXISTS (SELECT 1 FROM generation g WHERE g.id IN (?1, ?2))`)
+        .get(previous.id, id);
       if (current?.id !== previous.id)
         throw new Error("The published Agent work generation changed during refresh.");
       const attributedPeer = db.query(`SELECT 1 FROM agent_work_deliveries

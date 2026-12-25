@@ -21,7 +21,14 @@ export const summaryMigration: Migration = {
   `,
 };
 
-function publishCells(db: Database, generation: string, from: number, to: number, force: boolean) {
+function publishCells(
+  db: Database,
+  generation: string,
+  from: number,
+  to: number,
+  force: boolean,
+  previousGeneration?: string | null
+) {
   const complete = publishedAgentWorkWindow(db, generation);
   if (!complete) return;
   writeSummaryCells(
@@ -31,13 +38,20 @@ function publishCells(db: Database, generation: string, from: number, to: number
       from: Math.max(ceilQuarterHour(from), complete.from),
       to: Math.min(floorQuarterHour(to), complete.to),
     },
-    force
+    force,
+    previousGeneration
   );
 }
 
 /** Publishes exact summary cells for the source transaction's changed scopes and quarters. */
-export function publishSummaries(db: Database, generation: string, from: number, to: number) {
-  publishCells(db, generation, from, to, false);
+export function publishSummaries(
+  db: Database,
+  generation: string,
+  from: number,
+  to: number,
+  previousGeneration?: string | null
+) {
+  publishCells(db, generation, from, to, false, previousGeneration);
 }
 
 /** Reconstructs all summary cells from the existing per-session facts. */

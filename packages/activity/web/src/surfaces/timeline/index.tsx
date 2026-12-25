@@ -5,6 +5,7 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
+  type ComponentType,
   lazy,
   memo,
   Suspense,
@@ -54,6 +55,12 @@ import {
 const Minimap = lazy(() => import("./minimap"));
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
+const roleDetails = Object.entries(
+  import.meta.glob<{
+    default: ComponentType<{ selection: Selection; issue: string; generation: string }>;
+  }>("../*/timeline-roles.tsx", { eager: true })
+);
+
 function targetKey(target: Target) {
   const { kind, key } = target.group;
   return JSON.stringify(
@@ -128,11 +135,13 @@ function TimelineRows({
   groups,
   selection,
   reload,
+  ask,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
   reload: () => void;
+  ask: SurfaceProps["ask"];
 }) {
   const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
@@ -406,10 +415,25 @@ function TimelineRows({
     getRowId: (row) => row.id,
   });
   const visible = table.getRowModel().rows;
+  const lanes = useMemo(() => {
+    const result: (
+      | { id: string; row: (typeof visible)[number] }
+      | { id: string; issue: string }
+    )[] = visible.map((row) => ({ id: row.id, row }));
+    if (expandedGroup?.kind === "issue" && roleDetails.length > 0) {
+      const { key } = expandedGroup;
+      const last = visible.findLastIndex(
+        ({ original: { target } }) => target.group.kind === "issue" && target.group.key === key
+      );
+      if (last >= 0)
+        result.splice(last + 1, 0, { id: JSON.stringify(["issue-role-details", key]), issue: key });
+    }
+    return result;
+  }, [expandedGroup, visible]);
   const virtualizer = useWindowVirtualizer({
-    count: visible.length,
-    getItemKey: useCallback((index: number) => visible[index]?.id ?? index, [visible]),
-    estimateSize: () => rowHeight,
+    count: lanes.length,
+    getItemKey: useCallback((index: number) => lanes[index]?.id ?? index, [lanes]),
+    estimateSize: (index) => (lanes[index] && "issue" in lanes[index] ? 280 : rowHeight),
     overscan: 8,
     scrollMargin,
   });
@@ -449,6 +473,7 @@ function TimelineRows({
       selection={selection}
       receipt={first.receipt}
       reload={reload}
+      ask={ask}
       initialTab={inspector.tab}
       markerWindow={inspector.markerWindow}
       headingRef={heading}
@@ -478,8 +503,29 @@ function TimelineRows({
         </div>
         <div className="virtual-lanes" ref={tree} style={{ height: virtualizer.getTotalSize() }}>
           {items.map((item) => {
-            const row = visible[item.index];
-            if (!row) return null;
+            const lane = lanes[item.index];
+            if (!lane) return null;
+            if ("issue" in lane) {
+              return (
+                <div
+                  key={lane.id}
+                  ref={virtualizer.measureElement}
+                  data-index={item.index}
+                  className="absolute inset-x-0 top-0"
+                  style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
+                >
+                  {roleDetails.map(([path, { default: Details }]) => (
+                    <Details
+                      key={path}
+                      selection={selection}
+                      issue={lane.issue}
+                      generation={generation}
+                    />
+                  ))}
+                </div>
+              );
+            }
+            const { row } = lane;
             return (
               <Row
                 key={row.id}
@@ -552,7 +598,7 @@ function TimelineRows({
   );
 }
 
-function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
+function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
   const query = useActivityPages(
     timelinePath,
     timelineSchema,
@@ -738,6 +784,7 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                   groups={groups}
                   selection={selection}
                   reload={reload}
+                  ask={ask}
                 />
                 {query.hasNextPage && !query.isFetchNextPageError && (
                   <div className="lane-message">

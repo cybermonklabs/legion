@@ -203,7 +203,8 @@ export function writeSummaryCells(
   db: Database,
   generation: string,
   window: Window,
-  force: boolean
+  force: boolean,
+  previousGeneration?: string | null
 ) {
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS agent_work_next_summary_periods (${scopePeriods}) WITHOUT ROWID, STRICT;
     CREATE TEMP TABLE IF NOT EXISTS agent_work_summary_jobs (${jobKey}) WITHOUT ROWID, STRICT;
@@ -218,7 +219,8 @@ export function writeSummaryCells(
   const delta =
     !force &&
     state !== null &&
-    state.generation_id === state.core_id &&
+    state.generation_id ===
+      (previousGeneration === undefined ? state.core_id : previousGeneration) &&
     db
       .query<{ n: number }, []>(`SELECT count(*) AS n FROM sqlite_temp_schema
       WHERE name IN ('agent_work_refresh_sessions', 'agent_work_refresh_quarters')`)

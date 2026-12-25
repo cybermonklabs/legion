@@ -54,14 +54,17 @@
         "@tanstack/react-query": "^5",
         "@tanstack/react-table": "^8",
         "@tanstack/react-virtual": "^3",
+        "chrono-node": "2.10.3",
         "echarts": "^6",
         "react": "catalog:",
         "react-dom": "catalog:",
         "zod": "4.3.6",
       },
       "devDependencies": {
+        "@happy-dom/global-registrator": "^20.14.0",
         "@legion/test-fixtures": "workspace:*",
         "@tailwindcss/vite": "^4.3.3",
+        "@testing-library/react": "^16.3.3",
         "@types/bun": "1.4.2",
         "@types/react": "^19.2.18",
         "@types/react-dom": "^19.2.7",
@@ -1668,6 +1671,8 @@
     "chokidar": ["chokidar@5.0.0", "", { "dependencies": { "readdirp": "^5.0.0" } }, "sha512-TQMmc3w+5AxjpL8iIiwebF73dRDF4fBIieAqGn9RGCWaEVwQ6Fb2cGe31Yns0RRIzii5goJ1Y7xbMwo1TxMplw=="],
 
     "chownr": ["chownr@1.1.4", "", {}, "sha512-jJ0bqzaylmJtVnNgzTeSOs8DPavpbYgEr/b0YL8/2GO3xJEhInFmhKMUnEJQjZumK7KXGFhUy89PrsJWlakBVg=="],
+
+    "chrono-node": ["chrono-node@2.10.3", "", {}, "sha512-MOfrzXgSMZTH4SZ5gyRKQCVwiCrCKY+uYkSJiWoRLXS88DA6WGJm8UjgS+VVEuUQeew/UUXaxrO+SeDn/WCisg=="],
 
     "ci-info": ["ci-info@4.4.0", "", {}, "sha512-77PSwercCZU2Fc4sX94eF8k8Pxte6JAwL4/ICZLFjJLqegs7kCuAsqqj/70NQF6TvDpgFjkubQB2FW2ZZddvQg=="],
 

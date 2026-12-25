@@ -50,7 +50,7 @@ export function refresh(store: StoreReader) {
         if (keys === undefined) return write;
         return (db, generation) => {
           write(db, generation);
-          publishSummaries(db, generation, cut.from, cut.to);
+          publishSummaries(db, generation, cut.from, cut.to, keys.previousGeneration);
           return undefined;
         };
       },

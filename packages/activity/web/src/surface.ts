@@ -7,6 +7,7 @@ export interface SurfaceProps {
   onWindowRead: (value: { selection: Selection; window: Window }) => void;
   queryParameters: URLSearchParams;
   setQueryParameters: (next: URLSearchParams) => void;
+  ask: (selection: Selection, question?: string) => void;
 }
 
 export type SurfaceQueryParameter = { name: string; resetOnScopeChange?: true };

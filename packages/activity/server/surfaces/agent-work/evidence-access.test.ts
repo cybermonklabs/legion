@@ -207,6 +207,12 @@ test("a core refresh transfers a session's existing summary cells to its new iss
         WHERE scope_kind = 'issue' AND kind = 'command'`)
         .all()
     ).toEqual([{ scope_id: "OTHER-1", count: 2 }]);
+    expect(
+      model.db
+        .query(`SELECT scope_id FROM temp.agent_work_summary_jobs
+        WHERE scope_kind = 'issue' ORDER BY scope_id`)
+        .all()
+    ).toEqual([{ scope_id: "DEMO-1" }, { scope_id: "OTHER-1" }]);
     expect(captured).toBe(1);
   } finally {
     model.close();
