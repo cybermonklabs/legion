@@ -58,6 +58,8 @@ _HOLD_TAGS = [
 
 PART_TESTS = [case for parts in [_PARTS, _HOLD_PARTS] for cases in parts.values() for case in cases]
 
+REQUIRED = {name: cases for parts in [_PARTS, _HOLD_PARTS] for name, cases in parts.items()}
+
 RUNS = {
     name: [
         "-test.run",
@@ -71,7 +73,7 @@ def buckets_test_parts():
     """Declares the parts, after buckets_test, with their check."""
     selected_cases_check(
         name = "buckets_parts_check",
-        cases = {name: cases for parts in [_PARTS, _HOLD_PARTS] for name, cases in parts.items()},
+        cases = REQUIRED,
     )
     for name in _PARTS:
         go_test_part(

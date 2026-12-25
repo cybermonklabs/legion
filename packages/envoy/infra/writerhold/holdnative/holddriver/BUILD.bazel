@@ -80,14 +80,12 @@ _RUNTIME_ENV = {
     "HOLDDRIVER_OIDC_ISSUER": "$(rootpath //packages/envoy/cmd/dev-oidc-issuer)",
 }
 
-# external: Bazel reuses no cached result, so each run CI selects proves the exclusion at its head.
 _RUNTIME_TAGS = [
     "external",
     "no-sandbox",
     "requires-network",
 ]
 
-# The external-process runtime exclusion proof. Dependencies and every case are required.
 # keep
 go_test(
     name = "holddriver_test",
@@ -120,7 +118,10 @@ go_test(
     deadline = 60,
     embed = [":holddriver"],
     env = _RUNTIME_ENV,
-    env_inherit = ["GITHUB_SHA"],
+    env_inherit = [
+        "GITHUB_SHA",
+        "TESTED_SHA",
+    ],
     race = "on",  # keep
     services = ["postgres"],
     shared_inner = True,

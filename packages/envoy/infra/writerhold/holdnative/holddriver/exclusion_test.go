@@ -81,9 +81,7 @@ func TestRuntimeExclusion(t *testing.T) {
 	if driverPath == "" || driverDigest == "" {
 		t.Fatalf("the driver executable and its SHA-256 are required: path=%q sha256=%q", driverPath, driverDigest)
 	}
-	if candidate := strings.TrimSpace(os.Getenv("GITHUB_SHA")); candidate != "" {
-		revision = candidate
-	}
+	revision = runtimeRevision(revision)
 	t.Logf("candidate_revision=%s driver_label=%s driver_path=%s driver_sha256=%s", revision, runtimeDriverLabel, driverPath, driverDigest)
 
 	raw, err := os.ReadFile("testdata/nats-server-releases.json")
@@ -177,6 +175,35 @@ func TestRuntimeExclusion(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestRuntimeRevisionPrefersTheTestedCheckout(t *testing.T) {
+	for _, test := range []struct {
+		name, tested, github, want string
+	}{
+		{"CI checkout before merge commit", " checkout-head ", "merge-head", "checkout-head"},
+		{"checkout without GitHub revision", "checkout-head", "", "checkout-head"},
+		{"remote runner checkout", "", " runner-head ", "runner-head"},
+		{"blank checkout uses runner revision", " \t", "runner-head", "runner-head"},
+		{"no checkout revision keeps driver identity", "", " \t", "driver-identity"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("TESTED_SHA", test.tested)
+			t.Setenv("GITHUB_SHA", test.github)
+			if got := runtimeRevision("driver-identity"); got != test.want {
+				t.Fatalf("runtime revision = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func runtimeRevision(fallback string) string {
+	for _, name := range []string{"TESTED_SHA", "GITHUB_SHA"} {
+		if revision := strings.TrimSpace(os.Getenv(name)); revision != "" {
+			return revision
+		}
+	}
+	return fallback
 }
 
 // TestEachRuntimeCaseRunsInOnePart is the census of TestRuntimeExclusion's parts, the targets

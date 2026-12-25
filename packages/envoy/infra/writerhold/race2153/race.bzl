@@ -10,12 +10,13 @@ detector's cgo needs, as forced_order_binaries' (packages/envoy/scripts/forced-o
 race_2153_tests runs one package's binary in small targets (run.sh): one for each part of the
 package's own go_test, with that part's args, and one for the rest, which skips every test of the
 parts. A test moved between the package's parts moves between these targets too, and each target
-fails unless each top-level test it selects passes and no test skips.
+fails unless each selected top-level test and declared subtest passes and no test skips.
 
-Every target here is manual: the hub runs a later release, so CI builds and runs none of them, and a
-run names each one."""
+The runtime tests are manual: the hub runs a later release, so CI builds and runs none of them,
+and a run names each one."""
 
 load("//bazel/go:defs.bzl", "anchored")
+load("//bazel/go:required_cases.bzl", "selected_cases_check")
 load("//bazel/sh:defs.bzl", "deadline_test")
 
 def _race_2153_binaries_resources(_os, _inputs_size):
@@ -74,7 +75,7 @@ race_2153_binaries = rule(
     doc = "A directory of each package's race test binary, <package>.test, linked to nats-server v2.15.3.",
 )
 
-def race_2153_tests(binaries, module, package, runs, rest, skip, shards = 1):
+def race_2153_tests(binaries, module, package, runs, rest, skip, required, shards = 1):
     """The race tests of one package of race_2153_binaries, each small with a 60 s deadline.
 
     Args:
@@ -85,24 +86,38 @@ def race_2153_tests(binaries, module, package, runs, rest, skip, shards = 1):
         race2153_<name>, run with those args.
       rest: the name of the test that runs every other top-level test.
       skip: every top-level test of runs, which rest skips.
+      required: each part's required cases, from the package's selected-case declaration.
       shards: how many targets the other tests are dealt over, as go_test's shards deals them:
         rest runs the first shard, and <rest>_shard_<n> shard n.
     """
     tests = {"race2153_" + part: args for part, args in runs.items()}
+    cases = {"race2153_" + part: required[part] for part in runs}
+    check = ":" + package + "_race2153_parts_check"
+    adapter = "@rules_go//go/tools/bzltestutil/caprunner"
+    selected_cases_check(
+        name = package + "_race2153_parts_check",
+        cases = cases,
+    )
     for shard in range(1, shards + 1):
         name = rest if shard == 1 else "%s_shard_%d" % (rest, shard)
         tests[name] = ["-test.skip", anchored(skip)] + (["-shard", "%d/%d" % (shard, shards)] if shards > 1 else [])
     for name, args in tests.items():
+        checked = [
+            "-adapter",
+            "$(rlocationpath %s)" % adapter,
+            "-check",
+            "$(rlocationpath %s)" % check,
+        ] if name in cases else []
         deadline_test(
             name = name,
             src = "run.sh",
             size = "small",
             deadline = 60,
-            args = ["$(rootpath %s)" % binaries, module, package] + args,
+            args = ["$(rootpath %s)" % binaries, module, package] + checked + args,
             data = [
                 binaries,
                 "//%s/%s:test_files" % (module, package),
-            ],
+            ] + ([adapter, check] if checked else []),
             services = ["postgres"],
             tags = [
                 "manual",

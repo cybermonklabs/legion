@@ -463,9 +463,14 @@ subtest it names did not run and pass, so a renamed case cannot drop out unnotic
 2.15.3, the hub's earlier release: one cached action (`race_2153_binaries`) builds both race test
 binaries with nats-server replaced in a copy of the module file, offline from `@go_module_proxy`;
 `race2153_<part>` runs each part of `writerhold_test` and `buckets_test` with the same selection,
-and `race2153_writerhold_test` and `race2153_buckets_test` run the rest. A skipped test fails its
-target. No hub runs 2.15.3, so these targets and the driver's 2.15.3 parts below are tagged `manual`:
-CI runs none of them, and `bazel test` runs the ones it names.
+and `race2153_writerhold_test` and `race2153_buckets_test` run the rest.
+Each part takes its required cases from the same `REQUIRED` table as the linked-version part.
+The shared `selected_cases_check` checks the native Go converter's XML report.
+Every declared top-level test and exact nested leaf must pass; a passing parent or sibling is not enough.
+A skipped test fails its target.
+The sandboxed `//packages/envoy/infra/writerhold/race2153:run_test` checks the wrapper with a minimal Go binary whose subtests have two nested `t.Run` levels.
+No hub runs 2.15.3, so the runtime targets and the driver's 2.15.3 parts below are tagged `manual`:
+CI runs none of those runtime targets, and `bazel test` runs the ones it names.
 
 `holddriver_test`'s `TestRuntimeExclusion` runs one subtest per part, each part in a port window of
 its own (`HOLDDRIVER_PORTS`), on 2.15.4, the release `testnats.HubImage` pins as the clustered
@@ -484,6 +489,9 @@ hub's image, and on 2.15.3: each of these 13 cases, but for `server-originated-w
 Each part's required-cases check (`holddriver_parts_check`) fails it when its case or form did not
 run and pass. `holddriver_census_test` fails when a case without forms, or a form of a case with
 them, has no part under either release, or a part names a case or form the table lacks.
+The runtime log and `caseReport.driver_revision` use `TESTED_SHA`, the CI checkout's revision, before `GITHUB_SHA`, the remote runner's checkout revision.
+Without either nonblank value, they retain the executable's build-version and VCS fallback.
+The runtime parts and census inherit both variables from `holddriver_test`.
 
 `//packages/envoy/scripts:forced_order_writer_hold_linked_test` and
 `:forced_order_writer_hold_v2_10_29_test` run the `TestForcedOrder` tests of `./writerhold` and

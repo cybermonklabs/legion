@@ -1,6 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
+
+_NATS_IMAGE = "//bazel/images:ci_nats_2_15_4_alpine"
 
 # keep
 POSTGRES = [
@@ -552,11 +555,9 @@ go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
     deadline = 60,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS[_NATS_IMAGE]},
+    images = [_NATS_IMAGE],
     services = [],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
 )
