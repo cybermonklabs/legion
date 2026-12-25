@@ -44,12 +44,6 @@ func runtimeCalls(t *testing.T, name string, src []byte) map[string][]string {
 	return calls
 }
 
-var userWork = map[string]bool{
-	"typedslicecopy": true, "slicecopy": true, "memclrHasPointers": true, "makeslicecopy": true,
-	"reflect_memclrNoHeapPointers": true, "reflect_memmove": true, "reflect_typedarrayclear": true,
-	"reflect_typedmemclrpartial": true,
-}
-
 func TestRuntimeOverlaySendsEachRuntimeCopyAndClearToItsOwnEntry(t *testing.T) {
 	t.Parallel()
 	root := goroot(t)
@@ -85,9 +79,9 @@ func TestRuntimeOverlaySendsEachRuntimeCopyAndClearToItsOwnEntry(t *testing.T) {
 				switch {
 				case call == "memmove" || call == "memclrNoHeapPointers":
 					t.Errorf("%s: %s still calls the counted %s, which would credit the runtime's own work", name, fn, call)
-				case strings.HasSuffix(call, "User") && !userWork[fn]:
+				case strings.HasSuffix(call, "User") && !runtimeUserWork[fn]:
 					t.Errorf("%s: %s's %s counts as its caller's work, but %s does the runtime's own", name, fn, call, fn)
-				case strings.HasSuffix(call, "Runtime") && userWork[fn] && !(fn == "makeslicecopy" && before[fn][i] == "memclrNoHeapPointers"):
+				case strings.HasSuffix(call, "Uncounted") && runtimeUserWork[fn] && !(fn == "makeslicecopy" && before[fn][i] == "memclrNoHeapPointers"):
 					t.Errorf("%s: %s's %s is left out, but %s does work its caller asked for", name, fn, call, fn)
 				}
 			}
@@ -157,5 +151,58 @@ func TestSHA256OverlayRefusesABlockItHasNoRuleFor(t *testing.T) {
 		})
 	if _, err := sha256Overlay(root); err == nil {
 		t.Fatal("sha256Overlay accepted a block whose signature it does not know")
+	}
+}
+
+func TestRuntimeOverlayRefusesMissingOrChangedCompilerHooks(t *testing.T) {
+	t.Parallel()
+	real := goroot(t)
+	for _, tc := range []struct {
+		name, file, old, replacement string
+	}{
+		{"missing proc", "proc.go", "", ""},
+		{"renamed newproc1", "proc.go", "func newproc1(", "func newproc2("},
+		{"changed newproc1", "proc.go", "callergp *g", "callergp uintptr"},
+		{"renamed countrunes", "utf8.go", "func countrunes(", "func countRunes("},
+		{"changed countrunes", "utf8.go", "n++", "n += 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fakeRoot(t, real, []string{"internal/bytealg", "internal/runtime/maps"}, "runtime", tc.file, func(src string) string {
+				if tc.old == "" {
+					return src
+				}
+				if !strings.Contains(src, tc.old) {
+					t.Fatalf("%s has no %q", tc.file, tc.old)
+				}
+				return strings.Replace(src, tc.old, tc.replacement, 1)
+			})
+			if tc.old == "" {
+				if err := os.Remove(filepath.Join(root, "src", "runtime", tc.file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := runtimeOverlay(root); err == nil {
+				t.Fatalf("runtimeOverlay accepted %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestRuntimeOverlayRefusesChangedHashAdapters(t *testing.T) {
+	t.Parallel()
+	real := goroot(t)
+	for _, file := range []string{"memhash_aes.go", "memhash_noaes.go"} {
+		t.Run(file, func(t *testing.T) {
+			root := fakeRoot(t, real, []string{"runtime", "internal/bytealg"}, "internal/runtime/maps", file, func(src string) string {
+				const call = "memHashFallback(p, h, s)"
+				if !strings.Contains(src, call) {
+					t.Fatalf("%s has no %q", file, call)
+				}
+				return strings.Replace(src, call, "memHashFallback(p, h, s+1)", 1)
+			})
+			if _, err := runtimeOverlay(root); err == nil {
+				t.Fatal("runtimeOverlay accepted a changed hash adapter whose byte count is unknown")
+			}
+		})
 	}
 }

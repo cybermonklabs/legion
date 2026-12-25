@@ -2,12 +2,15 @@ package pmdoc
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"math/big"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,97 +22,234 @@ import (
 )
 
 var countedStdPackages = []string{
+	"bufio",
 	"bytes",
+	"cmp",
+	"compress/flate",
+	"compress/gzip",
+	"container/list",
+	"context",
+	"crypto",
+	"crypto/aes",
+	"crypto/cipher",
+	"crypto/des",
+	"crypto/dsa",
+	"crypto/ecdh",
+	"crypto/ecdsa",
+	"crypto/ed25519",
+	"crypto/elliptic",
+	"crypto/fips140",
+	"crypto/hkdf",
+	"crypto/hmac",
+	"crypto/hpke",
+	"crypto/internal/boring",
+	"crypto/internal/boring/bbig",
+	"crypto/internal/boring/sig",
+	"crypto/internal/constanttime",
+	"crypto/internal/entropy/v1.0.0",
+	"crypto/internal/fips140",
+	"crypto/internal/fips140/aes",
+	"crypto/internal/fips140/aes/gcm",
+	"crypto/internal/fips140/alias",
+	"crypto/internal/fips140/bigmod",
+	"crypto/internal/fips140/check",
+	"crypto/internal/fips140/drbg",
+	"crypto/internal/fips140/ecdh",
+	"crypto/internal/fips140/ecdsa",
+	"crypto/internal/fips140/ed25519",
+	"crypto/internal/fips140/edwards25519",
+	"crypto/internal/fips140/edwards25519/field",
+	"crypto/internal/fips140/hkdf",
+	"crypto/internal/fips140/hmac",
+	"crypto/internal/fips140/mldsa",
+	"crypto/internal/fips140/mlkem",
+	"crypto/internal/fips140/nistec",
+	"crypto/internal/fips140/nistec/fiat",
+	"crypto/internal/fips140/rsa",
+	"crypto/internal/fips140/sha256",
+	"crypto/internal/fips140/sha3",
+	"crypto/internal/fips140/sha512",
+	"crypto/internal/fips140/subtle",
+	"crypto/internal/fips140/tls12",
+	"crypto/internal/fips140/tls13",
+	"crypto/internal/fips140cache",
+	"crypto/internal/fips140deps/byteorder",
+	"crypto/internal/fips140deps/cpu",
+	"crypto/internal/fips140deps/godebug",
+	"crypto/internal/fips140deps/time",
+	"crypto/internal/fips140hash",
+	"crypto/internal/fips140only",
+	"crypto/internal/impl",
+	"crypto/internal/rand",
+	"crypto/internal/randutil",
+	"crypto/internal/sysrand",
+	"crypto/md5",
+	"crypto/mldsa",
+	"crypto/mlkem",
+	"crypto/rand",
+	"crypto/rc4",
+	"crypto/rsa",
+	"crypto/sha1",
+	"crypto/sha256",
+	"crypto/sha3",
+	"crypto/sha512",
+	"crypto/subtle",
+	"crypto/tls",
+	"crypto/tls/internal/fips140tls",
+	"crypto/x509",
+	"crypto/x509/pkix",
+	"database/sql/driver",
+	"database/sql/internal",
+	"embed",
+	"encoding/asn1",
 	"encoding/base32",
 	"encoding/base64",
 	"encoding/binary",
 	"encoding/hex",
 	"encoding/json",
+	"encoding/json/internal",
+	"encoding/json/internal/jsonflags",
+	"encoding/json/internal/jsonopts",
 	"encoding/json/internal/jsonwire",
 	"encoding/json/jsontext",
 	"encoding/json/v2",
+	"encoding/pem",
 	"errors",
 	"fmt",
+	"hash/crc32",
 	"hash/maphash",
 	"html",
+	"internal/abi",
+	"internal/bisect",
+	"internal/filepathlite",
 	"internal/fmtsort",
+	"internal/godebug",
+	"internal/oserror",
+	"internal/poll",
+	"internal/reflectlite",
+	"internal/saferio",
+	"internal/singleflight",
 	"internal/strconv",
 	"internal/stringslite",
 	"internal/sync",
+	"internal/synctest",
+	"internal/syscall/execenv",
+	"internal/syscall/unix",
+	"internal/testlog",
+	"internal/trace/tracev2",
 	"io",
+	"io/fs",
+	"iter",
+	"log",
+	"log/internal",
 	"log/slog",
+	"log/slog/internal",
+	"log/slog/internal/buffer",
 	"maps",
+	"math",
+	"math/big",
+	"math/rand",
 	"math/rand/v2",
+	"mime",
+	"mime/multipart",
+	"mime/quotedprintable",
+	"net",
+	"net/http",
+	"net/http/cookiejar",
+	"net/http/httptrace",
+	"net/http/internal",
+	"net/http/internal/ascii",
+	"net/http/internal/http2",
+	"net/http/internal/httpcommon",
+	"net/http/internal/httpsfv",
 	"net/netip",
+	"net/textproto",
 	"net/url",
+	"os",
+	"path",
+	"path/filepath",
 	"reflect",
 	"regexp",
 	"regexp/syntax",
+	"runtime/debug",
 	"slices",
 	"sort",
 	"strconv",
 	"strings",
 	"sync",
+	"sync/atomic",
+	"syscall",
 	"time",
+	"unicode",
 	"unicode/utf16",
 	"unicode/utf8",
+	"unique",
+	"uuid",
+	"vendor/golang.org/x/crypto/chacha20",
+	"vendor/golang.org/x/crypto/chacha20poly1305",
+	"vendor/golang.org/x/crypto/cryptobyte",
+	"vendor/golang.org/x/crypto/cryptobyte/asn1",
+	"vendor/golang.org/x/crypto/internal/alias",
+	"vendor/golang.org/x/crypto/internal/poly1305",
+	"vendor/golang.org/x/net/dns/dnsmessage",
+	"vendor/golang.org/x/net/http/httpguts",
+	"vendor/golang.org/x/net/http/httpproxy",
+	"vendor/golang.org/x/net/http2/hpack",
+	"vendor/golang.org/x/net/idna",
+	"vendor/golang.org/x/sys/cpu",
+	"vendor/golang.org/x/text/secure/bidirule",
+	"vendor/golang.org/x/text/transform",
+	"vendor/golang.org/x/text/unicode/bidi",
+	"vendor/golang.org/x/text/unicode/norm",
+	"weak",
 }
 
+const countedStdDeclarationsOnly = "selected build inputs contain only imports, types and constants"
+
 var uncountedStd = map[string]string{
-	"bufio":                            "goldmark's HTML renderer and difflib write or scan through it; pmdoc parses with goldmark and writes markdown itself, and calls neither",
-	"cmp":                              "compares two values with no loop; two strings it compares with runtime.cmpstring, which genbytealg's overlay counts",
-	"compress/flate":                   "cievidence encodes and decodes a CI revision's text with it (EncodeRevision, DecodeRevision), which no pmdoc call makes: contracts reads only cievidence's stream and subject names",
-	"container/list":                   "links, unlinks or moves one element a call; bytelru's and bidi's walks over a list are their own loops",
-	"context":                          "log/slog passes a context to its handler and reads nothing of it",
-	"crypto/md5":                       "uuid makes a version 3 id with it (NewMD5), which pmdoc never asks for: it mints version 4 ids",
-	"crypto/rand":                      "writes random bytes into its caller's buffer and reads none of its caller's data; pmdoc fills a fixed array (blockIDBytes)",
-	"crypto/sha1":                      "uuid makes a version 5 id with it (NewSHA1), which pmdoc never asks for: it mints version 4 ids",
-	"crypto/sha256":                    "its walk over its caller's bytes is crypto/internal/fips140/sha256's block, which genbytealg's overlay builds in its Go form and counts the bytes of (Std)",
-	"database/sql/driver":              "uuid implements its Valuer and Scanner for a query's values, which no pmdoc call makes",
-	"embed":                            "reads files fixed at build time",
-	"encoding":                         "declares interfaces, no code",
-	"encoding/json/internal":           "declares errors and a marker type, no loop",
-	"encoding/json/internal/jsonflags": "sets and reads bits of a fixed set of options, no loop",
-	"encoding/json/internal/jsonopts":  "copies a fixed set of options, no loop",
-	"hash":                             "declares interfaces, no code",
-	"internal/abi":                     "reads the compiler's records of types and functions, which no caller's data sizes",
-	"internal/bytealg":                 "its searches and comparisons are assembly, which coverage cannot count: genbytealg's overlay counts the bytes its searches and Compare/runtime.cmpstring read (Std), and runtime.memequal, Equal's comparison, counts the bytes it inspects",
-	"internal/byteorder":               "reads or writes one integer of fixed width a call",
-	"internal/chacha8rand":             "makes the next block of random numbers, of fixed size, from no caller's data",
-	"internal/godebug":                 "net/url's host and query parsing read two settings, whose values come from $GODEBUG once a process, never from their caller's data, and add one to a counter",
-	"internal/goarch":                  "declares constants, no code",
-	"internal/goexperiment":            "declares constants, no code",
-	"internal/race":                    "does nothing without -race, which the counted build turns off",
-	"internal/reflectlite":             "reads one value's type or length, or swaps two elements, a call",
-	"internal/runtime/atomic":          "runs one atomic operation a call",
-	"internal/runtime/maps":            "the runtime's map, which coverage cannot instrument: genbytealg's overlay counts each group, slot and call a map operation visits and the key bytes each hash reads",
-	"internal/runtime/sys":             "computes on one machine word a call",
-	"internal/synctest":                "reads whether a goroutine runs in a synctest bubble, no loop",
-	"internal/unsafeheader":            "declares types, no code",
-	"iter":                             "Pull switches to and from a coroutine, with no loop of its own",
-	"log":                              "log/slog's default handler writes each record through it: a header of fixed width, a copy of the record and a write",
-	"log/internal":                     "holds the function log/slog's default handler writes through, no loop",
-	"log/slog/internal":                "declares a flag, no loop",
-	"log/slog/internal/buffer":         "appends to a pooled buffer, copies with no loop",
-	"math":                             "computes on one or two floats a call",
-	"math/bits":                        "computes on one or two words a call",
-	"net":                              "uuid lists interfaces for a version 1 id, and weborigin splits a host and port with it; no pmdoc call does either",
-	"net/http":                         "httpoutage and listenerwire read three of its status constants, which compile to numbers: no call of it runs",
-	"net/http/cookiejar":               "publicsuffix declares its List with its interface type, no call",
-	"os":                               "fmt's Print, Printf and Println write to os.Stdout through it: a system call a write",
-	"path":                             "net/url joins a path with it in ResolveReference and JoinPath, which no package of the build calls",
-	"runtime":                          "coverage cannot instrument the runtime: genbytealg's overlay counts the bytes copy, append, == and clear move, inspect and zero, and leaves out its own allocation, growth and profiling work, which bytes allocated bound",
-	"runtime/debug":                    "pmdoc calls Stack, a trace of its own goroutine, which no caller's data sizes",
-	"sync/atomic":                      "runs one atomic operation a call",
-	"syscall":                          "time reads its zone files through it: system calls, once a zone",
-	"unicode":                          "judges one rune a call, against tables of fixed size",
-	"unique":                           "net/netip interns an IPv6 zone with Make: one lookup in a trie of fixed depth whose hash reads the zone once, after net/url's counted unescape read each byte of it",
-	"unsafe":                           "declares the compiler's operations, no code",
+	"encoding":                       countedStdDeclarationsOnly,
+	"hash":                           countedStdDeclarationsOnly,
+	"internal/goarch":                countedStdDeclarationsOnly,
+	"internal/goexperiment":          countedStdDeclarationsOnly,
+	"internal/goos":                  countedStdDeclarationsOnly,
+	"internal/nettrace":              countedStdDeclarationsOnly,
+	"internal/unsafeheader":          countedStdDeclarationsOnly,
+	"internal/asan":                  "the selected non-asan hooks have empty bodies and read no caller input",
+	"internal/bytealg":               "the overlay counts the caller-sized bytes its searches and order comparisons read, and runtime.memequal counts the bytes equality inspects",
+	"internal/byteorder":             "each call reads or writes one fixed-width integer",
+	"internal/chacha8rand":           "refills and marshals a fixed-size random state, never a caller's text",
+	"internal/coverage/rtcov":        "registers coverage metadata before the measured window; counting it would account for coverage's own bookkeeping",
+	"internal/cpu":                   "reads host CPU features and startup options once, independently of operation input",
+	"internal/godebugs":              "looks one setting name up in the toolchain's fixed table",
+	"internal/msan":                  "the selected non-msan hooks have empty bodies and read no caller input",
+	"internal/profilerecord":         "its methods compute on fixed allocation counts and one object size",
+	"internal/race":                  "the selected non-race hooks have empty bodies and read no caller input",
+	"internal/runtime/atomic":        "fixed-width synchronization primitives, including contention retries; runtime scheduler and collector synchronization is not operation input work",
+	"internal/runtime/cgroup":        "reads the host's cgroup files for the runtime's CPU limits, not the operation's input",
+	"internal/runtime/exithook":      "runs registered hooks at process exit, after every window",
+	"internal/runtime/gc":            "allocator size classes and heap layout, which bytes allocated bound",
+	"internal/runtime/gc/scan":       "the collector's heap scan, which the window disables",
+	"internal/runtime/maps":          "the overlay counts each group, slot and call a map operation visits and the key bytes its hashes read; its allocation and growth stay in bytes allocated",
+	"internal/runtime/math":          "computes on fixed-width machine words",
+	"internal/runtime/pprof/label":   "NewSet keeps the caller's label slice without walking it",
+	"internal/runtime/sys":           "compiler intrinsics on one machine word a call",
+	"internal/runtime/syscall/linux": "the runtime's kernel calls; their work is reported apart from ordinary Go coverage",
+	"math/bits":                      "computes on one or two fixed-width words a call",
+	"runtime":                        "the overlay counts user copy, append, equality, clear, rune-counting and goroutine starts; ordinary runtime coverage would also credit allocator, scheduler, collector and profiling work instead of preserving the allocation/window accounting",
+	"unsafe":                         "the compiler's own operations, with no package code to count",
+}
+
+type countedStdSource struct {
+	Files  []string
+	Inert  bool
+	Bodies bool
 }
 
 var (
-	countedStdImported []string
-	countedStdImports  map[string][]string
+	countedStdImported    []string
+	countedStdImports     map[string][]string
+	countedStdSources     map[string]countedStdSource
+	countedNativeFamilies map[string][]string
 )
 
 func countedStdReached(imported []string, imports map[string][]string) []string {
@@ -122,14 +262,12 @@ func countedStdReached(imported []string, imports map[string][]string) []string 
 			continue
 		}
 		reached[pkg] = true
-		if slices.Contains(countedStdPackages, pkg) {
-			next = append(next, imports[pkg]...)
-		}
+		next = append(next, imports[pkg]...)
 	}
 	return slices.Sorted(maps.Keys(reached))
 }
 
-func countedStdDecided(imported []string, imports map[string][]string) error {
+func countedStdDecided(imported []string, imports map[string][]string, sources map[string]countedStdSource) error {
 	if len(imported) == 0 {
 		return errors.New("the counted build lists none of the standard-library packages pmdoc imports: its overlay is not genbytealg's")
 	}
@@ -147,12 +285,19 @@ func countedStdDecided(imported []string, imports map[string][]string) error {
 	slices.Sort(decided)
 	var undecided, unreached []string
 	for _, pkg := range reached {
+		source, listed := sources[pkg]
+		if !listed || len(source.Files) == 0 {
+			return fmt.Errorf("the counted build lists no selected source for %s, so its disposition rests on no inventory", pkg)
+		}
+		if uncountedStd[pkg] == countedStdDeclarationsOnly && !source.Inert {
+			return fmt.Errorf("%s is left out as declarations-only, but its selected inputs %v hold executable input", pkg, source.Files)
+		}
 		if !slices.Contains(decided, pkg) {
 			undecided = append(undecided, pkg)
 		}
 	}
 	for _, pkg := range decided {
-		if !slices.Contains(reached, pkg) {
+		if _, selected := sources[pkg]; selected && !slices.Contains(reached, pkg) {
 			unreached = append(unreached, pkg)
 		}
 	}
@@ -166,12 +311,30 @@ func countedStdDecided(imported []string, imports map[string][]string) error {
 	return nil
 }
 
+func countedStdInstrumented(sources map[string]countedStdSource) []string {
+	var selected []string
+	for _, pkg := range countedStdPackages {
+		if source, ok := sources[pkg]; ok && source.Bodies {
+			selected = append(selected, pkg)
+		}
+	}
+	return selected
+}
+
 var (
 	countedBuiltinStart      = func() {}
 	countedBuiltinRead       = func() [7]uint64 { return [7]uint64{} }
 	countedBuiltinStop       = func() [7]uint64 { return [7]uint64{} }
 	countedStatementsPrepare = func([]string) error { return nil }
-	countedStatementsRead    = func() [2]uint64 { return [2]uint64{} }
+	countedStatementsRead    = func(bool) [3]uint64 { return [3]uint64{} }
+	countedNativePrepare     = func([]string) error { return nil }
+	countedNativeName        = func(uint64) string { return "" }
+	countedEmptyLoop         = func(s string) int {
+		last := -1
+		for last = range s {
+		}
+		return last
+	}
 )
 
 type countedToolchain struct {
@@ -202,7 +365,7 @@ func countedStdToolchain(t *testing.T, dir string) (countedToolchain, error) {
 	if err := genbytealg.Write(testwait.Context(t), goroot, pmdoc, overlay); err != nil {
 		return countedToolchain{}, fmt.Errorf("generate the counted build's overlay from %s's: %w", version, err)
 	}
-	root := filepath.Join(generated, "goroot")
+	root := genbytealg.GOROOT(overlay)
 	return countedToolchain{binary: filepath.Join(root, "bin", "go"), overlay: overlay, env: []string{"GOROOT=" + root, "GOTOOLCHAIN=local"}}, nil
 }
 
@@ -211,28 +374,63 @@ const (
 	stdCheckBytes = 1001
 )
 
-var stdCheckCounts = map[string][7]uint64{
-	"strings.IndexByte":           {stdCheckBytes},
-	"strings.Compare":             {stdCheckBytes},
-	"bytes.Compare":               {stdCheckBytes},
-	"<":                           {stdCheckBytes},
-	"sha256.Sum256 of abc":        {64},
-	"sha256.Sum256 of 1024 bytes": {1088},
-	"sha256.Sum256 of 4096 bytes": {4160},
-	"copy":                        {0, stdCheckBytes},
-	"append within capacity":      {0, stdCheckBytes},
-	"==":                          {0, 0, stdCheckBytes},
-	"== of texts that differ at their first byte": {0, 0, 8},
-	"bytes.Equal":                {0, 0, stdCheckBytes},
-	"clear":                      {0, 0, 0, stdCheckBytes},
-	"bytes.Buffer growth":        {0, 64},
-	"clear after growth":         {0, 64, 0, 64},
-	"clear of reused capacity":   {0, 0, 0, stdCheckBytes},
-	"a lookup that misses a map": {0, 0, 0, 0, 1, stdCheckBytes},
-	"clear of an empty map":      {},
+const (
+	stdSearch = iota
+	stdMoved
+	stdCompared
+	stdCleared
+	stdMapSteps
+	stdMapHashed
+	stdSpawned
+)
+
+type stdCheckStep struct {
+	name              string
+	do                func()
+	answer            func() string
+	wantAnswer        string
+	want              [7]uint64
+	minMapSteps       bool
+	allowMoved        bool
+	minimumStatements uint64
 }
 
-var stdCheckMovedFree = []string{"sha256.Sum256 of abc", "sha256.Sum256 of 1024 bytes", "sha256.Sum256 of 4096 bytes"}
+type stdCheckResult struct {
+	Work       [7]uint64
+	Statements uint64
+}
+
+func checkStdResults(steps []stdCheckStep, checks map[string]stdCheckResult) error {
+	if len(checks) != len(steps) {
+		return fmt.Errorf("the counted build returned %d live checks, want %d", len(checks), len(steps))
+	}
+	seen := make(map[string]bool, len(steps))
+	for _, step := range steps {
+		if seen[step.name] {
+			return fmt.Errorf("the live check names %q twice", step.name)
+		}
+		seen[step.name] = true
+		result, ok := checks[step.name]
+		if !ok {
+			return fmt.Errorf("the counted build returned no live check for %s", step.name)
+		}
+		want, got := step.want, result.Work
+		if step.minMapSteps && got[stdMapSteps] >= want[stdMapSteps] {
+			want[stdMapSteps] = got[stdMapSteps]
+		}
+		if step.allowMoved {
+			want[stdMoved] = got[stdMoved]
+		}
+		if got != want {
+			return fmt.Errorf("the counted build counted %v for %s, want %v (Std, moved, compared, cleared, map steps, map hashed, goroutines): its overlay is not genbytealg's, or it credits work it should not",
+				got, step.name, want)
+		}
+		if result.Statements < step.minimumStatements {
+			return fmt.Errorf("the counted build counted %d statements for %s, want at least %d", result.Statements, step.name, step.minimumStatements)
+		}
+	}
+	return nil
+}
 
 func countedStdLive(t *testing.T, binary string) error {
 	t.Helper()
@@ -242,25 +440,18 @@ func countedStdLive(t *testing.T, binary string) error {
 	if err != nil {
 		return err
 	}
-	if err := countedStdDecided(measured.StdImported, measured.StdImports); err != nil {
+	if err := countedStdDecided(measured.StdImported, measured.StdImports, measured.StdSources); err != nil {
+		return err
+	}
+	if err := countedNativeDecided(measured.StdSources, measured.NativeFamilies); err != nil {
 		return err
 	}
 	counted, err := readCountedProfile(profile, what)
 	if err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(stdCheckCounts)) {
-		want, got := stdCheckCounts[name], measured.Checks[name]
-		if name == "a lookup that misses a map" && got[4] >= want[4] {
-			want[4] = got[4]
-		}
-		if slices.Contains(stdCheckMovedFree, name) {
-			want[1] = got[1]
-		}
-		if got != want {
-			return fmt.Errorf("the counted build counted %v for %s, want %v (Std, moved, compared, cleared, map steps, map hashed, goroutines): its overlay is not genbytealg's, or it credits work it should not",
-				got, name, want)
-		}
+	if err := checkStdResults(newStdCheckWork().steps(), measured.Checks); err != nil {
+		return err
 	}
 	if measured.Stages.StdStatements < stdCheckBytes {
 		return fmt.Errorf("the counted build counted %d statements of the standard library in a window whose strings.LastIndexAny read %d bytes: coverage does not count them",
@@ -275,7 +466,7 @@ func countedStdLive(t *testing.T, binary string) error {
 			held[block.pkg] = true
 		}
 	}
-	for _, pkg := range countedStdPackages {
+	for _, pkg := range countedStdInstrumented(measured.StdSources) {
 		if !held[pkg] {
 			return fmt.Errorf("the counted build's coverage holds no block of %s: its -coverpkg leaves it out", pkg)
 		}
@@ -283,7 +474,7 @@ func countedStdLive(t *testing.T, binary string) error {
 	return nil
 }
 
-func countedStatementGrowth(t *testing.T, before, after [2]uint64) uint64 {
+func countedStatementGrowth(t *testing.T, before, after [3]uint64) uint64 {
 	t.Helper()
 	if before[1] != 0 || after[1] != 0 {
 		t.Fatalf("standard-library statement reader failed with status %d before and %d after the operation", before[1], after[1])
@@ -292,6 +483,81 @@ func countedStatementGrowth(t *testing.T, before, after [2]uint64) uint64 {
 		t.Fatalf("standard-library statements fell from %d to %d inside one operation window", before[0], after[0])
 	}
 	return after[0] - before[0]
+}
+
+func countedNativeEntries(families map[string][]string) []string {
+	var entries []string
+	for _, names := range families {
+		entries = append(entries, names...)
+	}
+	slices.Sort(entries)
+	return entries
+}
+
+func countedNativeDecided(sources map[string]countedStdSource, families map[string][]string) error {
+	known := []string{
+		"crypto/md5", "crypto/sha1", "crypto/internal/fips140/sha512",
+		"crypto/internal/fips140/subtle", "crypto/internal/fips140/aes/gcm",
+		"math/big", "hash/crc32", "vendor/golang.org/x/crypto/internal/poly1305",
+		"vendor/golang.org/x/crypto/chacha20poly1305",
+	}
+	for _, pkg := range known {
+		source, selected := sources[pkg]
+		entries, decided := families[pkg]
+		if selected != decided {
+			return fmt.Errorf("selected native family %s has source inventory %t and entry disposition %t", pkg, selected, decided)
+		}
+		native := false
+		for _, file := range source.Files {
+			native = native || strings.HasSuffix(file, ".s")
+		}
+		if selected && native != (len(entries) != 0) {
+			return fmt.Errorf("selected native family %s has assembly input %t and entries %v", pkg, native, entries)
+		}
+	}
+	seen := map[string]bool{}
+	for pkg, entries := range families {
+		if !slices.Contains(known, pkg) {
+			return fmt.Errorf("native guard includes unselected family %s", pkg)
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry, pkg+".") || seen[entry] {
+				return fmt.Errorf("selected native family %s has invalid or duplicate entry %s", pkg, entry)
+			}
+			seen[entry] = true
+		}
+	}
+	return nil
+}
+
+func countedNativeWindowError(before, after uint64, entry string) error {
+	if before == ^uint64(0) || after == ^uint64(0) {
+		return errors.New("selected native invocation guard is unknown: preparation or hook registration is missing")
+	}
+	if before != 0 {
+		if entry == "" {
+			return fmt.Errorf("selected native invocation guard reported unknown active entry %d", before)
+		}
+		return fmt.Errorf("unaccounted native entry %s was already active at the process-wide operation window boundary", entry)
+	}
+	if after == 0 {
+		return nil
+	}
+	if entry == "" {
+		return fmt.Errorf("selected native invocation guard reported unknown entry %d", after)
+	}
+	return fmt.Errorf("unaccounted native entry %s executed inside the process-wide operation window", entry)
+}
+
+func checkCountedNativeWindow(t *testing.T, before, after uint64) {
+	t.Helper()
+	id := after
+	if before != 0 {
+		id = before
+	}
+	if err := countedNativeWindowError(before, after, countedNativeName(id)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 //go:noinline
@@ -306,102 +572,96 @@ type stdCheckWork struct {
 	buffer                       []byte
 	growth, reused               []byte
 	grown                        *bytes.Buffer
-	sha                          map[string][]byte
 	table, empty                 map[string]int
-	answer                       string
+	key                          [32]byte
+	generic                      map[[32]byte]int
+	flags                        []int
 }
 
 func newStdCheckWork() *stdCheckWork {
 	w := &stdCheckWork{
-		text:   strings.Repeat("a", stdCheckBytes-1) + ";",
-		other:  strings.Repeat("a", stdCheckBytes-1) + "#",
-		lookup: strings.Repeat("k", stdCheckBytes),
-		buffer: make([]byte, 0, stdCheckBytes),
-		growth: bytes.Repeat([]byte("x"), 64),
-		reused: bytes.Repeat([]byte("x"), stdCheckBytes),
-		sha:    map[string][]byte{"abc": []byte("abc"), "1024 bytes": bytes.Repeat([]byte("a"), 1024), "4096 bytes": bytes.Repeat([]byte("a"), 4096)},
-		table:  map[string]int{},
-		empty:  map[string]int{},
+		text:    strings.Repeat("a", stdCheckBytes-1) + ";",
+		other:   strings.Repeat("a", stdCheckBytes-1) + "#",
+		lookup:  strings.Repeat("k", stdCheckBytes),
+		buffer:  make([]byte, 0, stdCheckBytes),
+		growth:  bytes.Repeat([]byte("x"), 64),
+		reused:  bytes.Repeat([]byte("x"), stdCheckBytes),
+		generic: map[[32]byte]int{{}: 7},
+		table:   map[string]int{},
+		empty:   map[string]int{},
+		flags:   make([]int, stdCheckBytes),
 	}
 	w.differs = "b" + w.text[1:]
 	w.textBytes, w.otherBytes, w.same = []byte(w.text), []byte(w.other), []byte(w.text)
+	w.flags[len(w.flags)-1] = 7
 	for i := range 64 {
 		w.table[strconv.Itoa(i)] = i
 	}
 	return w
 }
 
-func (w *stdCheckWork) steps() map[string]struct {
-	do     func()
-	answer func() string
-} {
-	type step = struct {
-		do     func()
-		answer func() string
-	}
-	var index, order, copied int
+func (w *stdCheckWork) steps() []stdCheckStep {
+	var index, order, copied, runes, selected, value int
 	var less, equal, held bool
-	steps := map[string]step{
-		"strings.IndexByte":      {func() { index = strings.IndexByte(w.text, ';') }, func() string { return strconv.Itoa(index) }},
-		"strings.Compare":        {func() { order = strings.Compare(w.text, w.other) }, func() string { return strconv.Itoa(order) }},
-		"bytes.Compare":          {func() { order = bytes.Compare(w.textBytes, w.otherBytes) }, func() string { return strconv.Itoa(order) }},
-		"<":                      {func() { less = stdCheckLess(w.text, w.other) }, func() string { return strconv.FormatBool(less) }},
-		"copy":                   {func() { copied = copy(w.buffer[:stdCheckBytes], w.textBytes) }, func() string { return strconv.Itoa(copied) }},
-		"append within capacity": {func() { w.buffer = append(w.buffer[:0], w.textBytes...) }, func() string { return strconv.FormatBool(string(w.buffer) == w.text) }},
-		"==":                     {func() { equal = stdCheckEqual(w.text, string(w.same)) }, func() string { return strconv.FormatBool(equal) }},
-		"== of texts that differ at their first byte": {func() { equal = stdCheckEqual(w.text, w.differs) }, func() string { return strconv.FormatBool(equal) }},
-		"bytes.Equal":                {func() { equal = bytes.Equal(w.textBytes, w.same) }, func() string { return strconv.FormatBool(equal) }},
-		"clear":                      {func() { clear(w.buffer) }, func() string { return strconv.Itoa(strings.Count(string(w.buffer), "\x00")) }},
-		"a lookup that misses a map": {func() { _, held = w.table[w.lookup] }, func() string { return strconv.FormatBool(held) }},
-		"clear of an empty map":      {func() { clear(w.empty) }, func() string { return strconv.Itoa(len(w.empty)) }},
-		"bytes.Buffer growth": {func() {
+	var extension string
+	steps := []stdCheckStep{
+		{name: "strings.IndexByte", do: func() { index = strings.IndexByte(w.text, ';') }, answer: func() string { return strconv.Itoa(index) }, wantAnswer: "1000", want: [7]uint64{stdSearch: stdCheckBytes}},
+		{name: "strings.Compare", do: func() { order = strings.Compare(w.text, w.other) }, answer: func() string { return strconv.Itoa(order) }, wantAnswer: "1", want: [7]uint64{stdSearch: stdCheckBytes}},
+		{name: "bytes.Compare", do: func() { order = bytes.Compare(w.textBytes, w.otherBytes) }, answer: func() string { return strconv.Itoa(order) }, wantAnswer: "1", want: [7]uint64{stdSearch: stdCheckBytes}},
+		{name: "<", do: func() { less = stdCheckLess(w.text, w.other) }, answer: func() string { return strconv.FormatBool(less) }, wantAnswer: "false", want: [7]uint64{stdSearch: stdCheckBytes}},
+		{name: "copy", do: func() { copied = copy(w.buffer[:stdCheckBytes], w.textBytes) }, answer: func() string { return strconv.Itoa(copied) }, wantAnswer: "1001", want: [7]uint64{stdMoved: stdCheckBytes}},
+		{name: "append within capacity", do: func() { w.buffer = append(w.buffer[:0], w.textBytes...) }, answer: func() string { return strconv.FormatBool(string(w.buffer) == w.text) }, wantAnswer: "true", want: [7]uint64{stdMoved: stdCheckBytes}},
+		{name: "==", do: func() { equal = stdCheckEqual(w.text, string(w.same)) }, answer: func() string { return strconv.FormatBool(equal) }, wantAnswer: "true", want: [7]uint64{stdCompared: stdCheckBytes}},
+		{name: "== of texts that differ at their first byte", do: func() { equal = stdCheckEqual(w.text, w.differs) }, answer: func() string { return strconv.FormatBool(equal) }, wantAnswer: "false", want: [7]uint64{stdCompared: 8}},
+		{name: "bytes.Equal", do: func() { equal = bytes.Equal(w.textBytes, w.same) }, answer: func() string { return strconv.FormatBool(equal) }, wantAnswer: "true", want: [7]uint64{stdCompared: stdCheckBytes}},
+		{name: "clear", do: func() { clear(w.buffer) }, answer: func() string { return strconv.Itoa(strings.Count(string(w.buffer), "\x00")) }, wantAnswer: "1001", want: [7]uint64{stdCleared: stdCheckBytes}},
+		{name: "a lookup that misses a map", do: func() { _, held = w.table[w.lookup] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes}, minMapSteps: true},
+		{name: "a generic array key lookup", do: func() { value = w.generic[w.key] }, answer: func() string { return strconv.Itoa(value) }, wantAnswer: "7", want: [7]uint64{stdCompared: 32, stdMapSteps: 1, stdMapHashed: 32}, minMapSteps: true},
+		{name: "clear of an empty map", do: func() { clear(w.empty) }, answer: func() string { return strconv.Itoa(len(w.empty)) }, wantAnswer: "0"},
+		{name: "bytes.Buffer growth", do: func() {
 			w.grown = bytes.NewBuffer(w.growth[:64:64])
 			w.grown.Grow(1)
-		}, func() string { return w.grown.String() + ":" + strconv.Itoa(w.grown.Cap()) }},
-		"clear after growth": {func() {
+		}, answer: func() string { return w.grown.String() + ":" + strconv.Itoa(w.grown.Cap()) }, wantAnswer: strings.Repeat("x", 64) + ":128", want: [7]uint64{stdMoved: 64}},
+		{name: "clear after growth", do: func() {
 			w.grown = bytes.NewBuffer(w.growth[:64:64])
 			w.grown.Grow(1)
 			clear(w.grown.Bytes())
-		}, func() string { return strconv.Itoa(bytes.Count(w.grown.Bytes(), []byte{0})) }},
-		"clear of reused capacity": {func() {
+		}, answer: func() string { return strconv.Itoa(bytes.Count(w.grown.Bytes(), []byte{0})) }, wantAnswer: "64", want: [7]uint64{stdMoved: 64, stdCleared: 64}},
+		{name: "clear of reused capacity", do: func() {
 			w.reused = append(w.reused[:0], make([]byte, len(w.reused))...)
-		}, func() string { return strconv.Itoa(bytes.Count(w.reused, []byte{0})) }},
+		}, answer: func() string { return strconv.Itoa(bytes.Count(w.reused, []byte{0})) }, wantAnswer: "1001", want: [7]uint64{stdCleared: stdCheckBytes}},
+		{name: "len([]rune(runtime string))", do: func() { runes = len([]rune(w.text)) }, answer: func() string { return strconv.Itoa(runes) }, wantAnswer: "1001", want: [7]uint64{stdSearch: stdCheckBytes}},
+		{name: "cmp.Or", do: func() { selected = cmp.Or(w.flags...) }, answer: func() string { return strconv.Itoa(selected) }, wantAnswer: "7", minimumStatements: stdCheckBytes},
+		{name: "path.Ext", do: func() { extension = path.Ext(w.text) }, answer: func() string { return extension }, wantAnswer: "", minimumStatements: stdCheckBytes},
+		{name: "go statement", do: func() {
+			done := make(chan struct{})
+			go func() { close(done) }()
+			<-done
+		}, answer: func() string { return "joined" }, wantAnswer: "joined", want: [7]uint64{stdSpawned: 1}},
 	}
-	for name, input := range w.sha {
+	for _, input := range []struct {
+		name, text, answer string
+		read               uint64
+	}{
+		{"abc", "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 64},
+		{"1024 bytes", strings.Repeat("a", 1024), "2edc986847e209b4016e141a6dc8716d3207350f416969382d431539bf292e4a", 1088},
+		{"4096 bytes", strings.Repeat("a", 4096), "c93eee2d0db02f10acc7460d9576e122dcf8cd53c4bf8dfcae1b3e74ebcfff5a", 4160},
+	} {
+		data := []byte(input.text)
 		var sum [sha256.Size]byte
-		steps["sha256.Sum256 of "+name] = step{func() { sum = sha256.Sum256(input) }, func() string { return hex.EncodeToString(sum[:]) }}
+		steps = append(steps, stdCheckStep{name: "sha256.Sum256 of " + input.name,
+			do: func() { sum = sha256.Sum256(data) }, answer: func() string { return hex.EncodeToString(sum[:]) },
+			wantAnswer: input.answer, want: [7]uint64{stdSearch: input.read}, allowMoved: true})
 	}
 	return steps
-}
-
-var stdCheckAnswers = map[string]string{
-	"strings.IndexByte":      "1000",
-	"strings.Compare":        "1",
-	"bytes.Compare":          "1",
-	"<":                      "false",
-	"copy":                   "1001",
-	"append within capacity": "true",
-	"==":                     "true",
-	"== of texts that differ at their first byte": "false",
-	"bytes.Equal":                 "true",
-	"clear":                       "1001",
-	"a lookup that misses a map":  "false",
-	"clear of an empty map":       "0",
-	"bytes.Buffer growth":         strings.Repeat("x", 64) + ":128",
-	"clear after growth":          "64",
-	"clear of reused capacity":    "1001",
-	"sha256.Sum256 of abc":        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-	"sha256.Sum256 of 1024 bytes": "2edc986847e209b4016e141a6dc8716d3207350f416969382d431539bf292e4a",
-	"sha256.Sum256 of 4096 bytes": "c93eee2d0db02f10acc7460d9576e122dcf8cd53c4bf8dfcae1b3e74ebcfff5a",
 }
 
 func stdCheck(t *testing.T) countedMeasurement {
 	t.Helper()
 	measuredSteps, otherSteps := newStdCheckWork().steps(), newStdCheckWork().steps()
-	repeat, started, done := make(chan func()), make(chan struct{}), make(chan struct{})
+	repeat, done := make(chan func()), make(chan struct{})
 	go func() {
 		for do := range repeat {
-			started <- struct{}{}
 			for range 100 {
 				do()
 			}
@@ -409,25 +669,49 @@ func stdCheck(t *testing.T) countedMeasurement {
 		}
 	}()
 	defer close(repeat)
-	checks := map[string][7]uint64{}
-	for _, name := range slices.Sorted(maps.Keys(measuredSteps)) {
-		step := measuredSteps[name]
-		repeat <- otherSteps[name].do
-		<-started
+	if err := countedStatementsPrepare(countedStdInstrumented(countedStdSources)); err != nil {
+		t.Fatalf("prepare live-check statement window: %v", err)
+	}
+	if err := countedNativePrepare(countedNativeEntries(countedNativeFamilies)); err != nil {
+		t.Fatalf("prepare live-check native guard: %v", err)
+	}
+	checks := map[string]stdCheckResult{}
+	for i, step := range measuredSteps {
 		countedBuiltinStart()
-		step.do()
+		repeat <- otherSteps[i].do
 		<-done
-		checks[name] = countedBuiltinStop()
-		if got, want := step.answer(), stdCheckAnswers[name]; got != want {
-			t.Fatalf("%s answered %s in the counted build, want %s", name, got, want)
+		before := countedStatementsRead(true)
+		step.do()
+		after := countedStatementsRead(false)
+		work := countedBuiltinStop()
+		checkCountedNativeWindow(t, before[2], after[2])
+		checks[step.name] = stdCheckResult{Work: work, Statements: countedStatementGrowth(t, before, after)}
+		if got, want := step.answer(), step.wantAnswer; got != want {
+			t.Fatalf("%s answered %s in the counted build, want %s", step.name, got, want)
 		}
+	}
+	var emptyLoopStatements [2]uint64
+	for i, text := range []string{"", strings.Repeat("a", stdCheckBytes)} {
+		before := countedStatementsRead(true)
+		last := countedEmptyLoop(text)
+		after := countedStatementsRead(false)
+		checkCountedNativeWindow(t, before[2], after[2])
+		emptyLoopStatements[i] = countedStatementGrowth(t, before, after)
+		if last != len(text)-1 {
+			t.Fatalf("the empty loop over %d ASCII bytes returned %d, want %d", len(text), last, len(text)-1)
+		}
+	}
+	if emptyLoopStatements[1] != emptyLoopStatements[0]+stdCheckBytes {
+		t.Fatalf("an empty loop counted %d then %d standard-library executions, want exactly %d added iterations",
+			emptyLoopStatements[0], emptyLoopStatements[1], stdCheckBytes)
 	}
 	if err := countedStatementsPrepare([]string{"pmdoc/no-such-standard-package"}); err == nil {
 		t.Fatal("the statement window accepted a package with no metadata")
 	}
+	stdCheckNativeGuard(t, repeat, done)
 	empty := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
 		for range 10 {
-			countedStatementsRead()
+			countedStatementsRead(false)
 		}
 		return countedResult{text: "empty"}
 	})
@@ -454,7 +738,6 @@ func stdCheck(t *testing.T) countedMeasurement {
 	otherWork := func() { strings.LastIndexAny(text, "#") }
 	other := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
 		repeat <- otherWork
-		<-started
 		<-done
 		return countedResult{text: "other goroutine"}
 	})
@@ -464,7 +747,50 @@ func stdCheck(t *testing.T) countedMeasurement {
 	if other.Stages.Std != 0 || other.Stages.Moved != 0 || other.Stages.Compared != 0 || other.Stages.Cleared != 0 || other.Stages.MapSteps != 0 || other.Stages.MapHashed != 0 || other.Stages.Spawned != 0 {
 		t.Fatalf("runtime counters credited another goroutine's statement-window work: %+v", other.Stages)
 	}
-	return countedMeasurement{Checks: checks, Buffers: stdCheckBuffers(), Stages: window.Stages, StdImported: countedStdImported, StdImports: countedStdImports}
+	return countedMeasurement{Checks: checks, Buffers: stdCheckBuffers(), Stages: window.Stages,
+		StdImported: countedStdImported, StdImports: countedStdImports, StdSources: countedStdSources, NativeFamilies: countedNativeFamilies}
+}
+
+func stdCheckNativeGuard(t *testing.T, repeat chan<- func(), done <-chan struct{}) {
+	t.Helper()
+	if err := countedStatementsPrepare(countedStdInstrumented(countedStdSources)); err != nil {
+		t.Fatal(err)
+	}
+	expected := countedNativeEntries(countedNativeFamilies)
+	if !slices.Contains(expected, "math/big.addVV") {
+		t.Fatal("selected native live proof has no math/big.addVV entry")
+	}
+	if err := countedNativePrepare(append(slices.Clone(expected), "pmdoc/no-such-native-entry")); err == nil {
+		t.Fatal("the native guard accepted unknown selected metadata")
+	}
+	if err := countedNativePrepare(expected); err != nil {
+		t.Fatal(err)
+	}
+	var x, y, sum big.Int
+	x.SetBits([]big.Word{1, 1})
+	y.SetBits([]big.Word{2, 1})
+	sum.SetBits(make([]big.Word, 3))
+	add := func() { sum.Add(&x, &y) }
+	for _, otherGoroutine := range []bool{false, true} {
+		before := countedStatementsRead(true)
+		if otherGoroutine {
+			repeat <- add
+			<-done
+		} else {
+			add()
+		}
+		after := countedStatementsRead(false)
+		entry := countedNativeName(after[2])
+		if before[2] != 0 || entry != "math/big.addVV" {
+			t.Fatalf("native live proof (other goroutine %t) read %d then %d (%s), want math/big.addVV", otherGoroutine, before[2], after[2], entry)
+		}
+		if err := countedNativeWindowError(before[2], after[2], entry); err == nil {
+			t.Fatal("an invoked native entry did not refuse the measurement")
+		}
+		if bits := sum.Bits(); len(bits) != 2 || bits[0] != 3 || bits[1] != 2 {
+			t.Fatalf("native forwarding changed integer addition: %v, want [3 2]", bits)
+		}
+	}
 }
 
 type countedBufferResult struct {
@@ -509,5 +835,136 @@ func TestCountedOverlayWindows(t *testing.T) {
 	}
 	if err := countedBuildReady(t); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCountedProfilesIncludeEmptyLoopExecutions(t *testing.T) {
+	t.Parallel()
+	modules := map[string]string{"example/pmdoc": "example"}
+	prepared, err := parseCountedProfile(strings.NewReader("mode: count\nexample/pmdoc/doc.go:1.1,2.1 0 2\n"), modules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := parseCountedProfile(strings.NewReader("mode: count\nexample/pmdoc/doc.go:1.1,2.1 0 1002\n"), modules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := countedWorkBetween(prepared, whole)
+	if err != nil || prepared.total != 2 || whole.total != 1002 || got.total != 1000 {
+		t.Fatalf("empty blocks lost executions: prepared %d, whole %d, difference %+v, error %v", prepared.total, whole.total, got, err)
+	}
+}
+
+func TestCountedStdResultsRefuseMissingAndWrongCounts(t *testing.T) {
+	t.Parallel()
+	steps := []stdCheckStep{{name: "zero"}, {name: "spawn", want: [7]uint64{stdSpawned: 1}}}
+	for _, tc := range []struct {
+		name   string
+		checks map[string]stdCheckResult
+	}{
+		{"missing zero case", map[string]stdCheckResult{"spawn": {Work: [7]uint64{stdSpawned: 1}}}},
+		{"wrong name with zero count", map[string]stdCheckResult{"unknown": {}, "spawn": {Work: [7]uint64{stdSpawned: 1}}}},
+		{"dead spawn counter", map[string]stdCheckResult{"zero": {}, "spawn": {}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := checkStdResults(steps, tc.checks); err == nil {
+				t.Fatal("accepted an incomplete or wrong live count")
+			}
+		})
+	}
+	if err := checkStdResults(steps, map[string]stdCheckResult{"zero": {}, "spawn": {Work: [7]uint64{stdSpawned: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCountedNativeGuardRefusesUnknownAndExecutedEntries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status uint64
+		entry  string
+	}{
+		{"missing selected hook", ^uint64(0), ""},
+		{"unidentified invocation", 1, ""},
+		{"selected invocation", 1, "math/big.addVV"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := countedNativeWindowError(0, tc.status, tc.entry)
+			if err == nil || tc.entry != "" && !strings.Contains(err.Error(), tc.entry) {
+				t.Fatalf("native guard accepted an unknown or executed entry: %v", err)
+			}
+		})
+	}
+	if err := countedNativeWindowError(0, 0, ""); err != nil {
+		t.Fatalf("quiet native window refused: %v", err)
+	}
+	if err := countedNativeWindowError(^uint64(0), 0, ""); err == nil {
+		t.Fatal("unprepared native window was treated as nonexecution")
+	}
+	if err := countedNativeWindowError(1, 0, "math/big.addVV"); err == nil || !strings.Contains(err.Error(), "math/big.addVV") {
+		t.Fatalf("a native invocation spanning the start boundary was accepted: %v", err)
+	}
+}
+
+func TestCountedNativeDispositionRequiresSelectedInventory(t *testing.T) {
+	t.Parallel()
+	sources := map[string]countedStdSource{
+		"crypto/md5": {Files: []string{"md5.go", "md5block_decl.go", "md5block_amd64.s"}, Bodies: true},
+	}
+	if err := countedNativeDecided(sources, nil); err == nil {
+		t.Fatal("a selected family without a disposition was treated as nonexecution")
+	}
+	families := map[string][]string{"crypto/md5": {}}
+	if err := countedNativeDecided(sources, families); err == nil {
+		t.Fatal("selected assembly without an entry was treated as nonexecution")
+	}
+	families["crypto/md5"] = []string{"crypto/md5.block"}
+	if err := countedNativeDecided(sources, families); err != nil {
+		t.Fatal(err)
+	}
+	sources["crypto/md5"] = countedStdSource{Files: []string{"md5block_generic.go"}, Bodies: true}
+	families["crypto/md5"] = nil
+	if err := countedNativeDecided(sources, families); err != nil {
+		t.Fatalf("a generic selected build required another architecture's entry: %v", err)
+	}
+}
+
+func TestCountedStdClosureCrossesExcludedPackages(t *testing.T) {
+	t.Parallel()
+	imports := map[string][]string{"encoding": {"future/executable"}}
+	sources := map[string]countedStdSource{
+		"encoding":          {Files: []string{"encoding.go"}, Inert: true},
+		"future/executable": {Files: []string{"future.go"}, Bodies: true},
+	}
+	if err := countedStdDecided([]string{"encoding"}, imports, sources); err == nil || !strings.Contains(err.Error(), "future/executable") {
+		t.Fatalf("an excluded package hid an undecided executable dependency: %v", err)
+	}
+	delete(imports, "encoding")
+	delete(sources, "future/executable")
+	if err := countedStdDecided([]string{"encoding"}, imports, sources); err != nil {
+		t.Fatalf("an absent architecture-only package invalidated the selected source inventory: %v", err)
+	}
+	sources["encoding"] = countedStdSource{Files: []string{"encoding.go"}, Bodies: true}
+	if err := countedStdDecided([]string{"encoding"}, imports, sources); err == nil {
+		t.Fatal("an executable package kept its declarations-only exemption")
+	}
+	delete(sources, "encoding")
+	if err := countedStdDecided([]string{"encoding"}, imports, sources); err == nil {
+		t.Fatal("a missing source inventory justified an exclusion")
+	}
+}
+
+func TestCountedStdRequiresMetadataForSelectedGoBodies(t *testing.T) {
+	t.Parallel()
+	sources := map[string]countedStdSource{
+		"bytes": {Files: []string{"bytes.go"}, Bodies: true},
+		"cmp":   {Files: []string{"cmp.go"}, Inert: true},
+	}
+	if got := countedStdInstrumented(sources); !slices.Equal(got, []string{"bytes"}) {
+		t.Fatalf("metadata requirements = %v, want the selected package with a Go body", got)
+	}
+	sources["cmp"] = countedStdSource{Files: []string{"cmp.go"}, Bodies: true}
+	if got := countedStdInstrumented(sources); !slices.Equal(got, []string{"bytes", "cmp"}) {
+		t.Fatalf("new Go bodies lost their metadata requirement: %v", got)
 	}
 }

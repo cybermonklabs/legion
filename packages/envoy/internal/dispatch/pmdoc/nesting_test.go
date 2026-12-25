@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/yuin/goldmark/ast"
 
-	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/stacktest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -308,26 +305,67 @@ func TestParseRefusesAMebibyteOfQuotesInBoundedTime(t *testing.T) {
 			t.Fatalf("%d bytes of `>`: %v, want ErrSchema", size, err)
 		}
 	}
-	refusal := func(size int) func() func() {
+	if err := countedBuildReady(t); err != nil {
+		t.Fatal(err)
+	}
+	leaf := quoteRefusalShapes()[0]
+	var samples [2]countedSample
+	for i, size := range leaf.sizes {
+		samples[i] = readCountedLeafSample(t, t.Name(), leaf, size, nil)
+	}
+	before, after := samples[0], samples[1]
+	if failure, projection := countedWrapFailure(leaf.name, before, small, "byte", quoteGrowthStep, ""); failure != "" {
+		t.Fatal(failure)
+	} else {
+		t.Log(projection)
+	}
+	if before.operation == 0 || after.operation < before.operation {
+		t.Fatalf("refusal statement counts are missing or decreasing: %d then %d", before.operation, after.operation)
+	}
+	for _, work := range []struct {
+		name          string
+		before, after uint64
+	}{
+		{"parser statements", before.operation, after.operation},
+		{"allocated bytes", before.countedBytes, after.countedBytes},
+		{"search bytes", before.searchedBytes, after.searchedBytes},
+		{"scan bytes", before.scanBytes, after.scanBytes},
+		{"standard-library search bytes", before.stdBytes, after.stdBytes},
+		{"standard-library statements", before.stdStatements, after.stdStatements},
+		{"bytes moved", before.moved, after.moved},
+		{"bytes compared", before.compared, after.compared},
+		{"bytes cleared", before.cleared, after.cleared},
+		{"map steps", before.mapSteps, after.mapSteps},
+		{"map hashed bytes", before.mapHashed, after.mapHashed},
+	} {
+		if work.before == 0 && work.after == 0 {
+			continue
+		}
+		growth := float64(work.after) / float64(work.before)
+		t.Logf("refusing %d then %d bytes of `>` counted %d then %d %s: %.2f times the work for %d times the bytes",
+			small, full, work.before, work.after, work.name, growth, quoteGrowthStep)
+		if work.before == 0 || growth > quoteGrowthStep*quoteGrowthSlack {
+			t.Errorf("%s grew %.2f times, want at most %d", work.name, growth, quoteGrowthStep*quoteGrowthSlack)
+		}
+	}
+	if before.spawned != 0 || after.spawned != 0 {
+		t.Fatalf("refusals started %d and %d unmeasured goroutines", before.spawned, after.spawned)
+	}
+}
+
+func quoteRefusalShapes() []countedShape {
+	leaf := linearShape("quotes", "Parse", "byte")
+	leaf.sizes = [2]int{(1 << 20) / quoteGrowthStep, 1 << 20}
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		markdown := strings.Repeat(">", size)
-		return cputest.Again(func() { _, _ = Parse(markdown) })
+		return size, len(markdown), func() countedResult {
+			if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
+				t.Fatalf("%d bytes of `>`: %v, want ErrSchema", size, err)
+			}
+			return countedResult{text: "ErrSchema"}
+		}
 	}
-	type reading struct {
-		growth        float64
-		smalls, large time.Duration
-	}
-	measured := make(chan reading, 1)
-	go func() {
-		growth, smalls, large := cputest.Growth(3, quoteGrowthStep, refusal(small), refusal(full))
-		measured <- reading{growth, smalls, large}
-	}()
-	got := testwait.Receive(t, "the CPU time of refusing `>` at two sizes", measured)
-	verdict := fmt.Sprintf("refusing %d bytes of `>` took %s of CPU and %d refusals of %d bytes took %s: the work grew %.2f times for %d times the bytes",
-		full, got.large, quoteGrowthStep, small, got.smalls, got.growth, quoteGrowthStep)
-	if got.growth > quoteGrowthStep*quoteGrowthSlack {
-		t.Fatalf("%s; a refusal whose work grows with its input grows at most %d times", verdict, quoteGrowthStep*quoteGrowthSlack)
-	}
-	t.Log(verdict)
+	return []countedShape{leaf}
 }
 
 func TestNestedEmphasisAndStrongAreReadAtTheBoundAndRefusedOnePastIt(t *testing.T) {

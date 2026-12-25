@@ -6,6 +6,10 @@ import (
 	"strings"
 )
 
+func GOROOT(overlay string) string {
+	return filepath.Join(filepath.Dir(overlay), "goroot")
+}
+
 func writeGOROOT(root, private string, sources map[string][]byte) error {
 	root, err := filepath.Abs(root)
 	if err != nil {

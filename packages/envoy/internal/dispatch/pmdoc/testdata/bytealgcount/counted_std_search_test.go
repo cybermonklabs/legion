@@ -18,7 +18,13 @@ func stdCountedStop() [7]uint64
 func stdStatementsPrepare(selected []string) error
 
 //go:linkname stdStatementsRead internal/coverage/cfile.pmdocReadStatements
-func stdStatementsRead() [2]uint64
+func stdStatementsRead(begin bool) [3]uint64
+
+//go:linkname stdNativePrepare internal/coverage/cfile.pmdocNativeGuardPrepare
+func stdNativePrepare(expected []string) error
+
+//go:linkname stdNativeName internal/coverage/cfile.pmdocNativeGuardName
+func stdNativeName(id uint64) string
 
 func init() {
 	countedBuiltinStart = stdCountedStart
@@ -26,4 +32,6 @@ func init() {
 	countedBuiltinStop = stdCountedStop
 	countedStatementsPrepare = stdStatementsPrepare
 	countedStatementsRead = stdStatementsRead
+	countedNativePrepare = stdNativePrepare
+	countedNativeName = stdNativeName
 }

@@ -39,6 +39,86 @@ func (s *runtimeSource) finish() ([]byte, error) {
 	return out, nil
 }
 
+var runtimeUserWork = map[string]bool{
+	"typedslicecopy": true, "slicecopy": true, "memclrHasPointers": true, "makeslicecopy": true,
+	"reflect_memclrNoHeapPointers": true, "reflect_memmove": true, "reflect_typedarrayclear": true,
+	"reflect_typedmemclrpartial": true,
+}
+
+const mapHashAESAdapters = `package maps
+func MemHash(p unsafe.Pointer, h, s uintptr) uintptr {
+	if UseAeshash {
+		return memHashAES(p, h, s)
+	}
+	return memHashFallback(p, h, s)
+}
+func MemHash32(k uint32, h uintptr) uintptr {
+	if UseAeshash {
+		return memHash32AES(k, h)
+	}
+	return memHash32Fallback(k, h)
+}
+func MemHash64(k uint64, h uintptr) uintptr {
+	if UseAeshash {
+		return memHash64AES(k, h)
+	}
+	return memHash64Fallback(k, h)
+}
+func StrHash(s string, h uintptr) uintptr {
+	return MemHash(unsafe.Pointer(unsafe.StringData(s)), h, uintptr(len(s)))
+}`
+
+const mapHashFallbackAdapters = `package maps
+func MemHash(p unsafe.Pointer, h, s uintptr) uintptr {
+	return memHashFallback(p, h, s)
+}
+func MemHash32(k uint32, h uintptr) uintptr {
+	return memHash32Fallback(k, h)
+}
+func MemHash64(k uint64, h uintptr) uintptr {
+	return memHash64Fallback(k, h)
+}
+func StrHash(s string, h uintptr) uintptr {
+	return memHashFallback(unsafe.Pointer(unsafe.StringData(s)), h, uintptr(len(s)))
+}`
+
+func runtimeCompilerHooks(open func(string) (*runtimeSource, *token.FileSet, *ast.File, error)) error {
+	const runeShape = `package runtime
+func countrunes(s string) int {
+	n := 0
+	for range s {
+		n++
+	}
+	return n
+}`
+	s, set, file, err := open("runtime/utf8.go")
+	if err != nil {
+		return err
+	}
+	known, err := parser.ParseFile(token.NewFileSet(), "countrunes", runeShape, parser.SkipObjectResolution)
+	if err != nil {
+		return err
+	}
+	want := declarations(known)["countrunes"].(*ast.FuncDecl)
+	runes, ok := declarations(file)["countrunes"].(*ast.FuncDecl)
+	if !ok || runes.Recv != nil || syntax(runes.Type) != syntax(want.Type) || runes.Body == nil || syntax(runes.Body) != syntax(want.Body) {
+		return fmt.Errorf("runtime/utf8.go has no countrunes of the shape the counted overlay knows")
+	}
+	s.change(set, runes.Body.Lbrace+1, runes.Body.Lbrace+1, "\npmdocCountedSearch(uintptr(len(s)));\n")
+
+	s, set, file, err = open("runtime/proc.go")
+	if err != nil {
+		return err
+	}
+	spawn, ok := declarations(file)["newproc1"].(*ast.FuncDecl)
+	const signature = "func(fn *funcval, callergp *g, callerpc uintptr, parked bool, waitreason waitReason) *g"
+	if !ok || spawn.Recv != nil || spawn.Body == nil || syntax(spawn.Type) != signature {
+		return fmt.Errorf("runtime/proc.go has no newproc1 of the shape the counted overlay knows")
+	}
+	s.change(set, spawn.Body.Lbrace+1, spawn.Body.Lbrace+1, "\nif callergp != nil && callergp.pmdocCounting && !pmdocRuntimeCaller(callerpc) { callergp.pmdocWork[6]++ };\n")
+	return nil
+}
+
 func runtimeOverlay(root string) (map[string][]byte, error) {
 	files := map[string]*runtimeSource{}
 	open := func(path string) (*runtimeSource, *token.FileSet, *ast.File, error) {
@@ -54,6 +134,9 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 		set := token.NewFileSet()
 		parsed, err := parser.ParseFile(set, path, s.data, parser.ParseComments|parser.SkipObjectResolution)
 		return s, set, parsed, err
+	}
+	if err := runtimeCompilerHooks(open); err != nil {
+		return nil, err
 	}
 	s, set, file, err := open("runtime/runtime2.go")
 	if err != nil {
@@ -76,7 +159,7 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	declarations := 0
+	stubDeclarations := 0
 	for _, d := range file.Decls {
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || fn.Body != nil {
@@ -90,19 +173,16 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 				}
 			}
 			s.change(set, fn.Name.Pos(), fn.Name.End(), name+"Uncounted")
-			declarations++
+			stubDeclarations++
 		case "memequal":
 			s.change(set, fn.Doc.Pos(), fn.End(), "")
-			declarations++
+			stubDeclarations++
 		}
 	}
-	if declarations != 3 {
-		return nil, fmt.Errorf("runtime/stubs.go declares %d of memmove, memclrNoHeapPointers, memequal", declarations)
+	if stubDeclarations != 3 {
+		return nil, fmt.Errorf("runtime/stubs.go declares %d of memmove, memclrNoHeapPointers, memequal", stubDeclarations)
 	}
 
-	user := map[string]bool{"typedslicecopy": true, "slicecopy": true, "memclrHasPointers": true,
-		"reflect_memclrNoHeapPointers": true, "reflect_memmove": true, "reflect_typedarrayclear": true,
-		"reflect_typedmemclrpartial": true, "makeslicecopy": true}
 	entries, err := os.ReadDir(filepath.Join(root, "src", "runtime"))
 	if err != nil {
 		return nil, err
@@ -117,7 +197,7 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !bytes.Contains(data, []byte("memmove")) && !bytes.Contains(data, []byte("memclrNoHeapPointers")) && name != "proc.go" {
+		if !bytes.Contains(data, []byte("memmove")) && !bytes.Contains(data, []byte("memclrNoHeapPointers")) {
 			continue
 		}
 		s, set, file, err := open(path)
@@ -129,9 +209,6 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 			if !ok || fn.Body == nil {
 				continue
 			}
-			if fn.Name.Name == "newproc1" {
-				s.change(set, fn.Body.Lbrace+1, fn.Body.Lbrace+1, "\nif callergp != nil && callergp.pmdocCounting && !pmdocRuntimeCaller(callerpc) { callergp.pmdocWork[6]++ };\n")
-			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
@@ -142,8 +219,8 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 					return true
 				}
 				if id.Name == "memmove" || id.Name == "memclrNoHeapPointers" {
-					target := id.Name + "Runtime"
-					if user[fn.Name.Name] && !(fn.Name.Name == "makeslicecopy" && id.Name == "memclrNoHeapPointers") {
+					target := id.Name + "Uncounted"
+					if runtimeUserWork[fn.Name.Name] && !(fn.Name.Name == "makeslicecopy" && id.Name == "memclrNoHeapPointers") {
 						target = id.Name + "User"
 					}
 					s.change(set, id.Pos(), id.End(), target)
@@ -221,9 +298,17 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 		text := func(n ast.Node) string {
 			return string(s.data[set.Position(n.Pos()).Offset:set.Position(n.End()).Offset])
 		}
+		adapters := map[string]bool{}
+		known := map[string]string{"memhash_aes.go": mapHashAESAdapters, "memhash_noaes.go": mapHashFallbackAdapters}[name]
+		if known != "" {
+			if _, _, _, err := readKnown(root, path, known); err != nil {
+				return nil, err
+			}
+			adapters = map[string]bool{"MemHash": true, "MemHash32": true, "MemHash64": true, "StrHash": true}
+		}
 		for _, d := range file.Decls {
 			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || allocation[fn.Name.Name] {
+			if !ok || fn.Body == nil || allocation[fn.Name.Name] || adapters[fn.Name.Name] {
 				continue
 			}
 			if strings.HasPrefix(fn.Name.Name, "runtime_map") {
@@ -285,10 +370,6 @@ import (
 	"internal/runtime/sys"
 	"unsafe"
 )
-
-// Allocation bounds the runtime's zeroing, growth and bookkeeping copies, whose frequency can
-// otherwise depend on heap reuse and profiling samples.
-const pmdocCountRuntimeWork = false
 
 // bytes.growSlice's nil append is a fresh allocation, unlike a clear of reused capacity.
 //
@@ -355,7 +436,7 @@ func pmdocRuntimeCaller(pc uintptr) bool {
 //go:linkname memmove
 //go:nosplit
 func memmove(to, from unsafe.Pointer, n uintptr) {
-	if gp := getg(); gp != nil && gp.pmdocCounting && (pmdocCountRuntimeWork || !pmdocRuntimeCaller(sys.GetCallerPC())) {
+	if gp := getg(); gp != nil && gp.pmdocCounting && !pmdocRuntimeCaller(sys.GetCallerPC()) {
 		gp.pmdocWork[1] += uint64(n)
 	}
 	memmoveUncounted(to, from, n)
@@ -369,20 +450,10 @@ func memmoveUser(to, from unsafe.Pointer, n uintptr) {
 	memmoveUncounted(to, from, n)
 }
 
-//go:nosplit
-func memmoveRuntime(to, from unsafe.Pointer, n uintptr) {
-	if pmdocCountRuntimeWork {
-		if gp := getg(); gp != nil && gp.pmdocCounting {
-			gp.pmdocWork[1] += uint64(n)
-		}
-	}
-	memmoveUncounted(to, from, n)
-}
-
 //go:linkname memclrNoHeapPointers
 //go:nosplit
 func memclrNoHeapPointers(ptr unsafe.Pointer, n uintptr) {
-	if gp := getg(); gp != nil && gp.pmdocCounting && (pmdocCountRuntimeWork || !pmdocRuntimeCaller(sys.GetCallerPC())) {
+	if gp := getg(); gp != nil && gp.pmdocCounting && !pmdocRuntimeCaller(sys.GetCallerPC()) {
 		gp.pmdocWork[3] += uint64(n)
 	}
 	memclrNoHeapPointersUncounted(ptr, n)
@@ -392,16 +463,6 @@ func memclrNoHeapPointers(ptr unsafe.Pointer, n uintptr) {
 func memclrNoHeapPointersUser(ptr unsafe.Pointer, n uintptr) {
 	if gp := getg(); gp != nil && gp.pmdocCounting {
 		gp.pmdocWork[3] += uint64(n)
-	}
-	memclrNoHeapPointersUncounted(ptr, n)
-}
-
-//go:nosplit
-func memclrNoHeapPointersRuntime(ptr unsafe.Pointer, n uintptr) {
-	if pmdocCountRuntimeWork {
-		if gp := getg(); gp != nil && gp.pmdocCounting {
-			gp.pmdocWork[3] += uint64(n)
-		}
 	}
 	memclrNoHeapPointersUncounted(ptr, n)
 }
@@ -474,8 +535,6 @@ func pmdocHash(n, hash uintptr) uintptr {
 	return hash
 }
 
-// pmdocHashedBytes is the bytes t's hasher reads of the key at p, as the runtime's typehash walks
-// it: a string's bytes, an interface's dynamic value, each field but a blank one, each element.
 func pmdocHashedBytes(t *abi.Type, p unsafe.Pointer) uintptr {
 	if t.TFlag&abi.TFlagRegularMemory != 0 {
 		return t.Size_
@@ -515,4 +574,5 @@ func pmdocHashedBytes(t *abi.Type, p unsafe.Pointer) uintptr {
 	}
 	return t.Size_
 }
+
 `

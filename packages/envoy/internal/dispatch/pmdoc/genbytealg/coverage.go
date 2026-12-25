@@ -46,8 +46,25 @@ func coverageOverlay(root string) (map[string][]byte, error) {
 			return nil, err
 		}
 	}
-	return map[string][]byte{"internal/coverage/cfile/pmdoc_counted.go": []byte(coverageCountedSource)}, nil
+	return map[string][]byte{
+		"internal/coverage/cfile/pmdoc_counted.go": []byte(coverageCountedSource),
+		"strings/pmdoc_counted.go":                 []byte(coverageEmptyLoopSource),
+	}, nil
 }
+
+const coverageEmptyLoopSource = `package strings
+
+import _ "unsafe"
+
+//go:linkname pmdocCountedEmptyLoop
+//go:noinline
+func pmdocCountedEmptyLoop(s string) int {
+	last := -1
+	for last = range s {
+	}
+	return last
+}
+`
 
 const coverageCountedSource = `package cfile
 
@@ -114,7 +131,7 @@ func pmdocPrepareStatements(selected []string) error {
 				blocks := make([]uint32, len(desc.Units))
 				for i, unit := range desc.Units {
 					if unit.Parent == 0 {
-						blocks[i] = unit.NxStmts
+						blocks[i] = max(unit.NxStmts, 1)
 					}
 				}
 				functions[id] = blocks
@@ -157,7 +174,11 @@ func pmdocPrepareStatements(selected []string) error {
 //
 //go:linkname pmdocReadStatements
 //go:nosplit
-func pmdocReadStatements() [2]uint64 {
+func pmdocReadStatements(begin bool) [3]uint64 {
+	native := uint64(0)
+	if begin {
+		native = pmdocNativeGuardRead(true)
+	}
 	total := uint64(0)
 	for _, counters := range pmdocStatementSections {
 		for at := 0; at < len(counters); {
@@ -167,30 +188,30 @@ func pmdocReadStatements() [2]uint64 {
 				continue
 			}
 			if n > len(counters)-at-coverage.FirstCtrOffset {
-				return [2]uint64{0, 1}
+				return [3]uint64{0, 1, native}
 			}
 			id := int32(counters[at+coverage.PkgIdOffset])
 			slot := int(id) - 1
 			if id < 0 {
 				index := -int(id)
 				if index >= len(pmdocStatementHardIDs) {
-					return [2]uint64{0, 2}
+					return [3]uint64{0, 2, native}
 				}
 				slot = pmdocStatementHardIDs[index] - 1
 			}
 			if slot < 0 || slot >= len(pmdocStatementPackages) {
-				return [2]uint64{0, 2}
+				return [3]uint64{0, 2, native}
 			}
 			pkg := &pmdocStatementPackages[slot]
 			function := int(counters[at+coverage.FuncIdOffset])
 			if function >= len(pkg.counts) || pkg.counts[function] != n {
-				return [2]uint64{0, 3}
+				return [3]uint64{0, 3, native}
 			}
 			if blocks := pkg.weights[function]; blocks != nil {
 				for i := range n {
 					work := uint64(counters[at+coverage.FirstCtrOffset+i]) * uint64(blocks[i])
 					if work > ^uint64(0)-total {
-						return [2]uint64{0, 4}
+						return [3]uint64{0, 4, native}
 					}
 					total += work
 				}
@@ -198,6 +219,9 @@ func pmdocReadStatements() [2]uint64 {
 			at += coverage.FirstCtrOffset + n
 		}
 	}
-	return [2]uint64{total, 0}
+	if !begin {
+		native = pmdocNativeGuardRead(false)
+	}
+	return [3]uint64{total, 0, native}
 }
 `

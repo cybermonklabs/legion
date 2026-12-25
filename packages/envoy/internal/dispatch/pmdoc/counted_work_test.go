@@ -122,6 +122,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
 	"TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength":           heavyBodyWriteShapes,
 	"TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly":                          nestedDirectiveShapes,
+	"TestParseRefusesAMebibyteOfQuotesInBoundedTime":                                     quoteRefusalShapes,
 	"TestRenderWritesATextUnderManyMarksInNLogNWork":                                     manyMarksShapes,
 }
 
@@ -133,7 +134,8 @@ type countedStages struct {
 func readCountedStages() countedStages {
 	work := countedBuiltinRead()
 	return countedStages{Parse: ParseWork(), Render: RenderWork(), Update: UpdateWork(), Scan: ScanWork(),
-		Std: work[0], Moved: work[1], Compared: work[2], Cleared: work[3], MapSteps: work[4], MapHashed: work[5], Spawned: work[6]}
+		Std: work[stdSearch], Moved: work[stdMoved], Compared: work[stdCompared], Cleared: work[stdCleared],
+		MapSteps: work[stdMapSteps], MapHashed: work[stdMapHashed], Spawned: work[stdSpawned]}
 }
 
 type countedMeasurement struct {
@@ -141,10 +143,12 @@ type countedMeasurement struct {
 	Bytes                   uint64
 	Stages                  countedStages
 	Outcome                 string
-	StdImported             []string              `json:",omitempty"`
-	StdImports              map[string][]string   `json:",omitempty"`
-	Checks                  map[string][7]uint64  `json:",omitempty"`
-	Buffers                 []countedBufferResult `json:",omitempty"`
+	StdImported             []string                    `json:",omitempty"`
+	StdImports              map[string][]string         `json:",omitempty"`
+	StdSources              map[string]countedStdSource `json:",omitempty"`
+	Checks                  map[string]stdCheckResult   `json:",omitempty"`
+	NativeFamilies          map[string][]string         `json:",omitempty"`
+	Buffers                 []countedBufferResult       `json:",omitempty"`
 }
 
 var countedBuild struct {
@@ -156,7 +160,6 @@ var countedBuild struct {
 	noneErr             error
 }
 
-// TestMain removes the shared build directory after all tests that use it have ended.
 func TestMain(m *testing.M) {
 	code := testwait.Run(m)
 	if countedBuild.dir != "" {
@@ -526,8 +529,11 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 const countedWindowMemoryLimit = 256 << 20
 
 func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
-	if err := countedStatementsPrepare(countedStdPackages); err != nil {
+	if err := countedStatementsPrepare(countedStdInstrumented(countedStdSources)); err != nil {
 		t.Fatalf("prepare standard-library statement window: %v", err)
+	}
+	if err := countedNativePrepare(countedNativeEntries(countedNativeFamilies)); err != nil {
+		t.Fatalf("prepare selected native guard: %v", err)
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
@@ -541,9 +547,9 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	runtime.ReadMemStats(&before)
 	countedBuiltinStart()
 	start := readCountedStages()
-	stdStart := countedStatementsRead()
+	stdStart := countedStatementsRead(true)
 	result := callCountedOperation(run)
-	stdEnd := countedStatementsRead()
+	stdEnd := countedStatementsRead(false)
 	end := readCountedStages()
 	countedBuiltinStop()
 	runtime.ReadMemStats(&after)
@@ -559,6 +565,7 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 		Update: end.Update - start.Update, Scan: end.Scan - start.Scan, Std: end.Std - start.Std,
 		Moved: end.Moved - start.Moved, Compared: end.Compared - start.Compared, Cleared: end.Cleared - start.Cleared,
 		MapSteps: end.MapSteps - start.MapSteps, MapHashed: end.MapHashed - start.MapHashed, Spawned: end.Spawned - start.Spawned}
+	checkCountedNativeWindow(t, stdStart[2], stdEnd[2])
 	measured.Stages.StdStatements = countedStatementGrowth(t, stdStart, stdEnd)
 	measured.Outcome = result.outcome(t)
 	return measured
@@ -702,6 +709,7 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 		if err != nil {
 			return countedProfile{}, err
 		}
+		statements = max(statements, 1)
 		if !std {
 			hi, work := bits.Mul64(statements, count)
 			if hi != 0 || work > math.MaxUint64-result.total {

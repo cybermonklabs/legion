@@ -1,40 +1,35 @@
 kind: Changed
 body: |-
-  `pmdoc`'s counted tests (`pmdoc_counted_test`) now count the standard library's and the Go
-  builtins' work, in stages of their own. Runtime search and builtin counts are credited only to
-  the goroutine that runs the operation. They count the bytes the searches of `internal/bytealg`, its comparison of order
-  (`Compare`, the runtime's `cmpstring`) and SHA-256's blocks read: at each build of the counted
-  binary, `genbytealg` generates an overlay from the GOROOT the build compiles with, which builds
-  the Go form of each the Go SDK writes in assembly on amd64 and arm64 and counts the bytes each
-  read. The same overlay counts the bytes `copy` and `append` move, the bytes `==`, `!=` and
-  `bytes.Equal` inspect up to the first word that differs, the bytes `clear` zeroes, and the
-  groups, slots and calls each map operation visits with the key bytes each of its hashes reads.
-  It leaves out the runtime's own copies and zeroing for allocation, growth, collection and
-  profiling, which the count of bytes allocated bounds, and routes only `bytes.growSlice`'s
-  exact fresh nil-append initialization through that allocation accounting. Its subsequent
-  copy and explicit or reused-capacity clears remain counted. The tests also count process-wide
-  statement growth during the operation window for each standard-library package reached by
-  `pmdoc` or a package it builds with whose loops over
-  its caller's data are Go, among them `strings`, `bytes`, `slices`, `regexp`, `html`, `strconv`,
-  `fmt`, `encoding/json` and `net/url`. The build lists the standard-library packages `pmdoc` and
-  each of its packages import with `go list`, and the tests refuse a binary in which they reach a
-  standard-library package the tests neither count nor give a reason to leave out.
-  An uninstrumented in-process coverage reader prepares package metadata, statement weights,
-  package IDs and counter sections before the allocation and builtin window opens, so its
-  collection does not count itself. Standard-library statements are not goroutine-local.
-  Each growth leaf holds the growth of each count as it holds its statements', and fails an operation that
-  starts a goroutine, whose work no count would see. A comparison of a leaf's two sizes, and of
-  each counted step, fails where the busiest coverage counter at the smaller size, grown by the
-  square of the ratio of the sizes, reaches 2^32, at which the counter wraps. The `a_b&` render
-  of `TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText` is judged by these counts at
-  2 KiB, 32 KiB and 512 KiB (its `a_b&/Render steps` leaf) instead of by its CPU time, so no
-  machine's speed or load decides it. A search for `;` from each `&` over the rest of the text
-  fails it, whether it is a loop in pmdoc, a `strings.IndexByte` or a `strings.LastIndexAny`. The
-  build refuses an `internal/bytealg`, runtime equality or SHA-256 block with a file or a function
-  the generator has no rule for, whatever the file's build constraints. The build prepares a
-  private GOROOT with generated SDK sources as real files and untouched files or directories
-  shared by symlink. Coverage tools read that root directly, so both changed and newly added
-  sources are visible without relying on their support for Go's overlay flag.
+  `pmdoc`'s counted tests now measure standard-library statements and the Go builtins' work
+  instead of using CPU time for the `a_b&` render and the refusal of a mebibyte of quotes.
+  The render is checked at 2 KiB, 32 KiB and 512 KiB; the refusal retains its `ErrSchema`
+  checks at 64 KiB and 1 MiB and its bound of 48 times the work for 16 times the input.
+  Runtime counts belong only to the goroutine that runs the operation. They include the
+  bytes searched or compared for order, SHA-256 block bytes, the bytes `copy` and `append`
+  move, the bytes equality inspects, the bytes `clear` zeroes, map steps and hashed key
+  bytes, and the bytes `len([]rune(s))` scans. A leaf also fails if its operation starts
+  a goroutine. The live check requires one counted start for one `go` statement.
+  Standard-library statements are counted across the process during the operation.
+  Coverage follows the full standard-library import closure, including callable packages
+  imported only for constants or interfaces. A selected-build source inventory refuses
+  declarations-only exclusions that acquire executable input. Architecture-specific packages
+  are checked only when selected; every selected package with Go bodies must hold coverage.
+  For the nine selected non-syscall native compute families, the counted build derives
+  the selected architecture's native entry declarations from `go list` and installs
+  process-wide invocation and in-flight guards inside the statement reader. Any unaccounted
+  entry execution refuses the measured window by entry name; missing guard metadata fails closed.
+  An empty coverage block contributes one unit for each execution rather than disappearing.
+  Generic map hashes count their key bytes once, while fast string hashes retain
+  their direct byte counts.
+  The runtime's own allocation, growth and profiling copies and zeroing remain bounded
+  by allocated bytes instead. This includes only the fresh allocation in
+  `bytes.growSlice`; its subsequent copy and all explicit or reused-capacity clears
+  stay counted. The statement reader adds no allocation or work to its own window.
+  Each growth leaf bounds every count with its existing growth limit. A comparison
+  fails when the busiest raw coverage count at the smaller size, multiplied by the
+  square of the input growth, reaches 2^32. The build refuses missing or changed
+  runtime rune-counting, goroutine-start, map-hash adapter, equality and coverage hooks
+  instead of silently returning zero counts.
 time: 2026-12-23T02:00:00Z
 custom:
     Issue: INFRA-8087
