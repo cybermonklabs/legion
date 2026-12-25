@@ -94,21 +94,25 @@ export function stageMarksMissingStart(project: string, since: number) {
 }
 /**
  * The coverage note for a project whose stage marks the writer could not read since `since`. With
- * `unread`, the read named that many issues it has no marks for and the project's other issues have
- * the marks of this refresh, so the note says both; without it, the project has no marks at all.
+ * `unread`, this refresh read the project and the store answered for every issue but that many, so
+ * the note gives the count; it says the other issues are current only when there are others, which
+ * `of` gives as the number of issues the read asked for. Without `unread`, the project has no marks.
  */
 export function stageMarksMissingDetail(
   project: string,
   since: number,
   cause: string,
-  unread?: number
+  unread?: { issues: number; of: number }
 ) {
   const start = `${stageMarksMissingStart(project, since)}${cause}.`;
   if (unread === undefined) return start;
-  return `${start} ${unread} issue${unread === 1 ? "" : "s"} of ${project} ${
-    unread === 1 ? "is" : "are"
-  } unread since then; the other issues' marks are from this refresh.`;
+  const count = `${unread.issues} of ${unread.of} issue${unread.of === 1 ? "" : "s"} of ${project}`;
+  if (unread.issues >= unread.of) return `${start} ${count} had no answer in this refresh.`;
+  return `${start} ${count} had no answer in this refresh; the other issues' marks are from it.`;
 }
+
+/** Unread issue keys in one log line, so one project's keys cannot make an unbounded line. */
+const unreadKeysPerLine = 50;
 
 function revisionRetreated(revision: string, saved: string | null): boolean {
   return (
@@ -1415,7 +1419,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // stage marks, and the coverage says so. (The reader retries an unavailable store; a
         // read the store refuses, such as one past its memory limit, fails at once.)
         // Every other read keeps the rule that a failure keeps the last whole generation.
-        const stageGaps = new Map<string, { since: number; cause: string; unread?: number }>();
+        const stageGaps = new Map<
+          string,
+          { since: number; cause: string; unread?: { issues: number; of: number } }
+        >();
+        const publishedWithout: string[] = [];
         if (sources.stageMarkers) {
           operation = stage("reading stage marks");
           const projects = new Set(knownProjects.all().map(({ project }) => project));
@@ -1439,10 +1447,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               continue;
             }
             const rows: MarkerRecord[] = [];
+            const issueKeys = projectIssueKeys.all(project).map(({ issue_key }) => issue_key);
             try {
               // The project's issues, so the read takes them in parts. Without them it would
               // read the whole project, which the store refuses past its memory limit.
-              const issueKeys = projectIssueKeys.all(project).map(({ issue_key }) => issue_key);
               for await (const row of sources.stageMarkers(
                 { ...sessionCut, issueKeys },
                 project,
@@ -1455,18 +1463,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               if (signal.aborted) throw error;
               const cause = readFailureCause(error);
               stageGaps.set(project, { since, cause });
-              // An unavailable store marks the rest of the projects with the same cause.
               if (error instanceof StoreUnavailableError) unavailable = cause;
-              // A read in parts names the issues it has no marks for, so what it did return is
-              // whole for every other issue: those marks are stored, the note says how many
-              // issues stay unread, and the log says the project published. Any other failure
-              // stops after an unknown part of the project, so none of its rows are stored and
-              // the log says the project could not be read.
               if (error instanceof UnreadIssuesError) {
-                stageGaps.set(project, { since, cause, unread: error.issueKeys.length });
-                console.warn(
-                  `Activity published the stage marks of ${project} without ${error.issueKeys.length} issues the store did not answer: ${error.issueKeys.join(", ")}.`
-                );
+                const unread = { issues: error.issueKeys.length, of: issueKeys.length };
+                stageGaps.set(project, { since, cause, unread });
+                for (let start = 0; start < error.issueKeys.length; start += unreadKeysPerLine)
+                  publishedWithout.push(
+                    `Activity stored the stage marks of ${project} of every issue but ${unread.issues} of ${unread.of}. Unread issues (${start + 1} to ${Math.min(start + unreadKeysPerLine, unread.issues)}): ${error.issueKeys.slice(start, start + unreadKeysPerLine).join(", ")}.`
+                  );
               } else {
                 console.error(`Activity could not read the stage marks of ${project}.`, error);
                 continue;
@@ -1832,8 +1836,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         } finally {
           publishMs = performance.now() - started;
         }
-        // The publish committed: kept surfaces hear it before anything after it can throw.
+        // The publish committed: kept surfaces hear it before anything after it can throw, and
+        // the stage marks of a partly read project are in the generation, so the log can say so.
         announcePublished(keptSteps, published.id);
+        for (const line of publishedWithout) console.warn(line);
         keptSteps = [];
         // A publish writes the whole generation into the WAL. Once it is checkpointed, truncating
         // it gives its page-cache pages back to the read model file, which reads need resident.

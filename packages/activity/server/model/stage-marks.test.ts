@@ -14,7 +14,7 @@ const [firstCut, secondCut, thirdCut] = [hour, 2 * hour, 3 * hour].map((observed
 // The store's answer to a read past its per-query memory limit.
 const memoryLimit = () => new StoreResponseError(500, 241);
 const outOfMemory = readFailureCause(memoryLimit());
-const note = (project: string, since: number, unread?: number) =>
+const note = (project: string, since: number, unread?: { issues: number; of: number }) =>
   stageMarksMissingDetail(project, since, outOfMemory, unread);
 
 const stageMark = (project: string, id = `stage-${project}`): MarkerRecord => ({
@@ -59,6 +59,16 @@ function source(failing: ReadonlySet<string>): Sources {
   };
 }
 
+/** The two projects of `source`, with a second issue in OPS, so a count of 2 has a meaning. */
+const twoIssues: Sources = {
+  ...source(new Set()),
+  async *issues() {
+    yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    yield { key: "OPS-1", project: "OPS", title: null, status: null, ancestors: [] };
+    yield { key: "OPS-2", project: "OPS", title: null, status: null, ancestors: [] };
+  },
+};
+
 const marks = (model: ReturnType<typeof openModel>) =>
   model.db
     .query<{ id: string }, []>("SELECT id FROM markers ORDER BY id")
@@ -91,8 +101,6 @@ test("a project whose stage marks read fails publishes without them, says since 
   }
 });
 
-// Fails if the writer logs the cause before it records the failure: an error whose own fields
-// throw would then take the record with it, and the page would show the getter's words.
 test("a failure whose cause cannot be read is still recorded", async () => {
   const model = openModel(":memory:");
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
@@ -148,7 +156,7 @@ test("any other source that fails keeps the last whole generation, and its cause
   }
 });
 
-test("a read that fails after some rows publishes none of them, and a failure after a recovery starts a new since time", async () => {
+test("a read that fails after some rows publishes none of them, says nothing of other issues, and a failure after a recovery starts a new since time", async () => {
   const model = openModel(":memory:");
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   const midway = (failing: boolean): Sources => ({
@@ -162,6 +170,10 @@ test("a read that fails after some rows publishes none of them, and a failure af
     await model.refresh(midway(true), firstCut, signal());
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO"]);
     expect(notes(model)).toEqual([note("OPS", hour)]);
+    expect(notes(model)[0]).not.toContain("in this refresh");
+    expect(errors.mock.calls.flat().join(" ")).toContain(
+      "Activity could not read the stage marks of OPS."
+    );
     await model.refresh(midway(false), secondCut, signal());
     expect(notes(model)).toEqual([]);
     await model.refresh(midway(true), thirdCut, signal());
@@ -259,92 +271,101 @@ test("a project read that names the issues it has no marks for publishes the mar
       signal()
     );
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO", "stage-OPS"]);
-    expect(notes(model)).toEqual([note("OPS", hour, 1)]);
+    expect(notes(model)).toEqual([note("OPS", hour, { issues: 1, of: 1 })]);
   } finally {
     errors.mockRestore();
     model.close();
   }
 });
 
-// Fails if the note says a project has no stage marks while only some of its issues are unread: a
-// reader then reads a whole project as missing, and reads its other issues' marks as older than
-// they are.
-test("the note of a partly read project says how many issues are unread and that the rest is current", async () => {
+test("the note of a partly read project gives the count and says the rest is current", async () => {
   const model = openModel(":memory:");
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
-  const warnings = spyOn(console, "warn").mockImplementation(() => undefined);
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation((...parts: unknown[]) => {
+    warnings.push(parts.join(" "));
+  });
   try {
     const partly: Sources = {
-      ...source(new Set()),
+      ...twoIssues,
       async *stageMarkers(_cut, project) {
         yield stageMark(project);
-        if (project === "OPS") throw new UnreadIssuesError(["OPS-2", "OPS-3"], memoryLimit());
+        if (project === "OPS") throw new UnreadIssuesError(["OPS-2"], memoryLimit());
       },
     };
     await model.refresh(partly, firstCut, signal());
     await model.refresh(partly, secondCut, signal());
-    const [shown] = notes(model);
-    expect(shown).toContain("Stage marks of OPS are missing since");
-    expect(shown).toContain("2 issues of OPS are unread since then");
-    expect(shown).toContain("the other issues' marks are from this refresh");
-    // The time of the first read that left issues unread, not of the newest refresh.
-    expect(shown).toBe(note("OPS", hour, 2));
-    // The log says the project published, so a reader does not take the line for a lost project.
+    expect(notes(model)).toEqual([
+      "Stage marks of OPS are missing since 1 Jan, 01:00 UTC: " +
+        "the store refused the read because it ran out of memory (ClickHouse 241). " +
+        "1 of 2 issues of OPS had no answer in this refresh; the other issues' marks are from it.",
+    ]);
     expect(errors.mock.calls.flat().join(" ")).not.toContain("OPS");
-    expect(warnings.mock.calls.flat().join(" ")).toContain(
-      "Activity published the stage marks of OPS without 2 issues the store did not answer"
-    );
+    expect(warnings).toEqual([
+      "Activity stored the stage marks of OPS of every issue but 1 of 2. " +
+        "Unread issues (1 to 1): OPS-2.",
+      "Activity stored the stage marks of OPS of every issue but 1 of 2. " +
+        "Unread issues (1 to 1): OPS-2.",
+    ]);
   } finally {
-    warnings.mockRestore();
+    warn.mockRestore();
     errors.mockRestore();
     model.close();
   }
 });
 
-// Fails if a project whose whole read failed carries the words of a partly read one: it has no
-// Fails if the note keeps a count from an earlier refresh: the number must follow the store, so an
-// issue that fits again leaves the count and brings its marks in.
-test("the count falls when an issue the store refused fits again", async () => {
+test("the note of a project whose issues were all unread does not call the rest current", async () => {
   const model = openModel(":memory:");
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
-  const warnings = spyOn(console, "warn").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    await model.refresh(
+      {
+        ...source(new Set()),
+        async *stageMarkers(_cut, project) {
+          if (project === "OPS") throw new UnreadIssuesError(["OPS-1"], memoryLimit());
+          yield stageMark(project);
+        },
+      },
+      firstCut,
+      signal()
+    );
+    expect(notes(model)).toEqual([
+      "Stage marks of OPS are missing since 1 Jan, 01:00 UTC: " +
+        "the store refused the read because it ran out of memory (ClickHouse 241). " +
+        "1 of 1 issue of OPS had no answer in this refresh.",
+    ]);
+    expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO"]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("the count falls when an issue the store refused fits again, and its marks arrive", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
   try {
     const refused = (keys: readonly string[]): Sources => ({
-      ...source(new Set()),
+      ...twoIssues,
       async *stageMarkers(_cut, project) {
         yield stageMark(project);
-        if (project === "OPS" && keys.length > 0) {
-          yield stageMark(project, "stage-OPS-3");
-          throw new UnreadIssuesError(keys, memoryLimit());
-        }
+        if (project !== "OPS") return;
+        if (!keys.includes("OPS-2"))
+          yield { ...stageMark(project, "stage-OPS-2"), issueKey: "OPS-2" };
+        if (keys.length > 0) throw new UnreadIssuesError(keys, memoryLimit());
       },
     });
-    await model.refresh(refused(["OPS-2", "OPS-3"]), firstCut, signal());
-    expect(notes(model)).toEqual([note("OPS", hour, 2)]);
-    await model.refresh(refused(["OPS-2"]), secondCut, signal());
-    expect(notes(model)).toEqual([note("OPS", hour, 1)]);
-    expect(marks(model)).toContain("stage-OPS-3");
-    await model.refresh(refused([]), thirdCut, signal());
+    await model.refresh(refused(["OPS-2"]), firstCut, signal());
+    expect(notes(model)).toEqual([note("OPS", hour, { issues: 1, of: 2 })]);
+    expect(marks(model)).not.toContain("stage-OPS-2");
+    await model.refresh(refused([]), secondCut, signal());
     expect(notes(model)).toEqual([]);
+    expect(marks(model)).toContain("stage-OPS-2");
   } finally {
-    warnings.mockRestore();
-    errors.mockRestore();
-    model.close();
-  }
-});
-
-// marks at all, so nothing of it is current.
-test("the note of a project with no marks at all keeps its own words", async () => {
-  const model = openModel(":memory:");
-  const errors = spyOn(console, "error").mockImplementation(() => undefined);
-  try {
-    await model.refresh(source(new Set(["OPS"])), firstCut, signal());
-    expect(notes(model)).toEqual([note("OPS", hour)]);
-    expect(notes(model)[0]).not.toContain("unread since then");
-    expect(errors.mock.calls.flat().join(" ")).toContain(
-      "Activity could not read the stage marks of OPS."
-    );
-  } finally {
+    warn.mockRestore();
     errors.mockRestore();
     model.close();
   }
