@@ -26,6 +26,7 @@ tool_harness_test(
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
         ".github/workflows/aws-provider.yaml",
+        ".github/workflows/dispatch-ci-inputs.yaml",
         ".github/workflows/dispatch-grant-backfill.yaml",
         ".github/workflows/image-candidate.yaml",
         ".github/workflows/image-candidate-build.yaml",
@@ -47,9 +48,27 @@ tool_harness_test(
         ".github/scripts/check-release-credentials.sh",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
+        ".github/workflows/dispatch-ci-inputs.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "dispatch_ci_input_scan_test",
+    size = "small",
+    src = ".github/scripts/dispatch-ci-input-scan.test.sh",
+    cacheable = True,
+    data = [
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/dispatch-ci-input-inventory.py",
+        ".github/scripts/dispatch-ci-input-scan.sh",
+        "MODULE.bazel",
+        "//packages/envoy/scripts:dispatch-build-pins.txt",
+    ],
+    tags = ["block-network"],
+    tools = ["zstd"],
 )
 
 # keep
@@ -94,6 +113,32 @@ harness_test(
         ".github/scripts/release-push.sh",
         "//packages/daemon:go.mod",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "check_ci_workflow_steps",
+    size = "small",
+    src = ".github/scripts/check-ci-workflow-steps.sh",
+    data = [
+        ".github/workflows/ci.yaml",
+        ".github/workflows/main-cache.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_selection_inputs_test",
+    size = "small",
+    src = ".github/scripts/ci-selection-inputs.test.sh",
+    data = [
+        ".github/scripts/ci-selection-inputs.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
 )
 
 # keep
