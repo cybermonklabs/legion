@@ -97,7 +97,16 @@ export interface CitingDocument {
   })[];
 }
 
+function profile(stage: string, started: number, state?: string): void {
+  console.log("EXCERPT_PROFILE", JSON.stringify({
+    stage,
+    ms: Math.round(performance.now() - started),
+    ...(state === undefined ? {} : { state }),
+  }));
+}
+
 async function awaitBlockIndexSettled(artifactId: string, what: string): Promise<void> {
+  const started = performance.now();
   const id = sqlLiteral(artifactId);
   const queued = (table: string, kinds: string) =>
     `'${table}', exists (select 1 from ${table} where kind in (${kinds}) and id = ${id}::uuid)`;
@@ -106,6 +115,7 @@ async function awaitBlockIndexSettled(artifactId: string, what: string): Promise
     await expect
       .poll(
         async () => {
+          const prior = seen;
           seen = await sql(
             `select json_build_object('version', b.version, 'store_version', b.store_version,
                'store_owed_at', b.store_owed_at,
@@ -117,6 +127,7 @@ async function awaitBlockIndexSettled(artifactId: string, what: string): Promise
                ${queued("refs_grammar_owed", "'artifact', 'scope'")})::text
              from document_block_versions b where b.artifact_id = ${id}::uuid`
           );
+          if (seen !== prior) profile(`${what} index transition`, started, seen);
           if (seen === "") return false;
           const { version, store_version, store_owed_at, ...queues } = JSON.parse(seen) as {
             version: number | null;
@@ -133,6 +144,7 @@ async function awaitBlockIndexSettled(artifactId: string, what: string): Promise
         { timeout: 120_000 }
       )
       .toBe(true);
+    profile(`${what} index settled`, started);
   } catch (error) {
     throw new Error(`${what}: the document's index did not settle; the last read was ${seen}`, {
       cause: error,
@@ -200,13 +212,16 @@ async function seedCitingDocument(
   target: ExcerptTarget,
   cuts: readonly StoredCut[]
 ): Promise<CitingDocument> {
+  const created = performance.now();
   const paragraphs = cuts.map((_, index) => `Cut ${index + 1} of ${word} cites ${target.address}.`);
   const { artifact } = await createProjectDocument(
     PROJECT,
     { content: `${paragraphs.join("\n\n")}\n`, name: `${word}.md` },
     { process: "a" }
   );
+  profile(`${word} created`, created);
   await awaitBlockIndexSettled(artifact.id, `${word}.md`);
+  const hooked = performance.now();
   const excerpts: (SeededExcerpt & { readonly blockId: string; readonly cut: string })[] = [];
   for (const [index, cut] of cuts.entries()) {
     const block = await blockId(artifact.id, paragraphs[index] ?? "");
@@ -241,6 +256,7 @@ async function seedCitingDocument(
       text: (text) => text === cut.excerpt,
     });
   }
+  profile(`${word} cuts installed`, hooked);
   return { excerpts, id: artifact.id, slug: artifact.slug, word };
 }
 
@@ -278,6 +294,7 @@ export interface ReferencedExcerpts {
 }
 
 export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
+  const started = performance.now();
   await createProject({ key: PROJECT, name: "Drawing" });
   const target = await seedTarget("drawntarget.md");
   const [checkedHeading, uncheckedHeading, checkedQuote, uncheckedQuote] = formFixtures();
@@ -394,6 +411,7 @@ export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
     text: (text) => text.trimEnd() === code.markdown.trimEnd(),
     words: "code CHARLIE",
   };
+  const literalsStarted = performance.now();
   const literal = await Promise.all(
     [
       { name: "c-drawing's over-wide-table text", text: overWideTableText(checkedHeading) },
@@ -420,7 +438,9 @@ export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
       };
     })
   );
+  profile("drawncuts literals stored", literalsStarted);
   const host = await createIssue({ force: true, project: PROJECT, title: "Picker host" });
+  profile("drawncuts full fixture", started);
   return { ask, askPart, citing, comment, host: host.key, literal, target };
 }
 
@@ -437,6 +457,7 @@ export interface KeptExcerpts {
 export type SeededMention = SeededExcerpt & { readonly heading: string };
 
 export async function seedKeptExcerpts(): Promise<KeptExcerpts> {
+  const started = performance.now();
   await createProject({ key: PROJECT, name: "Drawing" });
   const target = await seedTarget("kepttarget.md");
   const after = wordsAfterFixture();
@@ -507,12 +528,15 @@ export async function seedKeptExcerpts(): Promise<KeptExcerpts> {
     selected: [],
     text: answerFixture.markdown,
   });
+  const calloutsStarted = performance.now();
   const [mention, ...callouts] = await Promise.all([
     seedFormMention(target),
     seedCalloutMention(target, "unindexed"),
     seedCalloutMention(target, "indexed"),
   ]);
+  profile("keptcuts callouts seeded", calloutsStarted);
   const host = await createIssue({ force: true, project: PROJECT, title: "Picker host" });
+  profile("keptcuts full fixture", started);
   return {
     answered: { fixture: answerFixture, id: answered.id },
     ask,
