@@ -80,11 +80,45 @@ for name in os.listdir(sys.argv[1]):
         sys.exit("GoCgoStdlibCache: %s is not a Zig 0.17.1 manifest: no end byte at %d of %d" % (path, off, len(data)))
     open(path, "wb").write(data)
 EOF
+cat > "$tmp/toolexec.sh" <<EOF
+#!/bin/sh
+tool=\\$1
+shift
+case "\\${tool##*/}" in
+compile)
+    prev=
+    for arg in "\\$@"; do
+        if [ "\\$prev" = -p ]; then echo "\\$arg" >> "$tmp/compiled"; break; fi
+        prev=\\$arg
+    done
+    ;;
+esac
+exec "\\$tool" "\\$@"
+EOF
+chmod +x "$tmp/toolexec.sh"
+mkdir -p "$tmp/second/zig-cache/global"
+cp -R "$zig_out/b" "$zig_out/h" "$zig_out/o" "$tmp/second/zig-cache/global/"
+chmod -R u+w "$tmp/second/zig-cache/global"
+touch "$tmp/zig-mark"
 find "$out" -type f -name '*-[ad]' -exec touch -d '2 hours ago' {} +
 find "$out" -type f -name '*-[ad]' | sort > "$tmp/seeded"
 mv "$GOROOT" "$tmp/sdk-moved"
-GOROOT="$tmp/sdk-moved" CC="$tmp/bin2/zig-cc.sh" LEGION_ZIG="$tmp/zig/zig" CGO_CFLAGS="-O2 -g -DGO_CGO_STDLIB_CACHE_SECOND_BUILD" \\
-    "$tmp/sdk-moved/bin/go" test -trimpath -count=1 .
+GOROOT="$tmp/sdk-moved" CC="$tmp/bin2/zig-cc.sh" LEGION_ZIG="$tmp/zig/zig" TEST_TMPDIR="$tmp/second" \\
+    CGO_CFLAGS="-O2 -g -DGO_CGO_STDLIB_CACHE_SECOND_BUILD" \\
+    "$tmp/sdk-moved/bin/go" test -toolexec "$tmp/toolexec.sh" -trimpath -count=1 .
+sort -u "$tmp/compiled" > "$tmp/compiled-set"
+printf '%s\\n' cgo.test runtime/cgo > "$tmp/compiled-want"
+if ! cmp -s "$tmp/compiled-set" "$tmp/compiled-want"; then
+    echo "GoCgoStdlibCache: the second build did not reuse the seed; it compiled" >&2
+    comm -3 "$tmp/compiled-want" "$tmp/compiled-set" | sed 's/^/    /' >&2
+    exit 1
+fi
+find "$tmp/second/zig-cache/global/o" -newer "$tmp/zig-mark" -type f -printf '%f\\n' | sort -u > "$tmp/zig-written"
+if grep -q -E 'compiler_rt|ubsan' "$tmp/zig-written"; then
+    echo "GoCgoStdlibCache: the second build rebuilt Zig runtime libraries the seed is meant to carry:" >&2
+    grep -E 'compiler_rt|ubsan' "$tmp/zig-written" | sed 's/^/    /' >&2
+    exit 1
+fi
 find "$out" -type f -name '*-[ad]' -newermt '1 hour ago' | sort > "$tmp/used"
 comm -23 "$tmp/seeded" "$tmp/used" | xargs -r rm -f --
 comm -13 "$tmp/seeded" "$tmp/used" | xargs -r rm -f --
