@@ -157,6 +157,14 @@ func VersionDisplayTree(artifactID string, encoded []byte) ([]byte, error) {
 	if err := StampVersionBlockIDs(artifactID, tree); err != nil {
 		return nil, err
 	}
+	planted := false
+	Walk(tree, func(node *Node) bool {
+		if id, written := storedBlockID(node); !planted && written && IsTypedBlock(node.Type) {
+			node.SetID(id + "0")
+			planted = true
+		}
+		return true
+	})
 	stamped, err := json.Marshal(tree.toDisplayJSON())
 	if err != nil {
 		return nil, fmt.Errorf("pmdoc: encode the stamped display tree: %w", err)
