@@ -14,12 +14,17 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  statePullRequestFieldsRemovedContract,
 		states: func(*testing.T) []State { return []State{pullRequestFieldsState()} },
-		answers: func(*testing.T) map[AnswerID]answerFixture {
+		answers: func(t *testing.T) map[AnswerID]answerFixture {
 			below := entryNumber(statePullRequestFieldsRemovedContract) - 1
 			historical := stateFor(pullRequestFieldsState(), below, below, nil)
+			values := stateFor(stateCarryingEveryDeclaredValue(t), below, below, nil)
+			issues := []any{historical.Issues["LEGION-208"]}
+			for _, key := range slices.Sorted(maps.Keys(values.Issues)) {
+				issues = append(issues, values.Issues[key])
+			}
 			return map[AnswerID]answerFixture{
-				AnswerState:       {bodies: []any{historical}},
-				AnswerIssueRecord: {bodies: []any{historical.Issues["LEGION-208"]}},
+				AnswerState:       {bodies: []any{historical, values}},
+				AnswerIssueRecord: {bodies: issues},
 			}
 		},
 		carry: func(state State) State {
@@ -60,9 +65,9 @@ func pullRequestFieldsState() State {
 					PullRequests: []CloseWaitPullRequestView{{Repo: "acme/gadgets", Number: 7, Hold: "open", Since: at}},
 					Checks:       []CloseWaitCheckView{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "it failed", Since: at}},
 					Production: &CloseWaitProductionView{State: "open", Generation: 3, Merge: head,
-						Outcome: "pass", NextLookAt: &at, Since: at},
+						OpenedAt: &at, Outcome: "pass", NextLookAt: &at, Since: at},
 					ProductionChecks: []CloseWaitProductionView{{State: "open", Generation: 3, Merge: head,
-						Outcome: "pass", NextLookAt: &at, Since: at}},
+						OpenedAt: &at, Outcome: "pass", NextLookAt: &at, Since: at}},
 					Defects: []CloseWaitDefectView{{ID: "7", Kind: "defect", Role: "merger", Text: "the retry never stops",
 						Head: head, Check: "c-after", Since: at}},
 					NextChanges: 2,

@@ -310,6 +310,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
 			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
 		}
+		setPull := PullRequestView{Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+			State:      string(pullRequestStateWords[i%len(pullRequestStateWords)]),
+			MergeState: string(mergeWords[i%len(mergeWords)])}
 		issues[key] = Issue{
 			Key:           key,
 			Generation:    1,
@@ -331,6 +334,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", State: "open",
 				MergeState: string(mergeWords[i%len(mergeWords)]),
 			},
+			PullRequests: []SetPullRequestView{{PullRequestView: setPull, Task: "default"}},
 			MergeWait: &MergeWaitView{
 				WaitsOn: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", MergeState: string(mergeWords[i%len(mergeWords)]),
 				StateReadAt: &at, HeadUpdatedAt: &at, CheckRuns: 2,
