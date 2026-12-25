@@ -7,7 +7,7 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
@@ -17,6 +17,7 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { REGISTRATION_STREAM_ID, registrationMarkerSource } from "../../test/native/frame-builders";
 import {
   answered,
   called,
@@ -47,9 +48,9 @@ import { randomId128 } from "../native/ids";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // A context's activation point after a restore of ENVOY_MAILBOXES, on the three-server cluster:
-// its registration marker in force when that marker is stored above the restore's
-// `restored_through`, and otherwise the first `rebuild_complete` above it; when the tail answer
-// leaves `restored_through` out, its registration marker in force. The catch-up stand-in names a
+// the first marker of its registration pair in force stored above the restore's
+// `restored_through`, and never a `rebuild_complete`; when the tail answer leaves
+// `restored_through` out, its registration marker in force. The catch-up stand-in names a
 // row's boundary in its tail answer for the new identity, which the library reads through the
 // contracts' tail decoder. Each row names that boundary before it stores the new stream's first
 // item, since the stand-in captures it with the identity when it serves the tail check; a row
@@ -82,6 +83,12 @@ const N2 = scoped(LATE, ALPHA);
 const LOST = "sess-restore-lost-marker";
 const C3 = scoped(LOST, ALPHA, BRAVO);
 const W3 = scoped(LOST, BRAVO);
+const LATE_MARKER = "sess-restore-late-marker";
+const L3B = scoped(LATE_MARKER, ALPHA, BRAVO);
+const W3B = scoped(LATE_MARKER, BRAVO);
+const LATE_MARKER_KEPT = "sess-restore-late-marker-kept";
+const L3BK = scoped(LATE_MARKER_KEPT, ALPHA, BRAVO);
+const W3BK = scoped(LATE_MARKER_KEPT, BRAVO);
 const FORCED = "sess-restore-forced";
 const N4 = scoped(FORCED, ALPHA);
 const FORCED_KEPT = "sess-restore-forced-kept";
@@ -111,9 +118,27 @@ function direct(sid: string, project: string, label: string): CopyOptions {
 
 describe.skipIf(!takesStandInRows)("activation after a restore", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [O1, W1, N2, C3, W3, N4, N4K, W4K, N5, W5, N5Z, W5Z, N6, W6, X].map(
-      (each) => each.user
-    ),
+    sessions: [
+      O1,
+      W1,
+      N2,
+      C3,
+      W3,
+      L3B,
+      W3B,
+      L3BK,
+      W3BK,
+      N4,
+      N4K,
+      W4K,
+      N5,
+      W5,
+      N5Z,
+      W5Z,
+      N6,
+      W6,
+      X,
+    ].map((each) => each.user),
   });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
@@ -341,7 +366,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
     await takenLive(context, before.started, direct(sid, ALPHA, "A5"));
   }
 
-  test("(1) O's registration marker, which the restore kept below restored_through, activates nothing: O reads its merged view, a sibling's rebuilt copy included, to the first rebuild_complete above it and handles no live copy before it; the new identity voids its watermark", async () => {
+  test("(1) O's registration marker, which the restore kept below restored_through, activates nothing, and fan-out's rebuild stores it again above restored_through and then a rebuild_complete: O reads its merged view, a sibling's rebuilt copy included, handles no live copy before the stored-again marker and activates there; the new identity voids its watermark", async () => {
     const o = await begin(O1);
     await storeMarker(O1);
     const a1 = direct(KEPT, ALPHA, "A1");
@@ -360,19 +385,22 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
       // O's own start read its merged view to its first marker, and may have dropped live frames.
       const dropsBefore = o.session.counters().frames.before_activation;
       // The restore keeps O's marker and A1; the rebuild then stores W's copy of an earlier
-      // source and the rebuild_complete above restored_through, and a new copy A3 comes after.
+      // source, O's marker again and the rebuild_complete above restored_through, and a new copy
+      // A3 comes after.
       const identity = await restore(2);
       const kept = await storeMarker(O1);
       const restoredA1 = await storeCopy(cluster, harness, O1.user, a1);
       expect([kept, restoredA1.seq]).toEqual([1, 2]);
       const from = o.host.events().length;
       const b2 = await storeCopy(cluster, harness, W1.user, direct(KEPT, BRAVO, "B2"));
+      const again = await storeMarker(O1, true);
       const rebuilt = await rebuildComplete(O1);
       const a3 = await storeCopy(cluster, harness, O1.user, direct(KEPT, ALPHA, "A3"));
-      await decideLive(O1, o, seen, [kept, restoredA1.seq, rebuilt, a3.seq]);
+      const live = [kept, restoredA1.seq, again, rebuilt, a3.seq];
+      await decideLive(O1, o, seen, live);
       await until("A3 handled", () => called(o.host, KEPT, from).includes(a3.digest));
       expect(called(o.host, KEPT, from)).toEqual([first.digest, b2.digest, a3.digest]);
-      expect(o.session.counters().frames.before_activation - dropsBefore).toBe(4);
+      expect(o.session.counters().frames.before_activation - dropsBefore).toBe(live.length);
       expect(readForms(O1).slice(readsBefore)[0]).toBe(true);
       const gaps = o.host
         .events()
@@ -436,6 +464,76 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
     await until("A2 handled", () => called(c.host, LOST, from).includes(a2.digest));
     expect(called(c.host, LOST, from)).toEqual([first.digest, rebuiltB1.digest, a2.digest]);
     await takenLive(C3, c, direct(LOST, ALPHA, "A3"));
+  });
+
+  /**
+   * Case 3b for `context`, whose sibling context `sibling` holds the owed copy: L registers at its
+   * earlier pair and handles A1; a follow's commit answer then names L's new pair, as after a later
+   * restore of ENVOY_NOTIFICATIONS, so L's position names the new pair before L reads the restored
+   * mailbox. The restore keeps A1 alone; the rebuild stores, where `earlierMarker`, the marker of
+   * L's earlier pair, and then a rebuild_complete; the owed sibling copy B2 and then the marker of
+   * L's new pair come after it.
+   */
+  async function lateMarker(context: Scoped, sibling: Scoped, earlierMarker: boolean) {
+    const { sid, ctx } = context.user;
+    const l = await begin(context);
+    await storeMarker(context);
+    const [earlier] = catchup.registered(sid, ctx);
+    if (earlier === undefined) throw new Error("the earlier registration is not stored");
+    const a1 = direct(sid, ALPHA, "A1");
+    const first = await storeCopy(cluster, harness, context.user, a1);
+    await positionWhen(harness, context.user, "A1 durable", (p) => p.mailbox_seq === first.seq);
+    const pair = await catchup.rebind(sid, ctx, randomId128(), 7);
+    await settled("the follow", l.session.follow([`notifications.issue.${ALPHA}.${ALPHA}-2`]));
+    await positionWhen(
+      harness,
+      context.user,
+      "the new pair, its merged view read",
+      (p) =>
+        p.registration_seq === pair.registration_seq &&
+        p.registration_stream === pair.registration_stream &&
+        p.read_seq >= first.seq
+    );
+    const seen = await observe(cluster, open, context.user);
+    catchup.hold("tail");
+    await restore(1);
+    const restoredA1 = await storeCopy(cluster, harness, context.user, a1);
+    expect(restoredA1.seq).toBe(1);
+    const from = l.host.events().length;
+    const live = [restoredA1.seq];
+    if (earlierMarker) {
+      live.push(
+        await storeFanoutMarker(harness, {
+          kind: "registration",
+          mailboxSubject: sessionMailboxSubject(sid, ctx),
+          ...registrationMarkerSource(
+            REGISTRATION_STREAM_ID,
+            BigInt(earlier.commit.registration_seq)
+          ),
+          nonce: randomId128(),
+        })
+      );
+    }
+    live.push(await rebuildComplete(context));
+    const b2 = await storeCopy(cluster, harness, sibling.user, direct(sid, BRAVO, "B2"));
+    const marker = await storeMarker(context);
+    const a2 = await storeCopy(cluster, harness, context.user, direct(sid, ALPHA, "A2"));
+    await decideLive(context, l, seen, [...live, marker, a2.seq]);
+    await until("A2 handled", () => called(l.host, sid, from).includes(a2.digest));
+    // A1 comes again with the restored mailbox, and its host answers it from its record.
+    expect(called(l.host, sid, from).filter((digest) => digest !== first.digest)).toEqual([
+      b2.digest,
+      a2.digest,
+    ]);
+    await takenLive(context, l, direct(sid, ALPHA, "A3"));
+  }
+
+  test("(3b) first run: a rebuild_complete stands above restored_through in L's mailbox, the marker of L's earlier pair before it has left by its TTL, and the owed sibling copy and then the marker of L's new pair, which L's position already names, come after it: L reads on past the rebuild_complete, gets the sibling copy and activates at the marker of its new pair", async () => {
+    await lateMarker(L3B, W3B, false);
+  });
+
+  test("(3b) second run: the marker of L's earlier pair, which the rebuild stored above restored_through, still stands before the rebuild_complete: L activates at neither, gets the owed sibling copy and activates at the marker of its new pair", async () => {
+    await lateMarker(L3BK, W3BK, true);
   });
 
   test("(4) first run: N registered above fan-out's checkpoint and handled copies under the old identity; the owner restarted from the checkpoint stores no stream_replaced and no rebuild_complete and copies again N's marker above restored_through, the copies N handled and those it did not, one at or below its old position: one tail read, the gap before any copy, a first write at 0 with no accounted_at, each unhandled copy given and each handled one answered already-applied, then live copies", async () => {

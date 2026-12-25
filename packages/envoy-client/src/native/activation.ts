@@ -13,11 +13,12 @@ import type { RegistrationPair } from "./positions";
  *   `Envoy-Source-Seq` (`marker_source.seq`) equals the commit answer's `registration_seq` and whose
  *   `Envoy-Source-Stream-Id` (`marker_source.stream_id`) hashes to its `registration_stream`
  *   (`markerStreamIsRegistrations`).
- * - On the `stream_replaced` path of a restore whose `restored_through` the tail answer names, 0
- *   included, for a registration answered under an earlier mailbox identity, it is that marker
- *   when the marker is stored above `restored_through`, and otherwise the first `rebuild_complete`
- *   above `restored_through`. A marker the restore kept (at or below `restored_through`) activates
- *   no context.
+ * - After a restore whose `restored_through` the tail answer names, 0 included, for a
+ *   registration answered under an earlier mailbox identity, it is the first such marker stored
+ *   above `restored_through`. A marker the restore kept (at or below `restored_through`), a marker
+ *   of an earlier pair and a `rebuild_complete` activate no context, so a context whose marker
+ *   comes late reads its merged view on past a `rebuild_complete` to the marker of its pair in
+ *   force.
  * - A tail answer that leaves `restored_through` out gives no boundary: no recorded restore kept a
  *   copy, and the context activates at the marker of its registration in force, as with no
  *   restore.
@@ -53,19 +54,17 @@ export function isActivationPoint(
   restore: StreamRestore | undefined
 ): boolean {
   const { item } = frame;
-  if (item.type !== "marker") return false;
-  if (item.marker === "registration") {
-    if (
-      registration === undefined ||
-      item.marker_source.seq !== BigInt(registration.registration_seq) ||
-      !markerStreamIsRegistrations(item.marker_source.stream_id, registration.registration_stream)
-    ) {
-      return false;
-    }
-    if (restore === undefined || registration.mailboxStreamId === restore.mailboxStreamId) {
-      return true;
-    }
-    return frame.sequence > restore.restoredThrough;
+  if (
+    item.type !== "marker" ||
+    item.marker !== "registration" ||
+    registration === undefined ||
+    item.marker_source.seq !== BigInt(registration.registration_seq) ||
+    !markerStreamIsRegistrations(item.marker_source.stream_id, registration.registration_stream)
+  ) {
+    return false;
   }
-  return restore !== undefined && frame.sequence > restore.restoredThrough;
+  if (restore === undefined || registration.mailboxStreamId === restore.mailboxStreamId) {
+    return true;
+  }
+  return frame.sequence > restore.restoredThrough;
 }
