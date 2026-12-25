@@ -244,12 +244,6 @@ func (s *rankArchives) build(a *rankArchive) error {
 	return g.Wait()
 }
 
-func (p *deliveryRankProof) oldBoard() *rankBoardRig {
-	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
-		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
-	}))
-}
-
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	return p.startLegion(r, p.base)
 }

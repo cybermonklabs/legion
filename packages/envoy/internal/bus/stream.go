@@ -347,12 +347,13 @@ const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchDeliveryFilters are the subjects Dispatch's delivery intake consumes: every kind of
-// GitHub's lane but the copies of CI deliveries and cipher's Event Streams
-// (contracts.GithubFiltersWithoutNamedOnly), and of Event Streams merge_conflict alone, a fresh
-// slice on each call.
+// GitHub's lane but the copies of CI deliveries, cipher's Event Streams and readiness
+// (contracts.GithubFiltersWithoutNamedOnly), then of Event Streams merge_conflict alone, and
+// readiness by its own subject, a fresh slice on each call.
 func DispatchDeliveryFilters() []string {
 	return append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-		contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict")
+		contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
+		contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
 }
 
 // DispatchDeliveryFallbackFilter is the one filter of the delivery durable's fallback form, all of

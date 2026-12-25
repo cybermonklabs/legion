@@ -431,7 +431,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 	return config
 }
 
-const consumerConfigGeneration = 4
+const consumerConfigGeneration = 5
 
 const consumerGenerationKey = "dispatch.consumer-generation"
 
