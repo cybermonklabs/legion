@@ -234,10 +234,6 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 
 const ownFormLeftOutLine = "session consumer filters leave out the session's own form under a follow kept unsplit"
 
-// leftOutOwnForms counts and logs, by lane, each own form that a create or an update of sessionID's
-// consumer this process sent leaves out (bus.OwnFormLeftOut). The bus calls it from each write it
-// sends, and runCreate after the planned create it sent, so a recompute of the filters, which
-// writes nothing, counts nothing.
 func (m *sessionDelivery) leftOutOwnForms(sessionID string, leftOut []bus.OwnFormLeftOut) {
 	for _, left := range leftOut {
 		m.ownFormsLeftOut.Inc(left.Lane)

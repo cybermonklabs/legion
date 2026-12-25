@@ -973,7 +973,8 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 // still takes what main's reduction of its follows takes. The server refuses overlapping filters,
 // and merging the follow with the session's own Dispatch form would widen outside the lane, so the
 // consumer leaves out its own Dispatch form wherever the follow overlaps it; the follow still
-// carries the own-form copies it covers.
+// carries the own-form copies it covers. The bound is weighed with the longest name and the largest
+// start sequence a create can carry, so an update, which sends the same config, fits too.
 type OwnFormLeftOut struct {
 	Lane    string
 	Follows []string
@@ -1005,10 +1006,6 @@ func (s *SessionConsumers) boundedTarget(name, sessionID string, subjects []stri
 	return consumerTarget{name: name, filters: filterSubjectsOf(joined), leftOut: leftOut}, nil
 }
 
-// createFits reports whether a create request of the session's consumer with these filters is
-// within the server's max payload; it is nil, no bound, while the client knows no max payload. It
-// weighs the longest name the consumer can take (a fresh candidate's) and the largest start
-// sequence, so an update, which sends the same config, fits too.
 func (s *SessionConsumers) createFits(sessionID string) func([]string) bool {
 	limit := s.client.payloadLimit()
 	if limit <= 0 {
@@ -1035,8 +1032,6 @@ func consumerCreateBytes(name string, config jetstream.ConsumerConfig) int64 {
 	return int64(MessageBytes(&nats.Msg{Subject: consumerAPI("CREATE", name), Data: data}))
 }
 
-// sessionConsumerFilterSubjects is the filters of SessionConsumerFilters, and the own forms they
-// leave out where fits, when not nil, refuses the split of the Dispatch families.
 func sessionConsumerFilterSubjects(own, follows []string, track bool, fits func([]string) bool) ([]filterSubject, []OwnFormLeftOut, []string, int) {
 	listed := make([]string, 0, len(own)+len(follows))
 	var laned [len(sessionFormLanes)][]filterSubject
@@ -1080,8 +1075,6 @@ var sessionFormLanes = [...][]string{
 	3:                strings.Split(native.NoticePrefix+">", "."),
 }
 
-// formLaneOf is the per-session form's lane (sessionFormLanes) that tokens lie inside or partly in,
-// and whether only partly; -1 where they contain or miss every lane.
 func formLaneOf(tokens []string) (int, bool) {
 	for lane, laneTokens := range sessionFormLanes {
 		switch {
@@ -1099,15 +1092,6 @@ func partlyOverlap(a, b []string) bool {
 	return tokensOverlap(a, b) && !tokensContain(a, b) && !tokensContain(b, a)
 }
 
-// joinOwnForms joins laned, the own subjects in each form's lane, to reduced, the reduction of the
-// follows. A filter that lies partly in a lane is split around it first (splitAroundFormLanes). A
-// lane a filter contains takes none of its own subjects, which the filter holds. The filters inside
-// a lane merge with its own subjects there alone, and every merge of two filters that begin with the
-// lane's literal tokens stays inside the lane. A part still partly in the merge-state lane that
-// partly overlaps a filter there is split at its GitHub kind (splitAtGithubKind), since a merge of
-// the two would widen outside the lane; any other part still partly in a lane merges there, since
-// nothing but a merge keeps it from overlapping the lane's own subjects. Without splitFamilies, a
-// filter partly in Dispatch's form lane stays whole and the own forms it overlaps are left out.
 func joinOwnForms(reduced []filterSubject, laned [len(sessionFormLanes)][]filterSubject, splitFamilies bool) ([]filterSubject, []OwnFormLeftOut) {
 	for lane := range laned {
 		laned[lane] = slices.Clone(laned[lane])
@@ -1220,12 +1204,6 @@ var githubKindToken = len(githubPrefixTokens) + 2
 
 var githubKinds = slices.Concat(contracts.GithubTopicKinds, []string{sessionFormLanes[mergeStateLane][githubKindToken]})
 
-// splitAroundFormLanes splits filter, which lies partly in a per-session form's lane, into one part
-// for each subject the stream captures that it overlaps (StreamSubjects), and, with splitFamilies, a
-// part whose Dispatch family token is a wildcard into one for each Dispatch family the contracts rows
-// declare (dispatchFamilies). Both sets are read from where they are declared, so a capture or a
-// family added later splits the filter too. A subject in neither set, which no consumer can be given
-// or no publisher writes, is in no part.
 func splitAroundFormLanes(filter filterSubject, splitFamilies bool) []filterSubject {
 	var parts []filterSubject
 	family := len(dispatchPrefixTokens)
@@ -1242,10 +1220,6 @@ func splitAroundFormLanes(filter filterSubject, splitFamilies bool) []filterSubj
 	return parts
 }
 
-// splitAtGithubKind splits a GitHub filter whose kind token is a wildcard into one part for each
-// kind the contracts declare (contracts.GithubTopicKinds) and the merge-state lane's kind, read from
-// where they are declared; where the token is ">", each kind's part is its five-token subject and its
-// ".>" tail. A subject of an undeclared kind, which no publisher writes, is in no part.
 func splitAtGithubKind(filter filterSubject) []filterSubject {
 	if len(filter.tokens) <= githubKindToken || !slices.Equal(filter.tokens[:len(githubPrefixTokens)], githubPrefixTokens) {
 		return []filterSubject{filter}
@@ -1277,8 +1251,6 @@ func splitPart(tokens []string, fed []int) filterSubject {
 	return filterSubject{subject: strings.Join(tokens, "."), tokens: tokens, fed: slices.Clone(fed)}
 }
 
-// intersectTokens is the pattern that matches the subjects both a and b match, and whether any
-// subject matches both.
 func intersectTokens(a, b []string) ([]string, bool) {
 	tokens := make([]string, 0, max(len(a), len(b)))
 	for index := 0; ; index++ {
