@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { pageSize } from "../../../../shared/contract";
+import { HttpError } from "../../../http";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import { issuesAtCut, snapshotAt } from "../claims";
 import type { Claims } from "../figures";
@@ -227,7 +228,9 @@ const listedCte = `blocked AS (
 
 /**
  * One page of the open-work list. `counted` reads the whole list's size, which only the first page
- * states; a later page leaves it null.
+ * states; a later page leaves it null. A cursor whose rank no longer holds its key names a place
+ * this list does not have, so it is refused: the list changed, and the page would drop or repeat
+ * rows.
  */
 function readIssuePage(
   { db, read, observedAt, dispatchOrigin }: WorkRead,
@@ -237,6 +240,18 @@ function readIssuePage(
 ): IssuePage {
   const scope = issuesAtCut(read, true);
   const bindings: Bindings = { ...read.bindings, observedAt };
+  if (
+    after !== null &&
+    !db
+      .query<{ held: number }, [Bindings]>(`${scope}, ${listedCte}
+      SELECT count(*) AS held FROM listed WHERE rank = $afterRank AND key = $afterKey`)
+      .get({ ...bindings, afterRank: after.rank, afterKey: after.key })?.held
+  )
+    throw new HttpError(
+      400,
+      "invalid_cursor",
+      "Use the cursor from the previous page of this open-work list."
+    );
   const page = db
     .query<OpenRow & { state: string; rank: number; total: number | null }, [Bindings]>(`${scope},
     ${listedCte}

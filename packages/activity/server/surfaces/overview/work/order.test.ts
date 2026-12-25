@@ -250,3 +250,19 @@ test("the groups of the open-work list are its ranks, so an unnamed rank is a fa
   const last = workGroups.at(-1) ?? expect.unreachable();
   expect([groupOfRank(workGroups.length - 1)]).toEqual([last]);
 });
+
+test("a work cursor whose rank no longer holds its key is refused, so a changed list never drops or repeats rows", async () => {
+  const rows = Array.from({ length: pageSize + 1 }, (_, i) => snapshot(`TEST-${i + 1}`, "todo"));
+  using model = await openWork(rows);
+  const first = workSchema.parse(await model.get("/api/overview/work"));
+  const cursor = first.issues.next ?? expect.unreachable();
+  const page = (query = {}) => model.get("/api/overview/work/page", { cursor, ...query });
+  expect(workPageSchema.parse(await page()).issues.rows.length).toBeGreaterThan(0);
+  // The cursor's last row moves out of the rest, so its rank no longer holds its key.
+  const moved = first.issues.rows[pageSize - 1]?.key ?? expect.unreachable();
+  model.db.run("UPDATE overview_work_snapshot SET status = 'in_progress' WHERE issue_key = ?", [
+    moved,
+  ]);
+  const refused = (await page()) as { error?: { code?: string } };
+  expect(refused.error?.code).toBe("invalid_cursor");
+});
