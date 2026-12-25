@@ -219,6 +219,71 @@ func TestFleetCensusKeepsAReportReceivedBeforeTheRoster(t *testing.T) {
 	}
 }
 
+func TestFleetRosterRetainsTheReportWhileTheRegistryReadWaits(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	member := registerStopped(t, database, c1)
+	keys := auth.SingleSigningKey("concurrent-report-test-key")
+	deps := serving(database.Pool, nil, c1)
+	deps.PodReports = &PodReportConfig{SigningKeys: keys}
+	a := New(deps)
+	send := func(flag string) {
+		t.Helper()
+		body, err := json.Marshal(podReport{ID: member.ID, Pod: "reporting-pod", DocumentDelete: flag, At: databaseNow(t, database)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := string(body)
+		a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
+	}
+	check := func(pods []FleetPod, want string) {
+		t.Helper()
+		if len(pods) != 1 || pods[0].Pod != "reporting-pod" || pods[0].Commit != c1 ||
+			pods[0].DocumentDelete == nil || *pods[0].DocumentDelete != want {
+			t.Fatalf("roster during report replacement = %+v, want reporting-pod with flag %s", pods, want)
+		}
+	}
+	send("on")
+	check(readFleetPods(t, a), "on")
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	if _, err := hold.Exec(ctx, `lock table server_processes in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		pods []FleetPod
+		err  error
+	}
+	answer := make(chan result, 1)
+	go func() {
+		pods, err := a.FleetPods(ctx)
+		answer <- result{pods, err}
+	}()
+	testwait.WithinPolling(t, time.Second, 10*time.Millisecond, "the roster query to reach PostgreSQL", func() bool {
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
+			where relation = 'server_processes'::regclass and mode = 'AccessShareLock' and not granted
+				and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	send("off")
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the roster after the registry lock clears", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	check(got.pods, "on")
+	check(readFleetPods(t, a), "off")
+}
+
 func readFleetPods(t *testing.T, a *Announcer) []FleetPod {
 	t.Helper()
 	pods, err := a.FleetPods(testwait.Context(t))

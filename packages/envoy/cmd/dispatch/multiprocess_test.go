@@ -4278,7 +4278,8 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 		Rows []identity `json:"fleet_pods"`
 		Age  *int64     `json:"fleet_pods_age_ms"`
 	}
-	handler := healthzHandler(database, clock.Real(), clock.Deadline{}, natsHealth{}, nil, nil, fleetBuildC1, announcer, nil, issuers{}, nil, "")
+	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
+	handler := healthzHandler(database, clock.Real(), deadline, natsHealth{}, nil, nil, fleetBuildC1, announcer, nil, issuers{}, nil, "")
 	request := func(handler http.Handler) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/healthz", nil))
@@ -4331,7 +4332,7 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	bucket := &heldFleetFileProbe{entered: make(chan struct{}), release: make(chan struct{})}
 	releaseFileProbe := sync.OnceFunc(func() { close(bucket.release) })
 	defer releaseFileProbe()
-	delayedHandler := healthzHandler(database, clock.Real(), clock.Deadline{}, natsHealth{}, nil, bucket, fleetBuildC1, announcer, nil, issuers{}, nil, "")
+	delayedHandler := healthzHandler(database, clock.Real(), deadline, natsHealth{}, nil, bucket, fleetBuildC1, announcer, nil, issuers{}, nil, "")
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- request(delayedHandler) }()
 	testwait.Receive(t, "the separate file probe to block", bucket.entered)
