@@ -539,6 +539,8 @@ type From struct {
 // Filled is a template that holds rows, for the tests of a package that each need the same rows:
 // Fill writes them once, into a copy of Open's template, or of From's where From is set, and each
 // test that asks (OpenFilled) clones the result instead of writing them itself.
+// From names no Filled that copies this one, directly or through its own From, since makeFilled
+// makes From's template first. Where From is nil, the template copies Open's.
 //
 // Key names the template in the test binary, in the one namespace OpenFrom's keys are in, so no
 // OpenFrom call and no other Filled names it. The template is made once per Key, with the Fill of
