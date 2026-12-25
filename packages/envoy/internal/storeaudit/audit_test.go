@@ -124,7 +124,7 @@ func judgeRun(t testing.TB, res *result) {
 	if res.startsServe {
 		for i, start := range res.Starts {
 			if start.ServedAfter == "" {
-				t.Errorf("%s %s on the %s hub %s reached no serving point at start %d, on a hub that holds every store it needs at its start", res.Process, res.Build, res.Hub, res.Account, i+1)
+				t.Errorf("%s %s on the %s hub %s reached no serving point at start %d, on a hub that lacks no store its start waits for", res.Process, res.Build, res.Hub, res.Account, i+1)
 			}
 		}
 	}

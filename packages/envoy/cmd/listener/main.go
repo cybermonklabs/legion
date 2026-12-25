@@ -1302,7 +1302,7 @@ func main() {
 	}
 	sessionCacheReadyCancel()
 
-	legionAgents := openLegionAgentRegistry(client.Conn, logger, periods.legionAgentsRetryMax, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+	legionAgents := openLegionAgentRegistry(client.Conn, logger, periods.legionAgentsRetryMax, periods.missingStoreLog, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
 		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 
 	known, knownErr := session.OpenKnownSessions(
@@ -1404,6 +1404,7 @@ func main() {
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
 		relayNakDelayMax:       periods.relayNakDelayMax,
+		missingStoreLog:        periods.missingStoreLog,
 	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
@@ -1480,6 +1481,7 @@ func main() {
 	var privateDone chan struct{}
 	if len(cfg.EdgeProjects) == 0 {
 		private = newPrivateProjects(client.Connection, logger)
+		private.every, private.unknownEvery, private.missing.Every = periods.privateProjects, periods.privateProjectsUnknown, periods.missingStoreLog
 		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
 		private.refresh(context.Background())
 		var privateCtx context.Context

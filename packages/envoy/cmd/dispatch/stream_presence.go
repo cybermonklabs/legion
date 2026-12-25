@@ -62,6 +62,7 @@ type streamPresenceReader interface {
 type streamPresence struct {
 	current atomic.Uint32
 	missing error
+	line    clock.Repeat
 }
 
 func newStreamPresence(state streamState, missing error) *streamPresence {
@@ -77,7 +78,8 @@ func (p *streamPresence) state() streamState {
 	return streamState(p.current.Load())
 }
 
-func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, every time.Duration, log *slog.Logger) {
+func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, every, logEvery time.Duration, log *slog.Logger) {
+	p.line.Every = logEvery
 	var timer clock.Timer
 	for ctx.Err() == nil {
 		changed := publisher.ConnectionChanged()
@@ -93,7 +95,7 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 		} else {
 			timer.Reset(every)
 		}
-		p.followRead(ctx, changed, publisher, clk, log)
+		p.followRead(ctx, changed, publisher, clk, every, log)
 		select {
 		case <-ctx.Done():
 		case <-changed:
@@ -103,7 +105,7 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 	}
 }
 
-func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Timeouts, log *slog.Logger) {
+func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Clock, every time.Duration, log *slog.Logger) {
 	select {
 	case <-ctx.Done():
 		return
@@ -132,11 +134,15 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 		next = streamMissing
 	}
 	previous := p.state()
-	if previous == next {
-		return
-	}
 	p.current.Store(uint32(next))
+	repeat := false
+	if next == streamMissing {
+		repeat = p.line.Due(clk.Now(), every)
+	} else {
+		p.line.End()
+	}
 	switch {
+	case previous == next && !repeat:
 	case next == streamMissing:
 		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until the stream is made again", "stream", notificationStreamName, "error", p.missing)
 	case next == streamPresent && previous == streamMissing:

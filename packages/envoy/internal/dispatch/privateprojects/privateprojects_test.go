@@ -235,6 +235,7 @@ func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	writer := r.writer(time.Hour, nil)
+	writer.LogEvery = 2 * time.Hour
 	for range 3 {
 		writer.pass(t.Context())
 	}

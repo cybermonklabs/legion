@@ -290,16 +290,16 @@ func (c *cluster) watchRetries(t testing.TB, acc *runAccount, marks []int, r run
 	kind := eventRetries[r.retryEvents[0]]
 	for _, event := range r.retryEvents[1:] {
 		if eventRetries[event] != kind {
-			t.Fatalf("the events %v that open %s again retry in more than one way", r.retryEvents, r.retryStore)
+			t.Fatalf("the events %v that open %s again retry in more than one way", r.retryEvents, r.lacks)
 		}
 	}
 	switch kind {
 	case outboxRetry:
-		return newRetryObserver(t, database, r.retryStore, r.retryNames)
+		return newRetryObserver(t, database, r.lacks, r.names)
 	case redeliveryRetry:
-		return newRedeliveryObserver(c, acc, marks, r.retryStore, r.retryNames)
+		return newRedeliveryObserver(c, acc, marks, r.lacks, r.names)
 	}
-	t.Fatalf("the events %v that open %s again do not retry", r.retryEvents, r.retryStore)
+	t.Fatalf("the events %v that open %s again do not retry", r.retryEvents, r.lacks)
 	return nil
 }
 
@@ -437,16 +437,34 @@ func namingMoment(output, store string, names func(line string) bool) (time.Time
 	return named[0], nil
 }
 
-// namingMoments is the time of each line of output that names a store with names, in order. Dispatch
-// writes the line through slog's text handler, so a naming line in another form fails to parse.
+// namedSince is how many lines of output that name a store with names were written at or after at.
+func namedSince(output string, names func(line string) bool, at time.Time) (int, error) {
+	named, err := namingMoments(output, names)
+	return len(slices.DeleteFunc(named, func(moment time.Time) bool { return moment.Before(at) })), err
+}
+
+// lineTime is when a process wrote line: Dispatch through slog's text handler, the listeners through
+// its JSON handler.
+func lineTime(line string) (time.Time, error) {
+	var entry struct {
+		Time time.Time `json:"time"`
+	}
+	if json.Unmarshal([]byte(line), &entry) == nil && !entry.Time.IsZero() {
+		return entry.Time, nil
+	}
+	timestamp, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
+	return time.Parse(time.RFC3339Nano, timestamp)
+}
+
+// namingMoments is the time of each line of output that names a store with names, in order; a naming
+// line with no time a process writes (lineTime) fails to parse.
 func namingMoments(output string, names func(line string) bool) ([]time.Time, error) {
 	var named []time.Time
 	for line := range strings.Lines(output) {
 		if !names(line) {
 			continue
 		}
-		timestamp, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
-		at, err := time.Parse(time.RFC3339Nano, timestamp)
+		at, err := lineTime(line)
 		if err != nil {
 			return nil, fmt.Errorf("parse the missing-store naming line's time: %w: %s", err, line)
 		}

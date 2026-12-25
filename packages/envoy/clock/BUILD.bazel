@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "clock.go",
         "deadline.go",
+        "repeat.go",
         "ticker.go",
     ],
     importpath = "github.com/sjawhar/envoy/clock",
@@ -16,6 +17,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "clock_test.go",
+        "repeat_test.go",
         "ticker_test.go",
     ],
     deps = [

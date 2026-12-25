@@ -491,6 +491,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestDispatchNamesAMissingStreamAgainEachMinute"],
+        rule = dict(
+            name = "dispatch_missing_stream_line_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
         rule = dict(
             name = "dispatch_ci_repair_wiring_test",

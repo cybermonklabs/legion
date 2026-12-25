@@ -38,6 +38,7 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the merge-state reader", mergestate.PassInterval, func(p dispatchPeriods) time.Duration { return p.mergeStateReader }},
 		{"the CI record watch's longest retry", delivery.RecordWatchLastRetry, func(p dispatchPeriods) time.Duration { return p.recordWatchLastRetry }},
 		{"the outbox's kept-copy expiry pass", outbox.KeptExpiryReadEvery, func(p dispatchPeriods) time.Duration { return p.keptExpiry }},
+		{"the line that names a missing store again", missingStoreLogEvery, func(p dispatchPeriods) time.Duration { return p.missingStoreLog }},
 		{"the outbox's and the delivery relay's longest retry", retry.MaxDelay, func(p dispatchPeriods) time.Duration { return p.retryMax }},
 	}
 	bounds := []struct {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -173,8 +175,12 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 			}
 			clk := clocktest.New(time.Now())
 			presence := newStreamPresence(tc.initial, bus.MissingStore(bus.Stream, tc.operatorMade, false, natsgo.ErrStreamNotFound))
+			if tc.initial == streamMissing {
+				presence.line.Every = missingStoreLogEvery
+				presence.line.Due(clk.Now(), streamFollowEvery)
+			}
 			log := &logtest.Recorder{}
-			presence.followRead(t.Context(), publisher.ConnectionChanged(), publisher, clk, slog.New(log))
+			presence.followRead(t.Context(), publisher.ConnectionChanged(), publisher, clk, streamFollowEvery, slog.New(log))
 			if got := presence.state(); got != tc.want {
 				t.Fatalf("followed stream state = %v, want %v", got, tc.want)
 			}
@@ -199,7 +205,7 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			newStreamPresence(streamUnknown, nil).follow(ctx, publisher, clk, streamFollowEvery, slog.New(&logtest.Recorder{}))
+			newStreamPresence(streamUnknown, nil).follow(ctx, publisher, clk, streamFollowEvery, missingStoreLogEvery, slog.New(&logtest.Recorder{}))
 		}()
 		wantReadAt := func(at time.Time) {
 			t.Helper()
@@ -224,6 +230,29 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		wantReadAt(at)
 		stop()
 		testwait.Receive(t, "the follow loop to stop", done)
+	})
+}
+
+func TestDispatchNamesAMissingStreamAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		publisher := newFakeStreamPublisher(true)
+		publisher.read = func(context.Context) (bool, error) { return false, nil }
+		presence := newStreamPresence(streamPresent, bus.MissingStore(bus.Stream, true, false, natsgo.ErrStreamNotFound))
+		log := &logtest.Recorder{}
+		start := time.Now()
+		ctx, stop := context.WithTimeout(t.Context(), 2*time.Minute+time.Second)
+		defer stop()
+		presence.follow(ctx, publisher, clock.Real(), streamFollowEvery, missingStoreLogEvery, slog.New(log))
+		var named []time.Duration
+		for _, record := range log.Records() {
+			if strings.Contains(record.Message, "the NATS stream is missing") {
+				named = append(named, record.Time.Sub(start))
+			}
+		}
+		if want := []time.Duration{0, time.Minute, 2 * time.Minute}; !slices.Equal(named, want) {
+			t.Fatalf("a stream missing for two minutes was named at %v, want %v", named, want)
+		}
 	})
 }
 

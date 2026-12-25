@@ -20,6 +20,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -3308,6 +3309,42 @@ func TestEachRelayRunNamesItsFirstUnresolvedCICopyReference(t *testing.T) {
 	second := &relayRun{sessionID: first.sessionID}
 	if !second.namesUnresolvedCopy(7, false) {
 		t.Error("a later run of the same session left its first unresolved reference unnamed")
+	}
+}
+
+func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T) {
+	t.Parallel()
+	missing := bus.MissingStore(cievidence.CopiesStream, true, false, natsgo.ErrStreamNotFound)
+	for _, row := range []struct {
+		name  string
+		cause error
+		want  []int
+	}{
+		{"the stream is missing", missing, []int{2, 0, 1, 0, 1}},
+		{"the read timed out", context.DeadlineExceeded, []int{2, 0, 0, 0, 0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			relays := &sessionRelays{nakDelay: relayNakDelay, clock: fake, missingCopies: clock.Repeat{Every: missingStoreLogEvery}}
+			waiting := []*relayRun{{sessionID: "ses_waits_first"}, {sessionID: "ses_waits_second"}}
+			const delivered = 10
+			delay := relays.nakDelayFor(delivered)
+			var named []int
+			for range row.want {
+				lines := 0
+				for _, run := range waiting {
+					if relays.namesUnresolvedCopy(run, delivered, delay, row.cause, nil) {
+						lines++
+					}
+				}
+				named = append(named, lines)
+				fake.Advance(delay)
+			}
+			if !slices.Equal(named, row.want) {
+				t.Errorf("two sessions' redeliveries each %s named the reference in %v lines, want %v", delay, named, row.want)
+			}
+		})
 	}
 }
 

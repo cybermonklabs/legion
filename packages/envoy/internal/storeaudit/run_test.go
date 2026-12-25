@@ -68,21 +68,28 @@ type run struct {
 	withoutAdded bool
 	// unread reads no readiness probe after the serving point and lets a start serve none: a run on
 	// a hub that lacks a store the process needs at its start judges neither. Each start of any
-	// other untagged run must serve (judgeRun).
-	unread bool
+	// other untagged run must serve (judgeRun), and so must each of an unread run that mustServe
+	// marks, whose process serves without the store.
+	unread    bool
+	mustServe bool
+	// repeats runs each start that serves on until two log periods (logPeriod) after its serving
+	// point and until it has named the missing store twice from there (names), and at most until two
+	// log periods and passMargin after the later of its serving point and its first naming line. The
+	// report counts the lines (startReport.NamedServing).
+	repeats bool
 	// floor, where set, is how long the run's starts last at least together, each from its serving
 	// point, or from its start where it serves none, to its end: the last start runs on until they
 	// have.
 	floor time.Duration
-	// until, where set, ends each start's window, and in a run that is unread its wait for the
-	// serving point, once it answers true of the process's output; the start then runs on for
+	// until, where set, ends each start's window, and in a run that is unread and that mustServe
+	// does not mark its wait for the serving point, once it answers true of the process's output; the start then runs on for
 	// untilHold and ends.
 	until     func(out string) bool
 	untilHold time.Duration
-	// retryStore, where retryEvents names events that retry its open, is the store the run lacks;
-	// retryNames says a line of output names it with its maker's message.
-	retryStore  string
-	retryNames  func(line string) bool
+	// lacks is the one store a missing-alone run's hub lacks, names says a line of output names it
+	// with its maker's message, and retryEvents are the events that retry its open.
+	lacks       string
+	names       func(line string) bool
 	retryEvents []string
 	// drives, where set, names the events of the register the run drives (drive): each other is left
 	// undriven. Unset, it drives each one.
@@ -121,6 +128,10 @@ func (r run) window(list storesites.List) time.Duration {
 	}
 	return periodCap + passMargin
 }
+
+// logPeriod is the longest time between two lines that name a store the process waits for: a minute
+// in production, and periodCap under the rig's timing setting, which no wait's own period passes.
+const logPeriod = min(time.Minute, periodCap)
 
 // passMargin is how long a periodic pass that began before a window's end has to answer.
 const passMargin = 3 * time.Second
@@ -198,8 +209,14 @@ type startReport struct {
 	Ended       string `json:"ended"`
 	ServedAfter string `json:"served_after,omitempty"`
 	// NamedAfter is how long after the start the run's until answered true, where it has one.
-	NamedAfter    string `json:"named_after,omitempty"`
-	ReadinessRead bool   `json:"readiness_read"`
+	NamedAfter string `json:"named_after,omitempty"`
+	// NamedServing is how many lines from the serving point to the stop name the missing store with
+	// its maker's message, and ServedFor how long the start ran on from its serving point, both in a
+	// run that repeats.
+	NamedServing  int    `json:"naming_lines_after_serving"`
+	ServedFor     string `json:"served_for,omitempty"`
+	servedFor     time.Duration
+	ReadinessRead bool `json:"readiness_read"`
 	// ReadinessReads is how many readiness reads the start made, and FirstRead and LastRead when
 	// the first and the last began, so a reader sees the span the reads cover.
 	ReadinessReads int             `json:"readiness_reads"`
@@ -237,7 +254,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		Cluster: fmt.Sprintf("%s, whose start began %s after the test binary did and was ready %s later, its meta leader elected %s after its members were ready",
 			c.name, c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond)),
 		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes,
-		written: map[storeVerb]bool{}, startsServe: !r.unread}
+		written: map[storeVerb]bool{}, startsServe: !r.unread || r.mustServe}
 	ran := time.Now()
 	if r.build == storeaudit {
 		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. Write judgments use the untagged server evidence."
@@ -299,7 +316,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			until = func() bool { return r.until(s.Output.String()) }
 		}
 		var servingUntil func() bool
-		if r.unread {
+		if r.unread && !r.mustServe {
 			servingUntil = until
 		}
 		var served time.Time
@@ -409,14 +426,27 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			if namedAt.IsZero() {
 				proof = retries.read(t, []retryProgress{{}}, s.Output.String())
 				report.Retries = proof
-				t.Errorf("%s start %d never named %s before its observation deadline: initial/final event attempts %+v", r.process.Name, i+1, r.retryStore, proof)
+				t.Errorf("%s start %d never named %s before its observation deadline: initial/final event attempts %+v", r.process.Name, i+1, r.lacks, proof)
 			} else {
 				pollRetries()
 				report.Retries = proof
 				if len(proof) == 0 || slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() }) {
-					t.Errorf("%s start %d ended its observation window before two retries of %s: initial/final event attempts %+v (deadline reached %t)", r.process.Name, i+1, r.retryStore, proof, holdEnded)
+					t.Errorf("%s start %d ended its observation window before two retries of %s: initial/final event attempts %+v (deadline reached %t)", r.process.Name, i+1, r.lacks, proof, holdEnded)
 				}
 			}
+		}
+		if r.repeats && !served.IsZero() {
+			deadline := served
+			if namedAt.After(served) {
+				deadline = namedAt
+			}
+			testwait.Holds(time.Until(deadline.Add(2*logPeriod+passMargin)), 100*time.Millisecond, func() bool {
+				named, err := namedSince(s.Output.String(), r.names, served)
+				return s.exited() || (err == nil && named >= 2 && time.Since(served) >= 2*logPeriod)
+			})
+		}
+		if r.repeats && served.IsZero() && !s.exited() && l.serves(s) {
+			t.Errorf("%s start %d serves on the hub that lacks %s, a store the rig takes each start to wait for (startWaitsFor)", r.process.Name, i+1, r.lacks)
 		}
 		if !namedAt.IsZero() {
 			report.NamingHold = time.Since(namedAt).Round(time.Millisecond).String()
@@ -439,6 +469,15 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		report.Exited = s.stop(t)
 		report.Ended = s.ended.UTC().Format(time.RFC3339Nano)
 		lasted += s.ended.Sub(from)
+		if r.repeats && !served.IsZero() {
+			report.servedFor = s.ended.Sub(served)
+			report.ServedFor = report.servedFor.Round(time.Millisecond).String()
+			named, err := namedSince(s.beforeStop(), r.names, served)
+			if err != nil {
+				t.Error(err)
+			}
+			report.NamedServing = named
+		}
 		if state := s.Cmd.ProcessState; state != nil {
 			report.ExitCode = state.ExitCode()
 		}
