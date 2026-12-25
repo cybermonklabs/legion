@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -32,7 +33,16 @@ func TestFlowFixtureEnvelopesAreNormalizerOutput(t *testing.T) {
 	if len(fixture) != 21 {
 		t.Fatalf("webhook envelopes: got %d, want 21", len(fixture))
 	}
+	examples := map[string]map[string]any{"opened": flowExample(t, "opened"), "closed": flowExample(t, "closed")}
 	for _, row := range fixture {
+		action, _ := row.Body["action"].(string)
+		if example, ok := examples[action]; !ok {
+			t.Errorf("%s: action %q has no octokit pull_request example", row.Name, action)
+		} else if missing := flowMissingKeys("", example, row.Body); len(missing) > 0 {
+			slices.Sort(missing)
+			t.Errorf("%s: body has no %s, which octokit's pull_request %s example carries (%d of its keys missing)",
+				row.Name, missing[0], action, len(missing))
+		}
 		got := flowNormalized(row.Name, row.Body)
 		var actualPayload, expectedPayload map[string]string
 		if err := json.Unmarshal([]byte(got.Payload), &actualPayload); err != nil {
@@ -50,6 +60,54 @@ func TestFlowFixtureEnvelopesAreNormalizerOutput(t *testing.T) {
 			t.Errorf("%s: normalized envelope: got %#v in fixture, want %#v", row.Name, row.Envelope, got)
 		}
 	}
+}
+
+func flowExamplePath(action string) string {
+	return filepath.Join("testdata", "pull_request."+action+".provider-example.json")
+}
+
+func flowExample(t *testing.T, action string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(flowExamplePath(action))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode octokit's pull_request %s example: %v", action, err)
+	}
+	return body
+}
+
+func flowMissingKeys(path string, example, body any) []string {
+	var missing []string
+	switch want := example.(type) {
+	case map[string]any:
+		got, _ := body.(map[string]any)
+		for key, child := range want {
+			at := key
+			if path != "" {
+				at = path + "." + key
+			}
+			value, ok := got[key]
+			if !ok {
+				missing = append(missing, at)
+				continue
+			}
+			missing = append(missing, flowMissingKeys(at, child, value)...)
+		}
+	case []any:
+		got, _ := body.([]any)
+		for i, child := range want {
+			at := fmt.Sprintf("%s[%d]", path, i)
+			if i >= len(got) {
+				missing = append(missing, at)
+				continue
+			}
+			missing = append(missing, flowMissingKeys(at, child, got[i])...)
+		}
+	}
+	return missing
 }
 
 func flowNormalized(name string, body map[string]any) Envelope {
