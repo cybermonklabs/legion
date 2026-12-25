@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -178,28 +177,4 @@ func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
 	if within := 2*failureSweepEvery + consumerLagBound; within >= 5*time.Minute {
 		t.Fatalf("the sweep gives up a message the consumer moved past within %s, want under 5m", within)
 	}
-}
-
-func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	spec.NakDelay = time.Second
-	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
-	defer runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))()
-	sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
-	github := githubConsumerName(spec.Project)
-	waitOpenFailures(t, pool, github, sent.Sequence)
-	if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}); err != nil {
-		t.Fatalf("SetRepositories: %v", err)
-	}
-	assertAcknowledgedThrough(t, stream, github, sent)
-	testwait.Eventually(t, "the open failure deleted", func() bool {
-		_, found := intakeRecordOf(t, pool, github, sent.Sequence)
-		return !found
-	})
 }

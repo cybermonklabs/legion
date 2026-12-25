@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -122,10 +121,9 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	admission := admit.New(records, engine, 10, nulProject, log)
 	feed := &dispatchtest.Feed{}
 	consumers, err := intake.OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), intake.ConsumerSpec{
-		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
+		Project: nulProject,
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
-		ReviewPermission:         func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
