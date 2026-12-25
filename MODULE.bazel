@@ -436,7 +436,7 @@ dispatch_change = use_repo_rule("//bazel:dispatch_change.bzl", "dispatch_change"
 
 dispatch_change(
     name = "dispatch_change",
-    base_state = "@dispatch_tables_base//:base",
+    base_state = "@dispatch_tables_base//:state",
 )
 
 change_base(
