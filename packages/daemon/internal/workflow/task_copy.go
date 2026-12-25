@@ -88,7 +88,7 @@ func (e *Engine) preparedPull(ctx context.Context, tx pgx.Tx, s TaskScope, task 
 	}
 	holds, err := e.cfg.HeadContains(read, pr.Repo, pr.HeadSHA, task.JoinedInputs)
 	if err != nil {
-		e.logOnCommit(ctx, "workflow: whether a joined task's pull request holds its inputs could not be read; the task stops as one whose branch nobody prepared",
+		e.logOnCommit(ctx, "workflow: whether a joined task's pull request holds its inputs could not be read; the task starts its saved step with no pull request of its own",
 			"issue", s.issue.Key, "task", task.Task, "pullRequest", prName(pr.Repo, pr.Number), "error", err)
 		return nil, nil
 	}
@@ -130,7 +130,7 @@ func (e *Engine) joinedPull(ctx, read context.Context, tx pgx.Tx, s TaskScope, t
 	}
 	found, err := e.cfg.OpenPullRequestOn(read, s.issue.Repo, branch)
 	if err != nil {
-		e.logOnCommit(ctx, "workflow: the open pull request of a joined task's branch could not be read; the task stops as one whose branch nobody prepared",
+		e.logOnCommit(ctx, "workflow: the open pull request of a joined task's branch could not be read; the task starts its saved step with no pull request of its own",
 			"issue", s.issue.Key, "task", task.Task, "branch", branch, "error", err)
 		return nil, nil
 	}
@@ -146,7 +146,7 @@ func (e *Engine) joinedPull(ctx, read context.Context, tx pgx.Tx, s TaskScope, t
 		return nil, err
 	}
 	if row == nil {
-		e.logOnCommit(ctx, "workflow: the pull request of a joined task's branch was not found after it was recorded; the task stops as one whose branch nobody prepared",
+		e.logOnCommit(ctx, "workflow: the pull request of a joined task's branch was not found after it was recorded; the task starts its saved step with no pull request of its own",
 			"issue", s.issue.Key, "task", task.Task, "pullRequest", prName(found.Repo, found.Number))
 	}
 	return row, nil

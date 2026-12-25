@@ -948,12 +948,13 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 	}
 
-	told := "task d of " + key + " was stopped before its step 1"
+	// Every task-stopped notice the architect receives counts, whatever its words: a check keyed on a
+	// sentence nothing writes could not fail.
 	received := func() int {
 		t.Helper()
 		n := 0
 		for _, published := range listener.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-			if kind, reason := decodeNotice(t, published.Payload); kind == "task-stopped" && strings.Contains(reason, told) {
+			if kind, _ := decodeNotice(t, published.Payload); kind == "task-stopped" {
 				n++
 			}
 		}

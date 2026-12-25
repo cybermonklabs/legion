@@ -191,9 +191,9 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 		}
 		settleOnce(t, j.f.pool, j.f.engine, j.key)
 		x = tasksOf(t, j.f.pool, j.f.engine, j.key)["x"]
-		if x.State != record.TaskStopped || x.Place != stepPlace(1) || x.JoinAttempt != 1 || len(joinRowAttempts(t, j.f.pool, j.key, "x")) != 0 ||
-			len(reviewerStarts(t, j)) != 0 {
-			t.Errorf("after settling X's saved start: X = %+v; want it stopped at step 1 with no reviewer start: nobody joined A into its branch, and no step of it before step 1 does", x)
+		if x.State != record.TaskRunning || x.Place != stepPlace(1) || x.JoinAttempt != 1 || len(joinRowAttempts(t, j.f.pool, j.key, "x")) != 0 ||
+			len(reviewerStarts(t, j)) != 1 {
+			t.Errorf("after settling X's saved start: X = %+v; want it running at step 1 with the one start its saved start resumes: the upgrade preserves a task that began", x)
 		}
 	})
 }
