@@ -282,8 +282,8 @@ type reportKey struct {
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
 // bearer readers holds for it, only at the URL bound to it (StateReaders). options set the parts of
 // its durable's tuning a caller may set (delivery.IntakeOption). Its durable's hold is fenced
-// (delivery.WithFencedHold), so a whole read's record (recordWhole) commits only while no later
-// take-over of the durable has advanced the hold's generation.
+// (delivery.WithFencedHold), so its message batches, whole reads and owed-read writes commit only
+// while the subscription's generation still stands. PruneReads deletes by age outside that fence.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
 	in := newIntake(pool, settingsWake, readers)
 	options = append([]delivery.IntakeOption{delivery.WithFencedHold()}, options...)

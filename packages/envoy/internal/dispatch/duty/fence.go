@@ -37,8 +37,8 @@ const advanceGeneration = `
 // waits for every open transaction of an earlier holder that read the generation (BeginFenced), so
 // each write of such a transaction commits before the advance or finds the new generation and
 // writes nothing. Postgres ends such a transaction once it is idle for 10 s, below the 15 s after
-// which a hold can move to another process, so the row lock of a holder frozen inside a write ends
-// at most 10 s after its last statement ends, and the successor advances at its next try after that.
+// which a hold can move to another process. Its row lock ends at most 10 s after its last statement
+// ends. A waiting advance then proceeds; one that already timed out must be tried again.
 func AdvanceGeneration(ctx context.Context, db LeaseReader, name string) (Fence, error) {
 	fence := Fence{name: name, idle: fencedIdleBound}
 	if err := db.QueryRow(ctx, advanceGeneration, name).Scan(&fence.generation); err != nil {
