@@ -212,12 +212,12 @@ func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStr
 	})
 }
 
-func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
+func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 	verifier := b.verifier.Load()
 	if verifier == nil {
-		return ciphertoken.Caller{}, errBrokerTokensStarting
+		return ciphertoken.Verified{}, errBrokerTokensStarting
 	}
-	return verifier.Verify(r.Context(), r)
+	return verifier.VerifyHeld(r.Context(), r)
 }
 
 func (b *brokerTokens) registerGauges(met *metrics.Registry) {
@@ -365,6 +365,17 @@ func withBrokerCaller(ctx context.Context, caller ciphertoken.Caller) context.Co
 func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	caller, ok := r.Context().Value(brokerCallerKey{}).(ciphertoken.Caller)
 	return caller, ok
+}
+
+type brokerTokenExpiresKey struct{}
+
+func withBrokerTokenExpires(ctx context.Context, expires time.Time) context.Context {
+	return context.WithValue(ctx, brokerTokenExpiresKey{}, expires)
+}
+
+func brokerTokenExpires(r *http.Request) (time.Time, bool) {
+	expires, ok := r.Context().Value(brokerTokenExpiresKey{}).(time.Time)
+	return expires, ok
 }
 
 func daemonCaller(r *http.Request) bool {

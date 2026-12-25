@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The listener's relay socket upgrade no longer asks the broker a second time within its request: it takes the token's expiry from the broker answer that admitted the request.
+time: 2026-12-24T05:47:52Z
+custom:
+    Issue: INFRA-7125
