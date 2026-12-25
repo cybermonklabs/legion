@@ -309,13 +309,17 @@ A release it cannot install, or an install that fails, stops the Job before the 
 
 Before a script runs, the Job looks for each of its tools on the step's `PATH` with `command -v`.
 It installs none: when one is missing, the step fails with exit status 127, its log names each missing tool, and the script does not run.
-Each script runs with:
+Each script runs with these in its environment.
 
-- `DATABASE_URL` naming a database of its own, `script_step_<n>`, which the Job creates on its primary PostgreSQL server: `postgres://postgres:ci@localhost:5432/script_step_<n>?sslmode=disable`;
-- `TMPDIR` a directory of its own on the Job's disk;
-- the installed Go and Bun first on `PATH`, with `GOTOOLCHAIN=local`;
-- each `--env` value and each `--build-dispatch` binary;
-- no standard input.
+- `DATABASE_URL` names a database of its own, `script_step_<n>`, which the Job creates on its primary PostgreSQL server: `postgres://postgres:ci@localhost:5432/script_step_<n>?sslmode=disable`.
+
+- `TMPDIR` names a directory of its own on the Job's disk.
+
+- The installed Go and Bun come first on `PATH`, and `GOTOOLCHAIN` is `local`.
+
+- Each `--env` value and each `--build-dispatch` binary is there under its own name.
+
+- Standard input is empty.
 
 The Go tests' database and NATS variables, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `DISPATCH_PG_STAT_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `JOB_NATS_SERVER`, are not in its environment.
 A script step uses no NATS server of the Job's, so pass `--no-nats` for a Job of script steps alone.
