@@ -10,7 +10,8 @@ too, listed on its Artifacts tab, and a project can hold documents that belong t
 on the project's Documents tab. All of them work the same way.
 
 In `--artifact`, a universally unique identifier (UUID) names only that document.
-The command recognizes a full UUID with or without hyphens, in either letter case, and with braces or a `urn:uuid:` prefix.
+The command recognizes a UUID with or without hyphens and in either letter case.
+It accepts a `urn:uuid:` prefix for either form and braces around the hyphenated form only.
 If a title or slug looks like an ID, use the document's own ID or, where the command supports it, a `dispatch://` reference with the slug.
 
 ![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
@@ -142,10 +143,11 @@ Restore does not apply [edits that only the browser kept](#edits-that-could-not-
 The delete and restore routes use a five-second transaction limit.
 After `503 TRANSACTION_TIMEOUT`, the transaction stopped before commit and changed nothing.
 An HTTP client can send the same request again.
-Before sending a saved delete or retrying it, the page checks the delete setting and count again.
+After confirmation, the page checks the delete setting and count before the first send and before each retry.
 After an earlier send, it stops without sending again if the document is gone, is marked deleted or has a higher count.
-It asks for fresh confirmation if the setting or count changed in another way, or if an older saved request with no count meets a nonzero count.
-If the check fails, the page reports that it could not check.
+It asks for fresh confirmation if the setting or count changed in another way.
+It also asks if an older request was sent without a count and the current count is above zero.
+If the check fails, the page stops before sending and reports that it could not check.
 If it asks for fresh confirmation, open the document again.
 After `503 TRANSACTION_OUTCOME_UNKNOWN`, the change may have committed.
 Before trying again, reload the page or read the exact document with `dispatch api --path /api/v1/artifacts/<full-ID>/text`.
