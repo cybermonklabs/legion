@@ -144,22 +144,51 @@ func WithDriveHooks(ctx context.Context, hooks *DriveHooks) context.Context {
 	return context.WithValue(ctx, driveHooksKey{}, hooks)
 }
 
-var driveSteps = map[string]func(*driveRun, context.Context) error{
-	"interest_registration":       (*driveRun).interestRegistration,
-	"held_first_delivery_mention": (*driveRun).heldFirstDeliveryMention,
-	"role_holder_kill":            (*driveRun).roleHolderKill,
-	"takeover_stalled_handback":   (*driveRun).takeoverStalledHandback,
-	"role_lane_refused_revoked":   (*driveRun).roleLaneRefusedRevoked,
-	"two_failed_requests":         (*driveRun).twoFailedRequests,
-	"resend_in_process":           (*driveRun).resendInProcess,
-	"webhook_replay_in_process":   (*driveRun).webhookReplayInProcess,
-	"undecodable_role_envelope":   (*driveRun).undecodableRoleEnvelope,
-	"unreadable_role_frame_kept":  (*driveRun).unreadableRoleFrameKept,
+type driveStep struct {
+	run   func(*driveRun, context.Context) error
+	waits []EventWait
+}
+
+// Each loop can begin one more round as its bound ends: moveLeader a pause, a cluster read and a
+// step-down past the drive bound; a settle loop one pause past the settle bound; the standby's
+// take-over one fetch past the drive bound; two_failed_requests a pause and a connect past its
+// connect deadline.
+var (
+	leaderOverrun  = FixedWait(driveLeaderPoll + 2*driveRequestWait)
+	settleOverrun  = FixedWait(drivePoll)
+	standbyOverrun = FixedWait(driveStandbyWait)
+	connectOverrun = FixedWait(drivePoll + driveRequestWait)
+)
+
+var driveSteps = map[string]driveStep{
+	"interest_registration": {(*driveRun).interestRegistration, []EventWait{SettleWait}},
+	"held_first_delivery_mention": {(*driveRun).heldFirstDeliveryMention, []EventWait{
+		FixedWait(driveHeldMentionHold), SettleWait, settleOverrun, SettleWait,
+	}},
+	"role_holder_kill": {(*driveRun).roleHolderKill, []EventWait{SettleWait, settleOverrun, SettleWait}},
+	"takeover_stalled_handback": {(*driveRun).takeoverStalledHandback, []EventWait{
+		FixedWait(driveHoldFetchWait), SettleWait, FixedWait((handbackQueueReads - 1) * handbackQueueInterval), DriveWait, standbyOverrun,
+	}},
+	"role_lane_refused_revoked": {(*driveRun).roleLaneRefusedRevoked, []EventWait{
+		authLockWait, SettleWait, authLockWait, SettleWait, authLockWait, SettleWait,
+	}},
+	"two_failed_requests": {(*driveRun).twoFailedRequests, []EventWait{
+		authLockWait, FixedWait(driveConnectWait), connectOverrun, FixedWait(driveRequestWait),
+	}},
+	"resend_in_process": {(*driveRun).resendInProcess, []EventWait{
+		DriveWait, leaderOverrun, FixedWait(driveInProcessPause), FixedWait(driveFreezeHold), DriveWait, SettleWait,
+	}},
+	"webhook_replay_in_process": {(*driveRun).webhookReplayInProcess, []EventWait{
+		FixedWait(driveRegistryWait), DriveWait, leaderOverrun, DriveWait, leaderOverrun,
+		FixedWait(driveInProcessPause), FixedWait(driveFreezeHold), DriveWait, SettleWait,
+	}},
+	"undecodable_role_envelope":  {(*driveRun).undecodableRoleEnvelope, []EventWait{SettleWait, SettleWait, settleOverrun}},
+	"unreadable_role_frame_kept": {(*driveRun).unreadableRoleFrameKept, []EventWait{SettleWait}},
 }
 
 func init() {
-	for name := range driveSteps {
-		RegisterEventMaker(name, "drive", makeDrive)
+	for name, step := range driveSteps {
+		RegisterEventMaker(name, "drive", step.waits, makeDrive)
 	}
 }
 
@@ -196,7 +225,7 @@ func makeDrive(ctx context.Context, e *EventContext, event ScheduledEvent) (reco
 	if !ok {
 		return record, fmt.Errorf("drive: %q is no drive event of the catalogue", event.Name)
 	}
-	return record, step(d, ctx)
+	return record, step.run(d, ctx)
 }
 
 const driveLogPoll = time.Second

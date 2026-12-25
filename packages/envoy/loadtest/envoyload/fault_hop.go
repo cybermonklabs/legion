@@ -43,6 +43,8 @@ type HopAnswer struct {
 
 var hopByHopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
+const answerHopCloseGrace = time.Second
+
 func newAnswerHop(target *url.URL, bound time.Duration) (*answerHop, error) {
 	if target == nil || target.Scheme == "" || target.Host == "" {
 		return nil, fmt.Errorf("answer hop: no target listener URL: %v", target)
@@ -82,7 +84,7 @@ func (h *answerHop) Answers() []HopAnswer {
 // take its listener's answer and cut its sender, at most the forward's bound and a second. A
 // request still forwarding then is cut off with its connection.
 func (h *answerHop) Close() error {
-	ctx, cancel := context.WithTimeout(context.Background(), h.bound+time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), h.bound+answerHopCloseGrace)
 	defer cancel()
 	err := h.server.Shutdown(ctx)
 	if err != nil {

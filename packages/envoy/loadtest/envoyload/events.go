@@ -150,22 +150,94 @@ type PreSIGTERMHook func(context.Context, *EventContext, ReplicaProcess) error
 // a record other than the one run answered; an error of the hook's own is joined to the maker's.
 type EventBracketHook func(ctx context.Context, e *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error)
 
+// An EventWait is one bounded wait an event's maker can make on its longest path: the most it
+// waits for event in run. A step runs its actions one after another, so each wait of an event
+// pushes back the actions after it and the step's end, and a run's deadline holds every wait its
+// scheduled events and planted faults declare (eventWaitTime). A kind declares each wait bounded
+// by the settle bound, the drive bound, an event parameter or a fixed bound of its own, as often
+// as its longest path makes it. It declares no single request's own timeout or retries (an HTTP
+// call, a NATS connect or flush, a JetStream request): a path makes those once per session,
+// message, server or request, so their sum bounds nothing a run waits for when its requests are
+// answered. Nor does it declare a wait bounded only by the step's context, such as a process's
+// exit, a node control call or a stream drain.
+type EventWait func(event ScheduledEvent, run EventRun) time.Duration
+
+// An EventRun is what a run file gives that bounds an event's waits.
+type EventRun struct {
+	// Settle is the run's settle bound (EventContext.bound).
+	Settle time.Duration
+	// Listeners is how many listener machines the run has; each runs at most one live process.
+	Listeners int
+}
+
+// SettleWait is a wait bounded by the run's settle bound.
+func SettleWait(_ ScheduledEvent, run EventRun) time.Duration { return run.Settle }
+
+// DriveWait is a drive's wait, bounded by the settle bound and at least driveMinBound
+// (driveBound).
+func DriveWait(_ ScheduledEvent, run EventRun) time.Duration {
+	return max(run.Settle, driveMinBound)
+}
+
+// FixedWait is a wait bounded by d whatever the run's settle bound.
+func FixedWait(d time.Duration) EventWait {
+	return func(ScheduledEvent, EventRun) time.Duration { return d }
+}
+
+// ParamWait is a wait for the duration the scheduled event's parameter name gives, 0 where it
+// gives none a run file can hold.
+func ParamWait(name string) EventWait {
+	return func(event ScheduledEvent, _ EventRun) time.Duration {
+		d, err := time.ParseDuration(eventString(event.Params, name))
+		if err != nil || d < 0 {
+			return 0
+		}
+		return d
+	}
+}
+
+// EachSession is wait once for each session the event's sessions parameter names, 1 where it
+// names none; an invalid count is the event's own refusal and adds nothing.
+func EachSession(wait EventWait) EventWait {
+	return func(event ScheduledEvent, run EventRun) time.Duration {
+		n, err := eventCount(event.Params, "sessions", 1)
+		if err != nil {
+			return 0
+		}
+		return time.Duration(n) * wait(event, run)
+	}
+}
+
+// EachListener is wait once for each listener machine of the run.
+func EachListener(wait EventWait) EventWait {
+	return func(event ScheduledEvent, run EventRun) time.Duration {
+		return time.Duration(run.Listeners) * wait(event, run)
+	}
+}
+
 var eventMakers = struct {
 	sync.RWMutex
 	makers     map[string]EventMaker
 	kinds      map[string]string
+	waits      map[string][]EventWait
 	preKill    []PreKillHook
 	preSIGTERM []PreSIGTERMHook
 	bracket    []EventBracketHook
-}{makers: make(map[string]EventMaker), kinds: make(map[string]string)}
+}{makers: make(map[string]EventMaker), kinds: make(map[string]string), waits: make(map[string][]EventWait)}
 
-func RegisterEventMaker(name, kind string, maker EventMaker) {
+// RegisterEventMaker registers maker as the maker of event name, of kind event, fault or drive,
+// with the bounded waits it can make on its longest path. A maker that waits for nothing declares
+// an empty list; one that declares none (nil) is refused, since no run's deadline could hold it.
+func RegisterEventMaker(name, kind string, waits []EventWait, maker EventMaker) {
 	eventMakers.Lock()
 	defer eventMakers.Unlock()
 	if name == "" || kind == "" || maker == nil || eventMakers.makers[name] != nil {
 		panic("event maker: empty or duplicate registration: " + name)
 	}
-	eventMakers.makers[name], eventMakers.kinds[name] = maker, kind
+	if waits == nil {
+		panic("event maker: " + name + " declares no bounded waits")
+	}
+	eventMakers.makers[name], eventMakers.kinds[name], eventMakers.waits[name] = maker, kind, slices.Clone(waits)
 }
 
 func LookupEventMaker(name string) (EventMaker, bool) {
@@ -179,6 +251,18 @@ func RegisteredEventMakers() map[string]string {
 	eventMakers.RLock()
 	defer eventMakers.RUnlock()
 	return maps.Clone(eventMakers.kinds)
+}
+
+// eventWaitTime is the most event's maker can wait in run: the sum of the bounds of the waits its
+// kind declares.
+func eventWaitTime(event ScheduledEvent, run EventRun) time.Duration {
+	eventMakers.RLock()
+	defer eventMakers.RUnlock()
+	var total time.Duration
+	for _, wait := range eventMakers.waits[event.Name] {
+		total += wait(event, run)
+	}
+	return total
 }
 
 func RegisterPreKillHook(hook PreKillHook) {
@@ -479,18 +563,44 @@ type NoJSRequests struct {
 	Evidence []EventEvidence
 }
 
-var sideAEventNames = []string{
-	"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients",
-	"kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "nojs_requests", "run_end_stop",
+type namedWaits struct {
+	name  string
+	waits []EventWait
+}
+
+// The samplers hold their locks for one read at most: sampleMu for the process sampler's node read
+// (sampleProcesses), authReloadMu for the consumer sampler's JetStream API read (sampleConsumers).
+var (
+	sampleLockWait = FixedWait(defaultNodeLostAfter)
+	authLockWait   = FixedWait(bus.RequestTimeout)
+)
+
+var sideAEvents = []namedWaits{
+	{"register", []EventWait{}},
+	{"clean_stop", []EventWait{}},
+	{"new_delivery_epoch", []EventWait{}},
+	{"reconnect", []EventWait{}},
+	{"reconnect_all", []EventWait{SettleWait}},
+	{"slow_recipients", []EventWait{}},
+	{"absent_recipients", []EventWait{}},
+	{"kill_delivering_replica", []EventWait{sampleLockWait, FixedWait(defaultNodeLostAfter), SettleWait, SettleWait}},
+	{"rolling_restart", []EventWait{
+		sampleLockWait, FixedWait(defaultReadyTimeout), FixedWait(defaultReadyTimeout),
+		sampleLockWait, FixedWait(defaultNodeLostAfter), SettleWait, SettleWait,
+	}},
+	{"kill_nats_server", []EventWait{sampleLockWait, ParamWait("down_for"), sampleLockWait}},
+	{"revoke_credential", []EventWait{EachSession(authLockWait)}},
+	{"nojs_requests", []EventWait{}},
+	{"run_end_stop", []EventWait{EachListener(sampleLockWait), EachListener(FixedWait(defaultNodeLostAfter))}},
 }
 
 func init() {
-	for _, name := range sideAEventNames {
+	for _, event := range sideAEvents {
 		maker := EventMaker(makeSideAEvent)
-		if name == "nojs_requests" {
+		if event.name == "nojs_requests" {
 			maker = makeNoJSRequests
 		}
-		RegisterEventMaker(name, "event", maker)
+		RegisterEventMaker(event.name, "event", event.waits, maker)
 	}
 }
 

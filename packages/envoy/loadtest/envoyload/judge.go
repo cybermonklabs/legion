@@ -1770,7 +1770,7 @@ func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, 
 		}
 		issues = append(issues, requestTimingIssues(ctx, in, p)...)
 		for _, e := range p.Events {
-			if slices.Contains(sideAEventNames, e) {
+			if slices.ContainsFunc(sideAEvents, func(event namedWaits) bool { return event.name == e }) {
 				named[e]++
 			}
 		}
@@ -1778,7 +1778,8 @@ func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, 
 	if why, absent := v.absent["events"]; absent && len(named) > 0 {
 		issues.addf("%s", why)
 	}
-	for _, name := range sideAEventNames {
+	for _, event := range sideAEvents {
+		name := event.name
 		recs := v.events[name]
 		if named[name] > len(recs) {
 			issues.addf("the phases name %s %d time(s), the record holds %d", name, named[name], len(recs))
@@ -2266,7 +2267,8 @@ func storeFaultsVerdict(v *judgeView) ClauseVerdict {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
 	var shown, unseen []string
-	for _, name := range storeFaultNames {
+	for _, fault := range storeFaults {
+		name := fault.name
 		planted, recs := phasesWithFault(v, name), v.faults[name]
 		if len(recs) < len(planted) {
 			return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("%d phase(s) plant %s, the record holds %d fault record(s)", len(planted), name, len(recs))}

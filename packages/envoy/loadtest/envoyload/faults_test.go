@@ -142,7 +142,8 @@ func requireFaultRecordSchema(t *testing.T, def string, record EventRecord) {
 // registered maker refuses to plant a fault as an event at an offset.
 func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 	t.Parallel()
-	for _, name := range plantedFaultNames {
+	for _, fault := range plantedFaults {
+		name := fault.name
 		for _, observed := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/observed=%t", name, observed), func(t *testing.T) {
 				t.Parallel()

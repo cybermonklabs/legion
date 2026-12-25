@@ -263,13 +263,21 @@ func senderStatus(sends []FaultSend) (string, time.Time) {
 	return status, at
 }
 
-var plantedFaultNames = []string{"drop_after_storage", "count_at_send", "lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream"}
+var plantedFaults = []namedWaits{
+	{"drop_after_storage", []EventWait{}},
+	// runStep reads the listeners' /metrics after the window for this fault's cut, not finalize.
+	{"count_at_send", []EventWait{FixedWait(faultMetricsBound)}},
+	{"lost_publish_answer", []EventWait{SettleWait, FixedWait(answerHopCloseGrace), FixedWait(faultFinalizeBound)}},
+	{"paused_former_holder", []EventWait{FixedWait(faultFinalizeBound), SettleWait}},
+	{"role_transfer_unread_mail", []EventWait{FixedWait(faultFinalizeBound)}},
+	{"expired_or_restored_stream", []EventWait{FixedWait(faultFinalizeBound), SettleWait}},
+}
 
-var storeFaultNames = plantedFaultNames[2:]
+var storeFaults = plantedFaults[2:]
 
 func init() {
-	for _, name := range plantedFaultNames {
-		RegisterEventMaker(name, "fault", refusePlantedFaultAsEvent)
+	for _, fault := range plantedFaults {
+		RegisterEventMaker(fault.name, "fault", fault.waits, refusePlantedFaultAsEvent)
 	}
 }
 
@@ -311,7 +319,7 @@ type faultBoundaries struct {
 }
 
 func isStoreFault(name string) bool {
-	return slices.Contains(storeFaultNames, name)
+	return slices.ContainsFunc(storeFaults, func(fault namedWaits) bool { return fault.name == name })
 }
 
 func startPlantedFault(e *EventContext, event ScheduledEvent) (plantedFault, error) {

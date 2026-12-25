@@ -238,10 +238,6 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 		if !slices.Equal(eff.Observers, []string{ObserverCore}) || eff.ObserversOverride != nil {
 			t.Errorf("observers %v, override %v; want [core] and none", eff.Observers, eff.ObserversOverride)
 		}
-		starts := time.Duration(math.Ceil(2169.0/listenerStartsPerSecond)) * time.Second
-		if want := DefaultLoadBuildAllowance + 2*time.Minute + 32*time.Minute + starts; eff.Duration != want {
-			t.Errorf("duration %s, want %s", eff.Duration, want)
-		}
 		if len(eff.Builds) != 2 || eff.Builds[0].Digest != runTestDigest || !eff.Builds[0].BeforeCounters {
 			t.Errorf("builds %+v", eff.Builds)
 		}
@@ -1182,6 +1178,27 @@ func TestEveryEventOfTheCatalogueHasAMakerAndARecord(t *testing.T) {
 	}
 }
 
+// An event maker registers with the bounded waits it can make (RegisterEventMaker), which a run's
+// deadline holds for each event it schedules. A maker that declares no waits, nil, is refused and
+// left unregistered, so no scheduled event can wait past a deadline that knows nothing of it. Its
+// control, a registration that takes nil waits, registers the maker and the test fails.
+func TestAnEventMakerThatDeclaresNoBoundedWaitsIsRefused(t *testing.T) {
+	t.Parallel()
+	const name = "test_undeclared_waits"
+	maker := func(context.Context, *EventContext, ScheduledEvent) (EventRecord, error) { return EventRecord{}, nil }
+	refused := func() (refusal any) {
+		defer func() { refusal = recover() }()
+		RegisterEventMaker(name, "event", nil, maker)
+		return nil
+	}()
+	if refused == nil {
+		t.Errorf("RegisterEventMaker took %s with no declared waits", name)
+	}
+	if _, ok := LookupEventMaker(name); ok {
+		t.Errorf("%s is registered although it declares no waits", name)
+	}
+}
+
 func patchSources(patch []byte) []string {
 	var files []string
 	for line := range strings.Lines(string(patch)) {
@@ -1594,13 +1611,14 @@ func TestARunValidatesItsSessionPluginOffer(t *testing.T) {
 	}
 }
 
-// A load run's deadline holds the session starts before each step's clock (startAllowance). On the
-// listener a step starts only the sessions it adds to the step before, across phases too, at
-// listenerStartsPerSecond: a stepped run of 1, 2 and 4 times starts 2,169, 2,169 and 4,338
-// sessions, a one-times phase after it starts none, and a ten-times phase after that starts
-// 19,521. A driver's wait before the clock counts once for each step. Its controls drop the
-// allowance from loadRun, or count each step's every session, and the test fails.
-func TestALoadRunsDeadlineHoldsEachStepsSessionStarts(t *testing.T) {
+// A load run's deadline holds the session starts before each step's clock (startAllowance) and
+// each step's settle. On the listener a step starts only the sessions it adds to the step before,
+// across phases too, at listenerStartsPerSecond: a stepped run of 1, 2 and 4 times starts 2,169,
+// 2,169 and 4,338 sessions, a one-times phase after it starts none, and a ten-times phase after
+// that starts 19,521. Each of those five steps then settles for up to the settle bound, and a
+// driver's wait before the clock counts once for each step. Its controls drop the allowance from
+// loadRun, count each step's every session, or count one settle for the run, and the test fails.
+func TestALoadRunsDeadlineHoldsEachStepsStartsAndSettle(t *testing.T) {
 	t.Parallel()
 	rf := runTestFile(t, runTestLoadRun)
 	rf.Phases = []RunPhase{
@@ -1619,13 +1637,83 @@ func TestALoadRunsDeadlineHoldsEachStepsSessionStarts(t *testing.T) {
 	for _, p := range eff.Phases {
 		phases += p.Length
 	}
-	if want := DefaultLoadBuildAllowance + eff.Settle + phases + allowance; eff.Duration != want {
-		t.Errorf("the run's duration is %s, want %s: its build allowance, settle bound, phases and %s of session starts", eff.Duration, want, allowance)
+	if want := DefaultLoadBuildAllowance + 5*eff.Settle + phases + allowance; eff.Duration != want {
+		t.Errorf("the run's duration is %s, want %s: its build allowance, five steps' settles, phases and %s of session starts", eff.Duration, want, allowance)
 	}
 	waiting := waitingStarter{listenerStarts{}, 10 * time.Minute}
 	if got, want := startAllowance(eff.Phases, waiting), allowance+5*waiting.wait; got != want {
 		t.Errorf("a driver that waits %s before each of five steps' clocks is allowed %s, want %s", waiting.wait, got, want)
 	}
+}
+
+// A step runs its events one after another, so each event's waits push back the step's end. Here a
+// kill_delivering_replica event's moved sessions answer their registrations, and the messages
+// stored after the move reach their new listener, each 1 ms inside the settle bound: the event runs
+// for two settle bounds. Scheduling that event lengthens the run's deadline by at least that time.
+// Its controls count no event's waits in loadRun, or declare one settle wait for the kind, and the
+// test fails.
+func TestALoadRunsDeadlineHoldsAMoveEventsWaitsRunToTheirBounds(t *testing.T) {
+	t.Parallel()
+	rf := runTestFile(t, runTestLoadRun)
+	kill := slices.IndexFunc(rf.Phases[0].Events, func(e PhaseEvent) bool { return e.Event == "kill_delivering_replica" })
+	if kill < 0 {
+		t.Fatal("the run test file schedules no kill_delivering_replica")
+	}
+	rf.Phases[0].Events = rf.Phases[0].Events[kill : kill+1]
+	with, err := ValidateRunFile(rf, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf.Phases[0].Events = nil
+	without, err := ValidateRunFile(rf, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e, s, _ := newEventTestContext(t, 6)
+	e.SettleBound = with.Settle
+	lag := with.Settle - time.Millisecond
+	now := e.Now
+	s.now = func() time.Time { return now().Add(lag) }
+	e.Sessions = lateEventSessions{s, now}
+	e.StoreMessages = func(_ context.Context, ids []string, count int) ([]MovedMessage, error) {
+		stored := make([]MovedMessage, count)
+		for i := range count {
+			id := ids[i%len(ids)]
+			listener := s.specs[id].Listener
+			stored[i] = MovedMessage{SessionID: id, Stored: StoredMessage{StreamSeq: uint64(i + 1), Subject: "notifications.agent." + id, StoredAt: now()}}
+			s.frames = append(s.frames, FrameTranscript{SessionID: id, ListenerInstance: listener, StreamSeq: uint64(i + 1), StoredAt: now(),
+				ReceivedAt: now().Add(lag), ReplyInbox: "inbox." + listener, AnswerWord: "received"})
+		}
+		return stored, nil
+	}
+	start := now()
+	record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "kill_delivering_replica", Params: map[string]any{"machine_id": "m0", "messages_after_move": 4}})
+	if err != nil || record.Outcome != "made" {
+		t.Fatalf("the event answered %v with outcome %q, want it made", err, record.Outcome)
+	}
+	took := now().Sub(start)
+	if took < 2*lag {
+		t.Fatalf("the event ran %s, want its two waits to run to within 1 ms of their %s bound", took, with.Settle)
+	}
+	if grew := with.Duration - without.Duration; grew < took {
+		t.Errorf("scheduling the event lengthens the run's deadline by %s, less than the %s its waits ran", grew, took)
+	}
+}
+
+// lateEventSessions shows each registration answer and each frame only once the clock reaches its
+// time.
+type lateEventSessions struct {
+	*eventTestSessions
+	now func() time.Time
+}
+
+func (s lateEventSessions) Registrations() []RegistrationTranscript {
+	return slices.DeleteFunc(s.eventTestSessions.Registrations(), func(r RegistrationTranscript) bool { return r.At.After(s.now()) })
+}
+
+func (s lateEventSessions) Transcripts() []FrameTranscript {
+	return slices.DeleteFunc(s.eventTestSessions.Transcripts(), func(f FrameTranscript) bool { return f.ReceivedAt.After(s.now()) })
 }
 
 // waitingStarter is a sessionStarter's starts with a wait of its own before each step's clock.

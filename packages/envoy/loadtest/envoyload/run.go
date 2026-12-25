@@ -878,9 +878,17 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	c.join(err)
 	eff.Settle = settle
 	eff.Phases = c.phases(rf, idx)
-	eff.Duration = DefaultLoadBuildAllowance + settle + startAllowance(eff.Phases, listenerStarts{})
+	eff.Duration = DefaultLoadBuildAllowance + startAllowance(eff.Phases, listenerStarts{})
+	waits := EventRun{Settle: settle, Listeners: len(idx.listeners)}
 	for _, p := range eff.Phases {
-		eff.Duration += p.Length
+		// Each step settles after its schedule for up to the settle bound (settleDeliveries).
+		eff.Duration += p.Length + time.Duration(len(p.Profiles))*settle
+		for _, event := range p.Events {
+			eff.Duration += eventWaitTime(event, waits)
+		}
+		if p.Fault != nil {
+			eff.Duration += eventWaitTime(*p.Fault, waits)
+		}
 	}
 
 	switch rf.Dispatch {

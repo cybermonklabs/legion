@@ -271,7 +271,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 		}
 	}
 	if opts.ReadyTimeout == 0 {
-		opts.ReadyTimeout = 90 * time.Second
+		opts.ReadyTimeout = defaultReadyTimeout
 	}
 	opts.SampleInterval = cmp.Or(opts.SampleInterval, defaultSampleInterval)
 	opts.ProgressBound = cmp.Or(opts.ProgressBound, progressBound)
@@ -361,6 +361,8 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 const defaultSampleInterval = 10 * time.Second
 
 const defaultNodeLostAfter = 30 * time.Second
+
+const defaultReadyTimeout = 90 * time.Second
 
 var errNodeSilent = errors.New("the node answered no read-cgroup")
 
@@ -4087,7 +4089,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		registrations := sessions.recordRegistrations()
 		var cut faultCut
 		if fault != nil && phase.Fault.Name == "count_at_send" {
-			readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), faultMetricsBound)
 			if read := eventContext.Faults.ReadListenerMetrics; read != nil {
 				cut.AfterMetrics, cut.AfterMetricsErr = read(readCtx, "after")
 			} else {
@@ -4509,6 +4511,7 @@ const (
 	faultExpiryWait    = 20 * time.Second
 	faultKeeperPeriod  = 30 * time.Second
 	faultFinalizeBound = 2*faultKeeperPeriod + 30*time.Second
+	faultMetricsBound  = 30 * time.Second
 )
 
 func (w *loadWorkload) faultMarker(name string, at time.Time) string {
@@ -5580,7 +5583,7 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 		if len(got) == len(owed) || !time.Now().Before(deadline) {
 			return reads, nil
 		}
-		if err := e.sleep(ctx, 100*time.Millisecond); err != nil {
+		if err := e.sleep(ctx, drivePoll); err != nil {
 			return reads, err
 		}
 	}
@@ -5643,7 +5646,7 @@ func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions
 		if len(copies.KeptLane) > 0 || !time.Now().Before(deadline) {
 			return copies, nil
 		}
-		if err := e.sleep(ctx, 100*time.Millisecond); err != nil {
+		if err := e.sleep(ctx, drivePoll); err != nil {
 			return copies, err
 		}
 	}
@@ -5674,12 +5677,17 @@ func (s *workloadSessions) otherSession(except ...string) string {
 const (
 	driveMinBound        = 30 * time.Second
 	driveRequestWait     = 2 * time.Second
+	driveConnectWait     = 5 * driveRequestWait
+	drivePoll            = 100 * time.Millisecond
+	driveLeaderPoll      = 250 * time.Millisecond
 	driveInProcessPause  = 500 * time.Millisecond
 	driveFreezeHold      = 2 * time.Second
 	driveExceptionPause  = 2 * time.Second
 	driveRegistryWait    = time.Second
 	driveHeldMentionHold = 75 * time.Second
 	driveHandbackAckWait = 3 * time.Second
+	driveHoldFetchWait   = 5 * time.Second
+	driveStandbyWait     = 2 * driveHandbackAckWait
 	driveHandbackFiller  = 256 << 10
 	driveRequestUser     = "harness-drive"
 	driveUnansweredAPI   = "$JS.envoyload.drive.API"
@@ -5830,7 +5838,7 @@ func (w *loadWorkload) moveLeader(ctx context.Context, bound time.Duration, what
 		if !time.Now().Before(deadline) {
 			return fmt.Errorf("%s is led by %q, not %s, after %s (last error: %v)", what, leader, server, bound, err)
 		}
-		if err := workloadSleep(ctx, 250*time.Millisecond); err != nil {
+		if err := workloadSleep(ctx, driveLeaderPoll); err != nil {
 			return err
 		}
 	}
@@ -5993,7 +6001,7 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 		if len(reads.HeldDelivery) > 0 && len(reads.StoredMention) > 0 || !time.Now().Before(deadline) {
 			return reads, nil
 		}
-		if err := e.sleep(ctx, 100*time.Millisecond); err != nil {
+		if err := e.sleep(ctx, drivePoll); err != nil {
 			return reads, err
 		}
 	}
@@ -6084,7 +6092,7 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			if err != nil {
 				return err
 			}
-			batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(5*time.Second))
+			batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(driveHoldFetchWait))
 			if err != nil {
 				return fmt.Errorf("fetch the held message through the proxy: %w", err)
 			}
@@ -6130,7 +6138,7 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			bound := driveBound(e)
 			deadline := time.Now().Add(bound)
 			for {
-				batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(2*driveHandbackAckWait))
+				batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(driveStandbyWait))
 				if err != nil {
 					return err
 				}
@@ -6236,7 +6244,7 @@ func (w *loadWorkload) twoFailedRequests(ctx context.Context) (answers []DriveAn
 	var mu sync.Mutex
 	var refusals []string
 	var conn *nats.Conn
-	deadline := time.Now().Add(5 * driveRequestWait)
+	deadline := time.Now().Add(driveConnectWait)
 	for {
 		conn, err = nats.Connect(w.conn.ConnectedUrl(), nats.UserInfo(driveRequestUser, w.secret), nats.Name("harness-drive two_failed_requests"),
 			nats.Timeout(driveRequestWait), nats.NoReconnect(), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
@@ -6250,7 +6258,7 @@ func (w *loadWorkload) twoFailedRequests(ctx context.Context) (answers []DriveAn
 		if !time.Now().Before(deadline) {
 			return nil, fmt.Errorf("connect as %s: %w", driveRequestUser, err)
 		}
-		if err := workloadSleep(ctx, 100*time.Millisecond); err != nil {
+		if err := workloadSleep(ctx, drivePoll); err != nil {
 			return nil, err
 		}
 	}
