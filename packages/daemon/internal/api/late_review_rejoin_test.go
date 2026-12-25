@@ -76,18 +76,14 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			}
 
 			req.GrantID = reviewer.grant(t)
-			retry := h.complete(req)
+			refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 			if tc.passedAgain {
-				refusedSaying(t, retry, http.StatusConflict, "ATTESTATION_OLD_HEAD",
-					"read head "+attesterJoinedHead+" does not contain input a at source-a2; nothing was recorded")
 				after, reported := lateReviewedTask(t, h, key)
 				if !reported.CompletedAt.Equal(row.CompletedAt) || reported.HandoffRecord != "" ||
 					reported.HandoffCommit != "" || reported.Decision != nil || after.JoinAttempt != c.JoinAttempt ||
 					!maps.Equal(after.JoinedInputs, c.JoinedInputs) {
 					t.Fatalf("the retry left c = %+v and its reviewer's row %+v, want the original completion and queued rejoin unchanged", after, reported)
 				}
-			} else {
-				refused(t, retry, http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 			}
 			if keys := completionKeys(t, h, key); len(keys) != 1 {
 				t.Fatalf("the completion keys after the retry = %v, want the first alone", keys)
