@@ -14,6 +14,7 @@ def activity_preview_targets():
         "tsconfig.json",
         "vite.config.ts",
         "//packages/design:srcs",
+        "//packages/envoy-client:srcs",
     ]
     bun_build(
         name = "preview",
