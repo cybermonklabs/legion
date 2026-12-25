@@ -447,14 +447,14 @@ go_tagged_test(
     name = "bus_natslive_sharded_test",
     of = "bus_test",
     deadline = 60,
-    shards = 37,
+    shards = 23,
     tag = "natslive",
 )
 
 # keep
 test_suite(
     name = "bus_natslive_test",
-    tests = [":bus_natslive_sharded_test"] + [":bus_natslive_sharded_test_shard_%d" % n for n in range(2, 38)],
+    tests = [":bus_natslive_sharded_test"] + [":bus_natslive_sharded_test_shard_%d" % n for n in range(2, 24)],
 )
 
 # keep
