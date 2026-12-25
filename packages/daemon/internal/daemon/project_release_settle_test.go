@@ -29,7 +29,7 @@ type roundPods struct {
 	rt *fake.Runtime
 }
 
-func (p *roundPods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
+func (p *roundPods) SuspendIssueSandbox(ctx context.Context, _, issue, _ string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
 	return p.rt.EndIssuePod(ctx, issue, authorize, settle...)
 }
@@ -209,8 +209,8 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 			deleted := slices.Clone(pods.deleted)
 			pods.mu.Unlock()
 			if tc.says == nil {
-				if line.Outcome != api.ReleaseDeletedClean || !slices.Equal(deleted, []string{"LEGION-208"}) {
-					t.Errorf("the pod's line is %s and the release deleted the pods of %v, want LEGION-208's deleted_clean", lineJSON(line), deleted)
+				if line.Outcome != api.ReleaseDeletedClean || !slices.Equal(deleted, []string{launcherReadPod}) {
+					t.Errorf("the pod's line is %s and the release deleted the Sandboxes %v, want %s deleted_clean", lineJSON(line), deleted, launcherReadPod)
 				}
 			} else {
 				if line.Outcome != api.ReleaseLeft || len(deleted) != 0 {

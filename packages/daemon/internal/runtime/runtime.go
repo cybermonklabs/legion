@@ -349,7 +349,10 @@ type GatewayClassWrite struct {
 }
 
 type ProjectPods interface {
-	IssueSuspender
+	// SuspendIssueSandbox ends the pod of the Sandbox the caller names, which it selected among the
+	// Sandboxes of issue and tree: the issue's own pod, or one of its task pods.
+	SuspendIssueSandbox(ctx context.Context, sandbox, issue, tree string, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) error
 	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)

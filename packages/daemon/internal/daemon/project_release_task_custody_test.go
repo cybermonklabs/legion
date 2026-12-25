@@ -275,8 +275,8 @@ func TestProjectReleaseClosesTaskWhenThePodStopSetIsEmpty(t *testing.T) {
 	}
 	f.pods.mu.Lock()
 	defer f.pods.mu.Unlock()
-	if !slices.Equal(f.pods.deleted, []string{custodyTestIssue}) {
-		t.Errorf("deleted pods = %v, want the issue pod exactly once", f.pods.deleted)
+	if !slices.Equal(f.pods.deleted, []string{"issue-pod"}) {
+		t.Errorf("deleted Sandboxes = %v, want the issue pod exactly once", f.pods.deleted)
 	}
 }
 

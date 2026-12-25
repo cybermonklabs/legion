@@ -41,8 +41,8 @@ func TestAProjectReleaseEndsTheHoldOfThePodItDeletes(t *testing.T) {
 	pods.mu.Lock()
 	deleted := slices.Clone(pods.deleted)
 	pods.mu.Unlock()
-	if !slices.Equal(deleted, []string{"LEGION-208"}) {
-		t.Fatalf("the release deleted the pods of %v, want LEGION-208's", deleted)
+	if !slices.Equal(deleted, []string{"legion-legion-legion-208"}) {
+		t.Fatalf("the release deleted the Sandboxes %v, want LEGION-208's pod", deleted)
 	}
 	if holding, err := st.OpenPodHold(ctx, "legion", "LEGION-208"); err != nil || holding {
 		t.Fatalf("a hold streak of the deleted pod of LEGION-208 runs = %t, %v; want none", holding, err)

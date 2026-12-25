@@ -319,6 +319,26 @@ func TestTreeCleanupDeletesTheTaskPodAndIssuePod(t *testing.T) {
 	testPlacedPodRemoval(t, func(g *rig) error { return g.r.CleanupTree(g.ctx, testTree) })
 }
 
+func TestSuspendingATaskSandboxEndsThatPodAndKeepsTheIssuePod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "test")
+	task := g.spawn(spec)
+	if task.Sandbox.Name == shared.Sandbox.Name {
+		t.Fatalf("the placed launch took the issue's Sandbox %s", shared.Sandbox.Name)
+	}
+	if err := g.r.SuspendIssueSandbox(g.ctx, task.Sandbox.Name, spec.Issue, spec.Tree, authorized); err != nil {
+		t.Fatalf("suspend the task pod's Sandbox: %v", err)
+	}
+	if g.sandbox(task.Sandbox.Name) != nil || g.pod(task.Sandbox.Name) != nil {
+		t.Errorf("the task pod's Sandbox %s or its pod stands after the suspension deleted it", task.Sandbox.Name)
+	}
+	if g.sandbox(shared.Sandbox.Name) == nil || g.pod(shared.Sandbox.Name) == nil {
+		t.Errorf("the suspension of the task pod took the issue's own pod %s", shared.Sandbox.Name)
+	}
+}
+
 func TestOrphanSweepDeletesTheTaskPodAndIssuePodOfAClosedTree(t *testing.T) {
 	t.Parallel()
 	testPlacedPodRemoval(t, func(g *rig) error {

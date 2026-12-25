@@ -19,28 +19,39 @@ var (
 
 func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
-	_, err := r.endIssuePod(ctx, issue, tree, authorize, settle, false)
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return fmt.Errorf("suspend issue %s: %w", issue, err)
+	}
+	return r.SuspendIssueSandbox(ctx, name, issue, tree, authorize, settle...)
+}
+
+// SuspendIssueSandbox ends the pod of the Sandbox the caller named among the Sandboxes of issue and
+// tree: the issue's own pod, or one of its task pods, which issueSandbox does not resolve.
+func (r *Runtime) SuspendIssueSandbox(ctx context.Context, name, issue, tree string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
+	_, err := r.endIssuePod(ctx, name, issue, tree, authorize, settle, false)
 	return err
 }
 
 func (r *Runtime) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 	writing func(context.Context) error) (bool, error) {
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return false, fmt.Errorf("release issue %s: %w", issue, err)
+	}
 	var hooks []func(context.Context, runtime.ActRead) error
 	if writing != nil {
 		hooks = append(hooks, func(ctx context.Context, _ runtime.ActRead) error { return writing(ctx) })
 	}
-	return r.endIssuePod(ctx, issue, tree, authorize, hooks, true)
+	return r.endIssuePod(ctx, name, issue, tree, authorize, hooks, true)
 }
 
-func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+func (r *Runtime) endIssuePod(ctx context.Context, name, issue, tree string, authorize func(context.Context) (bool, error),
 	hooks []func(context.Context, runtime.ActRead) error, keep bool) (bool, error) {
 	act := "suspend"
 	if keep {
 		act = "release"
-	}
-	name, err := r.issueSandbox(issue)
-	if err != nil {
-		return false, fmt.Errorf("%s issue %s: %w", act, issue, err)
 	}
 	endTurn, err := r.lockPod(ctx, name)
 	if err != nil {
