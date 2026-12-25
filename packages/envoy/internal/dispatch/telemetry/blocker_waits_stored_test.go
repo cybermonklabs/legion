@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -17,6 +18,7 @@ const (
 
 func holdBlockerRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	defer diagnosticPhase(t, "hold blocker refresh schedules")()
 	for _, view := range []string{blockerWaitsRefresh, blockedByEdgesRefresh} {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
@@ -26,6 +28,7 @@ func holdBlockerRefreshes(t *testing.T, store *telemetrytest.Store) {
 
 func refreshBlockers(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	defer diagnosticPhase(t, "blocker refreshes")()
 	runRefreshable(t, store, blockerWaitsRefresh)
 	runRefreshable(t, store, blockedByEdgesRefresh)
 }
@@ -86,10 +89,16 @@ const (
 
 func storedBlockersStore(t *testing.T, fixture *timelineFixture) (store *telemetrytest.Store, differences func(old, stored, columns string) string) {
 	t.Helper()
+	finishSetup := diagnosticPhase(t, "blocker setup")
+	defer finishSetup()
 	store = migratedStore(t)
 	holdBlockerRefreshes(t, store)
+	finishFeed := diagnosticPhase(t, "blocker fixture feed")
 	fixture.send(store)
+	finishFeed()
 	refreshBlockers(t, store)
+	finishControl := diagnosticPhase(t, "blocker control views")
+	defer finishControl()
 	store.CreateControlDatabase(t)
 	admin := store.Client(telemetrytest.Admin)
 	for file, views := range map[string][]string{
@@ -122,18 +131,23 @@ func storedBlockersStore(t *testing.T, fixture *timelineFixture) (store *telemet
 // fixture holds an open wait, and a snapshot of rules that ignore the blocker's done differs from
 // the live views.
 func TestTheStoredBlockerWaitsEqualTheLiveViews(t *testing.T) {
+	attachQueryDiagnostics(t, time.Now())
 	store, differences := storedBlockersStore(t, versionsBlockersIssues(t))
 	for _, pattern := range []string{"TL-%", "TL-10", "TL-11", "TL-14", "TL-15", "TL-1%", "PV-%", "NONE-%"} {
 		waits := "issue_blocker_waits(issues = '" + pattern + "')"
+		finishPattern := diagnosticPhase(t, "blocker pattern="+pattern+" waits")
 		if got := differences("control."+waits, "events."+waits, storedWaitColumns); !strings.HasPrefix(got, "0\t0\t") {
 			t.Errorf("%s: old rows less stored ones, stored less old, and old rows: %q, want no difference", waits, got)
 		}
+		finishPattern()
 		for _, window := range [][2]string{{"2026-12-14 00:00:00", "2026-12-15 00:00:00"}, {"2026-12-14 11:00:00", "2026-12-14 13:30:00"},
 			{"2026-12-10 00:00:00", "2026-12-14 09:30:00"}} {
 			summary := fmt.Sprintf("issue_blocker_waits_summary(issues = '%s', since = '%s', until = '%s')", pattern, window[0], window[1])
+			finishWindow := diagnosticPhase(t, "blocker pattern="+pattern+" window="+window[0]+".."+window[1])
 			if got := differences("control."+summary, "events."+summary, storedSummaryColumns); !strings.HasPrefix(got, "0\t0\t") {
 				t.Errorf("%s: old rows less stored ones, stored less old, and old rows: %q, want no difference", summary, got)
 			}
+			finishWindow()
 		}
 	}
 	if got := store.Query(t, telemetrytest.Admin, "SELECT count() FROM control.issue_blocker_waits(issues = 'TL-%') WHERE open = 1"); got == "0" {

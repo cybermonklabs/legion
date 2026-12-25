@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,8 +51,10 @@ func (f *timelineFixture) payload(value any) map[string]any {
 }
 
 func TestTimelineCheckAttempts(t *testing.T) {
+	attachQueryDiagnostics(t, time.Now())
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
+	defer diagnosticPhase(t, "timeline cases")()
 	runStoreCases(t, store,
 		storeCase{"TestACheckResultIsItsRecordingIssuesOwn", checkResultIsItsRecordingIssuesOwn},
 		storeCase{"TestAResultRecordedOnAPrivateIssueReachesNoPublicView", resultRecordedOnAPrivateIssueReachesNoPublicView},
@@ -253,6 +256,7 @@ func checkRunsKeepTheirStageRecordsThroughTheOneTimeFill(t *testing.T, store *te
 // it again through events.issue_facts.
 func refillCheckResults(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	defer diagnosticPhase(t, "check results refill")()
 	statements := append([]string{"TRUNCATE TABLE events.check_results"},
 		referenceSQL(t, "-- The result events stored before 20261222150341_check_attempts.")...)
 	for _, statement := range statements {
@@ -282,6 +286,7 @@ func (f *timelineFixture) dispatchIn(project, issue, kind, when string, actor mo
 // (the event's), which gives a public visit `PUB PRIV-3` holding the private issue's check, marks
 // (PUB, PRIV-3) changed and leaves PRIV-3's visits empty.
 func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store) {
+	defer diagnosticPhase(t, "timeline subcase")()
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
 		t.Fatal(err)
@@ -295,8 +300,12 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	f.dispatchIn("PUB", "PUB-1", "result.recorded", "2026-12-20T10:30:00Z", session("ses_priv3"), f.payload(model.CheckResultEventPayload{
 		ResultID: uuid.NewString(), Issue: "PRIV-3", CheckIssue: "PUB-1", CheckArtifactID: uuid.NewString(), CheckBlockID: "cross-private",
 		CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: "aaaaaaaa"}))
+	finishFeed := diagnosticPhase(t, "fixture feed")
 	f.send(store)
+	finishFeed()
+	finishRefresh := diagnosticPhase(t, "timeline refresh")
 	refreshTimeline(t, store)
+	finishRefresh()
 
 	const public = "SELECT project, issue_key, stage, arrayMap(c -> c.check, checks) FROM events.stage_visits_public WHERE project IN ('PUB', 'PRIV') ORDER BY project, issue_key"
 	const private = "SELECT stage, vid LIKE 'check/%', arrayMap(c -> (c.check_issue, c.check), checks) FROM events.stage_visits WHERE project = 'PRIV' AND issue_key = 'PRIV-3'"
@@ -318,14 +327,19 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 
 	truncateChanges := func() {
 		t.Helper()
+		defer diagnosticPhase(t, "truncate timeline changes")()
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes"); err != nil {
 			t.Fatal(err)
 		}
 	}
+	finishChange := diagnosticPhase(t, "change check results feed")
 	restore := changedFeed(t, store, "check_results_mv", "if(f.result_issue = '', f.project, splitByChar('-', f.result_issue)[1]) AS project", "f.project AS project")
+	finishChange()
 	truncateChanges()
 	refillCheckResults(t, store)
+	finishRefresh = diagnosticPhase(t, "timeline refresh")
 	refreshTimeline(t, store)
+	finishRefresh()
 	if got, want := store.Query(t, telemetrytest.Reader, public), "PUB\tPRIV-3\ttester\t['cross-private']"; got != want {
 		t.Errorf("control: with results keyed by their check's project, legion_reader reads public visits %q, want %q", got, want)
 	}
@@ -335,7 +349,9 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	if got, want := store.Query(t, telemetrytest.Admin, changes), "PUB\tPRIV-3"; got != want {
 		t.Errorf("control: with results keyed by their check's project, the change feed marks PRIV-3 %q, want %q", got, want)
 	}
+	finishRestore := diagnosticPhase(t, "restore check results feed")
 	restore()
+	finishRestore()
 	truncateChanges()
 	refillCheckResults(t, store)
 	if got := timelineRows(t, store, private); got != wantPrivate {
@@ -399,6 +415,7 @@ func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.St
 }
 
 func resultRecordedOnAPrivateIssueReachesNoPublicView(t *testing.T, store *telemetrytest.Store) {
+	defer diagnosticPhase(t, "timeline subcase")()
 	sendResultsRecordedOnAPrivateAndAPublicIssue(t, store)
 	refreshTimeline(t, store)
 	legionReaderReadsThePublicResultAlone(t, store, "dispatch_events_public", "issue_check_results_public", "issue_events_public", "stage_visits_public")
@@ -517,6 +534,7 @@ func privateChecksResultReachesNoPublicVisit(t *testing.T, store *telemetrytest.
 // share a key: the later superseding row deletes the live result there, while events.issue_facts
 // keeps it.
 func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.Store) {
+	defer diagnosticPhase(t, "timeline subcase")()
 	schema := store.Client(telemetrytest.Schema)
 	for _, statement := range []string{
 		strings.NewReplacer("events.check_results (", "events.check_results_control (",
@@ -570,6 +588,7 @@ func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.St
 // links to one of two), and the public twin reading the trusted successor (it then names the
 // private result).
 func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store) {
+	defer diagnosticPhase(t, "timeline subcase")()
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "TL", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
 		t.Fatal(err)

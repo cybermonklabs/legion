@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -30,8 +32,110 @@ func TestMain(m *testing.M) {
 	os.Exit(status)
 }
 
+func diagnosticTest(t *testing.T) bool {
+	return t.Name() == "TestTimelineCheckAttempts" || strings.HasPrefix(t.Name(), "TestTimelineCheckAttempts/") ||
+		t.Name() == "TestTheStoredBlockerWaitsEqualTheLiveViews"
+}
+
+func diagnosticPhase(t *testing.T, name string) func() {
+	t.Helper()
+	if !diagnosticTest(t) {
+		return func() {}
+	}
+	started := time.Now()
+	fmt.Fprintf(os.Stderr, "DIAG_PHASE_START test=%q phase=%q at=%s\n", t.Name(), name, started.UTC().Format(time.RFC3339Nano))
+	return func() {
+		ended := time.Now()
+		fmt.Fprintf(os.Stderr, "DIAG_PHASE_END test=%q phase=%q at=%s elapsed=%s\n",
+			t.Name(), name, ended.UTC().Format(time.RFC3339Nano), ended.Sub(started))
+	}
+}
+
+func attachQueryDiagnostics(t *testing.T, started time.Time) {
+	t.Helper()
+	if !diagnosticTest(t) {
+		return
+	}
+	const marker = "/* telemetry diagnostics */ "
+	telemetry.DiagnosticFirstClient.Store(nil)
+	queryLog := fmt.Sprintf("SELECT query_start_time_microseconds, query_id, initial_query_id, user, query_kind, tables, type, exception_code, "+
+		"query_duration_ms, read_rows, read_bytes, written_rows, written_bytes, result_rows, memory_usage, "+
+		"ProfileEvents['RealTimeMicroseconds'] AS real_us, ProfileEvents['UserTimeMicroseconds'] AS user_us, "+
+		"ProfileEvents['SystemTimeMicroseconds'] AS system_us, ProfileEvents['OSCPUWaitMicroseconds'] AS cpu_wait_us, "+
+		"ProfileEvents['OSIOWaitMicroseconds'] AS io_wait_us, ProfileEvents['QueryAnalysisMicroseconds'] AS analysis_us, "+
+		"ProfileEvents['QueryPlanOptimizeMicroseconds'] AS plan_optimize_us "+
+		"FROM system.query_log WHERE event_date >= toDate('%s') "+
+		"AND query_start_time_microseconds >= toDateTime64('%s', 6, 'UTC') "+
+		"AND NOT startsWith(query, '/* telemetry diagnostics */') AND type != 'QueryStart' "+
+		"ORDER BY query_duration_ms DESC LIMIT 40 FORMAT TabSeparatedWithNames",
+		started.UTC().Format("2006-01-02"), started.UTC().Format("2006-01-02 15:04:05.000000"))
+	dumpQueryLog := func(ctx context.Context, reason string) {
+		admin := telemetry.DiagnosticFirstClient.Load()
+		if admin == nil {
+			fmt.Fprintf(os.Stderr, "DIAG_QUERY_LOG test=%q reason=%s unavailable=no_client\n", t.Name(), reason)
+			return
+		}
+		flushErr := admin.Exec(ctx, marker+"SYSTEM FLUSH LOGS")
+		out, err := admin.Query(ctx, marker+queryLog)
+		fmt.Fprintf(os.Stderr, "DIAG_QUERY_LOG test=%q reason=%s at=%s flush_err=%v err=%v\n%s",
+			t.Name(), reason, time.Now().UTC().Format(time.RFC3339Nano), flushErr, err, out)
+	}
+	snapshotAt := started.Add(35 * time.Second)
+	if deadline, ok := testwait.MainDeadline(); ok && deadline.Add(-15*time.Second).Before(snapshotAt) {
+		snapshotAt = deadline.Add(-15 * time.Second)
+	}
+	if deadline, ok := t.Deadline(); ok && deadline.Add(-15*time.Second).Before(snapshotAt) {
+		snapshotAt = deadline.Add(-15 * time.Second)
+	}
+	snapshotCtx, cancelSnapshot := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		timer := time.NewTimer(time.Until(snapshotAt))
+		defer timer.Stop()
+		select {
+		case <-snapshotCtx.Done():
+			return
+		case <-timer.C:
+			ctx, cancel := context.WithTimeout(snapshotCtx, 5*time.Second)
+			defer cancel()
+			fmt.Fprintf(os.Stderr, "DIAG_SNAPSHOT_START test=%q at=%s scheduled=%s\n",
+				t.Name(), time.Now().UTC().Format(time.RFC3339Nano), snapshotAt.UTC().Format(time.RFC3339Nano))
+			admin := telemetry.DiagnosticFirstClient.Load()
+			if admin == nil {
+				fmt.Fprintf(os.Stderr, "DIAG_SNAPSHOT_UNAVAILABLE test=%q reason=no_client\n", t.Name())
+				return
+			}
+			procs, err := admin.Query(ctx, marker+"SELECT query_id, initial_query_id, user, round(elapsed, 3) AS elapsed_seconds, "+
+				"memory_usage, read_rows, read_bytes, ProfileEvents['UserTimeMicroseconds'] AS user_us, "+
+				"ProfileEvents['SystemTimeMicroseconds'] AS system_us, ProfileEvents['OSCPUWaitMicroseconds'] AS cpu_wait_us, "+
+				"ProfileEvents['OSIOWaitMicroseconds'] AS io_wait_us FROM system.processes "+
+				"WHERE NOT startsWith(query, '/* telemetry diagnostics */') ORDER BY elapsed DESC FORMAT TabSeparatedWithNames")
+			fmt.Fprintf(os.Stderr, "DIAG_PROCESSES test=%q at=%s err=%v\n%s",
+				t.Name(), time.Now().UTC().Format(time.RFC3339Nano), err, procs)
+			views, err := admin.Query(ctx, marker+"SELECT view, status, last_success_time, last_refresh_time, last_refresh_replica, "+
+				"next_refresh_time, read_rows, read_bytes, written_rows, written_bytes, total_rows, progress, "+
+				"length(exception) AS exception_bytes FROM system.view_refreshes WHERE database = 'events' FORMAT TabSeparatedWithNames")
+			fmt.Fprintf(os.Stderr, "DIAG_VIEWS test=%q at=%s err=%v\n%s",
+				t.Name(), time.Now().UTC().Format(time.RFC3339Nano), err, views)
+			logCtx, cancelLog := context.WithTimeout(snapshotCtx, 5*time.Second)
+			defer cancelLog()
+			dumpQueryLog(logCtx, "pre_deadline")
+		}
+	}()
+	t.Cleanup(func() {
+		cancelSnapshot()
+		<-finished
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		dumpQueryLog(ctx, "cleanup")
+	})
+}
+
 func migratedStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
+	finishSetup := diagnosticPhase(t, "store setup")
+	defer finishSetup()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
 	store.GrantReaders(t)
