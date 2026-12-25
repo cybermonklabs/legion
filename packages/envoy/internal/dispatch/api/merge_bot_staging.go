@@ -182,9 +182,7 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		}
 		for _, l := range byStaging[staging.ID] {
 			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
-			// A relinked departure belongs to the project it names, not the staged rank.
-			visible := l.IssueKey == "" || l.IssueProject != "" && viewerReads(viewer, l.IssueProject)
-			if visible {
+			if mergeBotDepartureVisible(viewer, l, staging.Members) {
 				entry.Test = l.Test
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
@@ -195,6 +193,18 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		answer.Stagings[i] = row
 	}
 	return answer, nil
+}
+
+func mergeBotDepartureVisible(viewer model.Viewer, l mergebot.StagingLeftTold, members []mergebot.Member) bool {
+	if l.IssueKey != "" {
+		return l.IssueProject != "" && viewerReads(viewer, l.IssueProject)
+	}
+	for _, member := range members {
+		if member.Number == l.Number && member.Head == l.Head {
+			return mergeBotSees(viewer, member.Rank)
+		}
+	}
+	return true
 }
 
 func mergeBotTime(at time.Time) *time.Time {
