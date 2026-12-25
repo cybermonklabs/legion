@@ -57,8 +57,10 @@ export function readInboundCard(text: string): InboundCard | undefined {
   let messageId: unknown;
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
-    if (typeof type === "string" && type.startsWith("message.")) {
-      const payload = fieldOf(dispatch, "payload");
+    const payload = fieldOf(dispatch, "payload");
+    if (type === "controller.feed") {
+      words = wordsAt(3, "text", fieldOf(payload, "text"));
+    } else if (typeof type === "string" && type.startsWith("message.")) {
       words = wordsAt(3, "body", fieldOf(payload, "body"));
       messageId = fieldOf(payload, "id");
     }

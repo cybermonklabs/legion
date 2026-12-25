@@ -244,6 +244,7 @@ import {
   slashCommandFrom,
   type TypedInputOutcome,
   typedInputReply,
+  WRITE_RESERVATION_ENTRY,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
   dropInjectedUserTurn,
@@ -301,6 +302,7 @@ import {
   STARTUP_TURN_CAP_MS,
   startupTurnCap,
 } from "../src/card-wake";
+import { declareNoCarry } from "../src/carry-rules";
 import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
@@ -334,6 +336,7 @@ import { listenerRoleKey } from "../src/listener-role-name";
 import {
   CONSUMER_STATE_ENTRY,
   consumerSnapshot,
+  ENVOY_MESSAGE,
   heldReplayNotices,
   newestReplayState,
   REPLAY_DELIVERED_ENTRY,
@@ -341,7 +344,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
-import { NativeWriteReceipts } from "../src/native-write-receipts";
+import { NATIVE_WRITE_RECEIPT_ENTRY, NativeWriteReceipts } from "../src/native-write-receipts";
 import { opensAsk } from "../src/opens-ask";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -361,7 +364,7 @@ import {
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
 import { sideTurn } from "../src/side-turn";
-import { registerStaleAsksStop } from "../src/stale-asks-stop";
+import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
@@ -607,6 +610,33 @@ const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
 const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
+
+const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
+
+const ENVOY_ENTRY_KINDS = [
+  ENVOY_MESSAGE,
+  ASK_REMINDER_MESSAGE,
+  ANSWERS_SENT_ENTRY,
+  AGENT_STREAM_BRANCH_ENTRY,
+  CARD_DELIVERED_ENTRY,
+  COMMAND_RECEIPT_ENTRY,
+  CONSUMER_STATE_ENTRY,
+  DISPATCH_FIRST_ENTRY,
+  HANDLED_ATTEMPT_ENTRY,
+  LEGION_MANAGED_ENTRY,
+  MESSAGE_TAKEN_ENTRY,
+  NATIVE_WRITE_RECEIPT_ENTRY,
+  REPLAY_DELIVERED_ENTRY,
+  REPLAY_NOTICE_ENTRY,
+  REPLAY_STATE_ENTRY,
+  ROLE_CLAIM_ENTRY,
+  RUNTIME_CONTEXT_ENTRY,
+  STALE_ASKS_PROMPTED_ENTRY,
+  STOP_WITHDRAWN_ENTRY,
+  USER_TURN_ORIGIN_ENTRY,
+  WRITE_RESERVATION_ENTRY,
+];
+
 const ASK_SELF_CHECK_PROMPT = (
   asks: readonly Pick<OpenAsk, "question" | "age_seconds">[]
 ): string => {
@@ -1269,6 +1299,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   pi.on("resources_discover", async () => ({ skillPaths: [envoySkillsDirectory()] }));
   registerEnvoyMessageRenderer(pi);
+  declareNoCarry(pi, ENVOY_ENTRY_KINDS, (message, detail) => logger.warn(message, detail));
 
   const requireInbound = () => {
     const { inbound } = requireEnvoy().settings;
