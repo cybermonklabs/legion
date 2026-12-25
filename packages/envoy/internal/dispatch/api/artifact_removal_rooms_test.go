@@ -410,24 +410,40 @@ func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T)
 		t.Fatalf("hold the issue's owner lock after the mark committed: %v", err)
 	}
 
-	runDocumentRoomSync(t, database, service)
+	var listenerDials atomic.Int32
+	dial := documentListenerDial(database, service)
+	listening := runDocumentRoomSyncDialing(t, service, func(ctx context.Context) (*pgx.Conn, error) {
+		listenerDials.Add(1)
+		return dial(ctx)
+	})
+	testwait.Receive(t, "the document service's listener hub to listen", listening)
 	holderPID := holder.Conn().PgConn().PID()
 	type waitingClose struct {
 		pid   int
 		began time.Time
 	}
-	waiting := testwait.Until(t, "the reconnect sweep to queue on the held owner lock", func() (waitingClose, bool) {
-		var close waitingClose
-		err := database.Pool.QueryRow(ctx, `
-			select pid, xact_start from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'
-			  and $1::integer = any(pg_blocking_pids(pid))
-		`, holderPID).Scan(&close.pid, &close.began)
+	waiting := testwait.Until(t, "the listener's first sweep to queue on the held owner lock", func() (waitingClose, bool) {
+		rows, err := database.Pool.Query(ctx, `
+			select activity.pid, activity.xact_start
+			from pg_locks waiting
+			join pg_locks held using (locktype, database, classid, objid, objsubid)
+			join pg_stat_activity activity on activity.pid = waiting.pid
+			where waiting.locktype = 'advisory' and not waiting.granted
+			  and held.pid = $1 and held.granted and held.mode = 'ExclusiveLock'
+		`, holderPID)
+		if err != nil {
+			t.Fatalf("query the close waiting behind PostgreSQL backend %d: %v", holderPID, err)
+		}
+		close, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (waitingClose, error) {
+			var close waitingClose
+			err := row.Scan(&close.pid, &close.began)
+			return close, err
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return close, false
 		}
 		if err != nil {
-			t.Fatalf("read the close waiting behind PostgreSQL backend %d: %v", holderPID, err)
+			t.Fatalf("read exactly one close waiting behind PostgreSQL backend %d: %v", holderPID, err)
 		}
 		return close, true
 	})
@@ -463,21 +479,30 @@ func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T)
 	if !slices.Contains(service.ResidentRooms(), doc) {
 		t.Fatal("the deleted room should remain resident until a close can take the issue lock")
 	}
+	for _, socket := range sockets {
+		select {
+		case <-socket.peer.Ended:
+			t.Fatalf("the socket expecting close frame %d ended while the owner lock was held: %s", socket.code, socket.peer.Ending())
+		default:
+		}
+	}
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatalf("let the issue's owner lock go: %v", err)
 	}
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		return docs.AnnounceDocumentRemoved(t.Context(), tx, doc)
-	}); err != nil {
-		t.Fatalf("send the next close notice for the deleted document: %v", err)
-	}
+	const retryWindow = 2 * time.Second // One second for the first backoff step and one for scheduling.
+	retryBy := time.Now().Add(retryWindow)
 	for _, socket := range sockets {
-		testwait.Receive(t, "the next notice to close the socket after taking the owner lock", socket.peer.Ended)
+		if _, ok := testwait.Within(socket.peer.Ended, time.Until(retryBy)); !ok || socket.peer.EndedAt().After(retryBy) {
+			t.Fatalf("automatic retry did not close the socket expecting frame %d within %s after releasing the owner lock", socket.code, retryWindow)
+		}
 		if got := socket.peer.CloseFrame(); got != socket.code {
 			t.Fatalf("close frame after retry = %d (%s), want %d", got, socket.peer.Ending(), socket.code)
 		}
 	}
-	testwait.Eventually(t, "the next notice to evict the deleted room", func() bool {
+	if got := listenerDials.Load(); got != 1 {
+		t.Fatalf("the listener dialed %d times, want only the initial connection", got)
+	}
+	testwait.Eventually(t, "the automatic retry to evict the deleted room", func() bool {
 		return !slices.Contains(service.ResidentRooms(), doc)
 	})
 }

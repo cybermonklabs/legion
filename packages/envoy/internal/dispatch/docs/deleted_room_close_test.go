@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,7 +12,9 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -274,6 +277,86 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	awaitServerClose(t, connection, "the browser of the deleted document's room")
 	requireRoomServes(t, admitSocketAt(t, currentPageURL(t, database, server.URL, artifactID), "the browser that opens the restored document"), artifactID,
 		"the browser that opened the restored document")
+}
+
+func TestAnExpiredDeleteCloseCannotEvictTheRoomLoadedAfterRestore(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	artifactID := documentOfIssue(t, database, service, 1)
+	oldPeer := admitSocketAt(t, countedSocketURL(server.URL, artifactID, "0"), "the browser that opens before the delete")
+	requireRoomServes(t, oldPeer, artifactID, "the browser that opens before the delete")
+	oldDoc := service.srv.GetDoc(artifactID)
+	if oldDoc == nil {
+		t.Fatalf("the browser opened %s but no room is resident", artifactID)
+	}
+	markDocumentDeleted(t, database, "DOC-1", artifactID)
+
+	parked, release := make(chan struct{}), make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	var park sync.Once
+	removeAwareness := service.srv.beforeClose
+	service.srv.beforeClose = func(room string) {
+		removeAwareness(room)
+		if room == artifactID {
+			park.Do(func() {
+				close(parked)
+				<-release
+			})
+		}
+	}
+	ctx := testwait.Context(t)
+	closeCtx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(ctx), 2*time.Second)
+	defer cancel()
+	closed := make(chan struct{})
+	var closeErr error
+	testcleanup.Add(t, func() {
+		let()
+		testwait.Receive(t, "the close for the delete to return", closed)
+	})
+	go func() {
+		defer close(closed)
+		closeErr = service.CloseDeletedRoom(closeCtx, artifactID)
+	}()
+	select {
+	case <-parked:
+	case <-closed:
+		t.Fatalf("the delete close returned before reaching the room close: %v", closeErr)
+	case <-closeCtx.Done():
+		t.Fatalf("the delete close did not reach the room close before its deadline: %v", closeCtx.Err())
+	}
+	if err := awaitServerClose(t, oldPeer, "the browser that opened before the delete"); !gws.IsCloseError(err, documentDeletedCloseCode) {
+		t.Fatalf("the old socket ended with %v, want the document deleted close code %d", err, documentDeletedCloseCode)
+	}
+	<-closeCtx.Done()
+	if err := restoreDocument(ctx, database, "DOC-1", artifactID); err != nil {
+		t.Fatalf("restore %s while the expired close is parked: %v", artifactID, err)
+	}
+
+	// Bypass the parked Dispatch close gate. CloseRoomWithin requires its own Apply.
+	ygo := service.srv.Server
+	if err := ygo.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		if doc != oldDoc {
+			t.Fatalf("before replacement, the room holds %p, want the old document %p", doc, oldDoc)
+		}
+		if err := ygo.CloseRoomWithin(artifactID, oldDoc, true); err != nil {
+			t.Fatalf("remove the old room of %s: %v", artifactID, err)
+		}
+	}); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+		t.Fatalf("access the old room of %s to remove it: %v", artifactID, err)
+	}
+	freshPeer := admitSocketAt(t, currentPageURL(t, database, server.URL, artifactID), "the browser that opens after the restore")
+	freshDoc := service.srv.GetDoc(artifactID)
+	if freshDoc == nil || freshDoc == oldDoc {
+		t.Fatalf("the restored socket opened room %p, want a new room distinct from %p", freshDoc, oldDoc)
+	}
+
+	let()
+	testwait.Receive(t, "the expired delete close to return", closed)
+	if got := service.srv.GetDoc(artifactID); got != freshDoc {
+		t.Errorf("the expired delete close evicted the restored room: got %p, want %p", got, freshDoc)
+	}
+	requireRoomServes(t, freshPeer, artifactID, "the browser that opened after the restore and the expired delete close returned")
 }
 
 type stateRefusal struct {
