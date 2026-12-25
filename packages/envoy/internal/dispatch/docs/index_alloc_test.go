@@ -27,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // editIndexAllocBudget allows 64 KiB between the two documents' index allocations. A pass
@@ -106,8 +108,7 @@ func editIndexAllocGrowth(measured map[int]uint64) uint64 {
 // write.
 func editIndexAllocMeasure(t *testing.T, paragraphs int, cold bool) uint64 {
 	t.Helper()
-	f := newEditIndexFixture(t)
-	artifactID := f.document(t, editIndexAllocDocument(paragraphs))
+	f, artifactID := editIndexAllocFixture(t, paragraphs)
 	if cold {
 		closeDocumentRoom(t, f.service, artifactID)
 	}
@@ -115,6 +116,36 @@ func editIndexAllocMeasure(t *testing.T, paragraphs int, cold bool) uint64 {
 	return editCostAllocated(editIndexAllocAttempts, func() {
 		stand.inTransaction(t, func(ctx context.Context, tx pgx.Tx) { stand.index(t, ctx, tx) })
 	})
+}
+
+// editIndexAllocFixture is a fixture holding the measured document of paragraphs untouched
+// paragraphs at version 1, written and indexed whole as newEditIndexFixture's document leaves it,
+// on a database cloned from a template made once per size (editIndexAllocFilled): writing and
+// indexing 10,000 paragraphs is most of a row's time, and every row of a size starts from the
+// same stored rows. The fixture's service is its own, with no room and nothing cached.
+func editIndexAllocFixture(t *testing.T, paragraphs int) (*editIndexFixture, string) {
+	t.Helper()
+	f := editIndexFixtureOn(t, storetest.OpenFilled(t, editIndexAllocFilled(t, paragraphs)))
+	f.documents = 1
+	var artifactID string
+	if err := f.database.Pool.QueryRow(context.Background(), `select id::text from artifacts where slug = 'index-1'`).Scan(&artifactID); err != nil {
+		t.Fatalf("read the %d-paragraph document of the template: %v", paragraphs, err)
+	}
+	return f, artifactID
+}
+
+// editIndexAllocFilled is the template editIndexAllocFixture clones, made by the first row of its
+// size that asks. Its service is shut down before the template is closed to connections.
+func editIndexAllocFilled(t *testing.T, paragraphs int) storetest.Filled {
+	return storetest.Filled{
+		Key: fmt.Sprintf("docs edit index alloc %d paragraphs", paragraphs),
+		Fill: func(ctx context.Context, database *store.Store) error {
+			seedEditIndexProject(t, database)
+			f := editIndexFixtureOn(t, database)
+			f.document(t, editIndexAllocDocument(paragraphs))
+			return f.service.Shutdown(ctx)
+		},
+	}
 }
 
 // editIndexAllocStand is the stored work one measured index pass runs over: the version the edit
@@ -371,8 +402,7 @@ func editIndexWonFence(t *testing.T) {
 // leave this row measuring no index at all.
 func editIndexWonFenceMeasure(t *testing.T, paragraphs int) uint64 {
 	t.Helper()
-	f := newEditIndexFixture(t)
-	artifactID := f.document(t, editIndexAllocDocument(paragraphs))
+	f, artifactID := editIndexAllocFixture(t, paragraphs)
 	if _, err := editCostApply(f.service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "Alpha paragraph cites", With: "Alpha paragraph now cites"},
 	}, nil); err != nil {

@@ -201,6 +201,13 @@ func (row editIndexRow) run(t *testing.T) {
 func newEditIndexFixture(t *testing.T) *editIndexFixture {
 	t.Helper()
 	database := storetest.Open(t)
+	seedEditIndexProject(t, database)
+	return editIndexFixtureOn(t, database)
+}
+
+// seedEditIndexProject writes the project and the two issues a fixture's documents live on.
+func seedEditIndexProject(t *testing.T, database *store.Store) {
+	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank) values
@@ -209,6 +216,12 @@ func newEditIndexFixture(t *testing.T) *editIndexFixture {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
+}
+
+// editIndexFixtureOn is the fixture over database, which already holds the project and issues
+// seedEditIndexProject writes.
+func editIndexFixtureOn(t *testing.T, database *store.Store) *editIndexFixture {
+	t.Helper()
 	service := newTestServiceOn(t, database)
 	service.settle = stagedAhead
 	return &editIndexFixture{database: database, service: service}
