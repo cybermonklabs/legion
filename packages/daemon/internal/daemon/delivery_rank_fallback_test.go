@@ -97,9 +97,10 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	t.Parallel()
 	w := rankLineAtBoot(t, quietLogger())
 	w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-		ordered := slices.DeleteFunc(slices.Clone(rankLineDecision), func(key string) bool { return !slices.Contains(starting, key) })
-		if len(returned) != 0 || len(ordered) != len(starting) {
-			t.Errorf("ask returned %v and starting %v, want only keys of %v starting", returned, starting, rankLineDecision)
+		inLine := slices.Concat(returned, starting)
+		ordered := slices.DeleteFunc(slices.Clone(rankLineDecision), func(key string) bool { return !slices.Contains(inLine, key) })
+		if len(ordered) != len(inLine) {
+			t.Errorf("ask returned %v and starting %v, want only keys of %v in the line", returned, starting, rankLineDecision)
 		}
 		var first string
 		for _, key := range ordered {
@@ -111,9 +112,12 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 		for _, key := range holding {
 			holders = append(holders, dispatch.RankHolder{Issue: key})
 		}
+		part := func(keys []string) []string {
+			return slices.DeleteFunc(slices.Clone(ordered), func(key string) bool { return !slices.Contains(keys, key) })
+		}
 		return dispatch.DeliveryRankAnswer{Decision: &dispatch.RankDecision{
 			Project: project, Setting: string(record.BoardRankAlone),
-			Bands: []dispatch.RankBand{{Band: record.BandAll, Returned: []string{}, Starting: ordered}},
+			Bands: []dispatch.RankBand{{Band: record.BandAll, Returned: part(returned), Starting: part(starting)}},
 			First: first, Holders: holders,
 			ReadSet: dispatch.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{project: 1}},
 			ReadAt:  time.Now(),
