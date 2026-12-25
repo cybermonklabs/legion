@@ -1,0 +1,98 @@
+diff --git a/bazel/sh/test-path.sh b/bazel/sh/test-path.sh
+index 7512003..294550b 100755
+--- a/bazel/sh/test-path.sh
++++ b/bazel/sh/test-path.sh
+@@ -1,4 +1,5 @@
+ #!/usr/bin/env bash
++sleep 3
+ set -euo pipefail
+ 
+ [ "$#" -gt 0 ] || {
+diff --git a/packages/envoy/internal/cipher/secrets/BUILD.bazel b/packages/envoy/internal/cipher/secrets/BUILD.bazel
+index 1cd1045..38461b9 100644
+--- a/packages/envoy/internal/cipher/secrets/BUILD.bazel
++++ b/packages/envoy/internal/cipher/secrets/BUILD.bazel
+@@ -45,6 +45,7 @@ go_test(
+     name = "secrets_test",
+     size = "small",
+     srcs = [
++        "planted_hang_test.go",
+         "anthropicfederation_test.go",
+         "azurelogin_test.go",
+         "export_test.go",
+diff --git a/packages/envoy/internal/cipher/secrets/planted_hang_test.go b/packages/envoy/internal/cipher/secrets/planted_hang_test.go
+new file mode 100644
+index 0000000..dd05e9c
+--- /dev/null
++++ b/packages/envoy/internal/cipher/secrets/planted_hang_test.go
+@@ -0,0 +1,70 @@
++package secrets_test
++
++import (
++	"flag"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/sjawhar/envoy/internal/testwait"
++)
++
++// tickLastMs rewrites path with the epoch milliseconds every 10 ms until the process ends. A fatal
++// panic stops every other goroutine before it prints, so the file then holds the last tick before
++// Go's alarm panicked, within 10 ms.
++func tickLastMs(path string) {
++	f, err := os.Create(path)
++	if err != nil {
++		fmt.Fprintf(os.Stderr, "planted: no tick file: %v\n", err)
++		return
++	}
++	go func() {
++		for {
++			_, _ = f.WriteAt([]byte(fmt.Sprintf("%013d\n", time.Now().UnixMilli())), 0)
++			time.Sleep(10 * time.Millisecond)
++		}
++	}()
++}
++
++func TestPlantedHang(t *testing.T) {
++	tickLastMs(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "planted-last-tick"))
++	deadline, bounded := t.Deadline()
++	giveUp, givesUp := testwait.GiveUpAt(t)
++	uptime, _ := os.ReadFile("/proc/uptime")
++	fmt.Fprintf(os.Stderr, "planted: now_ms=%d uptime=%s test.timeout=%s t.Deadline_ms=%d,%t testwait.Margin=%s testwait.GiveUpAt_ms=%d,%t\n",
++		time.Now().UnixMilli(), strings.Fields(string(uptime))[0], flag.Lookup("test.timeout").Value, deadline.UnixMilli(), bounded,
++		testwait.Margin(), giveUp.UnixMilli(), givesUp)
++	for pid := os.Getpid(); pid > 0; {
++		proc := "/proc/" + strconv.Itoa(pid) + "/"
++		stat, err := os.ReadFile(proc + "stat")
++		if err != nil {
++			break
++		}
++		fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
++		comm, _ := os.ReadFile(proc + "comm")
++		cmdline, _ := os.ReadFile(proc + "cmdline")
++		args := append(strings.Split(string(cmdline), "\x00"), "")
++		environ, _ := os.ReadFile(proc + "environ")
++		env := map[string]string{}
++		for _, entry := range strings.Split(string(environ), "\x00") {
++			if name, value, ok := strings.Cut(entry, "="); ok {
++				env[name] = value
++			}
++		}
++		variable := func(name string) string {
++			if value, ok := env[name]; ok {
++				return value
++			}
++			return "unset"
++		}
++		fmt.Fprintf(os.Stderr, "planted: ancestor pid=%d ppid=%s start_ticks=%s comm=%q arg0=%q arg1=%q TEST_TIMEOUT=%s LEGION_ACTION_DEADLINE_MS=%s LEGION_DEADLINE_END=%s\n",
++			pid, fields[1], fields[19], strings.TrimSpace(string(comm)), args[0], args[1],
++			variable("TEST_TIMEOUT"), variable("LEGION_ACTION_DEADLINE_MS"), variable("LEGION_DEADLINE_END"))
++		pid, _ = strconv.Atoi(fields[1])
++	}
++	<-make(chan struct{})
++}
