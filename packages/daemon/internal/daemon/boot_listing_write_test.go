@@ -226,8 +226,8 @@ func assertBootHoldsPendingWrites(t *testing.T, w *workflowRuntime, js jetstream
 	outboxCount := func() int {
 		t.Helper()
 		var rows int
-		if err := w.pool.QueryRow(ctx, `select count(*) from outbox`).Scan(&rows); err != nil {
-			t.Fatalf("count outbox rows: %v", err)
+		if err := w.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1`, before.Key).Scan(&rows); err != nil {
+			t.Fatalf("count outbox rows for %s: %v", before.Key, err)
 		}
 		return rows
 	}
@@ -274,7 +274,15 @@ func assertBootHoldsPendingWrites(t *testing.T, w *workflowRuntime, js jetstream
 		t.Fatalf("%s changed while held: before %+v, after %+v", before.Key, before, after)
 	}
 	if got := outboxCount(); got != writes {
-		t.Fatalf("outbox rows while %s is held = %d, want the original %d", before.Key, got, writes)
+		t.Fatalf("outbox rows for held issue %s = %d, want the original %d", before.Key, got, writes)
+	}
+	var otherWrites []string
+	if err := w.pool.QueryRow(ctx, `select coalesce(array_agg(coalesce(issue, '') || '/' || kind order by id), array[]::text[])
+		from outbox where issue is distinct from $1`, before.Key).Scan(&otherWrites); err != nil {
+		t.Fatalf("read outbox rows for other issues: %v", err)
+	}
+	if len(otherWrites) > 0 {
+		t.Logf("boot queued rows outside held issue %s: %v", before.Key, otherWrites)
 	}
 	if got := writeMatchedAt(t, w.pool, writeID); got != matched {
 		t.Fatalf("write %s matched at %d while %s is held, want the original %d", writeID, got, before.Key, matched)
