@@ -99,7 +99,9 @@ test("an INFRA-sized Board first load", async ({ browser }, info) => {
       ]);
       expect(data.every((read) => read.limit === "50" || read.limit === "1")).toBe(true);
       expect(receipt.listBytes).toBeLessThan(500_000);
-      await expect(triage.getByRole("article")).toHaveCount(50);
+      const mounted = await triage.locator("[data-board-card]").count();
+      expect(mounted, "Triage mounts no card").toBeGreaterThan(0);
+      expect(mounted, "Triage mounts every card of its first page").toBeLessThan(50);
     }
   } finally {
     await context.close();

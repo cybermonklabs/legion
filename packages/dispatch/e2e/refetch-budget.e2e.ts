@@ -816,6 +816,7 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.setViewportSize({ height: 3_200, width: 1280 });
     const traffic = watchTraffic(page);
     let listReads = 0;
     page.on("request", (request) => {
