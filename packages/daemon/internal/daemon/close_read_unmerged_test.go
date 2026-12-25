@@ -60,6 +60,8 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 	h1 := repo.Commit(t, "a", map[string]string{"a.txt": "a at h1\n"}, "a's work after its merge")
 	hb := repo.Commit(t, "b", map[string]string{"b.txt": "b\n"}, "b's work, merged as #13")
 	hc := repo.Commit(t, "c", map[string]string{"c.txt": "c\n"}, "c's work, never merged")
+	mergeA := repo.Commit(t, "main", map[string]string{"a.txt": "a at h0\n"}, "Squash a onto main")
+	mergeB := repo.Commit(t, "main", map[string]string{"b.txt": "b\n"}, "Squash b onto main")
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !repo.Handler(w, r) {
 			githubtest.Unexpected(t, w, r)
@@ -92,7 +94,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 			if !merged {
 				return nil
 			}
-			if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: h0, SHA: h0, Base: "main",
+			if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: h0, SHA: mergeA, Base: "main",
 				Repo: "acme/widgets", MergedAt: since}); err != nil {
 				return err
 			}
@@ -100,7 +102,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 13, Branch: "b",
-				Base: "main", HeadSHA: hb, MergeSHA: hb, State: record.PullRequestMerged, MergedAt: since, Failing: []string{}})
+				Base: "main", HeadSHA: hb, MergeSHA: mergeB, State: record.PullRequestMerged, MergedAt: since, Failing: []string{}})
 		}); err != nil {
 			t.Fatalf("store the plan and merges of %s: %v", issue.Key, err)
 		}
@@ -141,12 +143,15 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 	}})
 	authoredPass := unmergedHeadEvidence{Task: "authored", Head: authored}
 	protectedPass := unmergedHeadEvidence{Task: "protected", Head: protectedMerge}
-	releasePass := unmergedHeadEvidence{Task: "release", Head: releaseMerge}
+	releasePasses := []unmergedHeadEvidence{
+		{Task: "release-authored", Head: releaseHead},
+		{Task: "release-squash", Head: releaseMerge},
+	}
 	unmergedPass := unmergedHeadEvidence{Task: "unmerged", Head: unmerged}
 	mainPasses := []unmergedHeadEvidence{authoredPass, protectedPass, unmergedPass}
 	for _, tc := range []struct {
 		name, branch, base, head, merge string
-		snapshot                        bool
+		snapshot, unread                bool
 		passed, want                    []unmergedHeadEvidence
 	}{
 		{name: "issue merge on main", branch: "work", base: "main", head: authored, merge: protectedMerge,
@@ -154,9 +159,11 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 		{name: "linked merge on main", branch: "work", base: "main", head: authored, merge: protectedMerge,
 			passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
 		{name: "linked merge on release", branch: "release-work", base: "release", head: releaseHead, merge: releaseMerge,
-			passed: []unmergedHeadEvidence{releasePass}, want: []unmergedHeadEvidence{releasePass}},
-		{name: "linked merge with unknown base", branch: "work", head: authored, merge: protectedMerge,
-			passed: mainPasses, want: mainPasses},
+			passed: releasePasses, want: releasePasses},
+		{name: "linked merge on main recorded without a base", branch: "work", head: authored, merge: protectedMerge,
+			passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
+		{name: "GitHub cannot compare the merge commit", branch: "work", base: "main", head: authored, merge: strings.Repeat("d", 40),
+			passed: []unmergedHeadEvidence{authoredPass}, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -201,7 +208,19 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 				handlers: []intake.Handler{handler}, now: func() time.Time { return since.Add(time.Hour) }}
 			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, since)
 			row.ID = 91
-			if err := runner.execute(t.Context(), row); err != nil {
+			err := runner.execute(t.Context(), row)
+			if tc.unread {
+				facts := handler.facts()
+				if err == nil || len(facts) != 1 {
+					t.Fatalf("the read returned %v with %d facts, want a failed read", err, len(facts))
+				}
+				fact, ok := facts[0].(intake.CloseChecksRead)
+				if !ok || fact.Answer != nil || !strings.Contains(fact.Failure, "compare") {
+					t.Fatalf("the read carried %+v, want an unread close with a compare failure", facts[0])
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if got := capturedUnmergedHeads(t, handler); !slices.Equal(got, tc.want) {
@@ -218,6 +237,7 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 	hc := repo.Commit(t, "held", map[string]string{"h.txt": "h at hc\n"}, "h's held completion, never merged")
 	hk := repo.Commit(t, "h", map[string]string{"h.txt": "h at hk\n"}, "h's work before its merge")
 	hm := repo.Commit(t, "h", map[string]string{"h.txt": "h at hm\n"}, "h's work, merged as #14")
+	merge := repo.Commit(t, "main", map[string]string{"h.txt": "h at hm\n"}, "Squash h onto main")
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !repo.Handler(w, r) {
 			githubtest.Unexpected(t, w, r)
@@ -261,7 +281,7 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 14, Branch: branch,
-				Base: "main", HeadSHA: hm, MergeSHA: hm, State: record.PullRequestMerged, MergedAt: since, MergedAsOwn: true, Failing: []string{}})
+				Base: "main", HeadSHA: hm, MergeSHA: merge, State: record.PullRequestMerged, MergedAt: since, MergedAsOwn: true, Failing: []string{}})
 		}); err != nil {
 			t.Fatalf("store the plan, the implementer's completion and the merge of %s: %v", issue.Key, err)
 		}
@@ -304,9 +324,13 @@ func TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID(t *testing.T) {
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
 	held := repo.Commit(t, "held", map[string]string{"b.txt": "b at held\n"}, "a-b's held completion, never merged")
-	merged := map[string]string{
+	authored := map[string]string{
 		"a0":  repo.Commit(t, "a0", map[string]string{"a.txt": "a0\n"}, "a0's work, merged as #21"),
 		"a-b": repo.Commit(t, "a-b", map[string]string{"b.txt": "b at merge\n"}, "a-b's work, merged as #22"),
+	}
+	merged := map[string]string{
+		"a0":  repo.Commit(t, "main", map[string]string{"a.txt": "a0\n"}, "Squash a0 onto main"),
+		"a-b": repo.Commit(t, "main", map[string]string{"b.txt": "b at merge\n"}, "Squash a-b onto main"),
 	}
 	numbers := map[string]int{"a0": 21, "a-b": 22}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -347,11 +371,11 @@ func TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, id, merged[id]); err != nil {
+					if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, id, authored[id]); err != nil {
 						return err
 					}
 					if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: numbers[id],
-						Branch: branch, Base: "main", HeadSHA: merged[id], MergeSHA: merged[id], State: record.PullRequestMerged,
+						Branch: branch, Base: "main", HeadSHA: authored[id], MergeSHA: merged[id], State: record.PullRequestMerged,
 						MergedAt: since, MergedAsOwn: true, Failing: []string{}}); err != nil {
 						return err
 					}
@@ -384,8 +408,10 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	earlier := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The earlier task passed")
 	missing := repo.Commit(t, "repair", map[string]string{"repair": "other work\n"}, "Repair without the earlier task")
 	included := repo.Commit(t, "task", map[string]string{"repair": "included\n"}, "Repair after the earlier task")
+	missingSquash := repo.Commit(t, "main", map[string]string{"repair": "other work\n"}, "Squash the repair without the earlier task")
 	squashed := repo.Commit(t, "main", map[string]string{"task": "work\n", "repair": "included\n"}, "Squash the repair")
 	postSquash := repo.Commit(t, "later", map[string]string{"other": "more work\n"}, "Work after the squash")
+	laterSquash := repo.Commit(t, "main", map[string]string{"other": "more work\n"}, "Squash the later work")
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if !repo.Handler(w, req) {
 			githubtest.Unexpected(t, w, req)
@@ -459,7 +485,7 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			mergeCommit := tc.mergedHead
+			mergeCommit := missingSquash
 			if tc.mergedHead == included {
 				mergeCommit = squashed
 			}
@@ -533,11 +559,11 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 				started.Phase, started.Status, started.DispatchStatus = phase.Merging, "retro", "retro"
 				putOutboxIssue(t, pool, records, *started)
 				now = now.Add(time.Minute)
-				head := missing
+				head, commit := missing, missingSquash
 				if tc.prove {
-					head = postSquash
+					head, commit = postSquash, laterSquash
 				}
-				merge("second-merge", 72, head, head)
+				merge("second-merge", 72, head, commit)
 			}
 			read(93, next)
 			got := storedIssueOf(t, ctx, pool, records, issue.Key)
@@ -574,7 +600,8 @@ func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
 	runner := &outbox{}
 	_, _, err := runner.readUnmergedHeads(t.Context(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets"},
-		closeHeads{candidates: []record.UnmergedHead{{Task: "t", Head: "main~1"}}, mergedHeads: []string{strings.Repeat("c", 40)}})
+		closeHeads{candidates: []record.UnmergedHead{{Task: "t", Head: "main~1"}},
+			merges: []record.Merge{{Number: 12, SHA: strings.Repeat("c", 40)}}})
 	if err == nil || !strings.Contains(err.Error(), "the recorded head is not a GitHub commit ID") {
 		t.Fatalf("read of a non-commit head = %v; want refusal before contacting GitHub", err)
 	}

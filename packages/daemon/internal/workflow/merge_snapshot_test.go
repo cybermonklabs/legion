@@ -102,17 +102,32 @@ func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 func TestAMergeOnlyRecordsAHeadConfirmedAtTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, readHead, wantHead string
+		name, readHead, wantHead, settledHead string
 	}{
 		{name: "missing final head"},
 		{name: "confirmed final head", readHead: headTwo, wantHead: headTwo},
+		{name: "late settlement after a merge without a final head", settledHead: headTwo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Merging, "retro")
+			if tc.settledHead != "" {
+				pr := storedPullRequest(t, rig.pool, waitRepo, waitRootNumber)
+				pr.Run = &record.HeadRun{Anchor: record.Judgement{HeadSHA: pr.HeadSHA},
+					Steps: []record.RunStep{{Head: tc.settledHead}}}
+				pr.HeadSHA = tc.settledHead
+				seedPR(t, rig.pool, *pr)
+			}
 			mustSpend(t, "the merge", rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber,
 				Base: "main", MergeSHA: waitRootMerge, HeadSHA: tc.readHead, MergedAt: waitMergedAt}))
+			if tc.settledHead != "" {
+				result := rig.fact(intake.PullRequestChecks{Repo: waitRepo, Number: waitRootNumber, HeadSHA: tc.settledHead,
+					Generation: 1, Snapshot: "settled after the merge", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
+				if result.Refusal != nil {
+					t.Fatalf("the late settlement was refused: %+v", result.Refusal)
+				}
+			}
 
 			pr := storedPullRequest(t, rig.pool, waitRepo, waitRootNumber)
 			if !record.IssueMerged(pr) {
