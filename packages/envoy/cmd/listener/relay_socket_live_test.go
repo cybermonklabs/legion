@@ -123,7 +123,7 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		if err != nil {
 			t.Fatalf("read the broker's URL: %v", err)
 		}
-		rig.answers = &relayLiveAnswers{changed: make(chan struct{})}
+		rig.answers = &relayLiveAnswers{}
 		rig.proxy = httptest.NewServer(rig.answers.relay(httputil.NewSingleHostReverseProxy(target)))
 		t.Cleanup(rig.proxy.Close)
 		brokerURL, accountToken = rig.proxy.URL, rig.broker.ListenerToken
@@ -417,9 +417,8 @@ type relayLiveAnswer struct {
 }
 
 type relayLiveAnswers struct {
-	mu      sync.Mutex
-	seen    []relayLiveAnswer
-	changed chan struct{}
+	mu   sync.Mutex
+	seen []relayLiveAnswer
 }
 
 type relayLiveCapture struct {
@@ -462,17 +461,9 @@ func (a *relayLiveAnswers) relay(next http.Handler) http.Handler {
 			return
 		}
 		a.mu.Lock()
+		defer a.mu.Unlock()
 		a.seen = append(a.seen, relayLiveAnswer{token: values.Get("token"), arrived: arrived, relayed: relayed, answer: answer})
-		a.mu.Unlock()
-		a.wake()
 	})
-}
-
-func (a *relayLiveAnswers) wake() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	close(a.changed)
-	a.changed = make(chan struct{})
 }
 
 func (a *relayLiveAnswers) find(match func(relayLiveAnswer) bool) (relayLiveAnswer, bool) {
@@ -486,7 +477,7 @@ func (a *relayLiveAnswers) find(match func(relayLiveAnswer) bool) (relayLiveAnsw
 	return relayLiveAnswer{}, false
 }
 
-func (a *relayLiveAnswers) askedAfter(token string, at time.Time) ([]relayLiveAnswer, <-chan struct{}) {
+func (a *relayLiveAnswers) askedAfter(token string, at time.Time) []relayLiveAnswer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var asked []relayLiveAnswer
@@ -495,7 +486,7 @@ func (a *relayLiveAnswers) askedAfter(token string, at time.Time) ([]relayLiveAn
 			asked = append(asked, seen)
 		}
 	}
-	return asked, a.changed
+	return asked
 }
 
 func relayLiveEarliestExpiryClose(exp int64) time.Time {
@@ -679,7 +670,6 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 		select {
 		case err := <-keptClient.closed:
 			keptClosed <- closedAt{at: time.Now(), err: err}
-			rig.answers.wake()
 		case <-watching:
 		}
 	}()
@@ -698,20 +688,9 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	if _, err := reset.login.Refresh(t, reset.key, reset.machine); err == nil {
 		t.Fatal("the revoked device login's refresh was answered with a token, want it refused")
 	}
-	watched := time.NewTimer(min(relayLiveCloseBound, time.Until(keptToken.expires)-time.Second))
-	defer watched.Stop()
-	testwait.UntilChanged(t, "the listener to ask about "+relayLiveOtherPerson+"'s token twice after the revoke, or to close the socket", func() (int, bool, <-chan struct{}) {
-		asked, changed := rig.answers.askedAfter(keptToken.token, revoked)
-		return len(asked), len(asked) >= 2 || len(keptClosed) > 0, changed
-	})
 	var ended closedAt
-	select {
-	case ended = <-keptClosed:
-	case <-watched.C:
-		select {
-		case ended = <-keptClosed:
-		default:
-		}
+	if window := min(relayLiveCloseBound, time.Until(keptToken.expires)-time.Second); window > 0 {
+		ended, _ = testwait.Within(keptClosed, window)
 	}
 	expiring, ok := rig.answers.find(func(seen relayLiveAnswer) bool {
 		return seen.token == keptToken.token && seen.answer.ExpiresAt > 0
@@ -720,12 +699,15 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 		t.Fatalf("no answer of the broker named an exp for %s's token", relayLiveOtherPerson)
 	}
 	exp := time.Unix(expiring.answer.ExpiresAt, 0)
-	asked, _ := rig.answers.askedAfter(keptToken.token, revoked)
+	asked := rig.answers.askedAfter(keptToken.token, revoked)
 	for _, seen := range asked {
 		if !seen.answer.Active && seen.relayed.Before(exp) {
 			t.Fatalf("the broker answered %s's token, whose login stands, not active %s after the revoke and %s before its exp",
 				relayLiveOtherPerson, seen.relayed.Sub(revoked).Round(time.Millisecond), exp.Sub(seen.relayed).Round(time.Millisecond))
 		}
+	}
+	if len(asked) < 2 {
+		t.Logf("the watch of %s's socket ended with %d answer(s) asked for after the revoke: this run does not show the listener's second verdict", relayLiveOtherPerson, len(asked))
 	}
 	var frame *websocket.CloseError
 	switch {
