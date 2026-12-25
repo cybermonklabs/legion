@@ -111,13 +111,15 @@ func TestMarksVCopy15CR75(t *testing.T) {
 	if c, _, _ := r.MarkCopyOf(t, refused); c.Record == nil || c.Record.N != 2 || c.Record.Version <= held.Version {
 		t.Fatalf("between the refused raise's copy and its write-back %s's copy reads %+v, want the raise, newer than the record at version %d", refused, c, held.Version)
 	}
-	backupMarks := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
 	backupFanout := fanouttest.SnapshotBucket(t, r.Ops, native.FanoutBucket)
 	back.Release()
 	if answer := r.AwaitAnswer(t, refused, raise); answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalFull {
 		t.Fatalf("the raise of %s is answered %+v, want refused: full", refused, answer.MarkAnswer)
 	}
 	r.FreeMarks(t, filler)
+	// B's envoy_session_marks is taken once the filler is gone, so its restore has room for
+	// reconcile-gen's put; the refusal wrote nothing into that bucket meanwhile.
+	backupMarks := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
 	purge.Release()
 	r.AwaitCopy(t, "fan-out to remove "+recreated+"'s tombstone at its keep", recreated, func(_ native.MarkCopy, ok bool) bool { return !ok })
 	r.MarkApplied(t, recreated, 2, 1)
@@ -131,8 +133,6 @@ func TestMarksVCopy15CR75(t *testing.T) {
 	if !repair.Admitted {
 		t.Fatalf("the repair of envoy_session_marks alone took the empty path, want B admitted")
 	}
-	// B holds the filler that kept the bucket full; the operator frees it again under the hold.
-	r.FreeMarks(t, filler)
 	repair.Lift()
 	r.AwaitMarksOn(t, f)
 	marks := r.StreamIdentity(t, "KV_"+native.MarksBucket)
