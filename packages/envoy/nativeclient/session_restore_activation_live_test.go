@@ -3,6 +3,7 @@
 package nativeclient_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -20,12 +21,13 @@ import (
 // libs-v-merged-view-go, restore activation case 1, on the real catch-up service, whose tail answer
 // names restored_through from the stream's recovery record: O registered before the restore, and
 // the restore kept its registration marker below restored_through. After O's merged read of the
-// restored stream, a copy of O's own mailbox stored above restored_through before any
-// rebuild_complete reaches the host through a merged read the session asks for once the copy is
-// stored; O then activates at the rebuild_complete fan-out stores for the restore's recovery, and
-// takes a further copy live. Catches: a library that activates at any registration marker, which
-// activates O at its kept marker and takes that copy as a live frame.
-func TestLibsVMergedViewRestoreActivationCase1OHandlesNoLiveCopyBeforeTheRebuildCompleteAboveRestoredThrough(t *testing.T) {
+// restored stream, a copy of O's own mailbox stored above restored_through before O's marker comes
+// again reaches the host through a merged read the session asks for once the copy is stored; O then
+// activates at the marker fan-out's rebuild stores again above restored_through, before the
+// rebuild_complete, and takes a further copy live. Catches: a library that activates at any
+// registration marker, which activates O at its kept marker and takes that copy as a live frame,
+// and one that activates at the rebuild_complete.
+func TestLibsVMergedViewRestoreActivationCase1OHandlesNoLiveCopyBeforeTheMarkerStoredAgainAboveRestoredThrough(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
@@ -47,16 +49,17 @@ func TestLibsVMergedViewRestoreActivationCase1OHandlesNoLiveCopyBeforeTheRebuild
 	calls := len(r.host.calls.all())
 	before := r.store(3)
 	r.hostShown(calls, copyLine(before, 3))
-	r.awaitView(run.s, "the copy before the rebuild_complete handled", func(v nativeclient.ContextView) bool {
+	r.awaitView(run.s, "the copy before the marker stored again handled", func(v nativeclient.ContextView) bool {
 		return v.MailboxSeq == before && !v.Reading
 	})
 	reads := run.tap.requestsSent(t, readSubject)[readsBefore:]
 	if len(reads) == 0 || reads[0].ReadSeq == nil || *reads[0].ReadSeq != rebuilt || reads[0].MailboxStreamID != identity {
-		t.Fatalf("O took copy %d, stored above restored_through %d before any rebuild_complete, as a live frame: it sent the reads %q after the copy, want a merged read from read_seq %d under %s first", before, through, requestLines(reads), rebuilt, identity)
+		t.Fatalf("O took copy %d, stored above restored_through %d before its marker came again, as a live frame: it sent the reads %q after the copy, want a merged read from read_seq %d under %s first", before, through, requestLines(reads), rebuilt, identity)
 	}
-	point := storeRebuildComplete(t, r, run.recovery)
+	point := storeRestoreMarker(t, r, r.registration)
+	rebuild := storeRebuildComplete(t, r, run.recovery)
 	r.awaitView(run.s, "the merged read past the rebuild_complete ended", func(v nativeclient.ContextView) bool {
-		return v.ReadSeq >= point && !v.Reading
+		return v.ReadSeq >= rebuild && !v.Reading
 	})
 	assertLiveAfterRestore(t, r, run.s, run.tap, point, newPublication(4))
 }
@@ -137,6 +140,58 @@ func TestLibsVMergedViewRestoreActivationCase3NReadsTheSiblingCopiesThenActivate
 		t.Fatalf("after N activated at %d the host was shown %q, want nothing beyond %q: no sibling copy after the activation point", marker, got, want)
 	}
 	assertLiveAfterRestore(t, r, run.s, run.tap, marker, newPublication(5))
+}
+
+// libs-v-merged-view-go, restore activation case 3b, on the real catch-up service: a marker that
+// comes late. L's position names the pair in force, as after a registration that catch-up answered
+// with it. After the restore, fan-out's rebuild stored the marker of L's earlier pair above
+// restored_through and then a rebuild_complete; after them come a copy of L's sibling mailbox,
+// which L's merged view owes, and the marker of L's pair in force, as when L's registration lands
+// again at a new pair after a later restore of ENVOY_NOTIFICATIONS. In the first run the earlier
+// pair's marker has left by its TTL; in the second it still stands, and its pair check names the
+// pair in force. In both, the host is shown the owed sibling copy, L activates at the marker of its
+// pair in force and at nothing before it, and takes a further copy live. Catches: a library that
+// activates at the first rebuild_complete above restored_through with no marker of its pair before
+// it, which never shows the host the sibling copy, and one that takes a marker of any pair above
+// restored_through, which loses that copy in the second run.
+func TestLibsVMergedViewRestoreActivationCase3bLActivatesAtTheLateMarkerOfItsPairInForce(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []bool{true, false} {
+		t.Run(fmt.Sprintf("earlier marker gone %t", gone), func(t *testing.T) {
+			t.Parallel()
+			r := newLiveRig(t, true)
+			earlier := r.recordRegistration(r.ctx, liveToken)
+			r.position()
+			run := startAndRestore(t, r)
+			earlierAgain := storeRestoreMarker(t, r, earlier)
+			storeRebuildComplete(t, r, run.recovery)
+			owed := r.copyIn(contextOf(t, "DOCS", "INFRA"), newPublication(2), "")
+			marker := r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+			if gone {
+				stream, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := stream.DeleteMsg(testwait.Context(t), earlierAgain); err != nil {
+					t.Fatalf("delete the earlier pair's marker at %d: %v", earlierAgain, err)
+				}
+			}
+			run.answered(t, r, marker)
+			identity, through := run.recovery.StreamID, run.recovery.RestoredThrough
+			if earlierAgain <= through || owed <= earlierAgain || marker <= owed {
+				t.Fatalf("restore fixture: earlier pair's marker %d, sibling copy %d, marker in force %d, restored_through %d", earlierAgain, owed, marker, through)
+			}
+			r.awaitView(run.s, "L's merged read past its marker ended", func(v nativeclient.ContextView) bool {
+				return v.MailboxStreamID == identity && v.ReadSeq >= marker && !v.Reading
+			})
+			want := []string{"gap " + native.GapKindStreamReplaced + " " + identity, "gap " + native.GapKindRetention + " " + identity,
+				copyLine(run.handled, 1), copyLine(owed, 2)}
+			if got := shown(r.host.calls.all()[1:]); !slices.Equal(got, want) {
+				t.Fatalf("by its marker %d L's merged read showed the host %q, want %q: the sibling copy stored after the rebuild_complete", marker, got, want)
+			}
+			assertLiveAfterRestore(t, r, run.s, run.tap, marker, newPublication(3))
+		})
+	}
 }
 
 // restoreRun is a session of the rig's context, through a proxy and with its connections tapped,

@@ -133,26 +133,6 @@ func ActivationPoint(m *Machine, cid string) (uint64, bool) {
 	return c.act.point, c.act.known
 }
 
-// ActivationCapture is the identity context cid's activation holds as a registration's capture,
-// and the pair it holds it for.
-func ActivationCapture(m *Machine, cid string) (string, native.ContextRetirementPair) {
-	c := m.contexts[cid]
-	if c == nil {
-		return "", native.ContextRetirementPair{}
-	}
-	return c.act.captured, c.act.of
-}
-
-// SetActivationCapture gives context cid's activation captured as the capture of pair of, in
-// memory alone: it stands for a machine that keeps a registration's capture once its position holds
-// another pair.
-func SetActivationCapture(m *Machine, cid, captured string, of native.ContextRetirementPair) {
-	c := m.contexts[cid]
-	next := c.act
-	next.captured, next.of = captured, of
-	c.setActivation(next)
-}
-
 // SetActivationPoint makes context cid's activation point known at point, in memory alone: it
 // stands for a machine that activates where no rule lets a marker.
 func SetActivationPoint(m *Machine, cid string, point uint64) {
