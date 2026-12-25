@@ -35,6 +35,16 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
             "source_tree",
         ],
     )
-    for invariant in ["i1", "i2", "i3", "i4", "i5"]
-    for leg in ["types", "checks", "scripts"]
+    for invariant in [
+        "i1",
+        "i2",
+        "i3",
+        "i4",
+        "i5",
+    ]
+    for leg in [
+        "types",
+        "checks",
+        "scripts",
+    ]
 ]
