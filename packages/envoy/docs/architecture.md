@@ -1593,7 +1593,11 @@ before it in each later drain. A listener stores at most 2,000 notices an hour
 (`topology.KeptGivenUpPerHour`, a token bucket empty at the listener's start and holding at most an
 hour's, which also sizes `ENVOY_KEPT_NOTICES`):
 a give-up past it stores nothing, ends the walk with the cursor before the stretch, counts on
-`envoy_role_kept_given_up_capped_total`, and the lane's next walk gives the stretch up.
+`envoy_role_kept_given_up_capped_total`, and the lane's next walk gives the stretch up. The bucket
+holds `keptGivenUpStartTokens`, 0, at a listener's start, the one place that value is named, and
+refills at 33.3 a minute, so a lane whose cursor lies below the sweep's base or the read floor
+waits for a token before its next delivery: under about two minutes at the measured arrival rate of
+copies on the kept lanes, about 61 an hour.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the oldest copy the sweep holds that the
 stream still holds at or past its first sequence, 0 when it holds none; a pass that holds a copy an

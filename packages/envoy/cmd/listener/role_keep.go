@@ -75,8 +75,10 @@ type keptGivenUpBudget struct {
 	missing bool
 }
 
+const keptGivenUpStartTokens = 0
+
 func newKeptGivenUpBudget(start time.Time) *keptGivenUpBudget {
-	return &keptGivenUpBudget{at: start}
+	return &keptGivenUpBudget{tokens: keptGivenUpStartTokens, at: start}
 }
 
 func (b *keptGivenUpBudget) take(now time.Time) (taken, first bool) {
