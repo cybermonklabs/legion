@@ -611,6 +611,96 @@ func TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask(t *testi
 	}
 }
 
+type workspaceSaveReleaseRuntime struct {
+	*releaseRuntime
+	read func(issue, pod string) (podUID, state string, err error)
+}
+
+func (r *workspaceSaveReleaseRuntime) PodWorkspaceSaveStatus(_ context.Context, issue, pod string) (string, string, error) {
+	return r.read(issue, pod)
+}
+
+func TestIdleReleaseWaitsForTheSamePodsFinalWorkspaceSave(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		pod      string
+		state    string
+		err      error
+		hold     bool
+		expires  bool
+		replaced bool
+	}{
+		{name: "local then recorded", pod: releasedPodUID, state: "local", hold: true},
+		{name: "stored then recorded", pod: releasedPodUID, state: "stored", hold: true},
+		{name: "superseded then recorded", pod: releasedPodUID, state: "superseded", hold: true},
+		{name: "local at expiry", pod: releasedPodUID, state: "local", hold: true, expires: true},
+		{name: "unsupported launcher", pod: releasedPodUID, err: errors.New("launcher cannot report final saves")},
+		{name: "old sidecar reports no state", pod: releasedPodUID},
+		{name: "foreign stored result", pod: "another-pod", state: "stored"},
+		{name: "replaced after same pod recorded", pod: releasedPodUID, state: "local", hold: true, replaced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIdleRig(t)
+			ctx := context.Background()
+			rig.rt.ScriptIssuePod(rig.issue.Key, releasedPodUID)
+			rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{PodUID: releasedPodUID})
+			rig.heldTeardown(t)
+			if pod, _, queued := rig.teardownRow(t); !queued || pod != releasedPodUID {
+				t.Fatalf("the teardown names pod %q (queued %t), want %q", pod, queued, releasedPodUID)
+			}
+			var markedAt time.Time
+			if err := rig.pool.QueryRow(ctx, `select marked_at from issue_releases where issue = $1`,
+				rig.issue.Key).Scan(&markedAt); err != nil {
+				t.Fatal(err)
+			}
+			probePod, state, probeErr := tc.pod, tc.state, tc.err
+			rig.sup.deps.Runtime = &workspaceSaveReleaseRuntime{releaseRuntime: rig.rt,
+				read: func(issue, pod string) (string, string, error) {
+					if issue != rig.issue.Key || pod != releasedPodUID {
+						t.Errorf("asked for the save of %s pod %q, want %s pod %q", issue, pod, rig.issue.Key, releasedPodUID)
+					}
+					return probePod, state, probeErr
+				}}
+
+			rig.runner.now = func() time.Time { return markedAt.Add(workflow.WakeHeldForRelease - time.Second) }
+			teardownDueAgain(t, rig, false)
+			rig.drain(t)
+			if !tc.hold {
+				if _, suspended := rig.rt.reads(); suspended != 1 || len(rig.records(t).Releases) != 1 || rig.marked(t) {
+					t.Fatalf("unknown save status blocked ordinary release: pod teardowns = %d and release marked = %t", suspended, rig.marked(t))
+				}
+				return
+			}
+			if _, suspended := rig.rt.reads(); suspended != 0 || !rig.marked(t) {
+				t.Fatalf("before save confirmation or expiry, pod teardowns = %d and release marked = %t, want 0 and true", suspended, rig.marked(t))
+			}
+			if len(rig.records(t).Releases) != 0 {
+				t.Fatal("the held teardown recorded a release")
+			}
+
+			if tc.expires {
+				rig.runner.now = func() time.Time { return markedAt.Add(workflow.WakeHeldForRelease) }
+			} else {
+				probePod, state, probeErr = releasedPodUID, "recorded", nil
+			}
+			if tc.replaced {
+				rig.rt.beforeAuthorize = func() { rig.rt.ScriptIssuePod(rig.issue.Key, "replacement-pod") }
+			}
+			teardownDueAgain(t, rig, false)
+			rig.drain(t)
+			want := 1
+			if tc.replaced {
+				want = 0
+			}
+			if _, suspended := rig.rt.reads(); suspended != want || len(rig.records(t).Releases) != want || rig.marked(t) {
+				t.Fatalf("after save confirmation or expiry, pod teardowns = %d, releases = %d and release marked = %t, want %d, %d and false",
+					suspended, len(rig.records(t).Releases), rig.marked(t), want, want)
+			}
+		})
+	}
+}
+
 func TestADeliveryThePodIsGivenAroundTheMarkCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

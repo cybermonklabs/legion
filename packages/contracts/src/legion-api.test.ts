@@ -1630,6 +1630,14 @@ test("every request the plugin sends parses and names its required fields", () =
     ["ready for update", LegionReadyForUpdateRequest, readyForUpdate],
     ["capability report", LegionCapabilityReport, report],
     ["activity", LegionActivityRequest, activityRequest],
+    ...["local", "stored", "superseded"].map(
+      (state) =>
+        [
+          `activity with a ${state} final workspace save`,
+          LegionActivityRequest,
+          { ...activityRequest, finalSave: { state, detail: "The workspace head did not record" } },
+        ] as const
+    ),
     ["activity report", LegionSessionActivity, activity],
     [
       "owed",

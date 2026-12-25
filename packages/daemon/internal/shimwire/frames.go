@@ -51,6 +51,8 @@ const (
 	TypeReadUnpushedResult           = "read-unpushed-result"
 	TypeWorkspaceWork                = "workspace-work"
 	TypeWorkspaceWorkResult          = "workspace-work-result"
+	TypeWorkspaceSaveStatus          = "workspace-save-status"
+	TypeWorkspaceSaveStatusResult    = "workspace-save-status-result"
 	TypeLauncherMemoryKill           = "launcher_memory_kill"
 	TypeLauncherVolumeReport         = "launcher_volume_report"
 	TypeLauncherLeakCheck            = "launcher_leak_check"
@@ -124,6 +126,7 @@ type LauncherHello struct {
 	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
 	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
+	ReadsWorkspaceSave bool   `json:"readsWorkspaceSave,omitempty"`
 	CredentialWait     bool   `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool   `json:"pool,omitempty"`
@@ -479,6 +482,55 @@ type WorkspaceWorkResult struct {
 	Count     int      `json:"count"`
 	AllHeads  bool     `json:"allHeads,omitempty"`
 	SideHeads bool     `json:"sideHeads,omitempty"`
+}
+
+const (
+	WorkspaceSaveCheckout   = "checkout"
+	WorkspaceSaveLocal      = "local"
+	WorkspaceSaveStored     = "stored"
+	WorkspaceSaveRecorded   = "recorded"
+	WorkspaceSaveSuperseded = "superseded"
+	WorkspaceSaveReadBudget = 2 * time.Second
+)
+
+type WorkspaceSaveStatus struct {
+	ID string `json:"id"`
+}
+
+type WorkspaceSaveStatusResult struct {
+	ID    string `json:"id"`
+	State string `json:"state,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+func (WorkspaceSaveStatus) FrameType() string       { return TypeWorkspaceSaveStatus }
+func (WorkspaceSaveStatusResult) FrameType() string { return TypeWorkspaceSaveStatusResult }
+
+func (f WorkspaceSaveStatus) MarshalJSON() ([]byte, error) {
+	type plain WorkspaceSaveStatus
+	return marshalFrame(f.FrameType(), plain(f))
+}
+
+func (f WorkspaceSaveStatusResult) MarshalJSON() ([]byte, error) {
+	type plain WorkspaceSaveStatusResult
+	return marshalFrame(f.FrameType(), plain(f))
+}
+
+func (f WorkspaceSaveStatusResult) Validate() error {
+	if f.ID == "" {
+		return fmt.Errorf("%w: workspace-save-status-result carries no id", ErrMalformedFrame)
+	}
+	switch f.State {
+	case "":
+		if f.Error != "" {
+			return nil
+		}
+	case WorkspaceSaveCheckout, WorkspaceSaveLocal, WorkspaceSaveStored, WorkspaceSaveRecorded, WorkspaceSaveSuperseded:
+		if f.Error == "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: workspace-save-status-result must carry a known state or a refusal", ErrMalformedFrame)
 }
 
 type LauncherRestored struct {
@@ -1255,6 +1307,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:
 		return decodeInto[WorkspaceWorkResult](trimmed)
+	case TypeWorkspaceSaveStatus:
+		return decodeInto[WorkspaceSaveStatus](trimmed)
+	case TypeWorkspaceSaveStatusResult:
+		return decodeInto[WorkspaceSaveStatusResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
 	case TypeReadUnpushed:

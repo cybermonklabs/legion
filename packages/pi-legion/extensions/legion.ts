@@ -13,6 +13,7 @@ import {
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
 import {
+  type ActivityInput,
   createFailureLogGate,
   createLegionDaemonClient,
   type LegionDaemonClient,
@@ -109,6 +110,13 @@ import { createStallProcesses, type StallProcessesDeps } from "../src/stall-reco
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
+  canWrite,
+  RECORD_SOCKET,
+  saveLine,
+  virtualWorkspace,
+  WorkspaceSaves,
+} from "../src/vws-save";
+import {
   branchHoldsWorkspaceRecreatedNotice,
   type WorkspaceRecreatedNotice,
   withoutRepeatedWorkspaceRecreatedNotice,
@@ -186,7 +194,7 @@ function envoyPluginRefusal(): string | undefined {
   }
 }
 
-export default function legionExtension(pi: PiApi): void {
+export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET): void {
   const instance = randomUUID().slice(0, 8);
   logger.debug("extension instance loaded", { extension: import.meta.url, instance });
   (globalThis as Record<symbol, unknown>)[LEGION_PLUGIN_LOADED_KEY] = {
@@ -283,11 +291,19 @@ export default function legionExtension(pi: PiApi): void {
   let betweenTurnsOpen = false;
   const reportActivity = async (
     context: SessionContext,
-    options: { readonly turnEnd: boolean }
+    options: { readonly turnEnd: boolean; readonly finalSave?: ActivityInput["finalSave"] }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
-    if (claim === undefined) return;
+    if (claim === undefined) {
+      if (options.finalSave !== undefined) {
+        logger.warn("legion: an unclaimed session's final workspace save did not record", {
+          session: context.sessionManager.getSessionId(),
+          ...options.finalSave,
+        });
+      }
+      return;
+    }
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
       phaseReminder.phaseWake()
@@ -299,10 +315,10 @@ export default function legionExtension(pi: PiApi): void {
     ) {
       return;
     }
-    const request = sessionActivityRequest({
-      claim,
-      report,
-    });
+    const request = {
+      ...sessionActivityRequest({ claim, report }),
+      ...(options.finalSave === undefined ? {} : { finalSave: options.finalSave }),
+    };
     lastActivity = report;
     const bounded = options.turnEnd ? reportActivityWithin : reportActivityBetweenTurns;
     if (!options.turnEnd) betweenTurnsOpen = true;
@@ -310,7 +326,13 @@ export default function legionExtension(pi: PiApi): void {
       await bounded((body, signal) => roleDaemon().activity(body, { signal }), request);
     } catch (error) {
       if (lastActivity === report) lastActivity = undefined;
-      if (mayLogActivityFailure(claim.claimToken)) {
+      if (options.finalSave !== undefined) {
+        logger.warn("legion: the final workspace save report did not reach the daemon", {
+          issue: claim.issue,
+          ...options.finalSave,
+          error: messageFor(error),
+        });
+      } else if (mayLogActivityFailure(claim.claimToken)) {
         logger.warn("legion: this session's activity report did not reach the daemon", {
           issue: claim.issue,
           error: messageFor(error),
@@ -475,6 +497,24 @@ export default function legionExtension(pi: PiApi): void {
     if (subagentEvent(context)) return;
     stallWatch?.resultDelivered(event);
   });
+  const workspaceSaves = new Map<string, WorkspaceSaves>();
+  const saveSessionId = (context: SessionContext): string =>
+    process.env.LEGION_SESSION_ID ?? context.sessionManager.getSessionId();
+  const currentWorkspaceSaves = (): WorkspaceSaves | undefined => {
+    const workspace = virtualWorkspace(process.env);
+    if (workspace === undefined) return undefined;
+    let saves = workspaceSaves.get(workspace);
+    if (saves === undefined) {
+      saves = new WorkspaceSaves(recordSocket, workspace);
+      workspaceSaves.set(workspace, saves);
+    }
+    return saves;
+  };
+  pi.on("tool_result", async (event, context) => {
+    if (!canWrite(event.toolName)) return;
+    const notice = currentWorkspaceSaves()?.wrote(saveSessionId(context), event.toolCallId);
+    return notice === undefined ? undefined : { additionalContext: notice };
+  });
   pi.on("turn_end", async (_event, context) => {
     if (subagentEvent(context)) return;
     stallWatch?.turnEnded();
@@ -528,6 +568,7 @@ export default function legionExtension(pi: PiApi): void {
     phaseReminder.restore(restorePhaseStallEntry(branch));
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
+    await currentWorkspaceSaves()?.check(saveSessionId(context));
     const refusal = envoyPluginRefusal();
     if (refusal !== undefined) {
       logger.error(refusal);
@@ -689,7 +730,20 @@ export default function legionExtension(pi: PiApi): void {
     }
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
+  let finalSaveSession: string | undefined;
   pi.on("session_shutdown", async (_event, context) => {
+    const sessionId = context.sessionManager.getSessionId();
+    if (!subagentEvent(context) && finalSaveSession !== sessionId) {
+      finalSaveSession = sessionId;
+      const result = await currentWorkspaceSaves()?.finalSave(saveSessionId(context));
+      if (result !== undefined && result.state !== "recorded") {
+        await reportActivity(context, {
+          turnEnd: true,
+          finalSave: { state: result.state, detail: saveLine(result).slice(0, 2048) },
+        });
+      }
+      workspaceSaves.clear();
+    }
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
     claimSession.stop();

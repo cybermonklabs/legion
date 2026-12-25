@@ -54,15 +54,16 @@ type launchers struct {
 }
 
 type launcherSession struct {
-	owner            *launchers
-	token            claim.Token
-	issue            string
-	keptSince        time.Time
-	id               string
-	podUID           string
-	resumesBySession bool
-	readsWorkspace   bool
-	credentialWait   bool
+	owner              *launchers
+	token              claim.Token
+	issue              string
+	keptSince          time.Time
+	id                 string
+	podUID             string
+	resumesBySession   bool
+	readsWorkspace     bool
+	readsWorkspaceSave bool
+	credentialWait     bool
 
 	mu                 sync.Mutex
 	conn               net.Conn
@@ -85,7 +86,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, readsWorkspaceSave: hello.ReadsWorkspaceSave, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -139,6 +140,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.LauncherStopResult:
 			s.deliver(value.ID, value)
 		case shimwire.WorkspaceWorkResult:
+			s.deliver(value.ID, value)
+		case shimwire.WorkspaceSaveStatusResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherLeakCheckResult:
 			s.deliver(sliceWaiter(value.ID, value.Index), value)
@@ -225,6 +228,10 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 }
 
 func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession, silent []claim.Token) {
+	return d.findPodLauncher(issue, podUID, func(s *launcherSession) bool { return s.readsWorkspace })
+}
+
+func (d *launchers) findPodLauncher(issue, podUID string, supports func(*launcherSession) bool) (reader *launcherSession, silent []claim.Token) {
 	d.mu.Lock()
 	candidates := make([]*launcherSession, 0, len(d.sessions))
 	for _, session := range d.sessions {
@@ -247,13 +254,55 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession,
 			continue
 		}
 		switch {
-		case !session.readsWorkspace:
+		case !supports(session):
 			silent = append(silent, session.token)
 		case reader == nil:
 			reader = session
 		}
 	}
 	return reader, silent
+}
+
+var _ runtime.PodWorkspaceSaveReader = (*Runtime)(nil)
+
+func (r *Runtime) PodWorkspaceSaveStatus(ctx context.Context, issue, podUID string) (string, string, error) {
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return "", "", err
+	}
+	object, err := r.storedObject(name)
+	if err != nil {
+		return "", "", err
+	}
+	pod := r.storedPod(name)
+	if object == nil || !ownedBy(pod, object.GetUID()) || string(pod.UID) != podUID {
+		return "", "", fmt.Errorf("pod %s is not the live pod of %s", podUID, issue)
+	}
+	if pod.Labels[labelWorkspace] != workspaceVirtual {
+		return podUID, shimwire.WorkspaceSaveCheckout, nil
+	}
+	session, _ := r.launchers.findPodLauncher(issue, podUID, func(s *launcherSession) bool { return s.readsWorkspaceSave })
+	if session == nil {
+		return podUID, "", fmt.Errorf("no launcher of pod %s that reads final workspace save status is connected", podUID)
+	}
+	bounded, cancel := context.WithTimeout(ctx, shimwire.WorkspaceSaveReadBudget+recheckInterval)
+	defer cancel()
+	id := rand.Text()
+	answer, _, err := r.launchers.requestSession(bounded, session, shimwire.WorkspaceSaveStatus{ID: id}, id)
+	if err != nil {
+		return podUID, "", err
+	}
+	result, ok := answer.(shimwire.WorkspaceSaveStatusResult)
+	if !ok {
+		return podUID, "", fmt.Errorf("launcher %s returned %s for a workspace save status request", session.token, answer.FrameType())
+	}
+	if err := result.Validate(); err != nil {
+		return podUID, "", err
+	}
+	if result.Error != "" {
+		return podUID, "", errors.New(result.Error)
+	}
+	return podUID, result.State, nil
 }
 
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)

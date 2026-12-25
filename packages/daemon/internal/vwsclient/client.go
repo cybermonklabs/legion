@@ -37,7 +37,15 @@ type Error struct {
 func (e *Error) Error() string { return fmt.Sprintf("vwsd answered %s: %s", e.Code, e.Message) }
 
 func (c *Client) Status(ctx context.Context) (*vwsv1.StatusResult, error) {
-	answer, err := c.call(ctx, &vwsv1.Request{Member: &vwsv1.Request_Status{Status: &vwsv1.StatusRequest{}}})
+	return c.status(ctx, c.adminSocket(), &vwsv1.StatusRequest{})
+}
+
+func (c *Client) WorkspaceSaveStatus(ctx context.Context, workspace string) (*vwsv1.StatusResult, error) {
+	return c.status(ctx, c.RecordSocket(), &vwsv1.StatusRequest{SaveWorkspace: workspace})
+}
+
+func (c *Client) status(ctx context.Context, socket string, statusRequest *vwsv1.StatusRequest) (*vwsv1.StatusResult, error) {
+	answer, err := c.call(ctx, socket, &vwsv1.Request{Member: &vwsv1.Request_Status{Status: statusRequest}})
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +57,7 @@ func (c *Client) Status(ctx context.Context) (*vwsv1.StatusResult, error) {
 }
 
 func (c *Client) Mount(ctx context.Context, request *vwsv1.MountRequest) (*vwsv1.MountResult, error) {
-	answer, err := c.call(ctx, &vwsv1.Request{Member: &vwsv1.Request_Mount{Mount: request}})
+	answer, err := c.call(ctx, c.adminSocket(), &vwsv1.Request{Member: &vwsv1.Request_Mount{Mount: request}})
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +68,7 @@ func (c *Client) Mount(ctx context.Context, request *vwsv1.MountRequest) (*vwsv1
 	return mounted, nil
 }
 
-func (c *Client) call(ctx context.Context, request *vwsv1.Request) (*vwsv1.Response, error) {
-	socket := c.adminSocket()
+func (c *Client) call(ctx context.Context, socket string, request *vwsv1.Request) (*vwsv1.Response, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {

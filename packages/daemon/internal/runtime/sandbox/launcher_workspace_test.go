@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -79,6 +81,73 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	}
 	if result, ok := answer.(shimwire.WorkspaceWorkResult); !ok || !result.OK || result.ID != "read-1" {
 		t.Fatalf("the answer = %#v, want the launcher's result of read-1", answer)
+	}
+}
+
+func TestPodWorkspaceSaveStatusRequiresLauncherCapability(t *testing.T) {
+	t.Parallel()
+	for _, capable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("capable=%t", capable), func(t *testing.T) {
+			g := newRig(t, nil)
+			loc := g.spawn(workerSpec(t))
+			pod := loc.Sandbox.PodUID
+			name := g.r.sandboxOf(workerToken)
+			g.update(g.pod(name), func(p *corev1.Pod) { p.Labels[labelWorkspace] = workspaceVirtual })
+			g.eventually("the issue pod's virtual workspace label", func() bool {
+				p := g.r.storedPod(name)
+				return p != nil && p.Labels[labelWorkspace] == workspaceVirtual
+			})
+			wire, err := (shimwire.LauncherHello{
+				Token: string(workerToken), Sandbox: name, Role: string(claim.RoleImplementer),
+				PodUID: pod, LauncherID: "test-launcher", ReadsWorkspace: true, ReadsWorkspaceSave: capable,
+			}).MarshalJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello, err := shimwire.Decode(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := g.r.launchers.accept(workerToken, testTree, time.Time{}, hello.(shimwire.LauncherHello))
+			server, peer := net.Pipe()
+			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+			if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := testwait.Context(t)
+			select {
+			case <-session.ready:
+			case <-ctx.Done():
+				t.Fatal("launcher did not finish its handshake")
+			}
+			seen := make(chan bool, 1)
+			go func() {
+				line, err := shimwire.NewReader(bufio.NewReader(peer)).ReadLine()
+				seen <- err == nil
+				if err != nil {
+					return
+				}
+				frame, err := shimwire.Decode(line)
+				if request, ok := frame.(shimwire.WorkspaceSaveStatus); err == nil && ok {
+					_ = shimwire.NewWriter(peer).WriteFrame(shimwire.WorkspaceSaveStatusResult{
+						ID: request.ID, State: shimwire.WorkspaceSaveStored,
+					})
+				}
+			}()
+			gotPod, state, err := g.r.PodWorkspaceSaveStatus(ctx, testTree, pod)
+			_ = peer.Close()
+			if sent := <-seen; sent != capable {
+				t.Fatalf("launcher advertised save status %t, frame received %t", capable, sent)
+			}
+			if capable {
+				if err != nil || gotPod != pod || state != shimwire.WorkspaceSaveStored {
+					t.Fatalf("capable launcher returned pod %q, state %q, %v", gotPod, state, err)
+				}
+			} else if err == nil || gotPod != pod || state != "" {
+				t.Fatalf("older launcher returned pod %q, state %q, %v, want unavailable without a request", gotPod, state, err)
+			}
+		})
 	}
 }
 
