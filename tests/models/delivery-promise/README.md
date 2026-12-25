@@ -125,6 +125,9 @@ For registration and retained-prefix splits, count the shared no-restore states 
 Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties over its split.
 Every row's module takes each property's body from `promise` and imports no other row's module, since `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that imports `deliveryPromise` under a name.
 
+State-only `val` definitions use Quint's per-state evaluator cache.
+They read only unprimed variables, which stay unchanged while an action tries alternatives; advancing the state clears the cache.
+
 ### Continuing target families
 
 Every identifier in this table has the prefix `delivery-promise-`.

@@ -212,6 +212,8 @@ body: |-
   The delivery-promise model checks complete restore-profile families through
   the model runner's explicit concurrent mode, with one shared checker-worker
   pool, isolated model results and the original family deadlines.
+  State-only delivery predicates use the evaluator's per-state cache without
+  changing transitions, properties or search bounds.
 time: 2026-12-12T05:38:08Z
 custom:
     Issue: native-go-library
