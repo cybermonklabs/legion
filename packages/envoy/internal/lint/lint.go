@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
+	"github.com/sjawhar/envoy/internal/lint/searchitemswriters"
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
 	"github.com/sjawhar/envoy/internal/lint/sessiontopics"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
@@ -106,6 +107,7 @@ var Analyzers = []*analysis.Analyzer{
 	routefiles.Analyzer,
 	schemawake.Analyzer,
 	searchcallers.Analyzer,
+	searchitemswriters.Analyzer,
 	searchlabel.Analyzer,
 	sessiontopics.Analyzer,
 	specgraphimports.Analyzer,

@@ -77,7 +77,8 @@ func Moves(statement string) bool {
 }
 
 const relabel = "a search scoped to a project tests the item's project label first, so a move that leaves the label behind hides the item from its new project's searches. " +
-	"Relabel the moved items' rows of search_items in the move's transaction, then name the writer in searchlabel.Allowed with the reason"
+	"Write a row of search_items_queue for each moved item in the move's transaction, which the worker takes under the search items lock and relabels from: " +
+	"a relabel of search_items in the move would write it in a person's write, outside that lock. Then name the writer in searchlabel.Allowed with the reason"
 
 func run(pass *analysis.Pass, allowed map[string]string) error {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)

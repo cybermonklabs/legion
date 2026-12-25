@@ -18,9 +18,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
-  For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
-  If none is found, it checks the inventory against the previous tip and selects all targets.
-  Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
+  `repository-cache.yaml` saves the Bazel repository cache on each push to `main`, and `ci` restores it.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.

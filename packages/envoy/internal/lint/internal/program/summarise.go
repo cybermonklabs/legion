@@ -28,12 +28,33 @@ const (
 	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
+	pgxPackage           = "github.com/jackc/pgx/v5"
+	searchItemsTable     = "search_items"
 )
 
 var (
 	pendingRowWrite      = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
 	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
+	// SearchItemsWriteStatement is a write of the table search_items (SearchItemsWrite): an insert
+	// into, a delete from, a merge into, a copy into, a truncate or an update of it, wherever in the
+	// statement it sits, a data-modifying common table expression's included. search_items_queue
+	// and search_items_fill are tables of their own, which it leaves out.
+	SearchItemsWriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|copy|truncate(?:\s+table)?)(?:\s+only)?\s+` +
+		sqltext.TablePattern(searchItemsTable) + `|\bupdate\s+(?:only\s+)?` + sqltext.TablePattern(searchItemsTable) + `(?:\s+(?:as\s+)?\w+)?\s+set\b`)
 )
+
+func CopiesIntoSearchItems(info *types.Info, fold *sqltext.Result, node ast.Node) bool {
+	literal, ok := node.(*ast.CompositeLit)
+	if !ok || len(literal.Elts) == 0 {
+		return false
+	}
+	named, ok := types.Unalias(info.TypeOf(literal)).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != pgxPackage || named.Obj().Name() != "Identifier" {
+		return false
+	}
+	table, ok := fold.Text(literal.Elts[len(literal.Elts)-1])
+	return ok && table == searchItemsTable
+}
 
 const AdvisoryLockWord = "pg_advisory"
 
@@ -423,6 +444,10 @@ func (b *builder) readEffects(n *node) {
 		if _, ok := visited.(*ast.FuncLit); ok {
 			return false
 		}
+		if CopiesIntoSearchItems(b.pass.TypesInfo, b.fold, visited) {
+			fn.Statements = append(fn.Statements, Statement{At: b.pos(visited.Pos()), Kinds: SearchItemsWrite})
+			return false
+		}
 		expression, ok := visited.(ast.Expr)
 		if !ok {
 			return true
@@ -443,6 +468,9 @@ func (b *builder) readEffects(n *node) {
 		}
 		if EventInsertStatement.MatchString(statement) {
 			kinds |= EventInsert
+		}
+		if SearchItemsWriteStatement.MatchString(statement) {
+			kinds |= SearchItemsWrite
 		}
 		if kinds != 0 {
 			fn.Statements = append(fn.Statements, Statement{At: b.pos(expression.Pos()), Kinds: kinds, Text: held})
