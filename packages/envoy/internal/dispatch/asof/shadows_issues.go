@@ -145,10 +145,12 @@ func issueComponentsShadow(cut string) string {
 		s.payload->'components'->>'mode' as mode,
 		s.payload->'components'->>'reason' as reason,
 		coalesce(c.created_at, s.created_at) as created_at,
-		coalesce(c.updated_at, s.created_at) as updated_at
+		coalesce(c.updated_at, s.created_at) as updated_at,
+		current_keys.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `
+	left join public.issue_components current_keys on current_keys.issue_key = i.key
 	where jsonb_typeof(s.payload->'components') = 'object'
 		and s.payload->'components'->>'mode' in ('explicit', 'none')
 		and s.payload->'components'->>'inherited_from' is null`

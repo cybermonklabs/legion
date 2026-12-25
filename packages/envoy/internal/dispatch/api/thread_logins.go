@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -65,19 +66,33 @@ func messageThreadLogins(ctx context.Context, tx pgx.Tx, message model.Message) 
 }
 
 func directThreadLogins(ctx context.Context, tx pgx.Tx, message model.Message) ([]string, error) {
-	kind, id := message.Author.Kind, message.Author.ID
+	seed := message.ID
 	if message.InReplyTo != nil {
-		if err := tx.QueryRow(ctx, messageThreadCTE+`
-			select coalesce(m.author ->> 'kind', ''), coalesce(m.author ->> 'id', '')
-			from messages m join thread t on t.id = m.id
-			where t.in_reply_to is null
-		`, *message.InReplyTo).Scan(&kind, &id); err != nil {
-			return nil, fmt.Errorf("find the thread root's author of message %s: %w", message.ID, err)
+		seed = *message.InReplyTo
+	}
+	rows, err := tx.Query(ctx, messageThreadCTE+`
+		select distinct party
+		from messages m cross join lateral unnest(
+			coalesce(m.parties, '{}'::text[]) ||
+			array[case when m.writer_person <> '' then 'person:' || m.writer_person end,
+			      case when m.author->>'kind' = 'user' then 'person:' || (m.author->>'id') end]
+		) party
+		where (m.id = $2::uuid or m.id in (select id from thread where in_reply_to is null))
+		  and party like 'person:%'
+		order by party
+	`, seed, message.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the direct conversation's person parties: %w", err)
+	}
+	parties, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	logins := make([]string, 0, len(parties))
+	for _, party := range parties {
+		if login, person := strings.CutPrefix(party, "person:"); person {
+			logins = append(logins, model.CanonicalLogin(login))
 		}
 	}
-	login := model.CanonicalLogin(id)
-	if kind != "user" || login == "" {
-		return []string{}, nil
-	}
-	return []string{login}, nil
+	return logins, nil
 }

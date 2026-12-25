@@ -32,7 +32,15 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := access.ReadProject(r.Context(), pool, r.PathValue("key"), access.VisibilityArgument(viewer))
+	var answer model.ProjectAccess
+	if viewer.All {
+		err = store.AsOwnerIn(r.Context(), pool, store.OwnerManagesProjectAccess, func(q store.Queryer) error {
+			answer, err = access.ReadProject(r.Context(), q, r.PathValue("key"), access.VisibilityArgument(viewer))
+			return err
+		})
+	} else {
+		answer, err = access.ReadProject(r.Context(), pool, r.PathValue("key"), access.VisibilityArgument(viewer))
+	}
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
@@ -155,7 +163,11 @@ func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
+	var owner *string
+	err = store.AsOwnerIn(r.Context(), pool, store.OwnerManagesProjectAccess, func(q store.Queryer) error {
+		owner, err = access.ReadOwner(r.Context(), q, r.PathValue("key"))
+		return err
+	})
 	return by, s.mayChangeAccess(w, r, by, owner, err)
 }
 
@@ -186,11 +198,21 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return
 	}
 	defer tx.Rollback(ctx)
-	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
-	if !s.mayChangeAccess(w, r, by, owner, err) {
+	var answer model.ProjectAccess
+	var appended []model.Event
+	refused := false
+	err = store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
+		owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
+		if !s.mayChangeAccess(w, r, by, owner, err) {
+			refused = true
+			return nil
+		}
+		answer, appended, err = write(ctx, tx, key)
+		return err
+	})
+	if refused {
 		return
 	}
-	answer, appended, err := write(ctx, tx, key)
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return

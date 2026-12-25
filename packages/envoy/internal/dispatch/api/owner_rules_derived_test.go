@@ -1,11 +1,211 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func TestTextDerivesReferencesAndExcerptsAcrossProjectPolicies(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		for _, spelling := range []string{"bare", "dispatch"} {
+			t.Run(fmt.Sprintf("private=%t/%s", private, spelling), func(t *testing.T) {
+				handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+				f := accessFixture{handler: handler, database: database, deps: deps}
+				seedMember(t, database, deps, accessFull, "full", "")
+				visible, hidden := f.project(t, "PUB"), f.project(t, "PRIV")
+				if private {
+					f.makePrivate(t, "PRIV")
+				}
+				holdToProjects(t, database, map[string]string{
+					"issues":                      "project_key",
+					"refs":                        `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
+					"block_refs":                  `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
+					"comment_block_refs":          `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
+					"ask_block_refs":              `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
+					"graph_nodes":                 "project_key",
+					"graph_tuples":                `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
+					"reference_excerpt_freshness": `(select coalesce(a.project_key, ` + projectOfKey("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
+					"reference_excerpt_owed":      `(select coalesce(a.project_key, ` + projectOfKey("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
+					"reference_excerpt_backoff":   `(select coalesce(a.project_key, ` + projectOfKey("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
+				})
+				cited := hidden
+				if spelling == "dispatch" {
+					cited = "dispatch://" + hidden
+				}
+				created := f.send(t, http.MethodPost, "/api/v1/issues/"+visible+"/artifacts", map[string]any{
+					"name": "references.md", "content": "First reference: " + cited + ".\n",
+				}, accessFull)
+				requireTaken(t, "write a document citing another project", created, http.StatusCreated)
+				document := decodeBody[struct {
+					Artifact model.Artifact `json:"artifact"`
+				}](t, created).Artifact
+				assertDocument := func(version int, excerpt string, want int) {
+					t.Helper()
+					var refs, blocks, stale, freshness, owed int
+					if err := database.Pool.QueryRow(context.Background(), `
+						select (select count(*) from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2),
+						       (select count(*) from block_refs where artifact_id = $1::uuid and to_kind = 'issue' and to_id = $2),
+						       (select count(*) from refs where from_kind = 'artifact' and from_id = $1
+						          and (source_seq is null or excerpt_version <> $3 or excerpt_text <> $4)),
+						       coalesce((select version from reference_excerpt_freshness where artifact_id = $1::uuid), 0),
+						       (select count(*) from reference_excerpt_owed where artifact_id = $1::uuid)
+					`, document.ID, hidden, version, excerpt).Scan(&refs, &blocks, &stale, &freshness, &owed); err != nil {
+						t.Fatal(err)
+					}
+					if refs != want || blocks != want || stale != 0 || freshness != version || owed != 0 {
+						t.Fatalf("version %d: refs=%d blocks=%d stale=%d freshness=%d owed=%d; want %d references, ready excerpts and no owed row", version, refs, blocks, stale, freshness, owed, want)
+					}
+					var asserted int
+					if err := database.Pool.QueryRow(context.Background(), `
+						select count(*) from (
+							select distinct on (from_kind, from_id, kind, to_kind, to_id) asserted
+							from graph_tuples where from_kind = 'block' and from_id like $1
+							and kind = 'mentions' and to_kind = 'issue' and to_id = $2
+							order by from_kind, from_id, kind, to_kind, to_id, seq desc
+						) current where asserted
+					`, document.RefKey+"#%", hidden).Scan(&asserted); err != nil {
+						t.Fatal(err)
+					}
+					if asserted != want {
+						t.Fatalf("version %d: %d asserted graph mentions, want %d", version, asserted, want)
+					}
+				}
+				assertDocument(1, "First reference: "+cited+".", 1)
+				for index, body := range []string{"Changed reference: " + cited + ".\n", "No reference remains.\n"} {
+					response := f.send(t, http.MethodPost, "/api/v1/issues/"+visible+"/artifacts", map[string]any{"name": "references.md", "content": body}, accessFull)
+					requireTaken(t, "replace the document's references", response, http.StatusCreated)
+					want := 1 - index
+					assertDocument(index+2, strings.TrimSpace(body), want)
+				}
+				for _, kind := range []string{"comments", "asks"} {
+					field := "body"
+					if kind == "asks" {
+						field = "question"
+					}
+					response := f.send(t, http.MethodPost, "/api/v1/issues/"+visible+"/"+kind, map[string]any{field: "Read " + cited + "."}, accessFull)
+					requireTaken(t, "write an item citing another project", response, http.StatusCreated)
+					item := decodeBody[struct {
+						ID string `json:"id"`
+					}](t, response)
+					source := strings.TrimSuffix(kind, "s")
+					var count, unstamped int
+					if err := database.Pool.QueryRow(context.Background(), `select count(*), count(*) filter (where source_seq is null)
+						from refs where from_kind = $1 and from_id = $2 and to_kind = 'issue' and to_id = $3`, source, item.ID, hidden).Scan(&count, &unstamped); err != nil {
+						t.Fatal(err)
+					}
+					if count != 1 || unstamped != 0 {
+						t.Fatalf("%s: references=%d unstamped=%d; want one stamped reference", kind, count, unstamped)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestDocumentRemovalCountsHiddenDependents catches a removal that ignores a hidden citation
+// or ask and discloses no dependent key or text in its refusal.
+func TestDocumentRemovalCountsHiddenDependents(t *testing.T) {
+	for _, dependent := range []string{"reference", "ask"} {
+		t.Run(dependent, func(t *testing.T) {
+			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+			f := accessFixture{handler: handler, database: database, deps: deps}
+			seedMember(t, database, deps, accessFull, "full", "")
+			visible, hidden := f.project(t, "PUB"), f.project(t, "PRIV")
+			created := f.send(t, http.MethodPost, "/api/v1/issues/"+visible+"/artifacts", map[string]any{"name": "empty.md", "content": ""}, accessFull)
+			requireTaken(t, "create an untouched document", created, http.StatusCreated)
+			document := decodeBody[struct {
+				Artifact model.Artifact `json:"artifact"`
+			}](t, created).Artifact
+			if dependent == "reference" {
+				seedExec(t, database, "store a hidden citation", `insert into refs(from_kind, from_id, to_kind, to_id)
+					select 'artifact', id::text, 'artifact', $2 from artifacts where issue_key = $1 and is_primary`, hidden, document.RefKey)
+			} else {
+				seedExec(t, database, "store a hidden anchored ask", `insert into asks(issue_key, author, question, anchor)
+					values($1, '{"kind":"user","id":"alice"}', 'Hidden dependent text', jsonb_build_object('artifact_id', $2::text))`, hidden, document.ID)
+			}
+			f.makePrivate(t, "PRIV")
+			holdToProjects(t, database, map[string]string{
+				"asks": projectOfKey("issue_key"),
+				"refs": `(select coalesce(a.project_key, ` + projectOfKey("a.issue_key") + `) from artifacts a where a.id::text = from_id)`,
+			})
+			response := f.send(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, accessFull)
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "ARTIFACT_NOT_UNTOUCHED") {
+				t.Fatalf("remove a referenced document: %d %s", response.Code, response.Body)
+			}
+			if strings.Contains(response.Body.String(), hidden) || strings.Contains(response.Body.String(), "Hidden dependent text") {
+				t.Fatalf("removal disclosed its hidden dependent: %s", response.Body)
+			}
+			var exists bool
+			if err := database.Pool.QueryRow(context.Background(), `select exists(select 1 from artifacts where id = $1::uuid)`, document.ID).Scan(&exists); err != nil || !exists {
+				t.Fatalf("the document remains: %t, %v", exists, err)
+			}
+		})
+	}
+}
+
+// TestAWriteRecordsTheSessionItNames catches a follow whose derived session node or tuple is
+// refused by the policy even though the caller may write the ask.
+func TestAWriteRecordsTheSessionItNames(t *testing.T) {
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	f := accessFixture{handler: handler, database: database, deps: deps}
+	seedMember(t, database, deps, accessFull, "full", "")
+	visible := f.project(t, "PUB")
+	f.project(t, "PRIV")
+	f.makePrivate(t, "PRIV")
+	created := f.send(t, http.MethodPost, "/api/v1/issues/"+visible+"/asks", map[string]any{"question": "Which option?"}, accessFull)
+	requireTaken(t, "create a visible ask", created, http.StatusCreated)
+	ask := decodeBody[model.Ask](t, created)
+	holdToProjects(t, database, map[string]string{
+		"graph_nodes":  `case when kind = 'session' then 'PRIV' else project_key end`,
+		"graph_tuples": `case when from_kind = 'session' or to_kind = 'session' then 'PRIV' else 'PUB' end`,
+	})
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		response := f.send(t, method, "/api/v1/asks/"+ask.ID+"/followers/hidden-session", nil, accessFull)
+		requireTaken(t, "change the follow of a hidden session", response, http.StatusNoContent)
+	}
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(), `select asserted from graph_tuples
+		where from_kind = 'ask' and from_id = $1 and kind = 'followed_by' and to_id = 'hidden-session'
+		order by seq desc limit 1`, ask.ID).Scan(&held); err != nil || held {
+		t.Fatalf("the session no longer follows: asserted=%t, %v", held, err)
+	}
+	if response := f.send(t, http.MethodPut, "/api/v1/asks/not-an-id/followers/hidden-session", nil, accessFull); response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid ask id: %d %s", response.Code, response.Body)
+	}
+}
+
+// TestAnsweredDeliveryRecordsAReachedSession catches a session answer whose stored attempt
+// record fails to write the session node under the request role.
+func TestAnsweredDeliveryRecordsAReachedSession(t *testing.T) {
+	const target = "hidden-reached-session"
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: failingSendListener(t, target), relay: true})
+	f := accessFixture{handler: handler, database: database, deps: deps}
+	seedMember(t, database, deps, accessFull, "full", "")
+	visible := f.project(t, "PUB")
+	f.project(t, "PRIV")
+	comment := decodeMentionedComment(t, f.send(t, http.MethodPost, "/api/v1/issues/"+visible+"/comments", map[string]any{
+		"body": "Look at this.", "mentions": []map[string]string{{"target": "session:" + target}},
+	}, accessFull))
+	_ = settledCommentDeliveries(t, database, comment.ID)
+	f.makePrivate(t, "PRIV")
+	holdToProjects(t, database, map[string]string{
+		"graph_nodes":  `case when kind = 'session' then 'PRIV' else project_key end`,
+		"graph_tuples": `case when from_kind = 'session' or to_kind = 'session' then 'PRIV' end`,
+	})
+	reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": target}, "attempt": 1, "body": "Answered.",
+	})
+	requireTaken(t, "answer a failed mention as a hidden session", reply, http.StatusCreated)
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(), `select exists(select 1 from graph_nodes where kind = 'session' and id = $1)`, target).Scan(&held); err != nil || !held {
+		t.Fatalf("the reached session node exists: %t, %v", held, err)
+	}
+}
 
 func TestTextDerivesTheSameReferencesAcrossProjectPolicies(t *testing.T) {
 	t.Parallel()

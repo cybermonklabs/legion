@@ -57,7 +57,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 }
 
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry time.Duration) {
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	var markedSince *time.Time
 	var unrepaired []string
 	pass := func(ctx context.Context) {
