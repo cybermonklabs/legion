@@ -1847,6 +1847,16 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 					t.Fatalf("slots before the release check = %v, want only the live parent's existing slot", slots)
 				}
 			}
+			const checkedChildSeq = 3
+			if tc.wantChildRecorded {
+				comment, _ := feed.board.storeNext(map[string]any{
+					"issue_key": child, "project": project, "seq": checkedChildSeq, "type": "comment.created", "notify": true,
+					"actor":   map[string]string{"kind": "user", "id": "operator"},
+					"payload": map[string]string{"id": "after-boot", "body": "A comment after the boot listing."},
+				})
+				feed.board.sequence(child, "C", checkedChildSeq)
+				feed.board.logEvents(child, comment)
+			}
 
 			var pendingID string
 			if tc.pendingUpdate {
@@ -1913,8 +1923,9 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 				t.Fatal(err)
 			}
 			if tc.wantChildRecorded {
-				if recorded := readIssue(t, pool, child); recorded == nil || recorded.Tree != parent || intake.ParentKey(recorded.Parent) != parent || recorded.Phase != phase.Admitted {
-					t.Errorf("the release check recorded %s as %+v, want an admitted child in the live tree %s", child, recorded, parent)
+				if recorded := readIssue(t, pool, child); recorded == nil || recorded.Tree != parent || intake.ParentKey(recorded.Parent) != parent ||
+					recorded.Phase != phase.Admitted || recorded.LastDispatchSeq != checkedChildSeq {
+					t.Errorf("the release check recorded %s as %+v, want an admitted child in %s at checked sequence %d", child, recorded, parent, checkedChildSeq)
 				}
 			} else if _, recorded := state.Issues[child]; recorded {
 				t.Errorf("the release check recorded %s without a verified creation under a live parent", child)

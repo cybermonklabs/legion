@@ -25,7 +25,7 @@ type DispatchHold struct {
 	CheckedSeq  int64
 	SnapshotSeq int64
 	Unrecorded  bool
-	Todo        bool
+	Child       *DispatchIssue
 	Parent      string
 	Blockers    []string
 }
@@ -36,6 +36,12 @@ type DispatchHoldProof struct {
 }
 
 type dispatchHistoryPage func(context.Context, string, int64) (dispatch.EventPage, error)
+
+type dispatchHoldHistory struct {
+	through         int64
+	snapshotSeq     int64
+	appliedMutation int64
+}
 
 func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64, candidates map[string]DispatchHold, page dispatchHistoryPage, issueRow func(context.Context, string) (dispatch.Issue, error), confirm func(context.Context, string, int64) (bool, error)) (DispatchHoldProof, error) {
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
@@ -60,10 +66,11 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			if pending {
 				return nil
 			}
-			through, snapshot, err := c.holdHistoryThrough(worker, key, hold, floor, target, page)
+			history, err := c.holdHistoryThrough(worker, key, hold, floor, target, page)
 			if err != nil {
 				return fmt.Errorf("read the Dispatch history of %s: %w", key, err)
 			}
+			through, snapshot := history.through, history.snapshotSeq
 			if through == 0 || through < hold.ListedSeq {
 				return nil
 			}
@@ -78,9 +85,15 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 				if snapshot == 0 && (issue.Status == "" || issue.Status == "todo" && issue.HandedOver) {
 					return nil
 				}
-				hold.Todo = issue.Status == "todo"
 				if issue.Parent != nil {
 					hold.Parent = *issue.Parent
+				}
+				if snapshot == 0 && issue.Status == "todo" && hold.Parent != "" {
+					if history.appliedMutation == 0 {
+						return nil
+					}
+					child := ObservedIssue(issue)
+					hold.Child = &child
 				}
 				hold.Blockers = issue.BlockedBy
 			}
@@ -147,19 +160,19 @@ func (c *Consumers) holdEventPending(ctx context.Context, key string, message *j
 	return stored.id != id || affectsAdmission(stored.fact), nil
 }
 
-func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold DispatchHold, floor, target int64, read dispatchHistoryPage) (int64, int64, error) {
+func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold DispatchHold, floor, target int64, read dispatchHistoryPage) (dispatchHoldHistory, error) {
 	var history []string
 	mutations := make(map[string]int64)
 	at := hold.AppliedSeq
 	for {
 		page, err := read(ctx, key, at)
 		if err != nil {
-			return 0, 0, err
+			return dispatchHoldHistory{}, err
 		}
 		for _, raw := range page.Events {
 			event, err := decodeDispatchIssueEvent(key, c.spec.Project, raw)
 			if err != nil || event.seq != at+1 || len(event.unread) != 0 {
-				return 0, 0, err
+				return dispatchHoldHistory{}, err
 			}
 			id := DispatchEventID(event.id)
 			if _, issue := event.fact.(DispatchIssue); issue {
@@ -174,43 +187,43 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold Dis
 			break
 		}
 		if len(page.Events) == 0 {
-			return 0, 0, nil
+			return dispatchHoldHistory{}, nil
 		}
 	}
 	receipts, err := Applied(ctx, c.pool, "dispatch", history)
 	if err != nil {
-		return 0, 0, err
+		return dispatchHoldHistory{}, err
 	}
 	var missing []string
 	var snapshot int64
-	var appliedAfterListing bool
+	var appliedMutation int64
 	for _, id := range history {
 		mutation := mutations[id]
 		if receipts[id] && (mutation <= hold.WorkflowSeq || hold.Unrecorded) {
-			appliedAfterListing = appliedAfterListing || mutation > hold.ListedSeq
+			appliedMutation = max(appliedMutation, mutation)
 			continue
 		}
 		if floor < target || mutation > hold.ListedSeq {
-			return 0, 0, nil
+			return dispatchHoldHistory{}, nil
 		}
 		missing = append(missing, id)
 		snapshot = max(snapshot, mutation)
 	}
-	if hold.Unrecorded && snapshot > 0 && appliedAfterListing {
-		return 0, 0, nil
+	if hold.Unrecorded && snapshot > 0 && appliedMutation > hold.ListedSeq {
+		return dispatchHoldHistory{}, nil
 	}
 	if len(missing) > 0 {
 		givenUp, err := c.holdGiveUps(ctx, missing, floor)
 		if err != nil {
-			return 0, 0, err
+			return dispatchHoldHistory{}, err
 		}
 		for _, id := range missing {
 			if !givenUp[id] {
-				return 0, 0, nil
+				return dispatchHoldHistory{}, nil
 			}
 		}
 	}
-	return at, snapshot, nil
+	return dispatchHoldHistory{through: at, snapshotSeq: snapshot, appliedMutation: appliedMutation}, nil
 }
 
 func (c *Consumers) holdGiveUps(ctx context.Context, eventIDs []string, floor int64) (map[string]bool, error) {

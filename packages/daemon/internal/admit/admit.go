@@ -2442,7 +2442,7 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 }
 
 func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
-	releasing, replay, err := a.releasable(ctx, tx, position)
+	releasing, replay, err := a.prepareHoldRelease(ctx, tx, position)
 	if err != nil {
 		return nil, err
 	}
@@ -2519,7 +2519,7 @@ func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx) (int64, map[s
 	return target, candidates, nil
 }
 
-func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) (map[string]heldSummary, []intake.DispatchIssue, error) {
+func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) (map[string]heldSummary, []intake.DispatchIssue, error) {
 	target, pending := a.holdSnapshot()
 	proof := position.HoldProof
 	if proof == nil || proof.Target != target || len(proof.Keys) == 0 {
@@ -2551,12 +2551,12 @@ func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.D
 			proof.CheckedSeq < max(proof.AppliedSeq, proof.ListedSeq, row.KnownSeq) {
 			continue
 		}
-		if proof.Unrecorded && proof.SnapshotSeq == 0 && proof.Todo && proof.Parent != "" {
-			heldOrLive, err := a.heldOrLiveParentTree(ctx, tx, proof.Parent, pending)
+		if child := proof.Child; child != nil {
+			releasable, err := a.prepareHeldChildRelease(ctx, tx, *child, pending)
 			if err != nil {
-				return nil, nil, fmt.Errorf("read the parent tree of %s before releasing its hold: %w", key, err)
+				return nil, nil, fmt.Errorf("prepare the release of held child %s: %w", key, err)
 			}
-			if heldOrLive {
+			if !releasable {
 				continue
 			}
 		}
@@ -2600,19 +2600,29 @@ func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.D
 	return ready, replay, nil
 }
 
-func (a *Admission) heldOrLiveParentTree(ctx context.Context, tx pgx.Tx, parentKey string, pending map[string]heldSummary) (bool, error) {
-	if _, held := pending[parentKey]; held {
-		return true, nil
+func (a *Admission) prepareHeldChildRelease(ctx context.Context, tx pgx.Tx, child intake.DispatchIssue, pending map[string]heldSummary) (bool, error) {
+	if _, held := pending[child.Parent]; held {
+		return false, nil
 	}
-	parent, err := a.store.Issue(ctx, tx, parentKey)
+	parent, err := a.store.Issue(ctx, tx, child.Parent)
 	if err != nil || parent == nil {
-		return false, err
+		return err == nil, err
 	}
 	if _, held := pending[parent.Tree]; held {
-		return true, nil
+		return false, nil
 	}
 	root, err := record.ReadLiveTreeRoot(ctx, a.store, tx, parent.Tree, a.engine.GatedSteps())
-	return root != nil, err
+	if err != nil || root == nil {
+		return err == nil, err
+	}
+	if _, err := blockers.NewMirror(a.store, a.project).Apply(ctx, tx, child); err != nil {
+		return false, err
+	}
+	if err := a.engine.RecordChildInLiveTree(ctx, tx, *root, child); err != nil {
+		return false, err
+	}
+	recorded, err := a.store.Issue(ctx, tx, child.Key)
+	return recorded != nil, err
 }
 
 func (a *operation) held(key string) bool {

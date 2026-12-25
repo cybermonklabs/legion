@@ -23,10 +23,10 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+	return intake.Result{}, e.RecordChildInLiveTree(ctx, tx, *root, fact)
 }
 
-func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
+func (e *Engine) RecordChildInLiveTree(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
 	resolution, err := e.ResolveIssueRepository(fact)
 	if err != nil {
 		return err

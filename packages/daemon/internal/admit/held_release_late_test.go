@@ -22,7 +22,7 @@ func lateRelease(t *testing.T) (*Admission, map[string]heldSummary) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		var replay []intake.DispatchIssue
 		var err error
-		releasing, replay, err = admission.releasable(t.Context(), tx, position)
+		releasing, replay, err = admission.prepareHoldRelease(t.Context(), tx, position)
 		if err != nil || len(replay) != 2 {
 			t.Fatalf("confirmed release will apply %d snapshots, error %v, want both", len(replay), err)
 		}
