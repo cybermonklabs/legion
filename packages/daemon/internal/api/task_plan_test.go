@@ -44,7 +44,7 @@ func TestRegisterTaskPlanRefusesAPodTaskWhereTheDeploymentRunsNoPods(t *testing.
 	t.Parallel()
 	tmux := plan.Deployment{Roles: plan.BuiltinRoles()}
 	pods := plan.Deployment{Roles: plan.BuiltinRoles(), PodSlots: true}
-	podRefused := PlanReason{Task: "d", Reason: "task d asks for a pod of its own, and this deployment runs no pods."}
+	podRefused := PlanReason{Task: "d", Reason: "task d asks for a pod of its own, and this deployment runs no pods"}
 	for _, tc := range []struct {
 		name       string
 		deployment plan.Deployment
