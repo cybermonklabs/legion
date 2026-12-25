@@ -7,6 +7,17 @@ if [[ ! $deadline_end =~ ^[1-9][0-9]*$ ]]; then
   echo "forced-order-run.sh: LEGION_DEADLINE_END='$deadline_end' is not the epoch second bazel/sh/deadline.sh sets as the end of its budget" >&2
   exit 2
 fi
+(
+  hz=$(getconf CLK_TCK) btime=$(awk '/^btime/ { print $2 }' /proc/stat) pid=$$
+  while [ "$pid" -gt 1 ] && read -r stat <"/proc/$pid/stat"; do
+    rest=${stat##*) }
+    # shellcheck disable=SC2086
+    set -- $rest
+    printf 'measure-d: pid=%s start=%s cmd=%s\n' "$pid" "$(awk -v s="${20}" -v h="$hz" -v b="$btime" 'BEGIN { printf "%.2f", b + s / h }')" "$(tr '\0' ' ' <"/proc/$pid/cmdline" | cut -c1-160)"
+    pid=$2
+  done
+  printf 'measure-d: runner now=%s LEGION_DEADLINE_END=%s\n' "$(date +%s.%N)" "$deadline_end"
+) >&2
 module=$1
 import_prefix=$2
 binaries=$root/$3
