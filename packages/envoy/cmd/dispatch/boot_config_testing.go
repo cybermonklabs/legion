@@ -164,6 +164,12 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.TestCutoverHoldDirectory = dir
 		}
 	}
+	const ciIntakeShortHolds = "DISPATCH_TEST_CI_INTAKE_SHORT_HOLDS"
+	problems.invalid(ciIntakeShortHolds, testHookBool(env, ciIntakeShortHolds, boot.TestHooksEnabled, &boot.CIIntakeShortHolds))
+	if boot.CIIntakeShortHolds && !ciIntakeTestHooksBuilt {
+		problems.invalid(ciIntakeShortHolds, fmt.Errorf("%s requires a build with the testhooks tag", ciIntakeShortHolds))
+		boot.CIIntakeShortHolds = false
+	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
 		if !boot.TestHooksEnabled {
 			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH"))

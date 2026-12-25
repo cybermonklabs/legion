@@ -291,6 +291,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_CI_INTAKE_SHORT_HOLDS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_INTAKE_SHORT_HOLDS"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		if !ciIntakeTestHooksBuilt {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}, name+" requires a build with the testhooks tag")
+			return
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.CIIntakeShortHolds {
+			t.Errorf("%s=1 in a testhooks build did not select the CI intake's short holds", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.CIIntakeShortHolds {
+			t.Errorf("%s unset selected the CI intake's short holds", name)
+		}
+	},
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DELIVERY_SHORT_HOLDS"
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
