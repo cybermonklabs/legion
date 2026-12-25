@@ -10,6 +10,7 @@ import (
 	"go/printer"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
@@ -79,8 +80,9 @@ type TextGuard struct {
 // string result at each return; Calls, each call of a function of the module that has a string
 // or an integer parameter (Kind TextCall); Built, the text of each statement of the body's
 // QueryRows that is no constant (Sink.Built), in the body's order; Sent, the text of each
-// statement the body sends whose SQL is no constant (Sink.SentTexts); and Pieces, each string
-// literal of its body (Pieces).
+// statement the body sends whose SQL is no constant (Sink.SentTexts); Pieces, each string
+// literal of its body (Pieces); and Names, each package-level string declaration of the module
+// its body names (NamedDeclarations), which a pin of its code covers with it.
 type TextFunc struct {
 	Name, Code string
 	Returns    []Text
@@ -88,12 +90,43 @@ type TextFunc struct {
 	Built      []Text
 	Sent       []SentText
 	Pieces     []string
+	Names      []string
 }
 
 // TextHash is the code hash (codeHash) of one declared function of the package that Texts does
-// not keep, by TextName: what a stop that pins the function's code reads it by.
+// not keep, by TextName, and Names, each package-level string declaration of the module its body
+// names (NamedDeclarations): what a stop that pins the function's code reads it by.
 type TextHash struct {
 	Name, Code string
+	Names      []string
+}
+
+// NamedDeclarations is the name ("<path>.<name>") of each package-level string constant or
+// variable of the module that root names, its function literals included, once, sorted: the
+// declarations a pin of root's code covers with that code, so that an edit of a statement held
+// in one moves the pin.
+func NamedDeclarations(info *types.Info, root ast.Node) []string {
+	held := map[string]bool{}
+	ast.Inspect(root, func(visited ast.Node) bool {
+		ident, ok := visited.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		object := info.Uses[ident]
+		switch object.(type) {
+		case *types.Const, *types.Var:
+		default:
+			return true
+		}
+		if object.Pkg() == nil || object.Parent() != object.Pkg().Scope() || !report.InModule(object.Pkg().Path()) {
+			return true
+		}
+		if basic, ok := object.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
+			held[objectName(object)] = true
+		}
+		return true
+	})
+	return slices.Sorted(maps.Keys(held))
 }
 
 // TextDeclaration is a package-level constant or variable of a string or an integer type: Name,
@@ -621,10 +654,11 @@ func (b *builder) recordTexts() {
 				}
 				sink := NewSink(info, x.Body, fn.Signature())
 				sink.ReadBodies(b.bodyOf)
-				recorded := TextFunc{Name: TextName(fn), Returns: sink.TextReturns(), Calls: sink.TextCalls(), Built: sink.Built(), Sent: sink.SentTexts(b.pos)}
+				recorded := TextFunc{Name: TextName(fn), Returns: sink.TextReturns(), Calls: sink.TextCalls(), Built: sink.Built(), Sent: sink.SentTexts(b.pos),
+					Names: NamedDeclarations(info, x.Body)}
 				code := codeHash(b.pass.Fset, &ast.FuncDecl{Recv: x.Recv, Name: x.Name, Type: x.Type, Body: x.Body})
 				if len(recorded.Returns) == 0 && len(recorded.Calls) == 0 && len(recorded.Built) == 0 && len(recorded.Sent) == 0 {
-					b.pkg.Hashes = append(b.pkg.Hashes, TextHash{Name: recorded.Name, Code: code})
+					b.pkg.Hashes = append(b.pkg.Hashes, TextHash{Name: recorded.Name, Code: code, Names: recorded.Names})
 					continue
 				}
 				recorded.Pieces = Pieces(x.Body)

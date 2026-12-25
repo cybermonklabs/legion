@@ -40,28 +40,15 @@ func newBuiltCode(prog *program.Program) *builtCode {
 		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}, fields: map[string][]program.FieldLiteral{},
 		stored: map[string]bool{}, maps: map[string]*program.TextMap{}, mapWrites: map[string]bool{}, called: map[string]bool{},
 		built: map[builtKey]builtText{}, rendered: map[*program.Text]rendering{}, joins: map[*program.Text][]string{}, takes: map[string]bool{}}
+	hashNames := map[string][]string{}
 	for _, pkg := range prog.Packages {
 		for index := range pkg.Texts {
-			fn := &pkg.Texts[index]
-			code.funcs[fn.Name] = fn
-			for _, call := range fn.Calls {
-				code.callers[call.Name] = append(code.callers[call.Name], textCall{line: "func " + fn.Name + " " + fn.Code, caller: fn, call: call})
-			}
+			fn := pkg.Texts[index]
+			code.funcs[fn.Name] = &fn
 		}
 		for index := range pkg.Declarations {
 			declared := &pkg.Declarations[index]
 			code.decls[declared.Name] = declared
-			holder := &program.TextFunc{Name: declared.Name, Code: declared.Code}
-			var calls func(text program.Text)
-			calls = func(text program.Text) {
-				if text.Kind == program.TextCall {
-					code.callers[text.Name] = append(code.callers[text.Name], textCall{line: "decl " + declared.Name + " " + declared.Code, caller: holder, call: text})
-				}
-				for _, each := range text.Of {
-					calls(each)
-				}
-			}
-			calls(declared.Value)
 		}
 		for _, fn := range pkg.Functions {
 			for _, variable := range fn.Assigns {
@@ -70,6 +57,7 @@ func newBuiltCode(prog *program.Program) *builtCode {
 		}
 		for _, each := range pkg.Hashes {
 			code.hashes[each.Name] = each.Code
+			hashNames[each.Name] = each.Names
 		}
 		for _, name := range pkg.Taken {
 			code.taken[name] = true
@@ -91,7 +79,58 @@ func newBuiltCode(prog *program.Program) *builtCode {
 			code.called[name] = true
 		}
 	}
+	named := map[string]string{}
+	for name, fn := range code.funcs {
+		if len(fn.Names) > 0 {
+			named[name] = code.withNames("func "+name, fn.Code, fn.Names)
+		}
+	}
+	for name, names := range hashNames {
+		if len(names) > 0 {
+			named[name] = code.withNames("func "+name, code.hashes[name], names)
+		}
+	}
+	for name, hash := range named {
+		if fn := code.funcs[name]; fn != nil {
+			fn.Code = hash
+		} else {
+			code.hashes[name] = hash
+		}
+	}
+	for _, pkg := range prog.Packages {
+		for index := range pkg.Texts {
+			fn := code.funcs[pkg.Texts[index].Name]
+			for _, call := range fn.Calls {
+				code.callers[call.Name] = append(code.callers[call.Name], textCall{line: "func " + fn.Name + " " + fn.Code, caller: fn, call: call})
+			}
+		}
+		for index := range pkg.Declarations {
+			declared := &pkg.Declarations[index]
+			holder := &program.TextFunc{Name: declared.Name, Code: declared.Code}
+			var calls func(text program.Text)
+			calls = func(text program.Text) {
+				if text.Kind == program.TextCall {
+					code.callers[text.Name] = append(code.callers[text.Name], textCall{line: "decl " + declared.Name + " " + declared.Code, caller: holder, call: text})
+				}
+				for _, each := range text.Of {
+					calls(each)
+				}
+			}
+			calls(declared.Value)
+		}
+	}
 	return code
+}
+
+func (code *builtCode) withNames(line, own string, names []string) string {
+	if len(names) == 0 {
+		return own
+	}
+	lines := map[string]bool{line + " " + own: true}
+	for _, name := range names {
+		code.follow(&program.TextFunc{Name: line}, program.Text{Kind: program.TextDecl, Name: name}, lines)
+	}
+	return linesHash(lines)
 }
 
 func textName(n *node) string {
@@ -493,11 +532,21 @@ func literalPinFault(pin string, now []string, field string) string {
 }
 
 func (c *checker) literalCode(n *node) string {
+	var own string
+	var names []string
 	switch {
 	case n.lit != nil:
-		return program.LiteralCode(c.pass.Fset, n.lit)
+		own, names = program.LiteralCode(c.pass.Fset, n.lit), program.NamedDeclarations(c.pass.TypesInfo, n.lit.Body)
 	case n.fn != nil && n.fn.Function.Name == "":
-		return n.fn.Function.Code
+		own, names = n.fn.Function.Code, n.fn.Function.Names
+	default:
+		return ""
 	}
-	return ""
+	if len(names) == 0 {
+		return own
+	}
+	if c.code == nil {
+		c.code = newBuiltCode(c.prog)
+	}
+	return c.code.withNames("literal", own, names)
 }

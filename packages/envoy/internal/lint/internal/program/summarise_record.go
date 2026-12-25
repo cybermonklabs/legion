@@ -38,7 +38,7 @@ func (b *builder) record() {
 		fn := n.function
 		fn.Name, fn.Receiver, fn.At, fn.Ordinal = n.name, n.receiver, b.pos(n.at), n.ordinal
 		if n.lit != nil {
-			fn.Code = LiteralCode(b.pass.Fset, n.lit)
+			fn.Code, fn.Names = LiteralCode(b.pass.Fset, n.lit), NamedDeclarations(b.pass.TypesInfo, n.lit.Body)
 		}
 		if n.declaring != nil {
 			fn.Declaring = n.declaring.index + 1

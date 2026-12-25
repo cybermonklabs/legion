@@ -739,6 +739,17 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 				at = x
 				continue
 			}
+			if selector, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+				if selection, ok := info.Selections[selector]; ok && selection.Kind() == types.MethodExpr {
+					if index == 0 {
+						if receiver := w.receiverOf(fn); receiver != nil {
+							return false, []bound{*receiver}
+						}
+						return true, nil
+					}
+					index--
+				}
+			}
 			param := w.paramOf(fn, index)
 			if param == nil {
 				return true, nil

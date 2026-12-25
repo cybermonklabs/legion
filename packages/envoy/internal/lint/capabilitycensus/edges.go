@@ -343,7 +343,7 @@ func (r *run) edgeFaults(entries map[string]CarryEntry) []finding {
 				continue
 			}
 			found := r.shapeOf(n, c).faults
-			if c.argsUnread && len(r.c.runs(c)) == 0 {
+			if c.argsUnread && (len(r.c.runs(c)) == 0 || r.c.met[n]&writerReadWalk != 0) {
 				found = append(found, callFault{"it passes " + callText(n, c) + " a func value the census cannot follow, so what that call runs of " +
 					"it is unread", paramAdvice})
 			}

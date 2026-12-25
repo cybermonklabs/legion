@@ -32,6 +32,9 @@ func init() {
 		(*server).writeRenderedEdit, (*server).writeLiteralEdit, (*server).writeRelayedEdit, (*server).writeStoringEdit,
 		(*server).writeBeneathEdit, (*server).writeNamingEdit,
 		(*server).writeInterfaceTextEdit, (*server).writeConcreteTextEdit, (*server).writePrintedEdit, (*server).writePrintedTextEdit,
+		(*server).writeOpaqueTextEdit, (*server).writeAppliedTextEdit,
+		(*server).writePrintedAnyEdit, (*server).writePrintedPlainEdit,
+		(*server).writeOpaqueEntryEdit, (*server).writeAppliedEntryEdit,
 	} {
 		handlerErrorWriters[fmt.Sprintf("%p", writer)] = true
 	}
@@ -516,4 +519,117 @@ func (s *server) writePrintedTextEdit(w http.ResponseWriter, r *http.Request, er
 		return
 	}
 	s.writeHandlerError(w, r, err)
+}
+
+// The writer prints the same error converted to any, fmt.Sprint(any(lost)), and fmt renders it
+// through its Error, which reads rows; the operand's own type, any, has no method.
+// corpus: writerreads/writer-prints-a-reading-error-converted-to-any
+func (s *server) writePrintedAnyEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *printedLost
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, fmt.Sprint(any(lost)))
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// The same writer with no conversion, fmt.Sprint(lost).
+// corpus: writerreads/writer-prints-a-reading-error-unconverted
+func (s *server) writePrintedPlainEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *printedLost
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, fmt.Sprint(lost))
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// opaqueLostText holds lostPeopleText, a function that reads rows, as an any.
+var opaqueLostText any = lostPeopleText
+
+// lostPeopleText reads the people and answers the text of a lost edit.
+func lostPeopleText() string {
+	rows, err := participantsPool.Query(context.Background(), "select login from people")
+	if err == nil {
+		rows.Close()
+	}
+	return "the edit was lost to a concurrent change"
+}
+
+// applyText answers what the function it is handed answers.
+// corpus+: writerreads/writer-hands-a-helper-a-function-out-of-an-any
+func applyText(f func() string) string { return f() }
+
+// The writer hands applyText the function opaqueLostText holds, asserted out of an any, which
+// names no function the census can follow; what applyText runs of it reads rows.
+// corpus: writerreads/writer-hands-a-helper-a-function-out-of-an-any
+func (s *server) writeOpaqueTextEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, applyText(opaqueLostText.(func() string)))
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// The same writer handing applyText that function by its name.
+// corpus: writerreads/writer-hands-a-helper-a-reading-function
+func (s *server) writeAppliedTextEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, applyText(lostPeopleText))
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// corpus+: writerreads/entry-hands-a-helper-a-function-out-of-an-any
+func (s *server) writeOpaqueEntryEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, s.opaqueParticipants(r, lost))
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// applyEntryText answers what the function it is handed answers; opaqueParticipants is its one
+// caller, so no report of another caller can stand in for that entry's own.
+// corpus+: writerreads/entry-hands-a-helper-a-function-out-of-an-any
+func applyEntryText(f func() string) string { return f() }
+
+// A function Census.WriterReads names, its code as pinned, hands applyEntryText the function
+// opaqueLostText holds, asserted out of an any: no pin of the entry holds what applyEntryText runs
+// of it, which reads rows.
+// corpus: writerreads/entry-hands-a-helper-a-function-out-of-an-any
+func (s *server) opaqueParticipants(r *http.Request, lost *lostEdit) string {
+	if !viewerReads(lost.project) {
+		return ""
+	}
+	if rows, err := participantsPool.Query(r.Context(), "select login from people where project = $1", lost.project); err == nil {
+		rows.Close()
+	}
+	return applyEntryText(opaqueLostText.(func() string))
+}
+
+// corpus+: writerreads/entry-hands-a-helper-a-reading-function
+func (s *server) writeAppliedEntryEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, s.appliedParticipants(r, lost))
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// The same function handing applyText lostPeopleText by its name, whose code its entry pins none of.
+// corpus: writerreads/entry-hands-a-helper-a-reading-function
+func (s *server) appliedParticipants(r *http.Request, lost *lostEdit) string {
+	if !viewerReads(lost.project) {
+		return ""
+	}
+	if rows, err := participantsPool.Query(r.Context(), "select login from people where project = $1", lost.project); err == nil {
+		rows.Close()
+	}
+	return applyText(lostPeopleText)
 }

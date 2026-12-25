@@ -19,6 +19,10 @@ const renderingWorkAdvice = "the installers' walks leave out a method that rende
 	"dispatch, so such a method does no work another request can share: do the work in a function the write calls, and leave " +
 	"the method to render what it is handed"
 
+const renderingReadAdvice = "a call outside the module or through the error interface runs a method that renders or unwraps a value " +
+	"with no edge the walks follow, so such a method reads no row: read the row in a function the write calls, and leave the method " +
+	"to render what it is handed"
+
 func renderingWorkFaults(pass *analysis.Pass) {
 	if !report.InModule(pass.Pkg.Path()) || strings.HasSuffix(pass.Pkg.Name(), "test") {
 		return
@@ -42,6 +46,10 @@ func renderingWorkFaults(pass *analysis.Pass) {
 					report.Reportf(pass, visited.Pos(), "%s: %s: a method that renders or unwraps a value %s: %s", checkRule, name, what,
 						renderingWorkAdvice)
 				}
+				if what := program.RowRead(pass.TypesInfo, visited); what != "" {
+					report.Reportf(pass, visited.Pos(), "%s: %s: a method that renders or unwraps a value %s: %s", checkRule, name, what,
+						renderingReadAdvice)
+				}
 				return true
 			})
 		}
@@ -63,6 +71,10 @@ func (r *run) renderingWorkBeneath() []finding {
 		for _, m := range slices.SortedFunc(maps.Keys(reached), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
 			if m == n || m.declaring == n {
 				continue
+			}
+			if r.c.readsItself(m) {
+				findings = append(findings, r.c.findingAt(n, checkRule, "a method that renders or unwraps a value reaches "+m.function()+
+					", which reads rows: "+renderingReadAdvice))
 			}
 			for _, each := range r.worksOf(m) {
 				findings = append(findings, r.c.findingAt(n, checkRule, "a method that renders or unwraps a value reaches "+m.function()+

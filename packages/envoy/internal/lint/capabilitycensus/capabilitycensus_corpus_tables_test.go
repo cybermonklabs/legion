@@ -1001,6 +1001,10 @@ var corpusTables = map[string]corpusTable{
 				code: "17f7fd5317229daf", beneath: map[string]string{"api.server.poolNames": "7c85198bea7ee643", "api.server.queryerNames": "8bf40820c0cb0dc4"}},
 			"api.namedLostPeople": {reason: "it reads whether the project the lost edit names holds people only where viewerReads admits that " +
 				"project, and the error's text says only that", code: "259e3f19452b1e84"},
+			"api.server.opaqueParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
+				"answers only a text", code: "9852dd45d67f0c6d"},
+			"api.server.appliedParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
+				"answers only a text", code: "fcc9526d4571646e"},
 		},
 	},
 	"shared": {

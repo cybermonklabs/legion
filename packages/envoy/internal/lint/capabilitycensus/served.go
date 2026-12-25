@@ -243,8 +243,15 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 			})
 		}
 	}
+	code := newBuiltCode(prog)
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
-		got := mainStoresHash(pass.Fset, slices.Collect(maps.Keys(stores[name])))
+		decls := slices.Collect(maps.Keys(stores[name]))
+		var names []string
+		for _, decl := range decls {
+			names = append(names, program.NamedDeclarations(pass.TypesInfo, decl.Body)...)
+		}
+		slices.Sort(names)
+		got := code.withNames("main", mainStoresHash(pass.Fset, decls), slices.Compact(names))
 		if pinned, ok := table.MainHashes[name]; ok && pinned == got {
 			continue
 		}

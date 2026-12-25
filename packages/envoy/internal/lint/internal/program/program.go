@@ -134,11 +134,14 @@ type Import struct {
 }
 
 type Function struct {
-	Name           string
-	Receiver       string
-	Declaring      int
-	Ordinal        int
-	Code           string
+	Name      string
+	Receiver  string
+	Declaring int
+	Ordinal   int
+	Code      string
+	// Names is, for a function literal, each package-level string declaration of the module its
+	// body names (NamedDeclarations), which a pin of its Code covers with it.
+	Names          []string
 	At             Pos
 	Calls          []Call
 	Statements     []Statement
