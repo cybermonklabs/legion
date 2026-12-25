@@ -151,10 +151,46 @@ type object struct {
 	typ    types.Type
 	why    string
 	places []place
-	recv   *node
+	// at is the place an unknown value was read from.
+	at   place
+	recv *node
 }
 
 func (o *object) socketLike() bool { return o.kind == objSocket || o.kind == objConn }
+
+// reference is a location an object refers to: its node, nil where the walk tracks no value of its
+// type, and its type, whose fields, elements and keys the object reaches too.
+type reference struct {
+	n *node
+	t types.Type
+}
+
+// referred is each location an object refers to, which the body that made the object wrote: the
+// variables a closure captured, and the receiver a method value bound, whether SSA's bound wrapper
+// holds it or the object does. A value carries no other content outside a node, so the seed closes
+// over these to hold what a shared object refers to.
+func (p *program) referred(o *object) []reference {
+	switch {
+	case o.kind == objLit && o.lit.fn != nil:
+		fn := o.lit.fn
+		var out []reference
+		for i, fv := range fn.FreeVars {
+			var v *types.Var
+			if strings.HasPrefix(fn.Synthetic, "bound") {
+				v = p.freeVarVar(fn, i)
+			} else {
+				v = p.localVar(fv.Pos(), fv.Type(), fn)
+			}
+			if v != nil {
+				out = append(out, reference{p.varNodeOf(v), v.Type()})
+			}
+		}
+		return out
+	case o.kind == objFunc && o.recv != nil:
+		return []reference{{o.recv, o.recv.typ}}
+	}
+	return nil
+}
 
 func (p *program) objectText(o *object) string {
 	switch o.kind {
@@ -602,7 +638,7 @@ func (p *program) obj(k objKey) *object {
 			at := p.fset.Position(k.pos)
 			why += fmt.Sprintf(" (%s:%d)", at.Filename, at.Line)
 		}
-		o = &object{kind: k.kind, fn: k.fn, lit: k.lit, site: k.site, why: why, places: places, recv: k.recv}
+		o = &object{kind: k.kind, fn: k.fn, lit: k.lit, site: k.site, why: why, places: places, at: k.at, recv: k.recv}
 		p.objects[k] = o
 	}
 	return o

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/types"
@@ -645,6 +646,12 @@ func (b *binary) seed() *state {
 			}
 		}
 	}
+	for _, n := range held.referred {
+		for _, o := range b.state.objects(n) {
+			seed.add(n, o)
+		}
+	}
+	seed.placed = b.placedObjects()
 	b.checkSeed(seed)
 	for _, fn := range b.state.order {
 		for _, c := range p.template(fn).convs {
@@ -680,6 +687,7 @@ func (b *binary) checkSeed(seed *state) {
 	seenNode := map[*node]bool{}
 	var ifaces []types.Type
 	var nodes []*node
+	var pointers []place
 	var addType func(t types.Type)
 	addNode := func(n *node) {
 		if n == nil || seenNode[n] {
@@ -702,6 +710,7 @@ func (b *binary) checkSeed(seed *state) {
 		seenType[t] = true
 		switch u := t.Underlying().(type) {
 		case *types.Pointer:
+			pointers = append(pointers, p.pointerPlace(u.Elem()))
 			addType(u.Elem())
 		case *types.Struct:
 			for i := range u.NumFields() {
@@ -738,6 +747,10 @@ func (b *binary) checkSeed(seed *state) {
 				if o.kind == objType {
 					addType(o.typ)
 				}
+				for _, r := range p.referred(o) {
+					addType(r.t)
+					addNode(r.n)
+				}
 			}
 		}
 		grew = false
@@ -752,9 +765,22 @@ func (b *binary) checkSeed(seed *state) {
 		}
 	}
 	for _, n := range nodes {
+		taken := n.v != nil && b.taken.vars[n.v]
 		for _, o := range b.state.objects(n) {
 			if !seed.has(n, o) {
 				defect("the seed of %s lacks %s at %s, which the binary's fixpoint holds there", b.id, p.objectText(o), p.nodeText(n))
+			}
+			if taken && !slices.Contains(seed.placed[varPlace(n.v)], o) {
+				defect("the seed of %s lacks %s through the address of %s, which the binary's fixpoint holds there", b.id, p.objectText(o), p.nodeText(n))
+			}
+		}
+	}
+	for _, pl := range pointers {
+		for _, n := range b.takenAt(pl) {
+			for _, o := range b.state.objects(n) {
+				if !slices.Contains(seed.placed[pl], o) {
+					defect("the seed of %s lacks %s through a %s, which the binary's fixpoint holds at %s", b.id, p.objectText(o), p.placeText(pl), p.nodeText(n))
+				}
 			}
 		}
 	}
@@ -784,6 +810,7 @@ func (b *binary) held() *heldTypes {
 		}
 	}
 	convs := convertedTo(b.conversions())
+	referred := map[*node]bool{}
 	fields, elems := 0, 0
 	for {
 		for ; fields < len(h.fields); fields++ {
@@ -816,6 +843,14 @@ func (b *binary) held() *heldTypes {
 				if o.kind == objType {
 					h.add(o.typ)
 				}
+				for _, r := range b.p.referred(o) {
+					h.add(r.t)
+					if r.n != nil && !referred[r.n] {
+						referred[r.n] = true
+						h.referred = append(h.referred, r.n)
+						nodes = append(nodes, r.n)
+					}
+				}
 			}
 		}
 	}
@@ -823,7 +858,88 @@ func (b *binary) held() *heldTypes {
 	return h
 }
 
+// takenAt is each location of the binary whose address is taken that a read of pl can read: a
+// variable or an element of pl's own, or, for a pointer, each one of the pointer's element type.
+func (b *binary) takenAt(pl place) []*node {
+	var out []*node
+	for _, v := range b.takenVars() {
+		if n := b.p.varNodeOf(v); n != nil && slices.Contains(b.state.placesOf(n), pl) {
+			out = append(out, n)
+		}
+	}
+	for _, t := range b.takenElems() {
+		if n := b.p.elemNodeOf(t); n != nil && slices.Contains(b.state.placesOf(n), pl) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// placedObjects is, for each place of shared package state a read through an address the walk
+// cannot follow can read, the objects the binary's fixpoint holds in the locations whose address is
+// taken there: an address-taken variable, field or element of the shared state (sharedState), and
+// the target of a pointer of a type a shared location has. A test's own fixpoint reads them at
+// such a read, since another test can have written them there.
+func (b *binary) placedObjects() map[place][]*object {
+	want := maps.Clone(b.sharedState())
+	for _, pl := range b.held().pointers {
+		want[pl] = true
+	}
+	placed := map[place][]*object{}
+	add := func(n *node) {
+		if n == nil {
+			return
+		}
+		objs := b.state.objects(n)
+		for _, pl := range b.state.placesOf(n) {
+			if !want[pl] {
+				continue
+			}
+			for _, o := range objs {
+				if !slices.Contains(placed[pl], o) {
+					placed[pl] = append(placed[pl], o)
+				}
+			}
+		}
+	}
+	for _, v := range b.takenVars() {
+		add(b.p.varNodeOf(v))
+	}
+	for _, t := range b.takenElems() {
+		add(b.p.elemNodeOf(t))
+	}
+	return placed
+}
+
+func (b *binary) takenVars() []*types.Var {
+	vars := slices.Collect(maps.Keys(b.taken.vars))
+	slices.SortFunc(vars, func(x, y *types.Var) int {
+		return cmp.Or(strings.Compare(b.p.fset.Position(x.Pos()).String(), b.p.fset.Position(y.Pos()).String()), strings.Compare(x.Name(), y.Name()))
+	})
+	return vars
+}
+
+func (b *binary) takenElems() []types.Type {
+	elems := slices.Collect(maps.Keys(b.taken.elems))
+	slices.SortFunc(elems, func(x, y types.Type) int { return strings.Compare(typeText(x), typeText(y)) })
+	return elems
+}
+
 func (b *binary) sharedPlaces(places map[place]bool) map[place]bool {
+	state := b.sharedState()
+	shared := map[place]bool{}
+	for pl := range places {
+		if pl.kind == placePointer || state[pl] {
+			shared[pl] = true
+		}
+	}
+	return shared
+}
+
+// sharedState is each address-taken place of the binary's shared package state: a package-level
+// variable of a package it links, a field and an element of a type held there, and a variable a
+// closure held there captured.
+func (b *binary) sharedState() map[place]bool {
 	if b.statePlaces == nil {
 		held := b.held()
 		b.statePlaces = map[place]bool{}
@@ -839,14 +955,13 @@ func (b *binary) sharedPlaces(places map[place]bool) map[place]bool {
 		for _, t := range held.elems {
 			b.statePlaces[place{kind: placeElement, t: t}] = true
 		}
-	}
-	shared := map[place]bool{}
-	for pl := range places {
-		if pl.kind == placePointer || b.statePlaces[pl] {
-			shared[pl] = true
+		for _, n := range held.referred {
+			if n.v != nil && b.taken.vars[n.v] {
+				b.statePlaces[varPlace(n.v)] = true
+			}
 		}
 	}
-	return shared
+	return b.statePlaces
 }
 
 func (b *binary) couldHoldSocket(t types.Type) bool {

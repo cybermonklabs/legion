@@ -50,10 +50,12 @@ type state struct {
 	// startSites is each call site this state gave a callee that starts a synctest bubble.
 	startSites []*callSite
 	settled    bool
-	placeOnce  sync.Once
-	place      map[*funcNode]int
-	work       []pending
-	track      *consulted
+	// placed is the seed's binary.placedObjects; a state above the seed reads its root's.
+	placed    map[place][]*object
+	placeOnce sync.Once
+	place     map[*funcNode]int
+	work      []pending
+	track     *consulted
 }
 
 type consulted struct {
@@ -323,6 +325,13 @@ func (s *state) reached(fn *funcNode) bool {
 	return false
 }
 
+func (s *state) root() *state {
+	for s.parent != nil {
+		s = s.parent
+	}
+	return s
+}
+
 func (s *state) reachable() []*funcNode {
 	if s.parent == nil {
 		return s.order
@@ -413,6 +422,9 @@ func (s *state) activate(fn *funcNode) {
 		}
 		s.add(r.node, r.unknown)
 		s.addUnseenSocket(r.node, r.unknown)
+		for _, o := range s.root().placed[r.unknown.at] {
+			s.add(r.node, o)
+		}
 	}
 	if s.candidates {
 		for _, use := range t.uses {
@@ -1242,6 +1254,10 @@ type heldTypes struct {
 	ifaces map[types.Type]bool
 	// all is each interface type a shared location has, with no methods or with some.
 	all []types.Type
+	// referred is each location an object at a shared location refers to (program.referred).
+	referred []*node
+	// pointers is the place of each pointer type a shared location has.
+	pointers []place
 }
 
 func (h *heldTypes) add(t types.Type) {
@@ -1261,6 +1277,7 @@ func (h *heldTypes) add(t types.Type) {
 			h.ifaces[h.p.intern(t)] = true
 		}
 	case *types.Pointer:
+		h.pointers = append(h.pointers, h.p.pointerPlace(u.Elem()))
 		h.add(u.Elem())
 	case *types.Struct:
 		for i := range u.NumFields() {
