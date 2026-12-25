@@ -583,13 +583,12 @@ type TodoSource struct {
 	Change *StatusChange
 }
 
-type ControllerTick struct {
-	Observed []IssueStatus
-
+type ReconcileTick struct {
+	Observed      []IssueStatus
 	BlockerMerges []record.BlockerMerge
 }
 
-func (ControllerTick) namedIssue() (string, bool) { return "", false }
+func (ReconcileTick) namedIssue() (string, bool) { return "", false }
 
 type EntrySweep struct{}
 

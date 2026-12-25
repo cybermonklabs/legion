@@ -918,11 +918,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	})
 
 	const deadMerging = "LEGION-820"
-	silentWorkerProject := func(t *testing.T, silence, background time.Duration) (*pgxpool.Pool, *Admission) {
+	silentWorkerProject := func(t *testing.T, silence time.Duration) (*pgxpool.Pool, *Admission) {
 		t.Helper()
 		silentPool, silentAdmission := deadlockedProject(t, supervise.StateIdle, false)
 		if silence > 0 {
-			silentAdmission.UseWorkerSilence(silence, background)
+			silentAdmission.UseWorkerSilence(silence)
 		}
 		merging := seedQuietRoot(t, silentPool, deadMerging, "C", phase.Merging)
 		merger := putWorkerClaim(t, silentPool, deadMerging, deadMerging, claim.RoleMerger, merging.Generation,
@@ -938,7 +938,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 	t.Run("silent-worker-deadlocked", func(t *testing.T) {
 		shipped := deployment(t, "")
-		silentPool, silentAdmission := silentWorkerProject(t, shipped.WorkerSilence, shipped.WorkerBackground)
+		silentPool, silentAdmission := silentWorkerProject(t, shipped.WorkerSilence)
 
 		tick(t, silentPool, silentAdmission, "silent-worker-deadlocked")
 
@@ -950,7 +950,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	})
 
 	t.Run("silent-worker-bound-zero", func(t *testing.T) {
-		offPool, offAdmission := silentWorkerProject(t, 0, 0)
+		offPool, offAdmission := silentWorkerProject(t, 0)
 
 		tick(t, offPool, offAdmission, "silent-worker-bound-zero")
 
@@ -1005,14 +1005,14 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 
 	t.Run("silent phase worker", func(t *testing.T) {
 		silentPool := migratedPool(t)
-		cfg := deployment(t, "worker_silence_minutes: 480\nworker_background_hours: 12\n")
+		cfg := deployment(t, "worker_silence_minutes: 480\n")
 		if cfg.WorkerSilence != 8*time.Hour || cfg.StalledTreeNotice != 6*time.Hour {
 			t.Fatalf("the deployment gives a silence bound of %s and a quiet bound of %s, want eight hours and six",
 				cfg.WorkerSilence, cfg.StalledTreeNotice)
 		}
 		silentAdmission := quiet(t, 2)
 		silentAdmission.UseStalledTreeNotice(cfg.StalledTreeNotice)
-		silentAdmission.UseWorkerSilence(cfg.WorkerSilence, cfg.WorkerBackground)
+		silentAdmission.UseWorkerSilence(cfg.WorkerSilence)
 		registerController(t, silentPool)
 
 		const silentReady = "LEGION-630"

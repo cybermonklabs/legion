@@ -275,7 +275,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	if !known || pod == "" {
 		t.Fatalf("%s has no pod after the owner ended: %q (read %t)", m, pod, known)
 	}
-	controllerTopic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
 	if r.controllerSession == "" {
 		t.Fatal("the project controller never registered")
 	}
@@ -349,10 +348,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			if message.Topic == workerTopic && onlyEndsOf(message.Payload, m) {
 				continue
 			}
-			var notice record.Notice
-			if message.Topic != controllerTopic || json.Unmarshal([]byte(message.Payload), &notice) != nil || notice.Kind != record.TickNotice {
-				t.Errorf("%s: Envoy got a message about the passive wait for %s: %+v", when, m, message)
-			}
+			t.Errorf("%s: Envoy got a message about the passive wait for %s: %+v", when, m, message)
 		}
 		if got := daemonNoticeCount(m); got != dispatchNotices {
 			t.Errorf("%s: Dispatch recorded %d daemon comments for %s, want unchanged at %d", when, got, m, dispatchNotices)
@@ -369,29 +365,13 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		clock.pass(at.Sub(clock.Now()))
 		reportListener()
 		before := controllerTicks(t, pool)
-		publishMark := len(r.notices.acceptedOn(controllerTopic))
 		select {
 		case ticks <- clock.Now():
 		case <-ctx.Done():
-			t.Fatal("the running daemon did not take its controller tick")
+			t.Fatal("the running daemon did not take its reconciliation tick")
 		}
-		testwait.Eventually(t, "the daemon to commit the controller tick", func() bool { return controllerTicks(t, pool) > before })
-		bringDue(r.cfg.Project, "controller_notice")
+		testwait.Eventually(t, "the daemon to commit the reconciliation tick", func() bool { return controllerTicks(t, pool) > before })
 		bringDue(m, "close_read", "notice", "dispatch_message")
-		held := testwait.Until(t, "the controller to receive the ordinary tick", func() (record.Notice, bool) {
-			for _, message := range r.notices.acceptedOn(controllerTopic)[publishMark:] {
-				var tick record.Notice
-				if json.Unmarshal([]byte(message.Payload), &tick) == nil && tick.Kind == record.TickNotice {
-					return tick, true
-				}
-			}
-			return record.Notice{}, false
-		}).Held
-		if !slices.ContainsFunc(held, func(entry record.HeldIssue) bool {
-			return entry.Issue == m && entry.Reason == record.HeldCloseWaits
-		}) {
-			t.Errorf("day %d: the controller's ordinary tick did not list %s under close_waits: %+v", day, m, held)
-		}
 		candidates, err := r.st.UnownedPods(ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
 		if err != nil || slices.Contains(candidates, m) != unowned {
 			t.Errorf("day %d: unowned release candidates = %v, %v; want %s included: %t", day, candidates, err, m, unowned)
@@ -404,7 +384,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if !slices.ContainsFunc(state.Admission.Held, func(held record.HeldIssue) bool {
 			return held.Issue == m && held.Reason == record.HeldCloseWaits
 		}) {
-			t.Errorf("day %d: %s is missing from the controller's close_waits: %+v", day, m, state.Admission.Held)
+			t.Errorf("day %d: %s is missing from admission's close_waits: %+v", day, m, state.Admission.Held)
 		}
 		if issue := state.Issues[m]; issue.Phase != phase.Verifying || issue.Slot != nil {
 			t.Errorf("day %d: %s = %s, want verifying with no slot", day, m, stateOf(issue))

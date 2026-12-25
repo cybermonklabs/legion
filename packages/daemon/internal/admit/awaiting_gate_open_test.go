@@ -323,15 +323,7 @@ func TestAnAnsweredRootIsNotReportedAsBlocked(t *testing.T) {
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
 	seedMirror(t, pool, "LEGION-208", "in_progress", "LEGION-777")
 	seedMirror(t, pool, "LEGION-777", "in_progress")
-	inTx(t, pool, func(tx pgx.Tx) {
-		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		})
-		if err != nil {
-			t.Fatalf("read what is blocked: %v", err)
-		}
-		if len(read.blocked) != 0 {
-			t.Fatalf("blocked = %+v, want the answered root left out", read.blocked)
-		}
-	})
+	if got := blockedNow(t, pool, admission); len(got) != 0 {
+		t.Fatalf("blocked = %+v, want the answered root left out", got)
+	}
 }

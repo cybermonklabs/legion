@@ -71,7 +71,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 			t.Fatalf("start rows of %s while paused = %+v, want none: a paused project sends no owed entry", c.key, starts)
 		}
 	}
-	tickNoticeOf(t, pool, testProject)
+	assertControllerNotices(t, pool, nil)
 
 	endTestPause(t, pool, pause, fixedNow)
 	tick(t, pool, admission, "resumed-tick")
@@ -81,7 +81,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	assertConverged(t, pool, behind)
 }
 
-func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
+func TestTheResumesPassPromotesWithoutAControllerNotice(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
@@ -103,14 +103,7 @@ func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
 	if got := slottedKeys(t, pool); !slices.Equal(got, []string{"LEGION-NEXT"}) {
 		t.Fatalf("slots after the resume's pass = %v, want LEGION-NEXT: the pass promotes", got)
 	}
-	var ticks int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox
-		where kind = 'controller_notice' and payload->>'kind' = 'tick'`).Scan(&ticks); err != nil {
-		t.Fatalf("read the tick notices: %v", err)
-	}
-	if ticks != 0 {
-		t.Fatalf("tick notices after the resume's pass = %d, want none: the resume wakes nobody by itself", ticks)
-	}
+	assertControllerNotices(t, pool, nil)
 }
 
 func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {

@@ -18,7 +18,7 @@ type adoption struct {
 	member        bool
 }
 
-func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.ChildAdoption) ([]string, *intake.Refusal, error) {
+func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.ChildAdoption) (*intake.Refusal, error) {
 	var outside []adoption
 	seen := make(map[string]bool, len(fact.Children))
 	for _, child := range fact.Children {
@@ -28,7 +28,7 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 		seen[child.Issue] = true
 		stored, err := a.store.Issue(ctx, tx, child.Issue)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read released child %s: %w", child.Issue, err)
+			return nil, fmt.Errorf("read released child %s: %w", child.Issue, err)
 		}
 		if stored != nil && stored.Tree != fact.Tree {
 			outside = append(outside, adoption{issue: *stored, child: child,
@@ -41,16 +41,16 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 	if len(outside) > 0 {
 		var err error
 		if root, err = a.store.Issue(ctx, tx, fact.Tree); err != nil {
-			return nil, nil, fmt.Errorf("read the root of %s: %w", fact.Tree, err)
+			return nil, fmt.Errorf("read the root of %s: %w", fact.Tree, err)
 		}
 		if root != nil {
 			if live, err = record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps()); err != nil {
-				return nil, nil, fmt.Errorf("read whether the tree of %s is live: %w", fact.Tree, err)
+				return nil, fmt.Errorf("read whether the tree of %s is live: %w", fact.Tree, err)
 			}
 		}
 		rows, err := a.store.Slots(ctx, tx)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read the admission slots for the release of %s: %w", fact.Tree, err)
+			return nil, fmt.Errorf("read the admission slots for the release of %s: %w", fact.Tree, err)
 		}
 		slotted = make(map[string]record.Slot, len(rows))
 		for _, slot := range rows {
@@ -71,18 +71,18 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 		}
 		refusal, err := a.engine.AdoptionRefusal(ctx, tx, child.issue, fact.Tree)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read whether %s joins the tree of %s: %w", child.issue.Key, fact.Tree, err)
+			return nil, fmt.Errorf("read whether %s joins the tree of %s: %w", child.issue.Key, fact.Tree, err)
 		}
 		if refusal != nil {
-			return nil, refusal, nil
+			return refusal, nil
 		}
 		if !live {
-			return nil, intake.ChildNotAdoptable(child.issue.Key, fact.Tree, fmt.Sprintf("the tree of %s is not live", fact.Tree)), nil
+			return intake.ChildNotAdoptable(child.issue.Key, fact.Tree, fmt.Sprintf("the tree of %s is not live", fact.Tree)), nil
 		}
 		if child.member {
 			moving, _, err := a.engine.Moving(ctx, tx, child.issue)
 			if err != nil {
-				return nil, nil, fmt.Errorf("read what the release of %s moves into the tree of %s: %w", child.issue.Key, fact.Tree, err)
+				return nil, fmt.Errorf("read what the release of %s moves into the tree of %s: %w", child.issue.Key, fact.Tree, err)
 			}
 			for _, moved := range moving {
 				slot, holds := slotted[moved.Key]
@@ -93,7 +93,7 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 				if moved.Key != child.issue.Key {
 					why = fmt.Sprintf("%s, beneath it, holds admission slot %d in the tree of %s", moved.Key, slot.Index, child.issue.Tree)
 				}
-				return nil, intake.ChildNotAdoptable(child.issue.Key, fact.Tree, why), nil
+				return intake.ChildNotAdoptable(child.issue.Key, fact.Tree, why), nil
 			}
 			for _, moved := range moving[1:] {
 				carried[moved.Key] = true
@@ -111,11 +111,11 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 			join = a.engine.AdoptMember
 		}
 		if err := join(ctx, tx, child.issue, child.target, child.child); err != nil {
-			return nil, nil, fmt.Errorf("adopt %s into the tree of %s: %w", child.issue.Key, fact.Tree, err)
+			return nil, fmt.Errorf("adopt %s into the tree of %s: %w", child.issue.Key, fact.Tree, err)
 		}
 	}
 	a.oweWritten(ctx)
-	return nil, nil, nil
+	return nil, nil
 }
 
 func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
