@@ -4,6 +4,9 @@
     "actor": {
       "$ref": "#/components/schemas/Actor"
     },
+    "attempt_id": {
+      "type": "string"
+    },
     "check_artifact_id": {
       "type": "string"
     },
@@ -76,6 +79,12 @@
         "type"
       ],
       "type": "object"
+    },
+    "ran": {
+      "type": "boolean"
+    },
+    "request_id": {
+      "type": "string"
     },
     "retracted": {
       "$ref": "#/components/schemas/CheckResultRetracted"
