@@ -34,9 +34,19 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - A read is several requests (the run, a push run's caller file, the spec files at the run's commit, the attempt's jobs, and each reporting job's artifacts, its zip and the workflow file it ran), so a pass reads at most 100 runs (`delivery.CIResultsReadsPerPass`), lists nothing more once it has, and leaves the runs past the cap to the next pass.
 
-- A repository that holds no such workflow file (GitHub's 404 for the listing), or whose owner the App is installed on no repository of, lists nothing, and that is no failure.
+- A repository that holds no such workflow file (GitHub's 404 for the listing or for the read of the workflow's state below), whose owner the App is installed on no repository of, or whose workflow GitHub names deleted or disabled, lists nothing, and that is no failure.
 
 - A listing or a read that fails otherwise is named at WARN, `dispatch: CI-results repair listed no CI-results runs of a workflow` with `repository`, `path` and `error`, or `dispatch: CI-results repair did not read a CI-results run; the next pass reads it again` with `repository`, `run_id`, `attempt`, `project` and `error`, and the pass goes on with the next.
+
+## A CI-results workflow that is not active
+
+- Before a listing, a pass reads the workflow's state (`GET /repos/{owner}/{repo}/actions/workflows/{path}`) where no pass has read it in the last hour, one paced request under the shared rate limits.
+  GitHub answers a workflow file the repository deleted, or a workflow a person or GitHub disabled, 200 with its `state` (`deleted`, `disabled_fork`, `disabled_inactivity` or `disabled_manually`), and still lists its runs a page at a time though no new run can come of it.
+  A workflow whose state is not `active`, or whose state read GitHub answered 404 or found no installation for, is listed by no pass for an hour (`delivery.CIResultsMissingWorkflowWait`), and is logged at INFO, `dispatch: CI-results repair lists no runs of a CI-results workflow GitHub names not active`, with `repository`, `path` and `state`; an answer that names no state counts as `active`.
+
+- The read fails open: each read waits at most 5 seconds for GitHub (`delivery.CIResultsStateProbeTimeout`), and a pass spends at most 15 seconds on state reads in all (`delivery.CIResultsStateProbeBudget`).
+  A read that does not finish in time, or that fails, lists the workflow as it would with no read of its state, under the pass's own bound, logs `dispatch: CI-results repair did not read the state of a CI-results workflow; it lists the workflow and the next pass reads the state again` at WARN with `repository`, `path` and `error`, and is made again by the next pass; once the 15 seconds are spent, the pass lists the workflows it has not read the state of as before.
+  A GitHub rate limit ends the pass as it does at a listing.
 
 ## Where a listing starts
 
@@ -84,9 +94,13 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 ## The pass line
 
-- Each pass logs one INFO line, `dispatch: CI-results repair pass`: `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when a limit ended it, `deadline_reached` (the pass's own bound ended it), `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned` and `ci_results_runs_not_found`.
+- Each pass logs one INFO line, `dispatch: CI-results repair pass`: `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when a limit ended it, `deadline_reached` (the pass's own bound ended it), `duration`, `ci_results_pages_capped`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned` and `ci_results_runs_not_found`.
 
 - `ci_results_run_pages` counts listing pages, `ci_results_runs_listed` counts completed runs listed, including a run once in its recent listing and again in the sweep, and `ci_results_runs_read` counts attempts not already recorded.
+  A listing asks for windows and pages of up to 50 runs (`githubapp.MaxWorkflowRunsPage`), and a pass starts no listing window once it has asked for 20 listing pages (`delivery.CIResultsPagesPerPass`). The page cap ends a listing only between windows (a deadline or a GitHub rate limit can still end it inside one): the halvings and pages that lead to its next window all reach it, so a window of many runs created in one second is finished rather than asked for again each pass. The longest such way down is 22 halvings of the 72-day sweep and 20 pages of 50 runs, so a pass asks for at most 61 listing pages: 20, and the rest of the way down it was on. `ci_results_pages_capped` is true where that cap ended the pass, and the next pass goes on from the end of the last window a recent listing finished, the sweep's position or the watermark. A recent window in which the read cap left runs unread is listed again by the next pass, ahead of any sweep.
+  The cap counts pages, not requests: a page GitHub answers 502 or 504, or does not answer in time, is asked up to 3 times.
+  A pass the cap ended makes the next pass start at the repository the cap stopped at, which then has the whole cap, or at the one after it where it was already the first of its pass, so within as many capped passes as there are default repositories, each one is either listed whole or starts a pass.
+  A listing GitHub answered 404, because the repository has no such workflow or the App is not installed on it, and a workflow whose state read found it not active, is not asked again for an hour (`delivery.CIResultsMissingWorkflowWait`).
 
 - Of the runs read, `ci_results_runs_recorded` counts those whose read recorded the run's results, `ci_results_runs_refused` those whose read refused the run, and `ci_results_runs_pending` those whose attempt GitHub had not completed; a run another reader recorded in between is none of the three.
 
