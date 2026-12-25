@@ -156,7 +156,6 @@ func TestAScopedIncludeChildrenStopsAtAPrivateChildThatIsNoStep(t *testing.T) {
 	}
 }
 
-// (withinProjectScope) runs before planStatusChangeUnderLocks takes its locks, so the named
 func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

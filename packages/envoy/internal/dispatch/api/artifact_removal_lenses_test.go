@@ -74,7 +74,6 @@ func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) 
 	return nodes, tuples
 }
 
-// an ask on it is, and writes nothing (refuseDeletedDocumentParents). On reasoningRig's issue alice
 func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -115,7 +114,6 @@ func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 	}
 }
 
-// (refuseDeletedStandingDocument). On reasoningRig's issue alice uploads a document D, invokes a
 func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

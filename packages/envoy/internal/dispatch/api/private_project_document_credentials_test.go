@@ -1,4 +1,3 @@
-// list alone (withinProjectScope), and a request to one read of what its caller reads
 package api
 
 import (
@@ -57,7 +56,6 @@ func (rig *privateProjectRig) namingTokenOf(person string) string {
 	return token
 }
 
-// (withinProjectScope), 403 PROJECT_SCOPE, byte for byte as the same write to a document that does
 func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})

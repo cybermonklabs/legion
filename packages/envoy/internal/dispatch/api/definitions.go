@@ -548,7 +548,6 @@ func collapsedSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// refuseDeletedAskDocument checks the document an ask's record reads: the one it is held in,
 func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string) error {
 	if documentID == "" {
 		return nil
@@ -557,8 +556,6 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 	return err
 }
 
-// withinSeenDocument states, and an ask the caller does not see by the access package's rule of an
-// the answer of an ask_id no ask has, by the rule withinSeenTarget states, before its record is
 func (s *server) defineSubject(ctx context.Context, input defineInput, person string, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {

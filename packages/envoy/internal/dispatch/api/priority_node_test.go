@@ -396,7 +396,6 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	}
 }
 
-// refuseScopedCredentials reads the two refusals a priority write answers a broker-issued
 func refuseScopedCredentials(t *testing.T) {
 	t.Helper()
 	rig := newBrokerTokenRig(t)

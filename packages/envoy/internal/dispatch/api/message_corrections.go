@@ -115,7 +115,6 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// An edit of a message's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var messageNode graphstore.Uncaused
 	if previousBody != message.Body {
 		if messageNode, err = planMessageChangedForRun(r.Context(), tx, message, editedAt, actor); err != nil {
@@ -190,7 +189,6 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
 	messageNode, err := planMessageChangedForRun(r.Context(), tx, message, deletedAt, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -276,7 +274,6 @@ func (s *server) messageCorrectionEvent(
 	return messageEvent(*message, eventType, actor, payload), events.ThreadLoginsOf(root), nil
 }
 
-// (deleteMessage), each made for a run (store.WithRun, which withinGoingRun puts on a request
 func planMessageChangedForRun(ctx context.Context, tx pgx.Tx, message model.Message, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
 	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {
 		project, _, err := graphstore.ScopeOf(ctx, tx, message.IssueKey, nil)
