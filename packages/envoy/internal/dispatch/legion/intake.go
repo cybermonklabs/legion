@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package legion
 
 import (
@@ -12,8 +13,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"

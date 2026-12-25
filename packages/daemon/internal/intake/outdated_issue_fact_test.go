@@ -12,23 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// An issue fact of an issue the workflow records nothing of, at or below the applied sequence of
-// that issue, is outdated, and ApplyFact answers that sequence for it (Result.OutdatedBy). An
-// event is outdated at the sequence or below it and still reaches the handlers, marked
-// (DispatchIssue.OutdatedBy), so the cues they take from it run and only the handlers that change
-// the issue's state hold back. A view is outdated below the sequence, or with no sequence once any
-// issue fact applied, and reaches no handler. Every other fact applies unmarked: an event past the
-// sequence or with none, an event of a recorded issue, whose record's sequence fences it in each
-// handler, an event of an issue no fact of which applied, and a fact of the issue that is no issue
-// fact (a claim, an answer), whose sequence stands in the same log of the issue but which never
-// raised the applied sequence. dispatch://INFRA-9098 R1.
-//
-// Each row seeds the copy's row of its own issue as blockers.Mirror writes an issue fact it applied
-// at 5 (record.DispatchReading.Applied), then applies its fact through ApplyFact with a handler
-// that keeps what it is handed and the mark it carries. Without the event rule in settleObserved,
-// the rows of an event at 4 and at 5 hand the event unmarked and answer no OutdatedBy; with the
-// shared rule's zero clause for views (a sequence of 0 is never older), the row of a view with no
-// sequence hands the view on.
 func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -43,15 +26,11 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 		return fact
 	}
 	for _, row := range []struct {
-		name string
-		// fact is the fact applied; key is its issue, whose copy row stands at applied sequence 5
-		// unless unseeded.
+		name               string
 		fact               Fact
 		key                string
 		unseeded, recorded bool
 		handed             bool
-		// marked is the applied sequence the handed fact carries as outdating it
-		// (DispatchIssue.OutdatedBy).
 		marked, outdatedBy int64
 	}{
 		{name: "an event below the applied sequence", key: "LEGION-901", fact: event("LEGION-901", 4), handed: true, marked: 5, outdatedBy: 5},
@@ -115,12 +94,6 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 	}
 }
 
-// A view of a recorded issue stands for the event it was prepared in place of, which the record's
-// own sequence fences in each handler, so ApplyFact reads no applied sequence for it: with the
-// copy's applied_seq column renamed away in this test's database, a read of it fails the fact, and
-// the view still hands its delivered event on. A settleObserved that read the applied sequence
-// before it asked whether the issue is recorded fails the fact with `column "applied_seq" does
-// not exist`.
 func TestAViewOfARecordedIssueReadsNoAppliedSequence(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

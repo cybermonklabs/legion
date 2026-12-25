@@ -1,29 +1,9 @@
-// Package errorbody holds the rule that no non-test file of the Dispatch server's packages api
-// (internal/dispatch/api) and routes (internal/dispatch/routes) makes an apicode.Code or an
-// apicode.Condition literal, and none builds an errorBody literal outside api's
-// writeVersionedError, the writer writeError and writeErrorAt write through
-// (internal/dispatch/api/server.go), and testHookFailure in either package, the test hooks' writer
-// (internal/dispatch/api/test_hooks_fanout.go); and that api's writeVersionedError holds exactly
-// the one errorBody literal it writes.
-//
-// A code is named through its constant: the zero apicode.Code is a code the writers answer 500
-// INTERNAL. A refusal's body is built by the writer alone, which answers the code with the name
-// and the status of the version the request was mounted at. testHookFailure keeps its string codes
-// because a notification reaches it with no request. A refusal written with a body of its own
-// through WriteJSON, its code named through refusalPair or through the code's own name, and the
-// routes package's writeCodeError, which takes its code as a string, make no literal the rule
-// reads.
-//
-// The rule reads each literal by the name its type is written with, `apicode.Code`,
-// `apicode.Condition` or `errorBody`, as the parse it replaces read it: a literal whose type is
-// left out, such as an element of []apicode.Code{…}, names none. A literal belongs to the function
-// declared at the top level of its file whose declaration holds it, its function literals
-// included, by the function's own name.
 package errorbody
 
 import (
 	"go/ast"
 	"go/token"
+	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -32,12 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each apicode.Code or apicode.Condition literal of packages api and routes,
-// each errorBody literal outside its two writers, and a writeVersionedError that holds another
-// number of errorBody literals than one.
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
-	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError and testHookFailure in either package, and an api writeVersionedError that holds another number of errorBody literals than one",
+	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError, testHookFailure in either package and the empty routeAnswer.Body schema marker of an api declareRow, and an api writeVersionedError that holds another number of errorBody literals than one",
 	Run:  run,
 }
 
@@ -66,7 +43,7 @@ func run(pass *analysis.Pass) (any, error) {
 					writerDeclaration = declared
 				}
 			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
+			ast.PreorderStack(declaration, nil, func(node ast.Node, stack []ast.Node) bool {
 				literal, ok := node.(*ast.CompositeLit)
 				if !ok {
 					return true
@@ -86,6 +63,9 @@ func run(pass *analysis.Pass) (any, error) {
 						}
 						break
 					}
+					if pass.Pkg.Path() == apiPackage && routeBodyMarker(pass, literal, stack) {
+						break
+					}
 					report.Reportf(pass, literal.Pos(), "an errorBody literal outside %s: write the refusal through writeError or writeErrorAt, which answer the code by the version of the request's route", writer)
 				}
 				return true
@@ -101,4 +81,37 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	report.Absence(pass, at, "%s holds %d errorBody literals, want the one it writes: every refusal's body is written there, by the version its route was mounted at", writer, written)
 	return nil, nil
+}
+
+func routeBodyMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast.Node) bool {
+	if len(literal.Elts) != 0 || len(stack) < 2 {
+		return false
+	}
+	field, ok := stack[len(stack)-1].(*ast.KeyValueExpr)
+	if !ok || field.Value != literal {
+		return false
+	}
+	key, ok := field.Key.(*ast.Ident)
+	if !ok || key.Name != "Body" {
+		return false
+	}
+	answer, ok := stack[len(stack)-2].(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	typ, ok := pass.TypesInfo.TypeOf(answer).(*types.Named)
+	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "routeAnswer" {
+		return false
+	}
+	for _, node := range stack[:len(stack)-2] {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if ok && name.Name == "declareRow" && pass.TypesInfo.Uses[name] == pass.Pkg.Scope().Lookup(name.Name) {
+			return true
+		}
+	}
+	return false
 }

@@ -1,7 +1,0 @@
-on: pull_request
-jobs:
-  skips:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Test the skip counter
-        run: mod/scripts/skips.test.sh

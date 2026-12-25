@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -43,8 +42,6 @@ type commandDocumentState struct {
 
 func newCommandDocument(t *testing.T) commandDocumentFixture {
 	t.Helper()
-	// Header sign-in uses the registered owner routes without depending on the
-	// separate signed-cookie transaction witnesses. Store and document service are real.
 	return seedCommandDocument(t, newHeaderCommandWitness(t))
 }
 
@@ -70,8 +67,6 @@ func (f commandDocumentFixture) document(t *testing.T) commandDocumentState {
 	if got.ID != f.artifact || got.Markdown == nil || got.LatestVersion == nil || got.VersionCount < 1 {
 		t.Fatalf("read did not find the seeded versioned spec: %s", res.Body)
 	}
-	// Opening a suggestion may add marks. The protected values are the actual
-	// markdown and the version history, not a token that may include those marks.
 	return commandDocumentState{*got.Markdown, *got.LatestVersion, got.VersionCount}
 }
 
@@ -251,8 +246,6 @@ func TestCommandDocumentRevisionWaitsForAccept(t *testing.T) {
 	f := newCommandDocument(t)
 	before := f.document(t)
 	f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
-	// Check publication before looking for a suggestion, so a direct write in
-	// place of a suggestion fails here even if it minted no suggestion at all.
 	f.requireDocument(t, "after approved row, before Accept", before)
 	f.requireSuggestions(t, 1, 1)
 	f.accept(t, f.requireOpenRevision(t))
@@ -392,9 +385,6 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 	f := seedCommandDocument(t, newCommandWitness(t))
 	ctx := testwait.Context(t)
 
-	// Pause only at dispatch to the private write mux: the worker has already
-	// observed the approved row, but the registered handler holds no owner lock
-	// yet. Bob uses the separate public mux, and neither route is replaced.
 	entered, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
@@ -493,7 +483,7 @@ func TestCommandDocumentAcceptsSettlementOfTheReviewedText(t *testing.T) {
 			f := seedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testServerOptions{
 				documentSocket: true, settle: pastTheRun,
 			}))
-			documents := f.server.deps.Docs.(*docs.Service)
+			documents := f.server.deps.Docs.(contentWriteRecorder).Service
 			peer := connectPeerAs(t, documents, f.artifact, commandWitnessBob)
 			stored := storedUpdateCount(t, f.db, f.artifact)
 			peer.edit(t, replaceFirstParagraph("Harbour access.", "Harbour access notice."))

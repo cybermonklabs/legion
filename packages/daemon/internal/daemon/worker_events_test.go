@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -104,11 +107,6 @@ func TestWorkerEventQueuesOnTheProjectsOutbox(t *testing.T) {
 	}
 }
 
-// A claim the daemon of LEGION runs of another project's issue (an operator's spawn of OTHER-5)
-// publishes its launch and its prompt under that issue's project, OTHER, and its own issue's
-// events under LEGION: the event store's public view keys on the message's project, so a message
-// named LEGION would show a private project's issue, sessions and prompts to every reader of a
-// public LEGION. Every row stays on LEGION's worker lane, which publishes a project's rows in order.
 func TestAWorkerEventOfAnotherProjectsIssueNamesThatProject(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
@@ -152,9 +150,6 @@ func TestAWorkerEventOfAnotherProjectsIssueNamesThatProject(t *testing.T) {
 	}
 }
 
-// A worker row the listener refuses however often it is sent ends, logged, and the project's next
-// worker row goes out: the lane runs a project's worker rows in their order (record's
-// outboxInOrder), so a refused row left to retry would hold every later event behind it for ever.
 func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
@@ -195,9 +190,133 @@ func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	}
 }
 
-// A start a wake queued reaches the claim's machine with the wake's kind and detail as its
-// delivery's reason (wakeReason), which the worker lane's prompt event names. The implementer holds
-// no task, as it holds none while its issue waits on its children.
+func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
+	t.Parallel()
+	result := workerevent.Event{Kind: workerevent.PromptResult, Issue: "LEGION-1", Role: "implementer", Session: "session-1",
+		Delivery: "delivery-1", Send: "delivery-1.send-1", Outcome: "sent"}
+	for i, tc := range []struct {
+		name     string
+		run      string
+		writeErr error
+		want     string
+	}{
+		{name: "both are written", run: stateTestRun, want: "write 1, events 1"},
+		{name: "an event the outbox refuses undoes the claim write", want: "write 0, events 0"},
+		{name: "a failed claim write queues no event", run: stateTestRun, writeErr: errors.New("the claim write failed"), want: "write 0, events 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			r := newStateRig(t)
+			w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", stateRun: tc.run}
+			table := fmt.Sprintf("claim_write_probe_%d", i)
+			write := func(ctx context.Context) error {
+				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "create table "+table+" (id int)"); err != nil {
+						return err
+					}
+					return tc.writeErr
+				})
+			}
+			err := w.writeWithWorkerEvents(ctx, []workerevent.Event{result}, write)
+			var written, events int
+			if err := r.pool.QueryRow(ctx, `select count(*) from pg_tables where tablename = $1`, table).Scan(&written); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&events); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprintf("write %d, events %d", written, events); got != tc.want || (err == nil) != (written == 1) {
+				t.Fatalf("after the joined write (error %v) the store holds %s, want %s", err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAResultWhoseCommitReplyWasLostIsQueuedOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newStateRig(t)
+	proxied, fault := testdb.CommitFaults(t, r.pool.Config().ConnString())
+	st, err := store.Open(ctx, proxied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	w := &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	result := workerevent.Event{ID: "prompt_result:delivery-1.send-1", Kind: workerevent.PromptResult, Issue: "LEGION-1", Role: "implementer",
+		Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.send-1", Outcome: "sent"}
+	fired := fault.Cut("insert into outbox", testdb.CutAfterCommitRefusing)
+	err = w.enqueueWorkerEvent(ctx, result)
+	testdb.Met(t, fired)
+	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the first write = %v, want its commit's outcome unknown", err)
+	}
+	fault.Refuse(false)
+	if err := w.writeWithWorkerEvents(ctx, []workerevent.Event{result}, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.enqueueWorkerEvent(ctx, result); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	var ids string
+	if err := r.pool.QueryRow(ctx, `select count(*), coalesce(string_agg(id::text, ',' order by id), '') from outbox
+		where kind = 'worker_event' and payload->'events'->0->>'send' = $1`, result.Send).Scan(&rows, &ids); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Fatalf("the result is queued in outbox rows %s, want one row: its commit landed before its reply was lost", ids)
+	}
+}
+
+func TestTheWorkerLanesTickForgetsWorkerEventIDsAWeekOld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newStateRig(t)
+	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	if _, err := r.pool.Exec(ctx, `insert into worker_event_ids (id, written_at) values
+		('prompt_result:old', now() - interval '8 days'), ('prompt_result:recent', now() - interval '6 days')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.queueWorkerTick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var kept string
+	if err := r.pool.QueryRow(ctx, `select coalesce(string_agg(id, ',' order by id), '') from worker_event_ids`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != "prompt_result:recent" {
+		t.Fatalf("worker event ids kept after the tick = %q, want only the one under a week old", kept)
+	}
+}
+
+func TestTheWorkerLanesTickWritesTheMachinesOwedWorkerEvents(t *testing.T) {
+	t.Parallel()
+	ticks, wrote := make(chan time.Time), make(chan struct{}, 1)
+	w := &workflowRuntime{dispatchProject: "LEGION", log: quietLogger(), workerTicks: ticks,
+		owedWorkerEvents: func(context.Context) { wrote <- struct{}{} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.tickWorkerLane(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	ticks <- time.Now()
+	testwait.ReceiveWithin(t, testwait.Bounded(t, 30*time.Second, time.Second), "the owed worker events written on the tick",
+		"the tick did not ask the machines to write their owed worker events", wrote)
+}
+
+func TestTheWorkerEventIDLedgerOutlivesEveryOwedResult(t *testing.T) {
+	if workerEventIDsKept <= supervise.MaxOwedWorkerEventAge {
+		t.Fatalf("worker_event_ids keeps an id %s, no longer than a machine keeps an owed result (%s): a retry could queue a result twice",
+			workerEventIDsKept, supervise.MaxOwedWorkerEventAge)
+	}
+}
+
 func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigIn(t, phase.AwaitingChildren)
@@ -210,12 +329,6 @@ func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
 	}
 }
 
-// A move back is taken by the prompt of the start it raised, once: the tester's fail kept on the
-// implementer's task and bound to the entry its start raised is the send_back of the first prompt
-// of that entry's delivery, hashed over the prompt's text, and a second send of the delivery
-// records only its prompt. The delivery of a claim's own role names no role
-// (supervise.Delivery.Role), so the prompt's role is the role the move was bound to; a delivery of
-// another entry takes nothing.
 func TestAMoveBackIsTakenOnceByThePromptOfTheStartItRaised(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)

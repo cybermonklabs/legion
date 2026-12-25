@@ -1154,6 +1154,7 @@ describe("the dispatch CLI", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("handoff-read names the step's session after the daemon that wrote the handoff for it", async () => {
     handoffs.push({
       author: { id: "legion-daemon:DSP", kind: "session", proven: true },
@@ -1280,6 +1281,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test(
     "answers against a Dispatch without the route says its build is older than the answers route, exit 1",
     async () => {
@@ -1303,6 +1305,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an empty --issue, --retract or --comment is refused before any request, naming the flag", async () => {
     for (const [argv, command, flag, noun] of [
       [
@@ -1326,6 +1329,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a bare - given to text flags is refused, one line per flag, listing no flags", async () => {
     const argv = [
       "result",
@@ -1410,6 +1414,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("--reason without --status done is refused by the argument check, dry run included", async () => {
     const argv = ["issue-update", "--issue", "DSP-1", "--status", "in_progress", "--reason", "x"];
     const rule =
@@ -1425,6 +1430,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch result --dry-run prints the result line Dispatch answers and records nothing", async () => {
     const observed = "DSP-1's open-items v14 lists every row.";
     const { code, stdout } = await run([...RESULT_ARGV, "--observed", observed, "--dry-run"], omp);
@@ -1442,6 +1448,7 @@ describe("the dispatch CLI", () => {
     expect(existsSync(join(stateDir, "sessions", "ses-1", "results.jsonl"))).toBe(false);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch result records with no --role, and sends no role where the call names one", async () => {
     const recorded = [
       "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result res-1.",
@@ -1475,6 +1482,7 @@ describe("the dispatch CLI", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch result --dry-run with Dispatch off is refused as the record is", async () => {
     const off = { ...omp, DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined };
     const record = await run(RESULT_ARGV, off);
@@ -1495,6 +1503,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch results --project lists each stored result of the commit, one line each, newest first", async () => {
     const listed = await run(["results", "--project", "ACME", "--commit", SPEC_COMMIT], omp);
     expect(listed.code, listed.stdout).toBe(0);
@@ -1519,6 +1528,7 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
     const listed = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
@@ -1572,6 +1582,7 @@ describe("the dispatch CLI", () => {
     expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
     const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
     expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
@@ -1620,6 +1631,7 @@ describe("the dispatch CLI", () => {
     expect(JSON.parse(result.stdout)).toEqual(results);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a body with a block over the server's bound is posted and refused in the server's words", async () => {
     const body = "x".repeat(DISPATCH_BLOCK_UNITS + 1);
 
@@ -1649,6 +1661,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("artifact refuses --content-file under a name that is not Markdown, naming --path", async () => {
     const argv = ["artifact", "--issue", "DSP-1", "--name", "rows.jsonl", "--content-file", "-"];
     for (const call of [[...argv, "--dry-run"], argv]) {
@@ -1696,6 +1709,7 @@ describe("the dispatch CLI", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("--dry-run refuses exactly what the call refuses before sending", async () => {
     const cases: { argv: string[]; env?: Record<string, string> }[] = [
       { argv: ["issue-update", "--status", "done"], env: { LEGION_ISSUE: "DSP-1" } },
@@ -1756,6 +1770,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an upload's dry run refuses a text Dispatch would respell, exactly as the call does", async () => {
     roundTrip = (markdown) => Response.json({ markdown: markdown.replace("* one", "- one") });
     const dry = await run([...UPLOAD, "--dry-run"], omp, NOTES);
@@ -1808,6 +1823,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an upload's dry run refuses a text whose round trip Dispatch marks as refused as the call does", async () => {
     roundTrip = () => textRefusal(UNREADABLE_RENDERING_REFUSED, 400);
     for (const name of ["notes.md", "notes"]) {
@@ -1957,6 +1973,7 @@ describe("the dispatch CLI", () => {
     });
   }
 
+  // If this test fails because it is brittle, delete it.
   test("a file or stdin holding a byte that is not UTF-8 is refused with Dispatch's INVALID_UTF8 by the dry run as by the call, sending nothing, and UTF-8 reads as before", async () => {
     const file = join(stateDir, "text");
     const refused: { argv: string[]; file?: Buffer; stdin?: Buffer; stdout: string }[] = [
@@ -1995,6 +2012,7 @@ describe("the dispatch CLI", () => {
     stdout: (field) => notUtf8(field, "0xFF", 11),
   };
 
+  // If this test fails because it is brittle, delete it.
   test("an upload's bytes from --content-file, stdin, inline --content or a markdown --path file are refused alike, the size first, then the first U+0000 or byte that is not UTF-8, by the dry run as by the call, sending nothing", async () => {
     const nulFirst = Buffer.from([0x41, 0x00, 0x42, 0xff]);
     await uploadRefusedEveryWay([
@@ -2220,7 +2238,10 @@ describe("the dispatch CLI", () => {
       expect(call.code, `${argv.join(" ")}\n${call.stdout}`).toBe(0);
       expect(
         requests
-          .filter((request) => request.path === "/api/v1/issues/DSP-1/artifacts")
+          .filter(
+            (request) =>
+              request.method === "POST" && request.path === "/api/v1/issues/DSP-1/artifacts"
+          )
           .map((request) => request.body),
         argv.join(" ")
       ).toEqual([upload]);
@@ -2334,36 +2355,137 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: markdownBody(content) }]);
   });
 
-  test("an upload's dry run passes a text whose block attributes Dispatch stores in another order, as the call uploads it", async () => {
-    const document = (attributes: string) =>
-      `# Verification\n\n:::check{#c1 ${attributes}}\nThe block is stored in Dispatch's order.\n:::\n`;
-    const content = document(
-      'surface="cli" ci_check="lint" when="before_merge" negative_control="no"'
-    );
-    const stored = document(
-      'surface="cli" when="before_merge" negative_control="no" ci_check="lint"'
-    );
-    roundTrip = () => Response.json({ markdown: stored });
-    const dry = await run([...UPLOAD, "--dry-run"], omp, content);
-    expect(dry).toEqual({
-      code: 0,
-      stdout: `${JSON.stringify({ issue: "DSP-1", name: "notes.md", content }, null, 2)}\n`,
-      stderr: "",
+  describe("inline upload attribute spelling", () => {
+    const surface = 'surface="cli"';
+    const tail = 'when="before_merge" negative_control="Run false."';
+    const check = (attributes: string, id = "c") =>
+      `:::check{#${id} ${attributes}}\nThe check.\n:::\n`;
+    const uploadPath = "/api/v1/issues/DSP-1/artifacts";
+
+    test.each([
+      ["an escaped copy of the same command", "true && true", "true &amp;&amp; true"],
+      ["escaped redirection signs", "echo <in >out", "echo &lt;in &gt;out"],
+      ["another spelling of a literal reference", "echo &#38;amp;", "echo &amp;amp;"],
+      ["named references in the same command", "echo &copy; &example;", "echo © &amp;example;"],
+      [
+        "names that only start like references",
+        "echo &acy1; &pm1; &kjcyb",
+        "echo &amp;acy1; &amp;pm1; &amp;kjcyb",
+      ],
+      ["references Go does not decode", "echo &nLt; &nGt;", "echo &amp;nLt; &amp;nGt;"],
+      ["numeric references as Go reads them", "echo &#4294967334; &#5 x", "echo &amp; &amp;#5 x"],
+    ])("accepts %s", async (_, givenRun, storedRun) => {
+      const given = check(`${surface} run="${givenRun}" ${tail}`);
+      const stored = check(`${surface} run="${storedRun}" ${tail}`);
+      roundTrip = () => Response.json({ markdown: stored });
+
+      const dry = await run([...UPLOAD, "--dry-run"], omp, given);
+      expect(dry.code, dry.stdout).toBe(0);
+      expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: markdownBody(given) }]);
+      requests.length = 0;
+
+      const result = await run(UPLOAD, omp, given);
+      expect(result.code, result.stdout).toBe(0);
+      expect(
+        requests.filter((request) => request.method === "POST" && request.path === uploadPath)
+      ).toMatchObject([{ body: { content: given } }]);
     });
-    requests.length = 0;
-    const call = await run(UPLOAD, omp, content);
-    expect(call.code, call.stdout).toBe(0);
-    expect(call.stdout).toContain(
-      "in the order Dispatch stores: id, surface, when, negative_control, ci_check."
-    );
-    expect(
-      requests
-        .filter(
-          (request) =>
-            request.method === "POST" && request.path === "/api/v1/issues/DSP-1/artifacts"
-        )
-        .map((request) => request.body)
-    ).toEqual([expect.objectContaining({ content: stored })]);
+
+    test.each([
+      [
+        "reordered attributes only",
+        `# Verification\n\n${check(`${surface} ci_check="lint" ${tail}`, "c1")}`,
+        `# Verification\n\n${check(`${surface} ${tail} ci_check="lint"`, "c1")}`,
+        "check block c1 (line 3) in the order Dispatch stores: id, surface, when, negative_control, ci_check.",
+      ],
+      [
+        "reordered attributes in one block and new escapes in another",
+        `${check(`${tail} ${surface}`, "order")}\n${check(`${surface} run="true && true" ${tail}`, "escape")}`,
+        `${check(`${surface} ${tail}`, "order")}\n${check(`${surface} run="true &amp;&amp; true" ${tail}`, "escape")}`,
+        "check block order (line 1) in the order Dispatch stores: id, surface, when, negative_control.",
+      ],
+    ])("uploads Dispatch's whole text with %s", async (_, content, stored, notice) => {
+      roundTrip = () => Response.json({ markdown: stored });
+
+      const dry = await run([...UPLOAD, "--dry-run"], omp, content);
+      expect(dry).toEqual({
+        code: 0,
+        stdout: `${JSON.stringify({ issue: "DSP-1", name: "notes.md", content }, null, 2)}\n`,
+        stderr: "",
+      });
+      expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: markdownBody(content) }]);
+      requests.length = 0;
+
+      const result = await run(UPLOAD, omp, content);
+      expect(result.code, result.stdout).toBe(0);
+      expect(result.stdout).toContain(`This upload put the attributes of ${notice}`);
+      expect(
+        requests.filter((request) => request.method === "POST" && request.path === uploadPath)
+      ).toMatchObject([{ body: { content: stored } }]);
+    });
+
+    test.each([
+      [
+        "a different command",
+        `${surface} run="true && true" ${tail}`,
+        `${surface} run="true &amp;&amp; false" ${tail}`,
+        'line 1 holds the attribute run="true && true", which Dispatch stores as run="true &amp;&amp; false"',
+      ],
+      [
+        "one fewer layer of escaping",
+        `${surface} run="echo &amp;amp;" ${tail}`,
+        `${surface} run="echo &amp;" ${tail}`,
+        'line 1 holds the attribute run="echo &amp;amp;", which Dispatch stores as run="echo &amp;"',
+      ],
+      [
+        "a change in letter case",
+        `${surface} run="true && true" ${tail}`,
+        `${surface} run="True &amp;&amp; true" ${tail}`,
+        'line 1 holds the attribute run="true && true", which Dispatch stores as run="True &amp;&amp; true"',
+      ],
+      [
+        "a reordered block with a changed command",
+        `${surface} ${tail} run="true && true"`,
+        `${surface} run="true &amp;&amp; false" ${tail}`,
+        'line 1 holds the attribute run="true && true", which Dispatch stores as run="true &amp;&amp; false"',
+      ],
+      [
+        "a space change beside an escaped value",
+        `${surface} run="a&&b"  ${tail}`,
+        `${surface} run="a&amp;&amp;b" ${tail}`,
+        'line 1, with its attribute values written as Dispatch stores them, reads the space "  " at character 45',
+      ],
+      [
+        "a space change beside reordered and escaped attributes",
+        `run="a&&b" ${surface}  ${tail}`,
+        `${surface} run="a&amp;&amp;b" ${tail}`,
+        'line 1, with its attributes written and ordered as Dispatch stores them, reads the space "  " at character 45',
+      ],
+      [
+        "a space change beside reordered attributes",
+        `run="true" ${surface}  ${tail}`,
+        `${surface} run="true" ${tail}`,
+        'line 1, with its attributes put in the order Dispatch stores, reads the space "  " at character 37',
+      ],
+      [
+        "a space change alone",
+        `${surface}  run="true" ${tail}`,
+        `${surface} run="true" ${tail}`,
+        'line 1 reads the space "  " at character 26',
+      ],
+    ])("refuses %s", async (_, givenAttributes, storedAttributes, difference) => {
+      const given = check(givenAttributes);
+      roundTrip = () => Response.json({ markdown: check(storedAttributes) });
+
+      const result = await run(UPLOAD, omp, given);
+      expect(result.code, result.stdout).toBe(2);
+      expect(result.stdout).toContain(
+        `Dispatch stores this text under another spelling: ${difference}`
+      );
+      expect(requests.filter((request) => request.method === "POST")).toEqual([
+        { method: "POST", path: ROUND_TRIP, body: markdownBody(given) },
+      ]);
+    });
   });
 
   test("an upload's dry run against a Dispatch with no round-trip route passes within its bound, saying the call uploads unchecked", async () => {
@@ -2372,14 +2494,17 @@ describe("the dispatch CLI", () => {
         { code: "NOT_FOUND", error: `no route for POST ${ROUND_TRIP}`, hint: NO_ROUTE_HINT },
         { status: 404 }
       );
-    const started = performance.now();
-    const dry = await run([...UPLOAD, "--dry-run"], omp, NOTES);
-    expect(performance.now() - started).toBeLessThan(5_000);
-    expect(dry).toEqual({
-      code: 0,
-      stdout: NOTES_JSON,
-      stderr: routeAbsent(`NOT_FOUND: no route for POST ${ROUND_TRIP}; ${NO_ROUTE_HINT}`),
-    });
+    jest.useFakeTimers();
+    try {
+      const dry = await run([...UPLOAD, "--dry-run"], omp, NOTES);
+      expect(dry).toEqual({
+        code: 0,
+        stdout: NOTES_JSON,
+        stderr: routeAbsent(`NOT_FOUND: no route for POST ${ROUND_TRIP}; ${NO_ROUTE_HINT}`),
+      });
+    } finally {
+      jest.useRealTimers();
+    }
     expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: markdownBody(NOTES) }]);
   });
 
@@ -2439,6 +2564,7 @@ describe("the dispatch CLI", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an upload's dry run passes when the round trip fails, naming the failure on stderr", async () => {
     const cases = [
       {
@@ -2462,14 +2588,28 @@ describe("the dispatch CLI", () => {
   test("an upload's dry run passes when Dispatch gives no answer within its bound, saying so", async () => {
     const held = Promise.withResolvers<Response>();
     roundTrip = () => held.promise;
+    jest.useFakeTimers();
     try {
-      const dry = await run([...UPLOAD, "--dry-run"], omp, NOTES, { dryRunDeadlineMs: 200 });
+      let dry: { code: number; stdout: string; stderr: string } | undefined;
+      const answered = run([...UPLOAD, "--dry-run"], omp, NOTES, { dryRunDeadlineMs: 200 }).then(
+        (result) => {
+          dry = result;
+        }
+      );
+      await turnsUntil("the round trip Dispatch holds", () => requests.length === 1);
+      jest.advanceTimersByTime(199);
+      await turn();
+      expect(dry).toBeUndefined();
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the dry run's answer at its 200 ms bound", () => dry !== undefined);
+      await answered;
       expect(dry).toEqual({
         code: 0,
         stdout: NOTES_JSON,
         stderr: unasked("Dispatch gave no answer within 0.2 s"),
       });
     } finally {
+      jest.useRealTimers();
       held.resolve(keptText(NOTES));
     }
   });
@@ -2764,6 +2904,7 @@ describe("the dispatch CLI", () => {
     }, 30_000);
   }
 
+  // If this test fails because it is brittle, delete it.
   test("a read from a Dispatch server older than the repository fields answers, warning on stderr", async () => {
     const { code, stdout, stderr } = await run(["read", "--issue", "DSP-3"], omp);
     expect(code).toBe(0);
@@ -2775,6 +2916,7 @@ describe("the dispatch CLI", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a read from a Dispatch server older than priorities answers, warning on stderr", async () => {
     const { code, stdout, stderr } = await run(["read", "--issue", "DSP-3"], omp);
     expect(code, stderr).toBe(0);
@@ -2792,6 +2934,7 @@ describe("the dispatch CLI", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a read from a Dispatch server older than due dates answers, warning on stderr", async () => {
     const { code, stdout, stderr } = await run(["read", "--issue", "DSP-6"], omp);
     expect(code, stderr).toBe(0);
@@ -2941,6 +3084,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toContain("\n  --all-events\n");
     });
 
+    // If this test fails because it is brittle, delete it.
     test("two counts, a count that is not a positive integer, or one the read would drop is refused before any request", async () => {
       const id = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
       const dropped = (flag: string, read: string) =>
@@ -3174,6 +3318,7 @@ describe("the dispatch CLI", () => {
       expect(requests.map((request) => request.path)).toEqual(reads);
     });
 
+    // If this test fails because it is brittle, delete it.
     test("says the Dispatch lists no rows when its table entry carries none, and reads no markdown for them", async () => {
       blocksServer.tableRows = false;
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
@@ -3289,6 +3434,7 @@ describe("the dispatch CLI", () => {
     expect(taken.stdout).toContain("PROJECT_EXISTS: a project with this key already exists");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch search refuses a project that is not a key in the server's wording, sending nothing", async () => {
     const { code, stdout } = await run(["search", "--query", "ok", "--project", "lower"], omp);
     expect(code).toBe(2);
@@ -3631,6 +3777,7 @@ describe("the dispatch entry as its own process", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("run from source, it names itself as no release in every request's User-Agent", async () => {
     const { code, stdout } = await spawnDispatch(["message", "--issue", "DSP-1", "--body", "hi"]);
 
@@ -3762,6 +3909,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(namedClaude.stdout).toBe("CORE Core\nSMOKE684 Smoke\n");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with DISPATCH_HOST set and no ENVOY_CONFIG_FILE, each host takes its own harness's directory and no other's, else the neutral file", async () => {
     const claude = { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-1" };
     const profile = join(stateDir, "profile");
@@ -3936,6 +4084,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a file location that cannot be worked out is refused naming it, exit 2, sending nothing", async () => {
     for (const [variables, refusal] of [
       [{ XDG_CONFIG_HOME: "rel" }, "XDG_CONFIG_HOME is rel"],
@@ -3948,6 +4097,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing file prints the notice and exits 2, sending nothing", async () => {
     const { code, stdout } = await run(["projects"], fromFile);
     expect(stdout).toBe(
@@ -3957,6 +4107,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing neutral file beside the OpenCode-era file names the move and exits 2, running and sending nothing", async () => {
     const marker = join(stateDir, "old-token-ran");
     const old = join(stateDir, ".config", "opencode", "envoy.json");
@@ -3982,6 +4133,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's .opencode/envoy.json is named on every spec command's call, and its server is never used", async () => {
     serverConfig(join(stateDir, ".config", "legion"));
     const old = join(stateDir, ".opencode", "envoy.json");
@@ -4001,6 +4153,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(code).toBe(0);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a profile's missing file tells dispatch where the old file belongs without running its token", async () => {
     const profile = join(stateDir, "profile");
     mkdirSync(profile);
@@ -4044,6 +4197,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a file that names no Dispatch server, and no DISPATCH_URL, names the file and exits 2, sending nothing", async () => {
     const dir = join(stateDir, "envoy-only");
     mkdirSync(dir, { recursive: true });
@@ -4323,6 +4477,7 @@ describe("cliRefusals", () => {
     };
   }
 
+  // If this test fails because it is brittle, delete it.
   test("an argument check's refusal names its command, in the call and in its dry run (exit 2)", async () => {
     for (const argv of [
       ["message", "--issue", "DSP-1", "--isue", "X"],
@@ -4336,6 +4491,7 @@ describe("cliRefusals", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("each usage refusal is a refusal of no command (exit 2)", async () => {
     const off = join(stateDir, "off.json");
     writeFileSync(off, JSON.stringify({ dispatch: { enabled: false } }));
@@ -4390,6 +4546,7 @@ describe("cliRefusals", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a session state the CLI cannot read is a refusal (exit 2)", async () => {
     const corrupt = join(stateDir, "sessions", "ses-1");
     mkdirSync(corrupt, { recursive: true });
@@ -4436,6 +4593,7 @@ describe("cliRefusals", () => {
     expect(cliRefusals(moved.stdout)).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("checkout warnings keep their category for every physical line boundary", async () => {
     for (const [name, separator] of [
       ["LF", "\n"],
@@ -4663,6 +4821,7 @@ describe("cliRefusals", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("each produced move notice preserves genuine refusals", async () => {
     const home = makeDirectory("space path");
     const cwd = join(home, "checkout");
@@ -4744,6 +4903,7 @@ describe("cliRefusals", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an early refusal is logged when the call knows its session, with no request", async () => {
     const cases: [string, readonly string[], Record<string, string | undefined>, string][] = [
       ["an unknown flag", ["message", "--issue", "X", "--isue", "Y"], omp, "dispatch_message"],

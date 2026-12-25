@@ -31,10 +31,10 @@ func keeper(args []string, out io.Writer) error {
 	if len(filters) == 0 {
 		return fmt.Errorf("%w: the keeper has no filter, so it keeps every subject", errKeeperUnknown)
 	}
-	if reaching, ok := keeperLeavesOutCI(filters); !ok {
-		return fmt.Errorf("keeper: the filters %q reach the CI copies (%s): %q", filters, ciCopyFilter, reaching)
+	if missing := keeperMissingSubjects(filters, bus.StreamConfig().Subjects); len(missing) != 0 {
+		return fmt.Errorf("keeper: notification subjects not retained: %q", missing)
 	}
-	fmt.Fprintf(out, "keeper: %d filters, none reaching %s\n", len(filters), ciCopyFilter)
+	fmt.Fprintf(out, "keeper: %d filters retain every notification subject\n", len(filters))
 	return nil
 }
 
@@ -69,12 +69,19 @@ func keeperFilters(info []byte) ([]string, error) {
 	return filters, nil
 }
 
-func keeperLeavesOutCI(filters []string) ([]string, bool) {
-	var reaching []string
-	for _, filter := range filters {
-		if bus.SubjectsOverlap(filter, ciCopyFilter) {
-			reaching = append(reaching, filter)
+func keeperMissingSubjects(filters, subjects []string) []string {
+	var missing []string
+	for _, subject := range subjects {
+		covered := false
+		for _, filter := range filters {
+			if bus.SubjectContains(filter, subject) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			missing = append(missing, subject)
 		}
 	}
-	return reaching, len(filters) > 0 && len(reaching) == 0
+	return missing
 }

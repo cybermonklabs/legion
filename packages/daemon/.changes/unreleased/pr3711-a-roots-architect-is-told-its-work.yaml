@@ -17,10 +17,10 @@ body: |-
   architect for `admitted`.
   The state carries each root's handshake with its architect (`entryQueuedAt`,
   `entryConfirmedAt`) and the arms that hold for it (`architectStalls`), under daemon API contract
-  146, and `legion state` prints those arms. The project's controller gets an `architect-stalled`
-  notice, once per arm and run, for a root whose architect took nothing, whose claim cannot be
-  reached, or that is slow before its design gate, and only while a controller is registered.
-  Four migrations come with it: `20261113181500` (the wakes' marks), `20261113182000` (settles
+  146. `legion state` shows whether the architect took nothing, its claim cannot be reached,
+  or no step of its design gate has been registered after 90 minutes. Only the last condition
+  queues a reminder, for the root's own architect.
+  Four migrations come with it: `20261113181500` (the stall marks), `20261113182000` (settles
   every root architect of the release before at entry 1 and marks its first and third arm, for a
   run that has started), `20261114020537` (the claim's handshake) and `20261114061900` (whether an
   entry is sent as written). A rollback to contract 144 runs the contract 146 block, the last

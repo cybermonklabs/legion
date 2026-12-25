@@ -95,7 +95,7 @@ class FakeTokenSource:
         now = self.clock.time()
         if self.token is not None:
             if self.mode == "B":
-                # A returned token is not necessarily a written token.
+
                 try:
                     written = self.file.read_bytes() == self.token.encode("ascii")
                 except FileNotFoundError:
@@ -156,8 +156,8 @@ def run_writer(source, file, audience, emit, *, period=DEFAULT_PERIOD, clock=tim
             reason = last.get("error", "no later expiry")
             if exp is None and now >= deadline:
                 raise TokenUnavailable(f"no first token after 300 s; request at {last['at']}: {reason}")
-            # A sleep wakes a little late, so the request due at 60 s left finds
-            # slightly less; stop only at the wake one second after it.
+
+
             if exp is not None and exp - now <= _RETRY_SECONDS - 1:
                 raise TokenUnavailable(f"token has less than 60 s left; refresh at {last['at']}: {reason}")
 
@@ -174,7 +174,7 @@ def run_writer(source, file, audience, emit, *, period=DEFAULT_PERIOD, clock=tim
                 _write_token(path, token)
                 exp = new_exp
                 record["exp"] = exp
-        except Exception as error:  # Never emit exception text: it could contain a token.
+        except Exception as error:
             record.update(outcome="failed", error=type(error).__name__)
         emit(record)
         last = record
@@ -184,8 +184,8 @@ def run_writer(source, file, audience, emit, *, period=DEFAULT_PERIOD, clock=tim
         else:
             retry_at = exp - period
             wake = now + _RETRY_SECONDS if retry_at <= now else min(now + period, retry_at)
-            # At exactly 60 s a request can still refresh the file. If it doesn't,
-            # stop one second later rather than sleeping right through expiry.
+
+
             wake = min(wake, exp - (_RETRY_SECONDS - 1))
         clock.sleep(max(0, wake - clock.time()))
 

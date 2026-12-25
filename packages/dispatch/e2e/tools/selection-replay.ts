@@ -1,64 +1,3 @@
-/** `bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local]
- *     [--suite <label>] [--population <json>] [--control-spec <spec>] [--set <name>]...
- *     [--first <n>] [--parallel <n>] [--deadline <seconds>] [--change-deadline <seconds>]
- *     [--out <dir>]`
- *
- *  What CI's own selection and Bazel's test cache would execute of the browser lane for each
- *  change of `changes.json` (BrowserSelect's `replay/changes.json`: the commits of a day and the
- *  last 100 merged pull requests), at `--base`. Every run goes through `e2e/tools/browser-job.sh`
- *  (`--via job`, a build Job each, the default; `--via local`, a container of the browser image).
- *
- *  1. The fill: one run of `--suite` (default `//packages/dispatch:e2e_all`) at `--base`, with a
- *     fresh output base and a fresh disk cache of its own name, which it keeps; it also builds
- *     `//packages/dispatch:e2e_population`, the population index the controls read, unless
- *     `--population` names one. Its Job's deadline is `--deadline` (default 43200 s).
- *  2. The content-edit controls, before any change, each judged from its BEP and stopping the run
- *     where one fails: a one-line edit of `e2e/witness/run.ts` (every target the e2e/test.ts edit
- *     selects is selected, and only the targets holding a spec whose imports reach it execute); of
- *     `e2e/test.ts` (every selected target executes); of `--control-spec` (default
- *     `e2e/inbox-threads.e2e.ts`; only that spec's targets execute); and the e2e/test.ts edit
- *     against an emptied cache (every selected target executes). A selected target the fill's
- *     cache cannot serve executes whenever it is selected, so the witness and spec controls expect
- *     it to: one tagged `external` or `no-cache` (the alone and bus step targets), or one that did
- *     not pass in the fill.
- *  3. Each change, in the order of the file: its patch against `--base`, made in a private
- *     worktree. A change in `--base`'s history is replayed as its revert (`git revert --no-commit -X
- *     theirs`, a path still unmerged set to its state at the change's parent, or removed where
- *     `--base` no longer holds it): the plan's forward apply assumes a base the change is not in,
- *     and base -> reverted tree differs in exactly the change's files, so it reaches the same
- *     targets. Any other change is applied forward, `git diff <c>^1 <c>` with `git apply --3way`.
- *     Then `browser-job.sh --select`: CI's `targets.py select --route pull_request` between the two
- *     trees, and `bazel test` of the targets it selects in any leg among the suite's, against a
- *     copy of the fill's cache that it does not write to. A `TestResult` that is `cachedLocally` or
- *     `cachedRemotely` was reused; any other executed, with the row-seconds its own Playwright
- *     report gives (every attempt but a skipped one), a failed one included. A control's or a
- *     change's Job has the deadline `--change-deadline` (default 14400 s, a Spot pod's). A
- *     selected test tagged `leg-prepare:dispatch-host` needs the host's Docker, which the pod
- *     lacks: the pod leaves it out and names it (unrunnable.txt), and the lane leaves it out. A
- *     change that selected one has no result for it, so the change is UNKNOWN for its set's
- *     figures, the target named, and the set partial; the run never counts it toward its stop
- *     after 10 UNKNOWN changes. A control resolves over the targets the pod runs.
- *
- *  Per change it prints the selected, reused and executed targets, the executed row-seconds, and
- *  which targets the patch adds or takes away (for a revert: the change's added targets, absent
- *  and uncounted, and its deleted ones, back and counted). A change whose patch cannot be made,
- *  whose run fails, whose bazel test exits other than 0 or 3, whose tree does not load, whose
- *  selection fails, whose run leaves a selected target with no result, or that executed a target
- *  with no readable Playwright report (none written, one that does not parse, or one the pod's
- *  merge reported failed with BJ-REPORT-FAILED) is UNKNOWN with its cause, never zero. Then for
- *  each set: the zero-row count, the UNKNOWN count and the changes, and the executed share
- *  (executed row-seconds over the resolved changes times the lane, the fill's row-seconds of the
- *  targets the e2e/test.ts control selected). More than 10 UNKNOWN changes stop the run. Partial
- *  figures are diagnostic only: a set is complete when every one of its changes resolved and the
- *  lane is known. `--set` keeps only the named sets and `--first` the first n changes, for a
- *  diagnostic run. The run's records stay under `--out` (default a new directory under TMPDIR),
- *  with summary.json. A SIGINT or SIGTERM stops every browser-job.sh run it started, whose own
- *  traps delete their Jobs, before it exits.
- *
- *  Exit 0: the controls passed, every planned change resolved and the lane is known. 1: the fill
- *  or a control failed, a change or the lane is UNKNOWN, or the run stopped. 2: a bad command line
- *  or unreadable inputs. */
-
 import {
   existsSync,
   mkdirSync,
@@ -70,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Subprocess } from "bun";
 
@@ -87,7 +26,6 @@ export interface Change {
 
 const fullSha = /^[0-9a-f]{40}$/;
 
-/** Every change of every set of a changes.json, the sets in the file's order. */
 export function readChanges(text: string): Change[] {
   const data: unknown = JSON.parse(text);
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
@@ -121,16 +59,11 @@ export function readChanges(text: string): Change[] {
   return changes;
 }
 
-/** A target's `TestResult` events in a BEP: how many, and how many executed rather than came
- *  from a cache. */
 export interface BepTarget {
   readonly attempts: number;
   readonly executed: number;
 }
 
-/** Each label's results in a `--build_event_json_file`, read by e2e/tools/bep.ts: a result is
- *  reused where a cache served it, and an aborted test that never ran is no attempt, so a target
- *  with only such events has no result. */
 export function readBep(text: string): Map<string, BepTarget> {
   const targets = new Map<string, BepTarget>();
   for (const { cached, label } of readEvents(text, "the BEP").attempts) {
@@ -140,13 +73,10 @@ export function readBep(text: string): Map<string, BepTarget> {
   return targets;
 }
 
-/** The targets of a BEP that Bazel never takes from a cache: those whose `targetConfigured` tags
- *  hold `external` or `no-cache` (the alone and bus step targets are `external`). */
 export function unreusableTargets(text: string): Set<string> {
   return new Set(readEvents(text, "the BEP").unreusable);
 }
 
-/** Whether a parsed report is a Playwright JSON report: an object with its `suites` and `stats`. */
 function isPlaywrightReport(report: unknown): boolean {
   if (typeof report !== "object" || report === null) return false;
   const fields = report as Record<string, unknown>;
@@ -159,8 +89,6 @@ export interface Classification {
   readonly missing: readonly string[];
 }
 
-/** The selected targets by what the BEP says of them, in the selection's order: reused where
- *  every result came from a cache, executed where one did not, missing where it has none. */
 export function classify(
   bep: ReadonlyMap<string, BepTarget>,
   selected: readonly string[]
@@ -177,8 +105,6 @@ export function classify(
   return { executed, missing, reused };
 }
 
-/** A merged Playwright JSON report's row-seconds: each row's attempts summed, a skipped attempt
- *  counting nothing, as docs/testing/what-a-spec-costs-the-browser-lane.md counts them. */
 export function reportRowSeconds(report: unknown): number {
   let milliseconds = 0;
   const walk = (value: unknown): void => {
@@ -205,9 +131,6 @@ export function reportRowSeconds(report: unknown): number {
 const importPattern =
   /\b(?:import|export)\b[^"'`;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|\bimport\s*["']([^"']+)["']|\brequire\s*\(\s*["']([^"']+)["']\s*\)/g;
 
-/** The specs, of `specs`, whose relative imports reach `target` through any chain, each path
- *  under `root` (packages/dispatch). It reads the imports itself, so a control's expectation does
- *  not rest on the import closure the graph computes and the control tests. */
 export function importersOf(root: string, target: string, specs: readonly string[]): string[] {
   const imports = new Map<string, string[]>();
   const resolve = (from: string, specifier: string): string | undefined => {
@@ -228,7 +151,6 @@ export function importersOf(root: string, target: string, specs: readonly string
   const importsOf = (file: string): string[] => {
     let found = imports.get(file);
     if (found === undefined) {
-      // A spec the index names and the tree does not hold imports nothing here.
       const text = existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : "";
       found = [];
       for (const match of text.matchAll(importPattern)) {
@@ -256,8 +178,6 @@ export function importersOf(root: string, target: string, specs: readonly string
   });
 }
 
-/** What one change's run left: the patch's failure, browser-job.sh's exit and cause, and the
- *  files the run wrote (each undefined where it wrote none). `reports` is keyed by target name. */
 export interface RunRecord {
   readonly applyError?: string;
   readonly jobExit: number;
@@ -266,13 +186,10 @@ export interface RunRecord {
   readonly selectCause?: string;
   readonly selected?: readonly string[];
   readonly bep?: string;
-  /** `bazel test`'s exit, as the run's bazel-exit file holds it. */
   readonly bazelExit?: string;
-  /** Each report by target name; null where the file does not parse. */
   readonly reports: Readonly<Record<string, unknown>>;
   readonly universeBase?: readonly string[];
   readonly universeHead?: readonly string[];
-  /** The tests the run left out because they need the host's Docker (unrunnable.txt). */
   readonly unrunnable?: readonly string[];
 }
 
@@ -283,15 +200,10 @@ export type ChangeResult =
       readonly selected: readonly string[];
       readonly reused: readonly string[];
       readonly executed: readonly string[];
-      /** Each executed target's row-seconds, from its own Playwright report. */
       readonly rowSeconds: Readonly<Record<string, number>>;
-      /** Executed targets whose report holds no row-seconds (every row skipped, or none ran). */
       readonly noRows: readonly string[];
-      /** Selected tests the pod cannot run (tagged leg-prepare:dispatch-host, which need the
-       *  host's Docker): UNKNOWN by name, in no figure and no other list. Absent where none. */
       readonly unrunnable?: readonly string[];
       readonly executedSeconds: number;
-      /** Tests of the suite only in the base's tree, and only in the patched one. */
       readonly onlyBase: readonly string[];
       readonly onlyHead: readonly string[];
     };
@@ -299,7 +211,6 @@ export type ChangeResult =
 const without = (from: readonly string[] = [], drop: readonly string[] = []) =>
   from.filter((label) => !drop.includes(label));
 
-/** A change's figure from its run, or UNKNOWN with the cause. */
 export function resolveChange(run: RunRecord): ChangeResult {
   const unknown = (cause: string): ChangeResult => ({ cause, kind: "unknown" });
   if (run.applyError !== undefined)
@@ -386,18 +297,12 @@ export function resolveChange(run: RunRecord): ChangeResult {
   };
 }
 
-/** What a control expects: the targets that must execute ("all": every selected one), the
- *  targets that must be selected, where it says, and the targets Bazel cannot take from the fill's
- *  cache (tagged external or no-cache, or not passed in the fill), which execute whenever they are
- *  selected. */
 export interface ControlExpectation {
   readonly executed: readonly string[] | "all";
   readonly selected?: readonly string[];
   readonly unreusable?: readonly string[];
 }
 
-/** Why a control's run fails its expectation, one reason a line; none where it passes. An
- *  expectation that no target executes is a reason of its own: it would pass whatever ran. */
 export function judgeControl(result: ChangeResult, expected: ControlExpectation): string[] {
   if (result.kind === "unknown") return [`UNKNOWN: ${result.cause}`];
   const reasons: string[] = [];
@@ -419,9 +324,6 @@ export function judgeControl(result: ChangeResult, expected: ControlExpectation)
               !(expected.executed as readonly string[]).includes(label)
           ),
         ];
-  // The control's own expectation, before the targets that execute whenever they are selected:
-  // with none of its own, only those would run, and the control would pass whatever the edit
-  // reached.
   if (executed.length === 0 || (expected.executed !== "all" && expected.executed.length === 0)) {
     reasons.push("expects no executed target, so it shows nothing");
     return reasons;
@@ -446,23 +348,15 @@ export interface SetSummary {
   readonly unknown: readonly { readonly sha: string; readonly cause: string }[];
   readonly zeroRow: number;
   readonly executedSeconds: number;
-  /** Executed row-seconds over the resolved changes times the lane; undefined where no lane was
-   *  measured or nothing resolved. */
   readonly executedShare: number | undefined;
   readonly revert: number;
   readonly forward: number;
   readonly changesWithAddedOrDeletedTargets: number;
   readonly targetsWithNoRows: number;
-  /** The tests the pod cannot run that the changes selected, and how many changes did: each such
-   *  change is UNKNOWN in `unknown`, since a selected target has no result of its own. */
   readonly unrunnable: readonly string[];
   readonly changesWithUnrunnable: number;
 }
 
-/** Each set's figures over the outcomes it has, in the order of `planned` (each set's planned
- *  count). `laneSeconds` is one whole lane's row-seconds. A change that selected a target the pod
- *  cannot run has no result for that target, so it is UNKNOWN for these figures, by name, and in
- *  no sum; the run does not count it toward its stop after 10 UNKNOWN changes. */
 export function summarize(
   outcomes: readonly Outcome[],
   planned: Readonly<Record<string, number>>,
@@ -512,14 +406,12 @@ export function summarize(
 
 export interface PreparedChange {
   readonly mode: "revert" | "forward";
-  /** The change's patch against the base, absent where it could not be made. */
   readonly patch?: string;
   readonly error?: string;
 }
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-/** One git command's exit and output. */
 interface GitRun {
   readonly code: number;
   readonly stderr: string;
@@ -527,7 +419,6 @@ interface GitRun {
 }
 type Git = (args: readonly string[], stdin?: string) => GitRun;
 
-/** git in `dir`, with an identity of the tool's own for the commands that need one. */
 function gitIn(dir: string, env: Environment): Git {
   return (args, stdin) => {
     const run = Bun.spawnSync(
@@ -555,7 +446,6 @@ function gitIn(dir: string, env: Environment): Git {
   };
 }
 
-/** `worktree` at `base`, clean: a private worktree this tool owns, whose state it discards. */
 function resetTo(git: Git, base: string): void {
   for (const args of [
     ["checkout", "-q", "--detach", "--force", base],
@@ -567,8 +457,6 @@ function resetTo(git: Git, base: string): void {
   }
 }
 
-/** The change's patch against `base`, made in `worktree` (a private worktree, left at `base`):
- *  its revert where `base` holds it, its own diff applied forward where it does not. */
 export function prepareChange(
   worktree: string,
   base: string,
@@ -597,11 +485,6 @@ export function prepareChange(
         if (unmerged.length === 0)
           return { error: `the revert of ${change.sha} does not apply: ${reverted.stderr}`, mode };
         for (const path of unmerged) {
-          // Still unmerged after -X theirs: a path the change added, deleted or modified that a
-          // later commit edited or deleted. Where the base no longer holds it, a later commit
-          // deleted it, and the revert leaves it deleted: the parent's copy would add back a whole
-          // file the change only edited. Otherwise the parent's state of it, which is what the
-          // change undoes.
           const atBase = git(["cat-file", "-e", `${base}:${path}`]).code === 0;
           const atParent = git(["cat-file", "-e", `${parent}:${path}`]).code === 0;
           const settled =
@@ -635,7 +518,6 @@ export function prepareChange(
 
 const controlLine = "// selection-replay control: a one-line edit\n";
 
-/** The patch of a control: one line appended to `path` (from the repository's root) at `base`. */
 export function controlEdit(
   worktree: string,
   base: string,
@@ -652,19 +534,15 @@ export function controlEdit(
 }
 
 const usage =
-  "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local] [--suite <label>]\n" +
+  "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json> --driver <path> [--via job|local] [--suite <label>]\n" +
   "  [--population <json>] [--control-spec <spec>] [--set <name>]... [--first <n>] [--parallel <n>]\n" +
   "  [--deadline <seconds>] [--change-deadline <seconds>] [--out <dir>]";
 
-/** The browser-job.sh runs going, and the signal that stopped this tool, if one did. */
 interface Runs {
   readonly running: Set<Subprocess>;
   stopped: NodeJS.Signals | undefined;
 }
 
-/** One browser-job.sh run, its records in `dir`: its exit and, where it failed, its last line.
- *  The run is in `runs` while it lasts, so a signal to this tool can end it; once a signal
- *  stopped this tool, no run starts. */
 async function browserJob(
   script: string,
   args: readonly string[],
@@ -691,7 +569,6 @@ async function browserJob(
   };
 }
 
-/** What a run directory holds, as a RunRecord. */
 function readRun(dir: string, run: { exit: number; cause?: string }): RunRecord {
   const text = (name: string) =>
     existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : undefined;
@@ -704,13 +581,10 @@ function readRun(dir: string, run: { exit: number; cause?: string }): RunRecord 
           readFileSync(join(dir, "reports", file), "utf8")
         );
       } catch {
-        // A report that does not parse is no report: an executed target with it is UNKNOWN.
         reports[file.slice(0, -".json".length)] = null;
       }
     }
   }
-  // The pod's merge of a target's blob reports failed (job/pod.sh prints BJ-REPORT-FAILED
-  // <name>): whatever file is there is no report of that target.
   for (const line of lines("job.log") ?? []) {
     const failed = /^BJ-REPORT-FAILED ([^:\s]+):/.exec(line)?.[1];
     if (failed !== undefined && failed !== "all") reports[failed] = null;
@@ -733,7 +607,6 @@ function readRun(dir: string, run: { exit: number; cause?: string }): RunRecord 
 
 const short = (label: string) => label.slice(label.indexOf(":") + 1);
 
-/** The lines a change's figure prints. */
 function describe(
   heading: string,
   mode: Outcome["mode"],
@@ -777,6 +650,7 @@ async function main(argv: readonly string[]): Promise<number> {
         "control-spec": { type: "string" },
         "change-deadline": { type: "string" },
         deadline: { type: "string" },
+        driver: { type: "string" },
         first: { type: "string" },
         out: { type: "string" },
         parallel: { type: "string" },
@@ -798,11 +672,15 @@ async function main(argv: readonly string[]): Promise<number> {
   };
   const base = option("base");
   const changesPath = option("changes");
-  if (base === undefined || changesPath === undefined) {
+  const driver = option("driver");
+  if (base === undefined || changesPath === undefined || driver === undefined) {
     console.error(usage);
     return 2;
   }
   if (!fullSha.test(base)) return refuse(`--base ${base} is not a 40-hex commit`);
+  const script = resolve(driver);
+  if (!existsSync(script) || !statSync(script).isFile())
+    return refuse(`--driver ${driver}: not a file`);
   const via = option("via") ?? "job";
   if (via !== "job" && via !== "local") return refuse(`--via is job or local, not ${via}`);
   const suite = option("suite") ?? "//packages/dispatch:e2e_all";
@@ -836,7 +714,6 @@ async function main(argv: readonly string[]): Promise<number> {
   for (const set of sets) plannedBySet[set] = planned.filter((change) => change.set === set).length;
 
   const tools = dirname(new URL(import.meta.url).pathname);
-  const script = join(tools, "browser-job.sh");
   const repo = Bun.spawnSync(["git", "-C", tools, "rev-parse", "--show-toplevel"], {
     stdout: "pipe",
   })
@@ -872,7 +749,6 @@ async function main(argv: readonly string[]): Promise<number> {
       `selection-replay: base ${base}, suite ${suite}, ${planned.length} changes, via ${via}, records in ${out}, cache ${cache}`
     );
 
-    // 1. The fill.
     const fillDir = join(out, "fill");
     const fill = await browserJob(
       script,
@@ -933,7 +809,6 @@ async function main(argv: readonly string[]): Promise<number> {
       population.filter((target) => target.stack === "stub").map((target) => target.label)
     );
 
-    // 2. The controls.
     const dispatchRoot = join(worktree, "packages", "dispatch");
     const controls = [
       {
@@ -1069,7 +944,6 @@ async function main(argv: readonly string[]): Promise<number> {
       return 1;
     }
 
-    // 3. The changes.
     const outcomes: (Outcome | undefined)[] = planned.map(() => undefined);
     let unknown = 0;
     let next = 0;
@@ -1152,7 +1026,6 @@ async function main(argv: readonly string[]): Promise<number> {
         say(
           `  UNKNOWN in ${set.changesWithUnrunnable} changes, in no figure, since the pod cannot run them: ${set.unrunnable.map(short).join(" ")}`
         );
-      // A share over an UNKNOWN lane is no figure, so no set is complete without the lane.
       const complete =
         set.resolved === set.planned &&
         set.planned === changes.filter((change) => change.set === set.set).length &&

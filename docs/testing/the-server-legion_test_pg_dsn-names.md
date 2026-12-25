@@ -2,13 +2,15 @@
 
 The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names.
 In CI, a test target that names `services = ["postgres"]` starts its own server, `//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded, `bazel/postgres/pg_server.sh`), which gives it `LEGION_TEST_PG_DSN`.
-A target that still reads the job's server is tagged `external`, and its server is the test legs' `services:` Postgres in `.github/workflows/ci.yaml`: the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded).
-18 is Cloud SQL's major too.
-On a development box, start that image with the three lines the daemon's skip message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`):
-a daemon test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its `docker run` line names the image by digest.
-The rows of `daemon_nats_grant_servers_test` and the session-database rows of `tmux_test`, whose targets start their server (`services = ["postgres"]`), call `testdb.RequireUnderBazel` first: where Bazel runs them without the variable, it fails them instead of letting them skip, since there a missing `LEGION_TEST_PG_DSN` means the target lost its server, and a skip would report the target passed with the test not run.
-On GitHub Actions (`GITHUB_ACTIONS=true`) a daemon test that would skip with the skip message fails with it instead (`testdb.ServerDSN`):
-every CI target that runs it starts its server, so a skip there would be a pass that tested nothing, and the remote cache would keep it.
+The load tool's Postgres tests (`//packages/envoy/loadtest:loadtest_postgres_test`) name `services = ["postgres_commit_ts"]` instead:
+the same server with `track_commit_timestamp=on` (`//bazel/postgres:server_commit_ts`), which the editors' durable probe reads each marker's store commit through.
+That target sets `LOADTEST_PG_TESTS=required`, so a test of it fails rather than skips when the server is missing or keeps no commit times;
+the package's own `loadtest_test` skips those tests, saying why.
+For a plain `go test`, use a PostgreSQL 18 test server with pgvector and `pg_textsearch`.
+The daemon's skip message (`testdb.SkipMessage`) gives a pinned image and its startup command when `LEGION_TEST_PG_DSN` is unset.
+Under Bazel (`TEST_SRCDIR` is set) or on GitHub Actions (`GITHUB_ACTIONS=true`), `testdb.ServerDSN` fails the test if `LEGION_TEST_PG_DSN` is unset.
+The broker contract tests also fail if `BROKER_TEST_DATABASE_URL` is unset in either environment.
+Otherwise a missing server could make the test pass without running, and Bazel could cache that result.
 
 In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1
 ([A test database in the pod](../kubernetes/a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
