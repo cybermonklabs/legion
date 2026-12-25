@@ -229,7 +229,7 @@ def headers(stream):
         if kind not in (tarfile.REGTYPE, tarfile.DIRTYPE):
             refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, is {KINDS.get(kind, f'of the tar type {kind!r}')}, and this check reads only regular files and directories")
         if kind == tarfile.REGTYPE and written.endswith(b"/"):
-            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, is a regular file whose name ends in '/', which Bazel's tar reader and GNU tar take for a directory, and this check reads only regular files named without one")
+            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, is a regular file whose name ends in '/', which GNU tar takes for a directory, and this check reads only regular files named without one")
         magic = block[257:265]
         if magic != tarfile.GNU_MAGIC:
             written_magic = magic.decode("latin-1").replace("\0", "\\0")
