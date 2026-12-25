@@ -183,5 +183,8 @@ filegroup(
         "handoff_line_extract.txt",
         "rig_world_test.go",
     ],
-    visibility = ["//packages/pi-legion:__pkg__"],
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
 )

@@ -205,6 +205,7 @@ describe("a setup that fails after install_model_route", () => {
         "fail",
         "label_dir",
         "on_exit",
+        "off_exit",
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
@@ -259,6 +260,7 @@ describe("a setup that fails after install_model_route", () => {
             "fail",
             "label_dir",
             "on_exit",
+            "off_exit",
             "drop_unready_keys",
             "install_model_route",
             "route_model_line",
@@ -290,7 +292,7 @@ describe("a setup that fails after install_model_route", () => {
 
   const judgeProfiles = [
     "set -euo pipefail",
-    ...["fail", "on_exit", "drop_unready_keys", "judge_profiles"].map(fn),
+    ...["fail", "on_exit", "off_exit", "drop_unready_keys", "judge_profiles"].map(fn),
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
@@ -645,7 +647,7 @@ function checkPrebuiltLoopback() {
   expect(refused.stdout).not.toContain("unexpected-fallback");
 }
 
-test("a rig process that requires prebuilt programs keys its tree once, and one that does not keys it at each check", () => {
+test("a rig process that requires prebuilt programs keys its tree once for its checks and once more as it ends, and one that does not keys it at each check", () => {
   const dir = freshDir("rig-tree-key");
   const current = path.join(dir, "current");
   const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
@@ -660,7 +662,7 @@ test("a rig process that requires prebuilt programs keys its tree once, and one 
   const checks = (require: string) => {
     writeFileSync(scans, "");
     const result = bash(
-      `set -euo pipefail\n${fn("prebuilt_tree_key")}\n${fn("current_prebuilt")}\n${fn("rig_program")}\n` +
+      `set -euo pipefail\n${["fail", "prebuilt_tree_key", "prebuilt_tree_unchanged", "current_prebuilt", "rig_program"].map(fn).join("\n")}\n` +
         "root=$1\nprebuilt_tree_key\n" +
         'for _ in 1 2 3; do "$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$1/bin" ./cmd/listener)"; done',
       [realpathSync(current)],
@@ -676,7 +678,7 @@ test("a rig process that requires prebuilt programs keys its tree once, and one 
     code: 0,
     stdout: "prebuilt\n".repeat(3),
     stderr: "",
-    scans: 1,
+    scans: 2,
   });
   expect(checks("")).toEqual({ code: 0, stdout: "prebuilt\n".repeat(3), stderr: "", scans: 3 });
 });
@@ -709,6 +711,52 @@ test("a rig process that keys its tree once reads the key again as it ends, and 
       "skill-scenarios: the checkout changed while the rig ran: its tree key was tree-one when the rig started and is tree-two as it ends\n",
   });
   expect(run("", true)).toEqual({ code: 0, stdout: "ran one\n", stderr: "" });
+});
+
+test("the tree key's check outlasts each exit handler on_exit sets or off_exit drops, keeps a failing shell's status, and runs on a signal", () => {
+  const current = path.join(freshDir("rig-tree-key-handlers"), "current");
+  const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(entry, { recursive: true });
+  const keys = path.join(current, "key");
+  writeFileSync(path.join(entry, "label-texts.sh"), `cat ${JSON.stringify(keys)}\n`);
+  const changed =
+    "skill-scenarios: the checkout changed while the rig ran: its tree key was tree-one when the rig started and is tree-two as it ends\n";
+  const run = (...body: string[]) => {
+    writeFileSync(keys, "tree-one\n");
+    return bash(
+      [
+        "set -euo pipefail",
+        ...["fail", "on_exit", "off_exit", "prebuilt_tree_key", "prebuilt_tree_unchanged"].map(fn),
+        "root=$1",
+        'cleanup() { echo "cleanup saw $?"; }',
+        "prebuilt_tree_key",
+        ...body,
+      ].join("\n"),
+      [realpathSync(current)],
+      { SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+    );
+  };
+  const plant = `echo tree-two >${JSON.stringify(keys)}`;
+  expect(run("on_exit cleanup", plant)).toEqual({
+    code: 1,
+    stdout: "cleanup saw 0\n",
+    stderr: changed,
+  });
+  expect(run("on_exit cleanup", "false")).toEqual({
+    code: 1,
+    stdout: "cleanup saw 1\n",
+    stderr: "",
+  });
+  expect(run("on_exit cleanup", "off_exit", plant)).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: changed,
+  });
+  expect(run("on_exit cleanup", plant, 'kill -TERM "$$"', "sleep 5")).toEqual({
+    code: 1,
+    stdout: "cleanup saw 143\n",
+    stderr: changed,
+  });
 });
 
 test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and its key verb reads the tree", () => {

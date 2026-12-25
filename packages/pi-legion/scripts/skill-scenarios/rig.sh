@@ -952,7 +952,7 @@ cmd_profile() {
   printf '%s\n' "$digest" >"$P/pin-sha256"
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
   touch "$P/ready"
-  trap - EXIT HUP INT TERM
+  off_exit
   cat "$P/built-from"
 }
 
@@ -1427,10 +1427,15 @@ stop_run() {
 
 on_exit() {
   # shellcheck disable=SC2064 # the handler's name, expanded now on purpose
-  trap "$1" EXIT
+  trap "$1${tree_key_cached:+; prebuilt_tree_unchanged}" EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+}
+
+off_exit() {
+  if [ -n "${tree_key_cached:-}" ]; then trap prebuilt_tree_unchanged EXIT; else trap - EXIT; fi
+  trap - HUP INT TERM
 }
 
 skill_reads() {
@@ -1475,11 +1480,14 @@ start_listener() {
 
 # Under SKILL_SCENARIOS_REQUIRE_PREBUILT the checkout is the test's copy, so each rig process keys
 # its tree once, and label-texts.sh takes that key too. That key stands for the tree only if nothing
-# changes the copy while the rig runs, so the rig reads it again as it ends.
+# changes the copy while the rig runs, so any shell that caches it reads it again as it exits: the
+# EXIT handler set here, which on_exit and off_exit keep after the handlers they set or drop.
 prebuilt_tree_key() {
   [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] || return 0
   RIG_TEXTS_TREE_KEY=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
   export RIG_TEXTS_TREE_KEY
+  tree_key_cached=1
+  trap prebuilt_tree_unchanged EXIT
 }
 
 prebuilt_tree_unchanged() {
@@ -2104,7 +2112,7 @@ judge_profiles() {
       printf 'asd-ste100 %s\n' "$(cd "$root/skills/asd-ste100" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     } >"$dir/built-from"
     touch "$dir/ready"
-    trap - EXIT HUP INT TERM
+    off_exit
   fi
   exec 9>&-
 }
@@ -4408,7 +4416,6 @@ rig_main() {
   owner-cases-session) shift && cmd_owner_cases_session "$@" ;;
   *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' && exit 2 ;;
   esac
-  prebuilt_tree_unchanged
 }
 
 rig_main "$@"
