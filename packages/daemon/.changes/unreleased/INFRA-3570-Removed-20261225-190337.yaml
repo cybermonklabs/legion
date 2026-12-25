@@ -3,8 +3,8 @@ body: >-
   `legion claims spawn --prompt-file` and the operator's role-prompt override are gone: every claim
   launches on the role prompt the daemon composes, from Legion's role parts, the issue's plan and
   the repository's `.legion/roles`. A client from before this release may still send `prompt` in a
-  spawn, which the daemon reads nothing from; its answer carries the header
-  `Legion-Prompt-Not-Read` and the body a spawn without `prompt` gets.
+  spawn, which the daemon reads nothing from; where that text is not empty, its answer carries the
+  header `Legion-Prompt-Not-Read`, and the body is the one a spawn without `prompt` gets.
 time: 2026-12-25T19:03:37Z
 custom:
     Issue: INFRA-3570

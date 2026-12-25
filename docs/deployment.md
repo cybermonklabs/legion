@@ -1655,7 +1655,6 @@ A name in no row of this table is the pane's as the daemon holds it.
   claim's other secret files and pruned with them, and Oh My Pi is passed that file's path as
   `--append-system-prompt <path>`, Claude Code as `--append-system-prompt-file <path>`, so no
   prompt travels as one argument and none is bounded by the 131,072 bytes Linux allows one.
-  An operator can pass `--prompt-file` to `legion claims spawn` to replace the built-in role parts for that claim.
 - **An edited instructions file needs no restart.** The daemon reads the deployment's
   `instructions` and each declared arm's `instructions` at boot, and again before every launch,
   into its own copy under the state directory, so the next launch carries the edit. A role already

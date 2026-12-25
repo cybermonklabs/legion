@@ -1556,22 +1556,17 @@ func (s *heldStepStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 
 func (s *heldStepStore) open() { s.opened.Do(func() { close(s.release) }) }
 
-// A client from before the daemon composed every role prompt still sends its spawn's `prompt`. The
-// spawn goes ahead: the agent launches on the role prompt the daemon composed, the daemon reads
-// nothing from the member, and the answer's header says so (api.PromptNotReadHeader). The body is
-// the one a spawn without `prompt` gets, since that client decodes it strictly: a key it does not
-// know would fail it after its claim launched.
 func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
-	const old = "You have no work to do. Reply ready and wait."
-	spawn := func(issue, prompt string) (http.Header, []byte) {
+	old := "You have no work to do. Reply ready and wait."
+	spawn := func(issue string, prompt *string) (http.Header, []byte) {
 		t.Helper()
 		body := map[string]string{"tree": issue, "issue": issue, "role": string(claim.RoleArchitect)}
-		if prompt != "" {
-			body["prompt"] = prompt
+		if prompt != nil {
+			body["prompt"] = *prompt
 		}
 		encoded, err := json.Marshal(body)
 		if err != nil {
@@ -1592,7 +1587,7 @@ func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 			t.Fatalf("read the answer to the spawn of %s: %v", issue, err)
 		}
 		if response.StatusCode != http.StatusCreated {
-			t.Fatalf("spawn of %s with prompt %q = %d %s, want 201", issue, prompt, response.StatusCode, answer)
+			t.Fatalf("spawn of %s with prompt %v = %d %s, want 201", issue, prompt, response.StatusCode, answer)
 		}
 		return response.Header, answer
 	}
@@ -1605,7 +1600,7 @@ func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 		return slices.Sorted(maps.Keys(fields))
 	}
 
-	header, answer := spawn("LEGION-1", old)
+	header, answer := spawn("LEGION-1", &old)
 	if note := header.Get(api.PromptNotReadHeader); !strings.Contains(note, "composes") {
 		t.Errorf("the answer's %s = %q, want it to say the daemon composes the role prompt", api.PromptNotReadHeader, note)
 	}
@@ -1615,12 +1610,20 @@ func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 	if err := strict.Decode(&spawned); err != nil {
 		t.Fatalf("a strict reader of the operator's claim answer refuses the answer to the old client's spawn %s: %v", answer, err)
 	}
-	plainHeader, plain := spawn("LEGION-2", "")
+	plainHeader, plain := spawn("LEGION-2", nil)
 	if note := plainHeader.Get(api.PromptNotReadHeader); note != "" {
 		t.Errorf("a spawn with no prompt answered %s = %q, want none", api.PromptNotReadHeader, note)
 	}
 	if got, want := keys(answer), keys(plain); !slices.Equal(got, want) {
 		t.Errorf("the old client's spawn answered the keys %q, want a spawn's with no prompt, %q", got, want)
+	}
+	empty := ""
+	emptyHeader, emptyAnswer := spawn("LEGION-3", &empty)
+	if note := emptyHeader.Get(api.PromptNotReadHeader); note != "" {
+		t.Errorf("a spawn whose prompt is empty answered %s = %q, want none: the daemon read nothing to tell of", api.PromptNotReadHeader, note)
+	}
+	if got, want := keys(emptyAnswer), keys(plain); !slices.Equal(got, want) {
+		t.Errorf("the spawn with an empty prompt answered the keys %q, want a spawn's with no prompt, %q", got, want)
 	}
 	spec := lastLaunch(t, rt, spawned.Token)
 	if want := composedRootArchitect(t, cfg.StateDir); !slices.Equal(spec.Prompt.RolePromptPaths, want) {
@@ -1633,8 +1636,6 @@ func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 	}
 }
 
-// composedRootArchitect is the role prompt the daemon composes for a root's architect, as paths of
-// the parts boot snapshotted below stateDir (prompts.New, prompts.Composer.Compose).
 func composedRootArchitect(t *testing.T, stateDir string) []string {
 	t.Helper()
 	shipped := t.TempDir()

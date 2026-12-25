@@ -1202,7 +1202,7 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	d.wantNothingReached()
 }
 
-func TestClaimsSpawnRefusesAPromptFileItCannotRead(t *testing.T) {
+func TestClaimsSpawnRefusesTheRemovedPromptFileFlag(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
 	absent := filepath.Join(t.TempDir(), "absent.md")
@@ -1211,8 +1211,8 @@ func TestClaimsSpawnRefusesAPromptFileItCannotRead(t *testing.T) {
 
 	code, out, errb := d.claims(args...)
 
-	if code != 1 || out != "" || !strings.HasPrefix(errb, "legion claims spawn: ") || !strings.Contains(errb, absent) {
-		t.Fatalf("exit %d, stdout %q, stderr %q; want 1 naming %s", code, out, errb, absent)
+	if code != 2 || out != "" || !strings.Contains(errb, "unknown flag: --prompt-file") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 2 naming the unknown flag: the daemon composes every role prompt", code, out, errb)
 	}
 	d.wantNothingReached()
 }
