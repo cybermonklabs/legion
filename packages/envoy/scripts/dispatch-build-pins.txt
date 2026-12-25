@@ -1,7 +1,3 @@
-# A change to a release commit below, or to a release of MODULE.bazel, also regenerates
-# dispatch-release-go-modules.lock, the sha256 of each Go module file those releases build with:
-# bash packages/envoy/scripts/dispatch-release-go-modules-lock.sh <each release commit>
-# Until the lock covers the same commits, the build fails and names that command.
 PREVIOUS_RELEASE_COMMIT=854c264ee3aa8477c7c4077acd9e76796c06094d
 FIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9
 FIRST_ROLLOUT_TAG=legion-envoy-v30.20.2
