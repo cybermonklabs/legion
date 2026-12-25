@@ -44,9 +44,11 @@ body: |-
   answers the callback's error, and the caller's later callbacks do not run. The load test's report reads
   the timers from the server's own `/metrics`, a run on the VM deployment too, and sums each
   bucket's increase from one scrape to the next, so a step with `--restart-at` counts the waits
-  the old Dispatch timed up to its last scrape and those the new one timed; its histogram
-  percentiles take the upper nearest rank, so the p99 of two observations is the slower one's
-  bucket; and its commit-order lock probe, whose lock no build takes any more, is gone.
+  the old Dispatch timed up to its last scrape before the restart and those the new one timed
+  from its start, even where the restart ends before the window's second scrape that worked;
+  its histogram percentiles take the upper nearest rank, so the p99 of two observations is the
+  slower one's bucket; and its commit-order lock probe, whose lock no build takes any more, is
+  gone.
   Lock-wait and trace readers use the registry's sent statement, including its timing select.
   A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning that
   names the key and `advisory_locks` and says to rerun the step against a Dispatch build with the

@@ -25,14 +25,21 @@ type lockTimer struct {
 	AboveMs *float64 `json:"above_ms,omitempty"`
 }
 
-type lockScrapes struct{ latest, increase map[string]float64 }
+type lockScrapes struct {
+	latest, increase map[string]float64
+	restarted        bool
+}
 
 func (l *lockScrapes) add(series map[string]float64) {
-	if l.latest == nil {
+	restarted := l.restarted
+	l.restarted = false
+	if l.latest == nil && !restarted {
 		l.latest, l.increase = series, map[string]float64{}
 		return
 	}
-	restarted := false
+	if l.increase == nil {
+		l.increase = map[string]float64{}
+	}
 	for key, before := range l.latest {
 		if v, ok := series[key]; !ok || v < before {
 			restarted = true

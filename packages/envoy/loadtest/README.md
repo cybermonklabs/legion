@@ -3504,10 +3504,11 @@ Under `-allow-foreign` without `-metrics`, every sample is skipped.
 Dispatch's advisory-lock registry (`internal/dispatch/store/advisorystore`) times each lock its Go code takes, in the process, and serves two histograms on `/metrics`, labelled by the lock's registry row alone:
 `envoy_dispatch_advisory_lock_wait_seconds`, the time of the lock statement, and `envoy_dispatch_advisory_lock_hold_seconds`, from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection.
 A lock that only SQL takes (in a migration's function or trigger) has no series.
-The table reads, for each lock whose waits or holds moved, the increase of the two histograms over the in-window scrapes that worked, which the sampler keeps apart from its samples, and needs two such scrapes.
+The table reads, for each lock whose waits or holds moved, the increase of the two histograms over the in-window scrapes that worked, which the sampler keeps apart from its samples, and needs two such scrapes, or one after a restart.
 A bucket's increase is the sum of its increase from each such scrape to the next, where a series that the scrape before lacks counts from 0.
-A scrape in which a series fell, or that lacks a series the scrape before held, comes from a restarted Dispatch (`--restart-at`), whose histograms start again from 0, so each of its series counts whole:
-the table counts the waits and holds the old Dispatch timed up to its last scrape and those the new one timed from its start.
+A restarted Dispatch's histograms start again from 0, so each series of its first scrape counts whole: the first scrape after `--restart-at`'s restart ends, even where it is the window's first scrape that worked, and any scrape in which a series fell, or that lacks a series the scrape before held.
+A scrape taken while the restart runs, which either Dispatch may answer, counts nothing.
+So the table counts the waits and holds the old Dispatch timed up to its last scrape before the restart and those the new one timed from its start.
 A step with no lock series in its scrapes (a Dispatch build before the registry, or every scrape skipped) has one row of `-`.
 A `summary.json` that a `loadgen` before the registry wrote holds `commit_order_lock`, the reading of its commit-order lock probe, which is gone with the lock it watched:
 `tables`, `curves` and `step-check` read the step and warn, naming the key and `advisory_locks`, with `would_refuse=true` and nothing of that reading, which no table shows.

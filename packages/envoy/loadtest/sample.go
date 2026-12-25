@@ -163,6 +163,13 @@ func (s *sampler) setRestarting(name string) {
 	s.mu.Unlock()
 }
 
+func (s *sampler) endRestart(newProcess bool) {
+	s.mu.Lock()
+	s.restarting = ""
+	s.locks.restarted = s.locks.restarted || newProcess
+	s.mu.Unlock()
+}
+
 func (s *sampler) sampleNow() {
 	select {
 	case s.kick <- struct{}{}:
@@ -510,7 +517,7 @@ func (s *sampler) all() []sample {
 
 func (s *sampler) keep(sm sample) {
 	locks := takeLockSeries(sm.Metrics)
-	if sm.InWindow && sm.Metrics != nil {
+	if sm.InWindow && sm.Metrics != nil && s.restarting == "" {
 		s.locks.add(locks)
 	}
 	s.samples = append(s.samples, sm)

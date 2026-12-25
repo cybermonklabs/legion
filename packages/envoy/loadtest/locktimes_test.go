@@ -101,7 +101,9 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 // each scrape's increase over the one before it and counts a restarted Dispatch's scrape whole:
 // a lock's waits on both sides of the restart count, a lock taken only before it keeps its waits,
 // and the restarted Dispatch's boot counts its own take of the migration lock, though that series
-// reads 1 as the first Dispatch's did.
+// reads 1 as the first Dispatch's did. A restart that ends before the second scrape that worked
+// counts the new Dispatch's first scrape whole too, not as the window's baseline, and a scrape
+// taken while the restart runs, which either Dispatch may have answered, counts nothing.
 func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 	t.Parallel()
 	waits := func(lock string, fast, slow int) string {
@@ -115,32 +117,58 @@ func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 		return b.String()
 	}
 	at := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
-	s := &sampler{}
-	for i, scrape := range []string{
+	keep := func(s *sampler, scrape string) {
+		m, err := parseMetrics(strings.NewReader(scrape), metricsPrefixes...)
+		if err != nil {
+			t.Fatalf("scrape %d: %v", len(s.samples)+1, err)
+		}
+		s.keep(sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, Metrics: m})
+	}
+	ms := func(v float64) *float64 { return &v }
+	read := func(what string, s *sampler, want map[string]advisoryLockTimes) {
+		gotJSON, _ := json.Marshal(summarizeAdvisoryLocks(s.advisoryLocks()))
+		wantJSON, _ := json.Marshal(want)
+		if string(gotJSON) != string(wantJSON) {
+			t.Errorf("advisory_locks %s = %s\nwant %s", what, gotJSON, wantJSON)
+		}
+	}
+
+	between := &sampler{}
+	for _, scrape := range []string{
 		waits("owner-lock/project", 10, 0) + waits("migration", 1, 0) + waits("issue-rank", 5, 0),
 		waits("owner-lock/project", 14, 1) + waits("migration", 1, 0) + waits("issue-rank", 6, 0),
 		waits("owner-lock/project", 2, 1) + waits("migration", 1, 0),
 		waits("owner-lock/project", 3, 1) + waits("migration", 1, 0) + waits("duty-lease", 2, 0),
 	} {
-		m, err := parseMetrics(strings.NewReader(scrape), metricsPrefixes...)
-		if err != nil {
-			t.Fatalf("scrape %d: %v", i+1, err)
-		}
-		s.keep(sample{At: at.Add(time.Duration(i) * 5 * time.Second), InWindow: true, Metrics: m})
+		keep(between, scrape)
 	}
-	got := summarizeAdvisoryLocks(s.advisoryLocks())
-	ms := func(v float64) *float64 { return &v }
-	want := map[string]advisoryLockTimes{
+	read("across a restart", between, map[string]advisoryLockTimes{
 		"owner-lock/project": {Wait: lockTimer{Count: 9, P50Ms: ms(1), P99Ms: ms(2000)}},
 		"migration":          {Wait: lockTimer{Count: 1, P50Ms: ms(1), P99Ms: ms(1)}},
 		"issue-rank":         {Wait: lockTimer{Count: 1, P50Ms: ms(1), P99Ms: ms(1)}},
 		"duty-lease":         {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}},
+	})
+
+	afterTheNew := map[string]advisoryLockTimes{
+		"owner-lock/project": {Wait: lockTimer{Count: 6, P50Ms: ms(1), P99Ms: ms(2000)}},
+		"migration":          {Wait: lockTimer{Count: 1, P50Ms: ms(1), P99Ms: ms(1)}},
+		"issue-rank":         {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}},
 	}
-	gotJSON, _ := json.Marshal(got)
-	wantJSON, _ := json.Marshal(want)
-	if string(gotJSON) != string(wantJSON) {
-		t.Fatalf("advisory_locks across a restart = %s\nwant %s", gotJSON, wantJSON)
-	}
+	first := &sampler{}
+	first.setRestarting("dispatch")
+	first.endRestart(true)
+	keep(first, waits("owner-lock/project", 3, 1)+waits("migration", 1, 0))
+	keep(first, waits("owner-lock/project", 5, 1)+waits("migration", 1, 0)+waits("issue-rank", 2, 0))
+	read("across a restart before the second scrape", first, afterTheNew)
+
+	during := &sampler{}
+	keep(during, waits("owner-lock/project", 10, 0))
+	during.setRestarting("dispatch")
+	keep(during, waits("owner-lock/project", 1, 0)+waits("migration", 1, 0))
+	during.endRestart(true)
+	keep(during, waits("owner-lock/project", 3, 1)+waits("migration", 1, 0))
+	keep(during, waits("owner-lock/project", 5, 1)+waits("migration", 1, 0)+waits("issue-rank", 2, 0))
+	read("with a scrape of the new Dispatch while the restart runs", during, afterTheNew)
 }
 
 // A wait past the last finite bound reads as above it, never as a bound it did not reach.
