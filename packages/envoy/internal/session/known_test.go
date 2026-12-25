@@ -408,7 +408,7 @@ func awaitKnown(t *testing.T, what string, holds func() bool) {
 // If this test fails because it is brittle, delete it.
 func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
-	known, conn, grant, logged := knownOverBusGrant(t, 200*time.Millisecond, time.Second)
+	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second)
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -716,30 +716,4 @@ func (j *heldFirstWatchJS) Watch(ctx context.Context, keys string, opts ...jetst
 		}
 	}
 	return j.KeyValue.Watch(ctx, keys, opts...)
-}
-
-func knownOverBusGrant(t *testing.T, first, longest time.Duration) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
-	t.Helper()
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
-		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(first),
-	)...)
-	conn := bustest.Fixture(client.Conn)
-	logs := &lockedWriter{}
-	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
-		WithKnownSessionReplicas(1),
-		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		withKnownSessionRetry(first, longest),
-	)...)
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	cacheReady(t, known)
-	if !known.Opened() {
-		t.Fatal("the store does not report its bucket open before the grant is taken away")
-	}
-	return known, conn, grant, logs.String
 }
