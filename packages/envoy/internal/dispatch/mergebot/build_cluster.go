@@ -15,11 +15,11 @@ var errBuildTesterMissing = errors.New("dispatch: merge bot: the build-service t
 
 // BuildJob is a Job as the manager or a worker holds it.
 type BuildJob struct {
-	Name, UID        string
-	Labels           map[string]string
-	CreatedAt        time.Time
-	Complete, Failed bool
-	FailedReason     string
+	Name, UID              string
+	Labels                 map[string]string
+	CreatedAt, CompletedAt time.Time
+	Complete, Failed       bool
+	FailedReason           string
 }
 
 // BuildWorkload is the Kueue Workload of a manager Job.
@@ -74,6 +74,41 @@ type BuildWorker interface {
 
 // ErrBuildWorkerUnavailable means no client is configured for the admitted worker.
 var ErrBuildWorkerUnavailable = errors.New("build service: no endpoint for worker")
+
+// BuildWatchQuery selects one attempt's objects of one resource on one worker.
+type BuildWatchQuery struct {
+	Cluster, Resource, Label, Token string
+}
+
+const (
+	BuildWatchJobs = "jobs"
+	BuildWatchPods = "pods"
+)
+
+// BuildWatchObject is a worker object and its Kubernetes resourceVersion.
+type BuildWatchObject struct {
+	Version string    `json:"version"`
+	Token   string    `json:"token"`
+	Job     *BuildJob `json:"job,omitempty"`
+	Pod     *BuildPod `json:"pod,omitempty"`
+}
+
+// BuildWatchBatch couples a cursor with the objects that must be recorded before it advances.
+// A list returns a snapshot. A watch returns a single object or a bookmark.
+type BuildWatchBatch struct {
+	Version string             `json:"version"`
+	Objects []BuildWatchObject `json:"objects,omitempty"`
+}
+
+// BuildWatchSource opens token-filtered worker API streams.
+type BuildWatchSource interface {
+	Clusters() []string
+	ListWatch(ctx context.Context, query BuildWatchQuery) (BuildWatchBatch, error)
+	Watch(ctx context.Context, query BuildWatchQuery, version string, consume func(BuildWatchBatch) error) error
+}
+
+// ErrBuildWatchExpired means the worker no longer retains the requested resourceVersion.
+var ErrBuildWatchExpired = errors.New("build service: worker watch history expired")
 
 // BuildObject is one stored object at one generation.
 type BuildObject struct {

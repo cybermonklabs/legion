@@ -88,7 +88,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	}
 	bot := newMergeBot(boot, nil, nil, api.Deps{}, nil, mergeBotWriter{})
 	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil ||
-		bot.BuildTester.Manager == nil || bot.BuildTester.Worker == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
+		bot.BuildTester.Manager == nil || bot.BuildTester.Watcher == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
 	}
 	// With no credentials the tester is not built, and the bot, set to it, starts no staging.

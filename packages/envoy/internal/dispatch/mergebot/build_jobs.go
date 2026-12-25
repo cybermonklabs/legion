@@ -246,12 +246,6 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	delete(meta, "resourceVersion")
 	meta["generateName"] = req.Name + "-"
 	meta["namespace"] = s.Namespace
-	labels, _ := meta["labels"].(map[string]any)
-	if labels == nil {
-		labels = map[string]any{}
-	}
-	labels[s.TokenLabel] = req.Token
-	meta["labels"] = labels
 	spec, _ := job["spec"].(map[string]any)
 	if spec == nil {
 		return nil, errors.New("build-service tester: the Job template has no spec")
@@ -259,6 +253,19 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	deadline := int64(s.Deadline / time.Second)
 	spec["activeDeadlineSeconds"] = deadline
 	podTemplate, _ := spec["template"].(map[string]any)
+	podMeta, _ := podTemplate["metadata"].(map[string]any)
+	if podMeta == nil {
+		podMeta = map[string]any{}
+		podTemplate["metadata"] = podMeta
+	}
+	for _, metadata := range []map[string]any{meta, podMeta} {
+		labels, _ := metadata["labels"].(map[string]any)
+		if labels == nil {
+			labels = map[string]any{}
+			metadata["labels"] = labels
+		}
+		labels[s.TokenLabel] = req.Token
+	}
 	podSpec, _ := podTemplate["spec"].(map[string]any)
 	if podSpec == nil {
 		return nil, errors.New("build-service tester: the Job template has no pod spec")

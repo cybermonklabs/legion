@@ -14,7 +14,7 @@ create table merge_bot_build_journal (
     staging uuid,
     push integer,
     kind text not null check (kind in (
-        'job_intent', 'job_created', 'job_create_unknown', 'job_admitted', 'job_worker',
+        'job_intent', 'job_created', 'job_create_unknown', 'job_admitted', 'job_worker', 'worker_watch',
         'pod_seen', 'pod_end', 'job_lost', 'job_deleted', 'refusal', 'result', 'evidence'
     )),
     job text not null,

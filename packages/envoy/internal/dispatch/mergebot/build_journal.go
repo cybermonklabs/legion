@@ -23,6 +23,8 @@ const (
 	BuildJobAdmitted = "job_admitted"
 	// BuildJobWorker binds the UID of the worker's copy of the Job, after its token was checked.
 	BuildJobWorker = "job_worker"
+	// BuildWorkerWatch commits worker observations and their replay cursor in one row.
+	BuildWorkerWatch = "worker_watch"
 	// BuildPodSeen is Dispatch's own witness of a pod of the worker Job: name, UID and owner UID.
 	BuildPodSeen = "pod_seen"
 	// BuildPodEnd is a pod's end, recorded before Kueue deletes the pod: phase, the end of each
@@ -43,7 +45,7 @@ const (
 
 // BuildEventKinds is every kind the journal stores, which its column's check lists.
 var BuildEventKinds = []string{
-	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
+	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker, BuildWorkerWatch,
 	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence,
 }
 
@@ -71,28 +73,30 @@ const (
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
 // run; a refusal can name no run.
 type BuildEvent struct {
-	Repo        string
-	Staging     uuid.UUID
-	Push        int
-	Kind        string
-	Job         string
-	Name        string            `json:",omitempty"`
-	Token       string            `json:",omitempty"`
-	Role        string            `json:",omitempty"`
-	Part        int               `json:",omitempty"`
-	Arch        string            `json:",omitempty"`
-	UID         string            `json:",omitempty"`
-	Worker      string            `json:",omitempty"`
-	Pod         *BuildPod         `json:",omitempty"`
-	Reason      string            `json:",omitempty"`
-	Result      string            `json:",omitempty"`
-	Labels      map[string]string `json:",omitempty"`
-	Digest      string            `json:",omitempty"`
-	Objects     []BuildObjectRef  `json:",omitempty"`
-	GroupExit   string            `json:",omitempty"`
-	FailedParts []BuildFailedPart `json:",omitempty"`
-	At          time.Time
-	RecordedAt  time.Time `json:"-"`
+	Repo          string
+	Staging       uuid.UUID
+	Push          int
+	Kind          string
+	Job           string
+	Name          string            `json:",omitempty"`
+	Token         string            `json:",omitempty"`
+	Role          string            `json:",omitempty"`
+	Part          int               `json:",omitempty"`
+	Arch          string            `json:",omitempty"`
+	UID           string            `json:",omitempty"`
+	Worker        string            `json:",omitempty"`
+	Pod           *BuildPod         `json:",omitempty"`
+	Reason        string            `json:",omitempty"`
+	Result        string            `json:",omitempty"`
+	Labels        map[string]string `json:",omitempty"`
+	Digest        string            `json:",omitempty"`
+	Objects       []BuildObjectRef  `json:",omitempty"`
+	GroupExit     string            `json:",omitempty"`
+	FailedParts   []BuildFailedPart `json:",omitempty"`
+	WatchResource string            `json:",omitempty"`
+	Watch         *BuildWatchBatch  `json:",omitempty"`
+	At            time.Time
+	RecordedAt    time.Time `json:"-"`
 }
 
 // BuildJournal is the build-service tester's journal.
@@ -116,6 +120,7 @@ type buildJobState struct {
 	pods                             map[string]BuildPod
 	podOrder                         []string
 	ended                            map[string]bool
+	watches                          map[buildWatchKey]buildWatchState
 	lost                             string
 	deleted                          bool
 }
@@ -171,6 +176,17 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			j.admitted, j.admittedAt, j.worker = true, e.At, e.Worker
 		case BuildJobWorker:
 			j.workerUID = e.UID
+		case BuildWorkerWatch:
+			if e.Watch == nil || (e.WatchResource != BuildWatchJobs && e.WatchResource != BuildWatchPods) {
+				continue
+			}
+			if j.watches == nil {
+				j.watches = make(map[buildWatchKey]buildWatchState)
+			}
+			key := buildWatchKey{e.Worker, e.WatchResource}
+			state := j.watches[key]
+			state.record(e.WatchResource, *e.Watch)
+			j.watches[key] = state
 		case BuildPodSeen, BuildPodEnd:
 			if e.Pod == nil {
 				continue

@@ -20,12 +20,14 @@ type BuildTester struct {
 	Settings BuildSettings
 	Manager  BuildManager
 	Worker   BuildWorker
+	Watcher  BuildWatchSource
 	Bucket   BuildBucket
 	Journal  BuildJournal
 	Log      *slog.Logger
 
 	mu       sync.Mutex
 	lastRead map[string]time.Time
+	watches  map[buildWatchRun]map[string]*buildWatchAttempt
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }
@@ -108,7 +110,14 @@ func (t *BuildTester) due(s Staging, push int, now time.Time) bool {
 }
 
 // Read moves the run of the staging's push one step and gives its state.
-func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now time.Time) (BuildRead, error) {
+func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now time.Time) (out BuildRead, err error) {
+	if t.Watcher != nil {
+		defer func() {
+			if err == nil && out.State != BuildPending {
+				t.stopWorkerWatches(s, push.N)
+			}
+		}()
+	}
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 	if err != nil {
 		return BuildRead{}, err
@@ -281,6 +290,14 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req build
 	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}); err != nil {
 		return err
 	}
+	if t.Watcher != nil {
+		attempt := t.startWorkerWatches(ctx, s, push, &buildJobState{name: req.Name, token: req.Token}, now)
+		select {
+		case <-attempt.ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	name, uid, err := t.Manager.CreateJob(ctx, job)
 	switch {
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
@@ -305,6 +322,10 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 	}
 	if j.unknown || !j.created {
 		return lose("the create's outcome is unknown, so a Job of its name and token is not Dispatch's")
+	}
+	var watch *buildWatchAttempt
+	if t.Watcher != nil {
+		watch = t.startWorkerWatches(ctx, s, push, j, now)
 	}
 	byToken, err := t.Manager.ListJobs(ctx, t.Settings.TokenLabel, j.token)
 	if err != nil {
@@ -372,12 +393,37 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		}
 		return lose(fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace))
 	}
-	copyJob, found, err := t.Worker.GetJob(ctx, j.worker, j.jobName)
-	if errors.Is(err, ErrBuildWorkerUnavailable) {
-		return lose(err.Error())
-	}
-	if err != nil {
-		return moved, err
+	var copyJob BuildJob
+	if t.Watcher != nil {
+		if !slices.Contains(t.Watcher.Clusters(), j.worker) {
+			return lose(fmt.Sprintf("%s %q", ErrBuildWorkerUnavailable, j.worker))
+		}
+		var why string
+		copyJob, found, why = j.watchedWorkerJob()
+		if why != "" {
+			return lose(why)
+		}
+		boundUID := j.workerUID
+		if found {
+			boundUID = copyJob.UID
+		}
+		if t.Worker != nil && boundUID != "" {
+			live, exists, err := t.Worker.GetJob(ctx, j.worker, j.jobName)
+			if err != nil {
+				return moved, err
+			}
+			if exists && (live.UID != boundUID || live.Labels[t.Settings.TokenLabel] != j.token) {
+				return lose("the worker's copy of the Job no longer matches its observed UID and token")
+			}
+		}
+	} else {
+		copyJob, found, err = t.Worker.GetJob(ctx, j.worker, j.jobName)
+		if errors.Is(err, ErrBuildWorkerUnavailable) {
+			return lose(err.Error())
+		}
+		if err != nil {
+			return moved, err
+		}
 	}
 	if !found {
 		if j.workerUID == "" && !job.Complete {
@@ -398,9 +444,14 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		}
 	}
 	if j.workerUID != "" {
-		pods, err := t.Worker.Pods(ctx, j.worker, j.workerUID)
-		if err != nil {
-			return moved, err
+		var pods []BuildPod
+		if t.Watcher != nil {
+			pods = j.watchedWorkerPods()
+		} else {
+			pods, err = t.Worker.Pods(ctx, j.worker, j.workerUID)
+			if err != nil {
+				return moved, err
+			}
 		}
 		for _, p := range pods {
 			if p.OwnerUID != j.workerUID {
@@ -438,6 +489,15 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 				j.ended[p.UID] = true
 			}
 			moved = true
+		}
+	}
+	if watch != nil && job.Complete && !j.hasTerminalPod() {
+		since := job.CompletedAt
+		if watch.started.After(since) {
+			since = watch.started
+		}
+		if now.Before(since.Add(t.Settings.Interval)) {
+			delete(seen, j.name)
 		}
 	}
 	return moved, nil

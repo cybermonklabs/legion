@@ -198,6 +198,6 @@ func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log
 	if err != nil {
 		return nil, fmt.Errorf("mergebotbuild: Cloud Storage client: %w", err)
 	}
-	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Worker: workers,
+	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Worker: workers, Watcher: workers,
 		Bucket: Bucket{Handle: client.Bucket(l.Settings.Bucket)}, Journal: journal, Log: log}, nil
 }
