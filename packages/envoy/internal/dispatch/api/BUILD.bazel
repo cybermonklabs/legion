@@ -477,6 +477,7 @@ go_test_part(
             "TestSearchRerankKeepsNamedKeysAndOwnersAhead",
             "TestSearchReranksBeforePaginationAndKeepsOrderOnFailure",
             "TestSearchWithoutRerankerMatchesBaseline",
+            "TestStatusCommentRerankerReceivesVisibleText",
         ]),
         "-test.v",
     ],
