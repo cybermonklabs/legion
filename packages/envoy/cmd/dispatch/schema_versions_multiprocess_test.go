@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -409,10 +411,9 @@ func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
-func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) []byte {
-	t.Helper()
-	fragment := page.Doc.GetXmlFragment("prosemirror")
-	update, err := page.Send(func(txn *crdt.Transaction) {
+func legacyTaskEdit(doc *crdt.Doc, id string) func(*crdt.Transaction) {
+	fragment := doc.GetXmlFragment("prosemirror")
+	return func(txn *crdt.Transaction) {
 		task := crdt.NewYXmlElement("plan_task")
 		fragment.InsertElement(txn, len(fragment.Children()), task)
 		task.SetAttributeValue(txn, pmdoc.BlockIDAttr, id)
@@ -424,11 +425,12 @@ func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) []byt
 		text := crdt.NewYXmlText()
 		paragraph.InsertText(txn, 0, text)
 		text.Insert(txn, 0, "Metadata the stale process cannot read.", nil)
-	})
-	if err != nil {
-		t.Fatalf("send legacy task %s: %v", id, err)
 	}
-	tree, err := pmdoc.Read(fragment)
+}
+
+func requireLegacyTaskMetadata(t *testing.T, doc *crdt.Doc, id string) {
+	t.Helper()
+	tree, err := pmdoc.Read(doc.GetXmlFragment("prosemirror"))
 	if err != nil {
 		t.Fatalf("read locally written legacy task %s: %v", id, err)
 	}
@@ -436,14 +438,14 @@ func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) []byt
 		if node.Type == "plan_task" && node.ID() == id {
 			_, skills := node.Attrs.Block["skills"]
 			_, docs := node.Attrs.Block["docs"]
-			if node.Attrs.Block["size"] != float64(45) || !skills || !docs {
-				t.Fatalf("local legacy task %s has attributes %#v, want size 45, skills and docs", id, node.Attrs.Block)
+			size := node.Attrs.Block["size"]
+			if !skills || !docs || size != float64(45) && size != float32(45) {
+				t.Fatalf("local legacy task %s has attributes %#v with size of type %T, want numeric 45, skills and docs", id, node.Attrs.Block, size)
 			}
-			return update
+			return
 		}
 	}
 	t.Fatalf("local update did not create legacy task %s", id)
-	return nil
 }
 
 func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable int) {
@@ -555,7 +557,6 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	if schema := pair.b.servedSchema(t); schema.Version != older.version {
 		t.Fatalf("held process serves schema %d, want stale %d", schema.Version, older.version)
 	}
-	editorState := crdt.EncodeStateAsUpdateV1(editor.Doc, nil)
 	storedState := crdt.EncodeStateAsUpdateV1(want, nil)
 	stages := 0
 	refused := func(t *testing.T, stage string, uninstalled bool) {
@@ -570,17 +571,29 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 				peer.Close()
 			}
 		}
-		doc := crdt.New()
-		t.Cleanup(doc.Destroy)
-		checkedPageApply(t, doc, editorState)
-		peer, scope := pair.b.openSchemaPage(t, document, older, doc)
+		for i := 1; i < stages; i++ {
+			id := "refused" + strconv.Itoa(i)
+			requireLegacyTaskMetadata(t, editor.Doc, id)
+			t.Logf("%s: obsolete editor holds %s for handshake replay", stage, id)
+		}
+		before := storedHead(t, pair, document)
+		peer, scope := pair.b.openSchemaPage(t, document, older, editor.Doc)
 		defer peer.Close()
 		if scope != "readonly" {
 			t.Errorf("%s: obsolete editor admitted %s, want readonly", stage, scope)
 		}
 		testwait.Receive(t, stage+": the initial document answer on the obsolete editor's socket", peer.Answers)
-		before := storedHead(t, pair, document)
-		update := writeLegacyTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
+		id := "refused" + strconv.Itoa(stages)
+		writer := checkedPageCopy(t, storedState, crdt.ClientID(73210+stages))
+		update := docspeer.Transact(writer, legacyTaskEdit(writer, id))
+		if len(update) == 0 {
+			t.Fatalf("%s: the legacy task %s made no update", stage, id)
+		}
+		checkedPageApply(t, peer.Doc, update)
+		requireLegacyTaskMetadata(t, peer.Doc, id)
+		if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+			t.Fatalf("%s: send legacy task %s: %v", stage, id, err)
+		}
 		observeUntil := time.Now().Add(3 * time.Second)
 		probe := checkedPageCopy(t, storedState, checkedPageControlClient)
 		outcome, err := crdt.ApplyUpdateV1Outcome(probe, update, nil)
@@ -605,7 +618,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if head != before {
 			t.Errorf("%s: accepted incompatible task metadata from obsolete editor during the three-second observation (stored head %d before, %d after)", stage, before, head)
 		}
-		t.Logf("%s: editor=%s; stored head %d before the write, %d after", stage, scope, before, head)
+		t.Logf("%s: editor=%s; fresh update=%s; stored head %d before dial, %d after observation", stage, scope, id, before, head)
 	}
 	t.Run("notify held", func(t *testing.T) {
 		refused(t, "notify held", true)
@@ -658,7 +671,10 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	defer control.Close()
 	testwait.Receive(t, "the initial document answer on the writable control's socket", control.Answers)
 	beforeControl := storedHead(t, pair, document)
-	writeLegacyTaskMetadata(t, control, "legacycontrol")
+	if _, err := control.Send(legacyTaskEdit(control.Doc, "legacycontrol")); err != nil {
+		t.Fatalf("send writable legacy task: %v", err)
+	}
+	requireLegacyTaskMetadata(t, control.Doc, "legacycontrol")
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, control), control.Doc, "the writable room after the legacy update")
 	testwait.Until(t, "writable room to store the legacy update", func() (int64, bool) {
 		head := storedHead(t, pair, document)
