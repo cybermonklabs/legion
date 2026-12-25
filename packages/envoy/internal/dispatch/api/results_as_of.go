@@ -16,7 +16,6 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
 }
 
-// The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
 func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	version, err := approvedVerificationVersion(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
@@ -51,7 +50,7 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	var typedTrees []typedBlockTree
 	visitTypedBlocks(tree, "check", texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
-		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []displaymodel.CheckResult{}
+		check.ArtifactID, check.Text, check.Results = artifactID, checkText(node), []displaymodel.CheckResult{}
 		checks = append(checks, check)
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)

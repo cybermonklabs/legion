@@ -26,7 +26,7 @@ var _ = declareRoute(routeDecl{
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
 		"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own repository, the nearest one above it, or its project's default), which a basis of that repository does not name, so a client reads it here in place of a read of the issue. " +
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
-		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
+		"The check's text keeps bare URLs, autolinks and dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
 		"Results come newest first by created_at (when the recording transaction began), then by id descending. A client reading one result per check reads the first. " +
 		"Results recorded in overlapping transactions can appear in either order. " +
@@ -337,10 +337,9 @@ var _ = declareRoute(routeDecl{
 		routeDescriptionNumbers.Sprintf("detail names the case in at most %d runes.\n\n", ciUnreadDetailRunes) +
 		"For pass or fail, line is - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. " +
 		"<check words>. In other states it is - Check <id> (before_merge): CI run <name> has no result " +
-		"(<case>). The line applies the same word and length rules as a recorded result. text can keep an " +
-		"issue key that line drops. Dispatch joins retained run-name words with single spaces. If any word " +
-		"must be removed, line uses the CI run the check names instead. ci_check and ci.run retain the name " +
-		"rather than that replacement.\n\n" +
+		"(<case>). The line applies the same rules as a recorded result. Dispatch joins the run name's words with single spaces. " +
+		"If the name is empty, contains a detected credential or exceeds the scan limit, the line reads the CI run the check names instead. " +
+		"ci_check and ci.run retain the name rather than that replacement.\n\n" +
 		"Each passing or failing head contributes a derived result. Its id is ci-run:<check run id>, role is " +
 		"ci and actor is {kind: github_app, id: <app slug>}. session is empty. run names the run. surface, " +
 		"negative_control and check_sha256 come from the check. commit_sha is the head and created_at is " +

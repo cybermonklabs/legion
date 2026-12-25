@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
-			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
+			"names none), its text - bare URLs, autolinks, dispatch:// addresses and the visible text of Markdown links - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +

@@ -2,12 +2,12 @@ package requests
 
 import (
 	"encoding/json"
-	"regexp"
+	"path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
 // redactedArgument is what a release records in place of each run of an argument that holds a
@@ -22,53 +22,16 @@ const redactedArgument = "[redacted]"
 // that starts a value of this length or more.
 const minRedactedBytes = 8
 
-// credentialToken is one token shape a release redacts wherever it came from: the prefix that
-// names it, the characters of its body, and the fewest of them a whole token holds. Both
-// patterns are built from this one table, so a shape added here is matched whole and at the cut
-// alike.
-type credentialToken struct {
-	prefix, body string
-	least        int
-}
-
-// credentialTokens are the token shapes the common secret scanners name.
-var credentialTokens = []credentialToken{
-	{`gh[pousr]_`, `[A-Za-z0-9]`, 36},
-	{`github_pat_`, `[A-Za-z0-9_]`, 22},
-	{`(?:AKIA|ASIA)`, `[A-Z0-9]`, 16},
-	{`ya29\.`, `[A-Za-z0-9_.\-]`, 1},
-	{`xoxd-`, `[A-Za-z0-9%/+=-]`, 1},
-	{`xox[a-z]-`, `[A-Za-z0-9-]`, 1},
-}
-
-// pemPrivateKey matches a PEM private key block to its END line or, where a cut ended the
-// argument first, to the argument's end, so it needs no form of its own at the cut.
-const pemPrivateKey = `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`
-
-// knownCredential matches each whole credential of a known shape. knownCredentialAtCut matches
-// the start of a token shape running to an argument's end, which is what a cut leaves of a token
-// that crossed it: too short for the token's own length, and still its first bytes.
-var knownCredential, knownCredentialAtCut = credentialPatterns()
-
-func credentialPatterns() (whole, atCut *regexp.Regexp) {
-	wholes := []string{pemPrivateKey}
-	starts := make([]string, 0, len(credentialTokens))
-	for _, token := range credentialTokens {
-		wholes = append(wholes, token.prefix+token.body+"{"+strconv.Itoa(token.least)+",}")
-		starts = append(starts, token.prefix+token.body+"*")
-	}
-	return regexp.MustCompile(strings.Join(wholes, "|")), regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
-}
-
 // loggedCommand is command as a release records it: its first record.MaxCommandArguments
 // arguments, each cut by record.ClipArgument, then with every secret redactArgument names
 // replaced by redactedArgument and a NUL byte by U+FFFD, then cut again, since a marker can be
-// longer than what it replaced. It cuts first so the redaction reads no more of a session's body
-// than a release records, however large the body; the rule at the cut catches a secret the cut
-// ran through. A NUL byte is in no argument a process runs with, and the JSON a grant.used row
-// holds refuses one, so a session that sends one has it replaced rather than failing its own
-// release over a line of the log. It answers an empty vector, never nil, for a session that named
-// no command, as a client from before the field does.
+// longer than what it replaced; an argument a curl reads as a credential is redactedArgument
+// whole. It cuts first so the redaction reads no more of a session's body than a release records,
+// however large the body; the rule at the cut catches a secret the cut ran through. A NUL byte is
+// in no argument a process runs with, and the JSON a grant.used row holds refuses one, so a
+// session that sends one has it replaced rather than failing its own release over a line of the
+// log. It answers an empty vector, never nil, for a session that named no command, as a client
+// from before the field does.
 func loggedCommand(command, handedOut []string) []string {
 	return redactCommand(command, handedOut, redactArgument)
 }
@@ -77,20 +40,68 @@ func loggedCommand(command, handedOut []string) []string {
 // test counts the bytes the redaction is handed.
 func redactCommand(command, handedOut []string, redact func(arg string, values []string) string) []string {
 	values := slices.DeleteFunc(slices.Clone(handedOut), func(v string) bool { return len(v) < minRedactedBytes })
-	logged := make([]string, 0, min(len(command), record.MaxCommandArguments))
-	for _, arg := range command[:min(len(command), record.MaxCommandArguments)] {
+	command = command[:min(len(command), record.MaxCommandArguments)]
+	hidden := curlCredentialArguments(command)
+	logged := make([]string, 0, len(command))
+	for i, arg := range command {
+		if hidden[i] {
+			logged = append(logged, redactedArgument)
+			continue
+		}
 		arg = strings.ReplaceAll(redact(record.ClipArgument(arg), values), "\x00", "\uFFFD")
 		logged = append(logged, record.ClipArgument(arg))
 	}
 	return logged
 }
 
+// curlCredentialArguments is, for each argument of command, whether a curl the command runs reads
+// it as a credential: the argument after a long option credentials.CurlCredentialOption names, or
+// after a short option or cluster of them whose last letter is one of
+// credentials.CurlCredentialShortOptions (-b, -sb); and an argument that holds such a value itself,
+// a long option with = (--user=…) or a cluster with more after that letter (-bsid=…). A curl is an
+// argument whose base name is curl, so `sudo /usr/bin/curl` counts, and no argument before it is
+// read. A header after -H needs nothing here: the detector's header rules read an Authorization or
+// Cookie header in its argument alone. A cluster in which an option that takes a value of its own
+// comes before such a letter (-obuild.log) is read as a credential too, which hides more and never
+// less.
+func curlCredentialArguments(command []string) []bool {
+	hidden := make([]bool, len(command))
+	curl := false
+	for i := 0; i < len(command); i++ {
+		arg := command[i]
+		if !curl {
+			curl = path.Base(arg) == "curl"
+			continue
+		}
+		name, _, attached := strings.Cut(arg, "=")
+		next := false
+		switch {
+		case !attached && credentials.CurlCredentialOption(arg):
+			next = true
+		case attached && credentials.CurlCredentialOption(name):
+			hidden[i] = true
+		case len(arg) >= 2 && arg[0] == '-' && arg[1] != '-':
+			if at := strings.IndexAny(arg[1:], credentials.CurlCredentialShortOptions); at == len(arg)-2 {
+				next = true
+			} else if at >= 0 {
+				hidden[i] = true
+			}
+		}
+		if next && i+1 < len(command) {
+			i++
+			hidden[i] = true
+		}
+	}
+	return hidden
+}
+
 // redactArgument is arg with each run that holds a secret replaced by one redactedArgument: every
-// place a value of values occurs, overlapping ones included; every knownCredential match; and,
-// in an argument that record.ReachesTheCut, an end that is the start of a value or of a token
-// shape, which is what a cut leaves of a secret it ran through. It marks every such byte before
-// it writes anything, so two secrets that overlap are one run with no tail of either left over,
-// and a marker the replacement writes is never matched again.
+// place a value of values occurs, overlapping ones included; every credential credentials.Spans
+// finds; and, in an argument that record.ReachesTheCut, its last word (credentials.CutSpans), where
+// the cut may have run through a credential that no rule finds until it is whole, and an end that
+// is the start of a value. It marks every such byte before it writes anything, so two secrets that
+// overlap are one run with no tail of either left over, and a marker the replacement writes is
+// never matched again.
 func redactArgument(arg string, values []string) string {
 	var covered []bool
 	mark := func(from, to int) {
@@ -111,10 +122,9 @@ func redactArgument(arg string, values []string) string {
 			at += found + 1
 		}
 	}
-	for _, match := range knownCredential.FindAllStringIndex(arg, -1) {
-		mark(match[0], match[1])
-	}
+	spans := credentials.Spans
 	if record.ReachesTheCut(arg) {
+		spans = credentials.CutSpans
 		for _, value := range values {
 			for k := min(len(value)-1, len(arg)); k > 0; k-- {
 				if strings.HasSuffix(arg, value[:k]) {
@@ -123,9 +133,9 @@ func redactArgument(arg string, values []string) string {
 				}
 			}
 		}
-		if match := knownCredentialAtCut.FindStringIndex(arg); match != nil {
-			mark(match[0], match[1])
-		}
+	}
+	for _, span := range spans(arg) {
+		mark(span[0], span[1])
 	}
 	if covered == nil {
 		return arg

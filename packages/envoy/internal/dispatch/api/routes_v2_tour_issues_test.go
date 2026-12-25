@@ -499,7 +499,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	named := tour.issue(t).Key
 	words := "reads [the link text](https://example.com) and [the spec](dispatch://" + named + "/spec) until dispatch://" +
 		named + " replaces it, see <dispatch://" + named + "/spec#b-r1> too, dispatch://" + named +
-		",https://example.net/x and https://example.org/bare left out. The scheme dispatch:// also appears as `dispatch://` in code."
+		",https://example.net/x and https://example.org/bare as written. The scheme dispatch:// also appears as `dispatch://` in code."
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": tour.project(t), "title": "Addresses in the words",
 		"spec": ":::requirement{#r1}\nThe report " + words + "\n:::\n",
@@ -511,16 +511,17 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	awaitSettled(t, tour.database, issue.Document)
 	tour.issueDocument(t, issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check "+words+"\n:::\n")
-	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named +
-		"/spec#b-r1 too, and left out. The scheme dispatch:// also appears as dispatch:// in code."
-	check, requirement := "The check "+kept, "The report "+kept
+	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named + "/spec#b-r1 too, "
+	const tail = "as written. The scheme dispatch:// also appears as dispatch:// in code."
+	check := "The check " + kept + "dispatch://" + named + ",https://example.net/x and https://example.org/bare " + tail
+	requirement := "The report " + kept + "and " + tail
 	get := func(target string) []byte {
 		t.Helper()
 		response := dispatchRequest(t, tour.handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		if strings.Contains(response.Body.String(), "example.") {
+		if strings.Contains(response.Body.String(), "example.com") {
 			t.Errorf("GET %s answers a link's target: %s", target, response.Body.String())
 		}
 		return response.Body.Bytes()
@@ -550,7 +551,7 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
 	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. " + issue.Key + "'s guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {

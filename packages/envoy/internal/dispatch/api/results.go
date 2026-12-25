@@ -5,18 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
@@ -29,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -49,7 +47,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
+	approvalCandidate       int
 	approvedDocumentVersion int
 }
 
@@ -92,7 +90,6 @@ type checkResultDryRun struct {
 	Line string `json:"line"`
 }
 
-// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), and the rule the
 type resultRequest struct {
 	issueKey         string
 	input            checkResultInput
@@ -101,7 +98,6 @@ type resultRequest struct {
 	check            resolvedCheck
 	repo             *string
 	linkedCommitRepo *string
-	words            lineWords
 	waitedForIndex   bool
 }
 
@@ -133,7 +129,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
-		Line:         checkResultLine(written.check, written.result, request.words),
+		Line:         checkResultLine(written.check, written.result),
 		Result:       written.result,
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
@@ -213,7 +209,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
-	}, request.words)})
+	})})
 }
 
 func (s *server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
@@ -289,13 +285,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	words, err := s.readLineWords(r.Context(), pool)
-	if err != nil {
-		return refused(err)
-	}
 	return resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
-		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
+		repo: checkRepo, linkedCommitRepo: linkedCommitRepo,
 		waitedForIndex: waitedForIndex,
 	}, true
 }
@@ -813,8 +805,6 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
-		// This immutable version already supplied the block's words. If its
-		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).
@@ -875,21 +865,23 @@ func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 	}
 }
 
-func blockWords(node *pmdoc.Node) string {
+func blockWords(node *pmdoc.Node) []string {
 	var words []string
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
-		if child.Type != "text" || child.Text == "" {
-			return true
-		}
-		for _, word := range strings.Fields(child.Text) {
-			if holdsURL(word) {
-				continue
-			}
-			words = append(words, word)
+		if child.Type == "text" && child.Text != "" {
+			words = append(words, strings.Fields(child.Text)...)
 		}
 		return true
 	})
-	return strings.Join(words, " ")
+	return words
+}
+
+func checkText(node *pmdoc.Node) string {
+	return strings.Join(blockWords(node), " ")
+}
+
+func requirementText(node *pmdoc.Node) string {
+	return strings.Join(slices.DeleteFunc(blockWords(node), holdsURL), " ")
 }
 
 func holdsURL(word string) bool {
@@ -914,82 +906,26 @@ func holdsLink(word string) bool {
 	return strings.Contains(word, "://")
 }
 
-type lineWords struct {
-	issueKey    *regexp.Regexp
-	hosts       []string
-	punctuation string
-}
-
-const plainPunctuation = `.,;:!?'"-+()/`
-
-func plainWord(word, punctuation string) bool {
-	for _, r := range word {
-		letter := unicode.IsLetter(r) &&
-			!unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Cf)
-		if !letter && !unicode.IsDigit(r) && !strings.ContainsRune(punctuation, r) {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
-	rows, err := q.Query(ctx, `select key from projects`)
-	if err != nil {
-		return lineWords{}, err
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return lineWords{}, err
-	}
-	return lineWordsFor(keys, s.deps.Origins), nil
-}
-
-func lineWordsFor(keys []string, origins text.Origins) lineWords {
-	words := lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
-	if len(keys) == 0 {
-		return words
-	}
-	quoted := make([]string, len(keys))
-	for index, key := range keys {
-		quoted[index] = regexp.QuoteMeta(key)
-	}
-	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
-	return words
-}
-
-func (w lineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
-}
-
-func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
-}
-
-func (w lineWords) holdsHost(word string) bool {
-	if len(w.hosts) == 0 {
-		return false
-	}
-	lower := strings.ToLower(word)
-	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
-}
-
 const lineMark = "…"
 
-func (w lineWords) keep(text string) string {
-	return w.keepThrough(text, math.MaxInt)
+func lineText(s string) string {
+	return lineCut(lineWordsThrough(s, credentials.Spans(s), checkResultReadingRunes))
 }
 
-func (w lineWords) keepThrough(text string, budget int) string {
+func lineWordsThrough(s string, found [][]int, budget int) string {
 	var kept strings.Builder
-	runes := 0
+	runes, offset := 0, 0
 	lastDropped := false
-	for word := range strings.FieldsSeq(text) {
+	for word := range strings.FieldsSeq(s) {
 		if runes > budget {
 			break
 		}
-		dropped := w.drops(word)
+		start := offset + strings.Index(s[offset:], word)
+		offset = start + len(word)
+		for len(found) > 0 && found[0][1] <= start {
+			found = found[1:]
+		}
+		dropped := word == lineMark || (len(found) > 0 && found[0][0] < offset)
 		if dropped {
 			if lastDropped {
 				continue
@@ -1019,7 +955,7 @@ func blockContent(node *pmdoc.Node) string {
 	return markdown
 }
 
-func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words lineWords) string {
+func checkResultLine(check resolvedCheck, result displaymodel.CheckResult) string {
 	recorder := "by " + result.Role
 	if result.Role == "" {
 		recorder = "with no role of the issue"
@@ -1029,14 +965,14 @@ func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words
 	if strings.TrimSpace(result.Observed) == "" {
 		return line + " The role recorded no reading."
 	}
-	tail := words.cut(words.keepThrough(result.Observed, checkResultReadingRunes))
+	tail := lineText(result.Observed)
 	if tail == "" {
 		return line + " The reading holds only words this line leaves out."
 	}
 	return line + " " + tail
 }
 
-func (w lineWords) cut(kept string) string {
+func lineCut(kept string) string {
 	head, cut := text.HeadWords(kept, checkResultReadingRunes)
 	if !cut {
 		if head == "" || head == lineMark {
@@ -1047,7 +983,6 @@ func (w lineWords) cut(kept string) string {
 	if head == lineMark {
 		head = text.HeadRunes(kept, checkResultReadingRunes)
 	}
-	head = w.keep(head)
 	if head == "" || head == lineMark {
 		return ""
 	}

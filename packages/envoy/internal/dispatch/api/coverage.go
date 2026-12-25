@@ -156,7 +156,7 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 	var requirements []displaymodel.RequirementCoverage
 	var typedTrees []typedBlockTree
 	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree typedBlockTree) {
-		requirements = append(requirements, displaymodel.RequirementCoverage{BlockID: id, Text: blockWords(node)})
+		requirements = append(requirements, displaymodel.RequirementCoverage{BlockID: id, Text: requirementText(node)})
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)
 		}

@@ -53,7 +53,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller must prove the session, the daemon must republish the holder with proof, or the daemon " +
 			"has not listed the session. " +
 			"role_not_taken is the named role where it is not the role stored. " +
-			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
+			resultLineText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  s.recordIssueResultV2,
 		Resource: "results", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},

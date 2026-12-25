@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The `dispatch result` and `dispatch results` tool descriptions, and the descriptions of the
+  result record, its dry run and the results and checks reads in `schemas/dispatch-openapi/` and
+  `schemas/dispatch-openapi-v2/`, say that the pull-request body line carries the reading, or the
+  check's words, as written on one line, cut to 80 runes with `…` at the cut, and leaves out each
+  word that holds part of a credential the detector finds; that it reads the first 4 KiB of a
+  reading; that it names a CI run by its whole name unless the name holds a credential; and that
+  a check's text keeps bare URLs and autolinks as written.
+time: 2026-12-24T08:32:12Z
+custom:
+    Issue: pr13316

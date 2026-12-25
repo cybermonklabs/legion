@@ -257,14 +257,6 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		}},
 		{"GET /api/v1/block-links?from=", blockLinksRead("from")},
 		{"GET /api/v1/block-links?to=", blockLinksRead("to")},
-		{"a result line's word drop (lineWordsFor)", func(t *testing.T) map[string]bool {
-			words := lineWordsFor(nil, rig.deps.Origins)
-			read := map[string]bool{}
-			for _, link := range rig.links {
-				read[link.address] = words.drops(strings.TrimPrefix(link.page(), "https://"))
-			}
-			return read
-		}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			read := reader.read(t)

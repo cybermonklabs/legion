@@ -80,10 +80,10 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 		switch {
 		case err != nil || len(states) == 0:
 			answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateUnread, ciCaseReadFailed,
-				fmt.Sprintf("Dispatch has no readable listener CI record of %s at %s.", head.repo, head.sha), lineWords{})}
+				fmt.Sprintf("Dispatch has no readable listener CI record of %s at %s.", head.repo, head.sha))}
 		case !found:
 			answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
-				fmt.Sprintf("No CI run named %s is on %s.", name, ciHeadPlace(at)), lineWords{})}
+				fmt.Sprintf("No CI run named %s is on %s.", name, ciHeadPlace(at)))}
 		default:
 			read := &ciRun{id: int64(run.CheckRunID), name: name, status: run.Status, conclusion: run.Conclusion, htmlURL: run.URL}
 			observed, _ := time.Parse(time.RFC3339Nano, run.ObservedAt)
@@ -95,7 +95,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 				before := run.BeforeCIOKEnd
 				if before.CheckRunID == 0 {
 					answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
-						"This ci-ok run proves no check.", lineWords{})}
+						"This ci-ok run proves no check.")}
 					continue
 				}
 				read.id, read.status, read.conclusion, read.htmlURL = int64(before.CheckRunID), ciRunCompleted, before.Conclusion, before.URL
@@ -104,7 +104,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 			if read.status == ciRunCompleted {
 				read.completedAt = observed
 			}
-			ci, result := ciAnswerOf(check, name, at, read, false, lineWords{})
+			ci, result := ciAnswerOf(check, name, at, read, false)
 			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 				ci.Case = ciCaseFailure
 			}

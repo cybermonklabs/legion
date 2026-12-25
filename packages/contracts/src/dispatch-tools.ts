@@ -2398,11 +2398,9 @@ export const dispatchToolSpecs = [
       "recorded before. A record prints, under `Result line:`, the line Dispatch writes for it, " +
       "then where the pull request body names the results: its one `Checks:` line names " +
       "`dispatch results --issue <KEY>` and the head, and the role that owns the body writes it " +
-      "at its handoff, in place of a line per result. The result line carries no link to " +
-      "Dispatch and no issue key: Dispatch keeps only words of letters, digits and plain " +
-      "punctuation, and of those leaves out every word that holds `://`, a host of Dispatch's " +
-      "own, or an issue key of one of its projects. Each run of " +
-      "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
+      "at its handoff, in place of a line per result. Dispatch keeps links and issue keys in " +
+      "the result line. It replaces words that contain detected credentials with `…`. The " +
+      "record keeps the whole reading. " +
       "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
       "each of its sessions that role. A session that holds no role records its result with no " +
@@ -2793,9 +2791,8 @@ export const dispatchToolSpecs = [
       "with no pull request head prints no `Pull request line:`, since it has no pull request. " +
       "Each other result, a derived one at another head, prints after these " +
       "lines as a recorded result prints, in the order Dispatch serves them. " +
-      "A pull-request line writes `CI run <name>` only when it keeps every word of the name, " +
-      "and `the CI run the check names` in its place where it drops one: a word the line drops, " +
-      "such as an issue key or a word holding `_`. " +
+      "A pull-request line keeps the complete CI run name or substitutes " +
+      "`the CI run the check names` if the name contains a detected credential or cannot be scanned in full. " +
       "A push that moves a pull request's head leaves a result at the commit before it, with " +
       "no write of anyone's: record the check again at the new head. A check CI proves is read " +
       "again at the new head by itself. " +

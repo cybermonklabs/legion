@@ -1,2 +1,2 @@
 kind: Changed
-body: The `dispatch results` tool's description says a pull-request line writes `CI run <name>` only when it keeps every word of the run's name, and `the CI run the check names` where it drops one.
+body: The `dispatch results` tool's description says a pull-request line writes `CI run <name>` with the run's whole name, never part of it, and `the CI run the check names` where the name holds a credential.
