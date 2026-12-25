@@ -7,8 +7,10 @@
 /// it learns of each change from Dispatch's events, decides from a snapshot that holds every change
 /// it reads, and at boot subscribes, then lists each issue. Brief version 34: each issue has its own
 /// worker and snapshot, and a change of an issue also makes each issue that waits for it read again
-/// (WAKE). README.md names each rule, fault and property. RULES holds the rules in force: a mutant
-/// leaves one out.
+/// (WAKE); the receiver finds a gap from the stream's consecutive numbers (GAP), and acknowledges an
+/// event only after it has applied it, so the stream delivers a lost event again (ACKAFTER, the
+/// owner, 04:42Z, 25 December). README.md names each rule, fault and property. RULES holds the
+/// rules in force: a mutant leaves one out.
 module task_graph {
   const RULES: Set[str]
   const MAX_FAULTS: int
@@ -83,6 +85,10 @@ module task_graph {
     listed: Set[str],              // memory: the issues it listed since it last subscribed
     known: str -> (str -> int),    // memory: for each issue's worker, the revision of each issue in its latest snapshot, or -1
     maxSeen: int,                  // memory, OWNREV removed: the highest event number it has seen
+    // brief version 34, gaps (GAP): the stream can lose an event (fault `loseEvent`)
+    dropNext: bool,                // the stream will lose its next event
+    lostTail: bool,                // the stream lost an event, and the receiver has received no event after it
+    unacked: Set[Event],           // ACKAFTER: lost events nobody acknowledged, which the stream delivers again
     faults: int,
   }
 
@@ -117,13 +123,29 @@ module task_graph {
   /// event number; a subscribed daemon receives the event and hands it to i's worker. WAKE (brief
   /// version 34): also to the worker of each issue that waits for i. Without WAKE only a change of
   /// parent makes another issue read again (`applyEdit` raises both issues of a parent edit).
+  /// GAP (brief version 34): the stream's own numbers are consecutive, so the first event the
+  /// receiver gets after a lost one shows the gap: it subscribes, then lists again. Without GAP it
+  /// hands that event over and the lost one goes unseen.
   def bump(st: State, i: str): State = {
     val r = st.irev.get(i) + 1
     val g = st.gseq + 1
     val st1 = { ...st, irev: st.irev.set(i, r), gseq: g }
     val readers = Set(i).union(if (on("WAKE")) waitersOf(st1, i) else Set())
-    { ...st1, inbox: if (st.subscribed) st.inbox.union(readers.map(w => { issue: i, rev: r, g: g, reader: w })) else st.inbox }
+    val evs = readers.map(w => { issue: i, rev: r, g: g, reader: w })
+    if (not(st.subscribed)) st1
+    // ACKAFTER (the owner, 04:42Z, 25 December): the receiver acknowledges an event only after it has
+    // applied it, so the stream keeps a lost event unacknowledged and delivers it again (`resend`).
+    // ACKBEFORE (a control) acknowledges at the receipt: a lost event the receiver never got is still
+    // delivered again.
+    else if (st.dropNext)
+      { ...st1, dropNext: false, lostTail: true, unacked: if (redelivers) st.unacked.union(evs) else st.unacked }
+    else if (st.lostTail and on("GAP")) resynced(st1)
+    else { ...st1, lostTail: false, inbox: st.inbox.union(evs) }
   }
+  /// The receiver found a gap: it drops its subscription and the events on their way, keeps its
+  /// snapshots, and subscribes and lists each issue again.
+  pure def resynced(st: State): State =
+    { ...st, subscribed: false, listed: Set(), inbox: Set(), dropNext: false, lostTail: false }
   /// The issues whose state the daemon's decision about t reads: t's own issue, the issue of each
   /// task t needs, each issue t waits for and that issue's children, and the issues t's issue is
   /// blocked by.
@@ -218,7 +240,7 @@ module task_graph {
 
   type Move = { kind: str, task: str }
   pure val KINDS = Set("boot", "read", "settle", "open", "close", "save", "saveAfter", "launch", "pass", "advance",
-    "architect", "subscribe", "list", "deliver")
+    "architect", "subscribe", "list", "deliver", "tail", "resend")
 
   def startable(st: State, t: str): bool =
     st.up and inPlan(st, t) and not(t == "M" and st.merged) and readyD(st, t) and currentFor(st, t) and
@@ -270,6 +292,12 @@ module task_graph {
       (staleD(st, t) or (on("R4") and voidedNow(st, t)))
     // R5: an architect told of a removed task its tasks wait for writes a new version without that wait.
     else if (mv.kind == "architect") t == "A" and st.notices != Set()
+    // TAIL (proposed, not chosen): the receiver also finds a lost last event, without a later event,
+    // by comparing its last number with the stream's last number.
+    else if (mv.kind == "tail") on("TAIL") and st.up and t == "A" and st.subscribed and st.lostTail
+    // ACKAFTER: the stream delivers an unacknowledged event again (the broker's existing redelivery);
+    // it carries its old number, so it fills the gap.
+    else if (mv.kind == "resend") redelivers and st.up and t == "A" and st.subscribed and st.unacked != Set()
     else false
   }
 
@@ -411,6 +439,8 @@ module task_graph {
     else if (mv.kind == "pass") finish(st, pick(procsOf(st, t)), true, NO_TASKS)
     else if (mv.kind == "advance") { ...st, round: st.round.set(t, rnd(st, t) + 1) }
     else if (mv.kind == "architect") architectEdit(st)
+    else if (mv.kind == "tail") resynced(st)
+    else if (mv.kind == "resend") { ...st, inbox: st.inbox.union(st.unacked), unacked: Set(), lostTail: false }
     else st
   }
 
@@ -436,7 +466,7 @@ module task_graph {
   pure val MOVE_LIST: List[Move] =
     [{ kind: "architect", task: "A" }, { kind: "boot", task: "A" }, { kind: "subscribe", task: "A" },
      { kind: "list", task: "A" }, { kind: "list", task: "Y" }, { kind: "deliver", task: "A" }, { kind: "deliver", task: "Y" },
-     { kind: "read", task: "A" }, { kind: "read", task: "Y" },
+     { kind: "tail", task: "A" }, { kind: "resend", task: "A" }, { kind: "read", task: "A" }, { kind: "read", task: "Y" },
      { kind: "settle", task: "T" }, { kind: "settle", task: "U" }, { kind: "settle", task: "R" },
      { kind: "open", task: "T" }, { kind: "open", task: "U" }, { kind: "open", task: "R" },
      { kind: "close", task: "T" }, { kind: "close", task: "U" }, { kind: "close", task: "R" },
@@ -462,15 +492,31 @@ module task_graph {
 
   /// The daemon crashes: it loses its memory, also its subscription, its listing and its snapshots.
   pure def crashedD(st: State): State =
-    { ...st, up: false, inflight: Set(), subscribed: false, listed: Set(), inbox: Set(),
+    { ...st, up: false, inflight: Set(), subscribed: false, listed: Set(), inbox: Set(), dropNext: false, lostTail: false,
       known: ISSUES.mapBy(i => ISSUES.mapBy(j => -1)), maxSeen: -1, faults: st.faults + 1 }
   action crashDaemon = all { s.up, s' = crashedD(s) }
 
-  /// Rule 13: the daemon's connection to Dispatch's events drops (a reconnect), or it finds a gap in
-  /// them: the events on the way are lost, and it subscribes and lists again.
-  pure def reconnected(st: State): State =
-    { ...st, subscribed: false, listed: Set(), inbox: Set(), faults: st.faults + 1 }
+  /// Rule 13: the daemon's connection to Dispatch's events drops (a reconnect): the events on the
+  /// way are lost, and it subscribes and lists again.
+  pure def reconnected(st: State): State = { ...resynced(st), faults: st.faults + 1 }
   action reconnect = all { s.up, s.subscribed, s' = reconnected(s) }
+
+  /// The stream loses the next event it would hand to the receiver, which does not see the loss
+  /// until a later event arrives (GAP), or until the stream delivers it again (ACKAFTER).
+  action loseEvent = all { s.up, s.subscribed, not(s.dropNext), not(s.lostTail), s' = { ...s, dropNext: true, faults: s.faults + 1 } }
+  /// Whether the stream delivers an unacknowledged event again (ACKAFTER, or the control ACKBEFORE).
+  val redelivers: bool = on("ACKAFTER") or on("ACKBEFORE")
+  /// Issue j's worker fails after the receiver handed it events and before it applied them; the
+  /// daemon stays up, so nothing lists again. ACKAFTER: those events were not acknowledged, and the
+  /// stream delivers them again. ACKBEFORE: the receiver acknowledged them at the receipt; they are lost.
+  pure def workerCrashed(st: State, j: str, ackAfter: bool): State = {
+    val es = st.inbox.filter(e => e.reader == j)
+    { ...st, inbox: st.inbox.exclude(es), unacked: if (ackAfter) st.unacked.union(es) else st.unacked, faults: st.faults + 1 }
+  }
+  action crashWorker = {
+    nondet j = ISSUES.oneOf()
+    all { s.up, s.inbox.exists(e => e.reader == j), s' = workerCrashed(s, j, on("ACKAFTER")) }
+  }
 
   action crashAgent = {
     nondet t = ALL_TASKS.oneOf()
@@ -622,7 +668,7 @@ module task_graph {
     blockedBy: Set(), parents: Set(), pend: EDITS.mapBy(e => -1),
     irev: ISSUES.mapBy(i => 0), gseq: 0, inbox: Set(), subscribed: true, listed: ISSUES,
     known: ISSUES.mapBy(i => ISSUES.mapBy(j => 0)),
-    maxSeen: 0, faults: 0,
+    maxSeen: 0, dropNext: false, lostTail: false, unacked: Set(), faults: 0,
   }
 
   /// A waits for task Y of issue X, or for the whole issue X.
@@ -642,14 +688,15 @@ module task_graph {
       // reaches faults late in a run. The reachable states are the same.
       nondet coin = 0.to(7).oneOf()
       all { coin == 0, s.faults < MAX_FAULTS,
-            any { crashDaemon, reconnect, crashAgent, failCheck, voidPass, redeliver, editPlan, dropCross, addLoop, ciFail,
-                  graphEdit } }
+            any { crashDaemon, reconnect, loseEvent, crashWorker, crashAgent, failCheck, voidPass, redeliver, editPlan, dropCross, addLoop,
+                  ciFail, graphEdit } }
     },
     editWrite,
   }
 
   // ---- named steps for the scripted runs in task_graph_test.qnt ----
 
+  action crashWorkerAs(j: str): bool = all { s.up, s.inbox.exists(e => e.reader == j), s' = workerCrashed(s, j, on("ACKAFTER")) }
   action crashAs(t: str): bool = all {
     procsOf(s, t) != Set(), s' = { ...s, procs: s.procs.exclude(Set(pick(procsOf(s, t)))), faults: s.faults + 1 },
   }
@@ -752,14 +799,15 @@ module task_graph {
   /// is in its snapshot of i or still on its way: some event of i it has not handled would make it
   /// read i again (by the comparison the daemon uses).
   val p9 = ISSUES.forall(i => not(s.up and s.subscribed and s.listed.contains(i)) or currentIssue(s, i) or
-    s.inbox.exists(e => e.reader == i and isNewEv(s, e)))
+    s.inbox.union(s.unacked).exists(e => e.reader == i and isNewEv(s, e)) or s.lostTail)
 
   /// P10 (WAKE, brief version 34): once the daemon is up, subscribed and has listed issue i, every
   /// change of each issue that i's decisions read (i itself, and the issues its tasks wait for or it
-  /// is blocked by) is in i's snapshot or still on its way to i's worker.
+  /// is blocked by) is in i's snapshot or still on its way to i's worker (also as an event the stream
+  /// will deliver again).
   val p10 = ISSUES.forall(i => not(s.up and s.subscribed and s.listed.contains(i)) or
     readsOfIssue(s, i).forall(j => s.known.get(i).get(j) == s.irev.get(j)) or
-    s.inbox.exists(e => e.reader == i and isNewEv(s, e)))
+    s.inbox.union(s.unacked).exists(e => e.reader == i and isNewEv(s, e)) or s.lostTail)
 
   /// A witness that the model can merge at all.
   val mergedWitness = not(s.merged)

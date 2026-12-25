@@ -3,7 +3,7 @@
 /// rule left out, and the same runs with every rule in force.
 
 module task_graph_test_no_r1 {
-  import task_graph(RULES = Set("R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run lateReportHidesCurrentTest =
     M::initWith("Y")
@@ -47,7 +47,7 @@ module task_graph_test_no_r1 {
 }
 
 module task_graph_test_no_r3 {
-  import task_graph(RULES = Set("R1", "R2", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run firstFailureReopensTest =
     M::initWith("Y")
@@ -83,7 +83,7 @@ module task_graph_test_no_r3 {
 }
 
 module task_graph_test_no_merge {
-  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run setsKeptApartTest =
     M::initWith("Y")
@@ -123,7 +123,7 @@ module task_graph_test_no_merge {
 }
 
 module task_graph_test_no_r4 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidedPassStallsTest =
     M::initWith("Y")
@@ -165,7 +165,7 @@ module task_graph_test_no_r4 {
 }
 
 module task_graph_test_no_r6 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run stalePassMergesTest =
     M::initWith("Y")
@@ -221,7 +221,7 @@ module task_graph_test_no_r6 {
 }
 
 module task_graph_test_no_mc {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidAfterStartMergesTest =
     M::initWith("Y")
@@ -263,7 +263,7 @@ module task_graph_test_no_mc {
 }
 
 module task_graph_test_no_told {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run droppedWaitUntoldTest =
     M::initWith("Y")
@@ -273,7 +273,7 @@ module task_graph_test_no_told {
 }
 
 module task_graph_test_no_ciopen {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run ciFixClosesEarlyTest =
     M::initWith("Y")
@@ -309,7 +309,7 @@ module task_graph_test_no_ciopen {
 }
 
 module task_graph_test_no_cifold {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run checkFailureReopensAgainTest =
     M::initWith("Y")
@@ -346,7 +346,7 @@ module task_graph_test_no_cifold {
 }
 
 module task_graph_test_no_cishare {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run mergedSetStartsSecondFixTest =
     M::initWith("Y")
@@ -384,7 +384,7 @@ module task_graph_test_no_cishare {
 }
 
 module task_graph_test_all {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidedPassBlocksMergeTest =
     M::initWith("Y")
@@ -819,7 +819,7 @@ module task_graph_test_all {
 }
 
 module task_graph_test_no_lock {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run concurrentWaitEditsFormLoopTest =
     M::initWith("Y")
@@ -854,7 +854,7 @@ module task_graph_test_no_lock {
 }
 
 module task_graph_test_lock_cross {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "SUBFIRST", "OWNREV", "WAKE", "LOCKCROSS"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER", "LOCKCROSS"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run crossEditsStillRefusedTest =
     M::initWith("Y")
@@ -877,7 +877,7 @@ module task_graph_test_lock_cross {
 }
 
 module task_graph_test_boot {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run subscribeListKeepsBufferedChangeTest =
     M::initWith("Y")
@@ -931,7 +931,7 @@ module task_graph_test_boot {
 }
 
 module task_graph_test_no_subfirst {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run changeBetweenListAndSubscribeLostTest =
     M::initWith("X")
@@ -958,7 +958,7 @@ module task_graph_test_no_subfirst {
 }
 
 module task_graph_test_no_ownrev {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run lowerNumberOfOtherIssueDroppedTest =
     M::initWith("X")
@@ -974,7 +974,7 @@ module task_graph_test_no_ownrev {
 }
 
 module task_graph_test_wake {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run crossIssuePassWakesWaiterTest =
     M::initWith("Y")
@@ -1006,7 +1006,7 @@ module task_graph_test_wake {
 }
 
 module task_graph_test_no_wake {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run crossIssuePassUnseenTest =
     M::initWith("Y")
@@ -1033,4 +1033,197 @@ module task_graph_test_no_wake {
     .then(M::mv("pass", "MX"))
     .then(M::mv("deliver", "Y"))
     .expect(not(M::p10) and not(M::p3) and M::p9 and not(M::s.known.get("I").get("X") == M::s.irev.get("X")) and not(M::canMove(M::s, { kind: "save", task: "B" })))
+}
+
+module task_graph_test_gap {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run gapFoundAtNextEventTest =
+    M::initWith("X")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .expect(not(M::s.subscribed) and M::s.listed == Set() and not(M::s.lostTail) and M::p9 and M::p10)
+
+  run gapFoundThenListedTest =
+    M::initWith("X")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("subscribe", "A"))
+    .then(M::mv("list", "A"))
+    .then(M::mv("list", "Y"))
+    .expect(M::p9 and M::p10 and M::p3 and M::s.known.get("X").get("X") == M::s.irev.get("X") and M::canMove(M::s, { kind: "save", task: "MX" }))
+
+  run gapThenRedeliveredTest =
+    M::initWith("X")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("subscribe", "A"))
+    .then(M::mv("list", "A"))
+    .then(M::mv("list", "Y"))
+    .then(M::mv("resend", "A"))
+    .then(M::mv("deliver", "Y"))
+    .expect(M::p9 and M::p10 and M::p3 and M::s.known.get("X").get("X") == M::s.irev.get("X") and M::canMove(M::s, { kind: "save", task: "MX" }) and M::s.unacked == Set())
+
+  run lostLastEventRedeliveredTest =
+    M::initWith("X")
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .expect(M::p3 and M::p9 and M::p10 and M::canMove(M::s, { kind: "resend", task: "A" }))
+
+  run lostLastEventAppliedTest =
+    M::initWith("X")
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("resend", "A"))
+    .then(M::mv("deliver", "Y"))
+    .expect(M::p3 and M::p9 and M::p10 and not(M::s.lostTail) and M::s.known.get("X").get("X") == M::s.irev.get("X") and M::canMove(M::s, { kind: "save", task: "MX" }))
+
+  run workerCrashEventRedeliveredTest =
+    M::initWith("X")
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::crashWorkerAs("X"))
+    .expect(M::p3 and M::p9 and M::p10 and M::canMove(M::s, { kind: "resend", task: "A" }))
+
+  run workerCrashEventAppliedTest =
+    M::initWith("X")
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::crashWorkerAs("X"))
+    .then(M::mv("resend", "A"))
+    .then(M::mv("deliver", "Y"))
+    .expect(M::p3 and M::p9 and M::p10 and M::s.known.get("X").get("X") == M::s.irev.get("X") and M::canMove(M::s, { kind: "save", task: "MX" }))
+}
+
+module task_graph_test_no_ackafter {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run lostLastEventStallsTest =
+    M::initWith("X")
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .expect(M::s.lostTail and M::p9 and M::p10 and not(M::p3) and not(M::canMove(M::s, { kind: "save", task: "MX" })))
+}
+
+module task_graph_test_ackbefore {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "ACKBEFORE"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run workerCrashLosesAckedEventTest =
+    M::initWith("X")
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::crashWorkerAs("X"))
+    .expect(not(M::p9) and not(M::p10) and not(M::p3) and not(M::s.known.get("X").get("X") == M::s.irev.get("X")) and not(M::canMove(M::s, { kind: "save", task: "MX" })) and not(M::s.lostTail))
+}
+
+module task_graph_test_no_gap {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "ACKAFTER"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run lostEventRedeliveredWithoutGapTest =
+    M::initWith("X")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .expect(M::p9 and M::p10 and M::p3 and M::s.subscribed)
+}
+
+module task_graph_test_no_gap_ack {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run lostEventUnseenTest =
+    M::initWith("X")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .expect(not(M::p9) and not(M::p3) and not(M::s.known.get("X").get("X") == M::s.irev.get("X")) and not(M::canMove(M::s, { kind: "save", task: "MX" })) and M::s.subscribed and not(M::s.lostTail))
+}
+
+module task_graph_test_tail {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK", "SUBFIRST", "OWNREV", "WAKE", "GAP", "TAIL"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run lostLastEventFoundAtTailTest =
+    M::initWith("X")
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .expect(M::p3 and M::canMove(M::s, { kind: "tail", task: "A" }))
+
+  run lostLastEventListedTest =
+    M::initWith("X")
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("deliver", "A"))
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::loseEvent)
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("tail", "A"))
+    .then(M::mv("subscribe", "A"))
+    .then(M::mv("list", "A"))
+    .then(M::mv("list", "Y"))
+    .expect(M::p9 and M::p10 and M::p3 and M::s.known.get("X").get("X") == M::s.irev.get("X") and M::canMove(M::s, { kind: "save", task: "MX" }))
 }
