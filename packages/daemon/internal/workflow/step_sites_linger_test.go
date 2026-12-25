@@ -121,6 +121,7 @@ func TestATreesCloseEndsEachOpenMergeAndHandsNoMergerOver(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			apply("root-done", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
 				Status: "done", Title: "root", Rank: "U"})
+			recordTheStatusAMoveShows(t, pool, root.Key, "done")
 			if tc.closedPR {
 				apply("close-unmerged", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"})
 			}
