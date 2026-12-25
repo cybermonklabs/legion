@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -428,5 +429,223 @@ func TestAPartialRegistrationStoresTheTopicsItNamesFirst(t *testing.T) {
 	}
 	if n := counter(t, a.service, `envoy_catchup_unavailable_answers_total{reason="context_rate"}`); n != 1 {
 		t.Errorf("context_rate = %d, want one", n)
+	}
+}
+
+// indexKeySubjects are the subjects of topic's index keys in c's context.
+func indexKeySubjects(t *testing.T, c *contextClient, topic string) []string {
+	t.Helper()
+	prefix := "$KV." + native.ContextRecordsBucket + "."
+	pattern := strings.Contains(topic, "*")
+	follower, patternKey := indexKeysOf(t, c, topic, pattern)
+	if !pattern {
+		return []string{prefix + follower}
+	}
+	return []string{prefix + follower, prefix + patternKey}
+}
+
+// expectedIndexCost is the charge of topic's index keys alone in c's context, whose text is stored.
+func expectedIndexCost(t *testing.T, c *contextClient, topic string) int64 {
+	t.Helper()
+	text, err := listenerwire.EncodeCatchupTopicText(topic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return expectedTopicCost(t, c, topic) - int64(len(text)+2560)
+}
+
+// settledStores is bucketStores of change once each refund it started has ended too.
+func settledStores(t *testing.T, a *replica, change func()) map[string]int {
+	t.Helper()
+	return bucketStores(t, a, func() {
+		change()
+		testwait.Until(t, "the change's refunds to end", func() (int, bool) {
+			n := catchup.PendingContextRefundsForTest(a.service)
+			return n, n == 0
+		})
+	})
+}
+
+// A topic whose text is stored without its index keys, as an unfollow part leaves it and as the
+// collector leaves a topic unfollowed 72 hours ago, is charged and stored in its place in the
+// request (R7: "in the order that the request names them", "As many keys are charged and stored as
+// the balance admits while it is above 0, in one write of the budget record"). A registration and a
+// follow of a registered context each name such a topic with new ones, over a balance that ends in
+// the last key the row stores. The change answers unavailable for context_rate, and the replica
+// stores the keys the balance admits, each once, after one write of the budget, which falls by their
+// charge with nothing given back. Sent again an hour later, the same change commits, and stores each
+// other key once. Each row's context retires at its end, which gives the next one its slot.
+func TestATextWithoutItsIndexKeysIsChargedInItsPlaceInTheRequest(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &testClock{}
+	clock.set(time.Now())
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now}})
+	const textOnly, first, second = betaTopic, alphaTopic, gammaTopic
+	rows := []struct {
+		name             string
+		topics, admitted []string
+	}{
+		{"a new topic and then the stored text", []string{first, textOnly}, []string{first}},
+		{"the stored text and then a new topic", []string{textOnly, first}, []string{textOnly}},
+		{"the stored text and two new topics", []string{textOnly, first, second}, []string{textOnly, first}},
+	}
+	for n, change := range []string{"registration", "follow"} {
+		for i, row := range rows {
+			t.Run(change+"/"+row.name, func(t *testing.T) {
+				c := r.contextOf(1, rigSession, n*len(rows)+i)
+				c.t = t
+				c.registered()
+				text, err := listenerwire.EncodeCatchupTopicText(textOnly)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sendContextPart(c, listenerwire.CatchupVerbUnfollow, newChangeID(), native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: text})
+				budget := "$KV." + native.ContextRecordsBucket + "." + budgetKey(t, c)
+				lacks := func(topic string) []string {
+					if topic == textOnly {
+						return indexKeySubjects(t, c, topic)
+					}
+					return append(indexKeySubjects(t, c, topic), "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, topic))
+				}
+				want := map[string]int{budget: 1}
+				balance, last := int64(1), int64(0)
+				for _, topic := range row.admitted {
+					balance += last
+					if last = expectedTopicCost(t, c, topic); topic == textOnly {
+						last = expectedIndexCost(t, c, topic)
+					}
+					for _, subject := range lacks(topic) {
+						want[subject] = 1
+					}
+				}
+				setBudget(t, r, c, balance, clock.now())
+				rated := counter(t, a.service, `envoy_catchup_unavailable_answers_total{reason="context_rate"}`)
+
+				registration := c.registerRequest(row.topics...)
+				send := func() (registrationReply, *native.ContextCommitAnswer, *native.ContextRefusal) {
+					if change == "registration" {
+						answer := c.registerWith(retryOf(registration))
+						return answer, nil, answer.Refusal
+					}
+					result, refusal := c.followAs(registration.Change, row.topics...)
+					return registrationReply{}, result, refusal
+				}
+				var refusal *native.ContextRefusal
+				stores := settledStores(t, a, func() { _, _, refusal = send() })
+				if refusal == nil || refusal.Refused != native.ContextRefusalUnavailable {
+					t.Fatalf("the %s over its balance was refused %+v, want unavailable", change, refusal)
+				}
+				if !maps.Equal(stores, want) {
+					t.Errorf("the %s over a balance of %d stored %v, want %v: the keys the balance admits, after one write of the budget", change, balance, stores, want)
+				}
+				if got := budgetValue(t, r, c).Balance; got != 1-last {
+					t.Errorf("the %s left a balance of %d, want %d: the charge of the keys it stored", change, got, 1-last)
+				}
+				if n := counter(t, a.service, `envoy_catchup_unavailable_answers_total{reason="context_rate"}`) - rated; n != 1 {
+					t.Errorf("the %s counted %d answers for context_rate, want one", change, n)
+				}
+
+				clock.set(clock.now().Add(time.Hour))
+				var answer registrationReply
+				var commit *native.ContextCommitAnswer
+				again := settledStores(t, a, func() { answer, commit, refusal = send() })
+				if change == "registration" {
+					admitted(t, "the registration sent again", answer)
+				} else {
+					stored(t, "the follow sent again", commit, refusal)
+				}
+				if again[budget] != 1 {
+					t.Errorf("the %s sent again wrote the budget %d times, want once", change, again[budget])
+				}
+				for _, topic := range row.topics {
+					for _, subject := range lacks(topic) {
+						if again[subject] != 1-want[subject] {
+							t.Errorf("the %s sent again stored %s %d times, want %d", change, subject, again[subject], 1-want[subject])
+						}
+					}
+				}
+				c.retired()
+			})
+		}
+	}
+}
+
+// A change charges the index keys that its topics' stored texts lack in one write of the budget
+// record, whatever their number (R7: "in one write of the budget record"): a registration and a
+// follow of a registered context, and a registration in parts of a new one, each name three topics
+// whose texts alone are stored, over a full balance. Each commits with every index key stored once
+// and no text stored again, after one write of the budget, which falls by the charge of those index
+// keys, and for the registration in parts of its authority part, which that write charges too.
+func TestStoredTextsWithoutTheirIndexKeysAreChargedInOneWrite(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &testClock{}
+	clock.set(time.Now())
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now}})
+	topics := []string{betaTopic, patternTopic, gammaTopic}
+	register := func(t *testing.T, c *contextClient) (int64, func()) {
+		c.registered()
+		return 0, func() { admitted(t, "the registration", c.registerWith(c.registerRequest(topics...))) }
+	}
+	follow := func(t *testing.T, c *contextClient) (int64, func()) {
+		c.registered()
+		return 0, func() {
+			result, refusal := c.followAs(newChangeID(), topics...)
+			stored(t, "the follow", result, refusal)
+		}
+	}
+	registerInParts := func(t *testing.T, c *contextClient) (int64, func()) {
+		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stage := func(change string) {
+			sendContextPart(c, listenerwire.CatchupVerbRegister, change, native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]})
+		}
+		manifest := func(change string, binding *native.ContextBinding) registrationReply {
+			msg, err := c.conn.RequestWithContext(testnats.Context(t), c.subject(listenerwire.CatchupVerbRegister),
+				acknowledgingManifest(t, change, native.ContextChangeRegistration, 1, binding, topics...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return registrationAnswer(t, msg)
+		}
+		change := newChangeID()
+		stage(change)
+		binding := challenged(t, "the manifest of a new context", manifest(change, nil)).Challenge
+		acknowledged := newChangeID()
+		stage(acknowledged)
+		return int64(len(parts[0])) + 2304, func() { admitted(t, "the acknowledged manifest", manifest(acknowledged, &binding)) }
+	}
+	for n, row := range []struct {
+		change  string
+		prepare func(t *testing.T, c *contextClient) (beside int64, send func())
+	}{{"registration", register}, {"follow", follow}, {"registration in parts", registerInParts}} {
+		t.Run(row.change, func(t *testing.T) {
+			c := r.contextOf(1, rigSession, n)
+			c.t = t
+			charge, send := row.prepare(t, c)
+			for _, topic := range topics {
+				r.writer.WriteKey(collectionTopic(t, c.ctx, topic), []byte(topic), 0)
+				charge += expectedIndexCost(t, c, topic)
+			}
+			before := budgetValue(t, r, c).Balance
+			stores := settledStores(t, a, send)
+			if writes := stores["$KV."+native.ContextRecordsBucket+"."+budgetKey(t, c)]; writes != 1 {
+				t.Errorf("the %s of three stored texts without their index keys wrote the budget %d times, want once", row.change, writes)
+			}
+			for _, topic := range topics {
+				if n := stores["$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, topic)]; n != 0 {
+					t.Errorf("the %s stored %s's text %d times, want none", row.change, topic, n)
+				}
+				for _, subject := range indexKeySubjects(t, c, topic) {
+					if stores[subject] != 1 {
+						t.Errorf("the %s stored %s %d times, want once", row.change, subject, stores[subject])
+					}
+				}
+			}
+			if got := budgetValue(t, r, c).Balance; got != before-charge {
+				t.Errorf("the %s left a balance of %d, want %d", row.change, got, before-charge)
+			}
+		})
 	}
 }

@@ -204,55 +204,22 @@ func (s *Service) chargeContextStores(ctx context.Context, conn *bus.Client, sid
 	seen := make(map[string]bool)
 	held := make(map[string]bool)
 	nextUnit, fetched := 0, 0
-	// fetch reads together (readContextKeys) the keys of units[from:to] that readMore reads: each
-	// unit's keys up to its text first, then the rest of each unit whose text holds no value, since
-	// readMore reads no key past a text that holds one.
+	// fetch reads together (readContextKeys) the keys of units[from:to] that readMore reads.
 	fetch := func(from, to int) error {
-		readHeld := func(subjects []string) error {
-			reads, err := s.readContextKeys(ctx, conn, subjects)
-			if err != nil {
-				return err
-			}
-			for n, subject := range subjects {
-				held[subject] = reads[n].held
-			}
-			return nil
-		}
-		unread := func(subject string) bool {
-			_, done := held[subject]
-			return !done && !request.planned[subject]
-		}
-		var upToText, pastText []string
+		var subjects []string
 		for _, unit := range units[from:to] {
 			for _, key := range unit.keys {
-				if unread(key.subject) {
-					upToText = append(upToText, key.subject)
-				}
-				if key.text {
-					break
+				if _, done := held[key.subject]; !done && !request.planned[key.subject] {
+					subjects = append(subjects, key.subject)
 				}
 			}
 		}
-		if err := readHeld(upToText); err != nil {
+		reads, err := s.readContextKeys(ctx, conn, subjects)
+		if err != nil {
 			return err
 		}
-		for _, unit := range units[from:to] {
-			for n, key := range unit.keys {
-				if !key.text {
-					continue
-				}
-				if !held[key.subject] {
-					for _, after := range unit.keys[n+1:] {
-						if unread(after.subject) {
-							pastText = append(pastText, after.subject)
-						}
-					}
-				}
-				break
-			}
-		}
-		if err := readHeld(pastText); err != nil {
-			return err
+		for n, subject := range subjects {
+			held[subject] = reads[n].held
 		}
 		fetched = to
 		return nil
@@ -269,16 +236,10 @@ func (s *Service) chargeContextStores(ctx context.Context, conn *bus.Client, sid
 			nextUnit++
 			before := len(costs)
 			for _, key := range unit.keys {
-				if request.planned[key.subject] || seen[key.subject] {
+				if request.planned[key.subject] || seen[key.subject] || held[key.subject] {
 					continue
 				}
 				seen[key.subject] = true
-				if key.text && held[key.subject] {
-					break
-				}
-				if held[key.subject] {
-					continue
-				}
 				costs = append(costs, pendingContextCharge{subject: key.subject, cost: keyCharge(unit, key), group: n})
 			}
 			if len(costs) != before {

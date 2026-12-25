@@ -5,10 +5,12 @@ package catchup_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1031,6 +1033,102 @@ func TestEveryConditionalWriteTakesEachRefusalShapeOnAFirstSlotRecordInABatch(t 
 
 func TestEveryConditionalWriteTakesEachRefusalShapeOnAFirstSlotRecordWithTheLatch(t *testing.T) {
 	runRefusalRows(t, "slot-first-latch")
+}
+
+// acknowledgedFirstSlot is a registration of a context of a session that holds no slot record, with
+// the activation latch where latch, ready to commit: a part request stored its creation record, and
+// the request acknowledges the challenge that binds it.
+func acknowledgedFirstSlot(t *testing.T, r *rig, seam *refusalSeam, latch bool) (*slotRegistration, *replica, listenerwire.CatchupRegisterRequest) {
+	t.Helper()
+	var a *replica
+	s := newSlotRegistration(t, r, func() *replica {
+		config := seam.replicaConfig()
+		config.configure = latchHistories
+		a = r.start("a", 0, config)
+		return a
+	}, false, latch)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(s.c.sid, s.c.scope, false, s.c.projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.c.t = t
+	sendContextPart(s.c, listenerwire.CatchupVerbRegister, newChangeID(), native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]})
+	request := s.c.registerRequest(betaTopic)
+	return s, a, acknowledging(request, challenged(t, "the registration over its creation record", s.c.registerWith(request)).Challenge)
+}
+
+// The batch of a session's first slot record, refused with 10071 at 0, ends the request
+// unavailable also where the read of the head that follows the refusal fails (R1: "catch-up answers
+// its caller `unavailable` with the usual retry, never as done"). A registration, and an activation
+// with the latch, acknowledges the creation record a part request stored; its batch draws that
+// refusal and the next read of the head an error. It answers unavailable, commits nothing and sends
+// the batch no more, though later reads of the head succeed, and the registration sent again commits.
+func TestAFirstSlotRecordRefusedAtZeroWhoseHeadReadFailsAnswersUnavailable(t *testing.T) {
+	for _, latch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("latch %t", latch), func(t *testing.T) {
+			seam := &refusalSeam{}
+			r := newRig(t, rigConfig{})
+			s, a, request := acknowledgedFirstSlot(t, r, seam, latch)
+			head := catchuptest.HeadKey(t, s.c.sid, s.c.ctx)
+			var failed atomic.Bool
+			answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				seam.mu.Lock()
+				refused := len(seam.refused) > 0
+				seam.mu.Unlock()
+				if refused && read.Stream == catchuptest.ContextRecordsStream && read.Subject == head && failed.CompareAndSwap(false, true) {
+					return bus.SubjectMessage{}, errors.New("the read of the head after the refusal fails")
+				}
+				return leader()
+			})
+			row, run := refusalRow{kind: "slot-first", family: familyBatch}, refusalRun{shape: refusedAtZero}
+			seam.arm(row, run, refusalCase{})
+			s.answer = s.c.registerWith(request)
+			refused := seam.requireRefused(t, row, run)
+			if !failed.Load() {
+				t.Fatal("the replica read the head no more after the refusal, so no read of it failed")
+			}
+			s.nothingCommitted(t, "the registration whose first slot record was refused at 0 and whose read of the head failed")
+			if again := callsOf(seam, refused.subject, refused.at, "slot-first", "slot-write"); len(again) != 0 {
+				t.Errorf("the registration answered unavailable sent its batch again: %+v", again)
+			}
+			s.answer = s.c.registerWith(retryOf(request))
+			s.admitted(t)
+		})
+	}
+}
+
+// A registration whose guard cannot read the session's first slot record sends no batch, so no head
+// can have moved under one: it answers unavailable (R1: "a stored but unreadable record answers
+// `unavailable`") with nothing committed and no read of the head after the guard's.
+func TestAFirstSlotRecordTheGuardCannotReadAnswersUnavailableWithNoReadOfTheHead(t *testing.T) {
+	seam := &refusalSeam{}
+	r := newRig(t, rigConfig{})
+	s, a, request := acknowledgedFirstSlot(t, r, seam, false)
+	head := catchuptest.HeadKey(t, s.c.sid, s.c.ctx)
+	var guarding atomic.Bool
+	var reads atomic.Int64
+	answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if guarding.Load() && read.Stream == catchuptest.ContextRecordsStream && read.Subject == head {
+			reads.Add(1)
+		}
+		return leader()
+	})
+	seam.guard.hold(slotSubject(t, rigSession))
+	seam.guard.mu.Lock()
+	seam.guard.firstRead = func() { guarding.Store(true) }
+	seam.guard.mu.Unlock()
+	s.answer = s.c.registerWith(request)
+	after := reads.Load()
+	if !guarding.Load() {
+		t.Fatal("the registration's guard read no slot record")
+	}
+	s.nothingCommitted(t, "the registration whose first slot record the guard cannot read")
+	if after != 0 {
+		t.Errorf("the registration read the head %d times after its guard found the slot record unreadable, want none", after)
+	}
+	seam.guard.release()
+	s.answer = s.c.registerWith(retryOf(request))
+	s.admitted(t)
 }
 
 // A registration's batch whose slot record is conditional on its revision, and an activation's that

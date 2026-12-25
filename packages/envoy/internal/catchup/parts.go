@@ -215,9 +215,8 @@ func (s *Service) storePartTopic(ctx context.Context, conn *bus.Client, sid, cid
 
 // manifestTexts is the topic of each text request follows, read together from the keys its part
 // requests stored at the leader (readContextKeys), each checked against its key's digest:
-// text_missing where a text is not held or does not hash to its digest. It stores nothing: a
-// follow's step 1 and step 2 store the texts again, after the read that decides the change, and a
-// registration's step 2, whose step 1 rests on this read (register).
+// text_missing where a text is not held or does not hash to its digest. It stores nothing: the
+// change's step 1 and step 2 store the texts again, after the read that decides the change.
 func (s *Service) manifestTexts(ctx context.Context, conn *bus.Client, sid, cid string, request native.ContextManifest) ([]string, error) {
 	var digests, subjects []string
 	for _, touched := range request.Topics {

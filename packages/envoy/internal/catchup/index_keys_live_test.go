@@ -201,6 +201,44 @@ func TestAFollowOfAStoredTextStoresItsMissingIndexKeys(t *testing.T) {
 	requireIndexValues(t, c, patternTopic, f, w)
 }
 
+// A follow's part request that finds its topic's text stored stores each index key the text lacks,
+// charged, before any manifest (R7: a step of a change, "when it finds the text already stored,
+// stores each index key of it that is missing"): in one batch fenced on the head at the revision the
+// part read, with the text at its revision and the budget lower by the charge of the index keys. The
+// same part sent again stores nothing and pays nothing.
+func TestAPartOfAStoredTextStoresItsMissingIndexKeys(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &testClock{}
+	clock.set(time.Now())
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	textKey := collectionTopic(t, c.ctx, patternTopic)
+	stored := r.writer.WriteKey(textKey, []byte(patternTopic), 0)
+	follower, pattern := indexKeysOf(t, c, patternTopic, true)
+	revision, before := headRevision(t, r, c), budgetValue(t, r, c).Balance
+	part := native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: []byte(patternTopic)}
+
+	sendContextPart(c, listenerwire.CatchupVerbFollow, newChangeID(), part)
+	if text := collectionPresent(t, r, textKey); text.Sequence != stored {
+		t.Errorf("the part stored the text again at %d, want it at %d", text.Sequence, stored)
+	}
+	f, w := collectionPresent(t, r, follower), collectionPresent(t, r, pattern)
+	requireOneBatch(t, "the part's missing index keys", f, w)
+	requireFencedAt(t, "the part's missing index keys", catchuptest.HeadKey(t, c.sid, c.ctx), revision, f, w)
+	requireIndexValues(t, c, patternTopic, f, w)
+	charged := before - expectedIndexCost(t, c, patternTopic)
+	if got := budgetValue(t, r, c).Balance; got != charged {
+		t.Errorf("the part left a balance of %d, want %d: one charge of the two index keys", got, charged)
+	}
+
+	last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	sendContextPart(c, listenerwire.CatchupVerbFollow, newChangeID(), part)
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != last {
+		t.Errorf("the part sent again moved the bucket's last sequence from %d to %d, want no write", last, after)
+	}
+}
+
 // With the bucket filled once the follow's charge has landed and just before step 1's batch, which
 // stores the topic's text and index keys, the follow answers unavailable with its one-second retry
 // at the bucket's refusal of the batch, and neither the text nor an index key holds a message; the

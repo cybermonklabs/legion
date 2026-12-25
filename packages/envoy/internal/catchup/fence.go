@@ -298,16 +298,16 @@ type topicKey struct {
 // (topicBatches), or where first is nil what its own reads decide, and reads no head, which a head
 // that moved refuses; step 1 reads the keys again before each later send, and step 2 (again) sends
 // what its first reads decided on every send. A batch that would carry nothing is not sent. The
-// keys a batch stores that held no value are charged before it is sent: every key of step 1's
-// batch, and each index key of step 2's, which a step 2 that finds the text stored stores where it
-// is missing, while step 2's store again of a key that holds a value is free. A batch that carries
-// a charged key is sent under an attempt that ctx's end does not end (sendChargedStore): at ctx's
-// end the store returns at once and the batch's answer decides its charge. A refused batch, one
-// refused while another write that expects the head subject is in flight, one whose commit drew no
-// answer within recordAttemptWait and one whose attempt's bound ended before its commit, which
-// stored nothing, each start again from the head's read (fencedHead), which ends the store with
-// errHeadMoved where the head moved, until ctx ends. A batch the full bucket refused stored nothing
-// and is refused unavailable (fullBucket).
+// keys a batch stores that held no value are charged before it is sent, unless its caller has
+// charged them already: every key of step 1's batch, and each index key of step 2's that is missing,
+// while step 2's store again of a key that holds a value is free. A batch that carries a charged key
+// is sent under an attempt that ctx's end does not end (sendChargedStore): at ctx's end the store
+// returns at once and the batch's answer decides its charge. A refused batch, one refused while
+// another write that expects the head subject is in flight, one whose commit drew no answer within
+// recordAttemptWait and one whose attempt's bound ended before its commit, which stored nothing,
+// each start again from the head's read (fencedHead), which ends the store with errHeadMoved where
+// the head moved, until ctx ends. A batch the full bucket refused stored nothing and is refused
+// unavailable (fullBucket).
 func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, topic string, keys []topicKey, headRevision uint64, again bool, first *topicDecision) error {
 	ctx, cancelWrite := headWriteContext(ctx)
 	defer cancelWrite()
@@ -343,14 +343,7 @@ func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, to
 			return nil
 		}
 		var charged []string
-		if !again {
-			if err := s.chargeContextStores(ctx, conn, sid, cid, []contextStoreUnit{{keys: keys}}); err != nil {
-				return err
-			}
-			for _, msg := range batch {
-				charged = append(charged, msg.Subject)
-			}
-		} else if len(first.missing) > 0 {
+		if len(first.missing) > 0 {
 			if err := s.chargeContextStores(ctx, conn, sid, cid, []contextStoreUnit{{keys: first.missing}}); err != nil {
 				return err
 			}
@@ -409,7 +402,7 @@ func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, to
 }
 
 // topicDecision is what a topic's batch carries (topicBatch), or the refusal that decided it, and
-// for step 2 each index key of the batch that holds no value, which storeTopic charges.
+// each key of the batch that holds no value, whose store is charged.
 type topicDecision struct {
 	batch   []bus.BatchMessage
 	missing []topicKey
@@ -418,8 +411,8 @@ type topicDecision struct {
 
 // topicBatches is topicBatch for each of topics, the keys of a topic's batch each (topicKeys), from
 // reads of the keys at the leader, at most keyReadsInFlight in flight (readContextKeys): each text
-// first, then the index keys of each topic whose text does not decide its batch alone, a text that
-// holds no value for step 1 and one that holds a value for step 2 (again).
+// first, then the index keys of each topic, but for step 2 (again) those of a topic whose text holds
+// no value, which decides its batch alone.
 func (s *Service) topicBatches(ctx context.Context, conn *bus.Client, topics [][]topicKey, again bool) ([]topicDecision, error) {
 	subjects := make([]string, len(topics))
 	for n, keys := range topics {
@@ -431,7 +424,7 @@ func (s *Service) topicBatches(ctx context.Context, conn *bus.Client, topics [][
 	}
 	subjects = subjects[:0]
 	for n, keys := range topics {
-		if texts[n].held == again {
+		if !again || texts[n].held {
 			for _, k := range keys[1:] {
 				subjects = append(subjects, k.subject)
 			}
@@ -444,7 +437,7 @@ func (s *Service) topicBatches(ctx context.Context, conn *bus.Client, topics [][
 	decided := make([]topicDecision, len(topics))
 	for n, keys := range topics {
 		read := []keyHeld{texts[n]}
-		if texts[n].held == again {
+		if !again || texts[n].held {
 			read, indexes = append(read, indexes[:len(keys)-1]...), indexes[len(keys)-1:]
 		}
 		decided[n].batch, decided[n].missing, decided[n].err = s.topicBatch(keys, read, again)
@@ -453,27 +446,25 @@ func (s *Service) topicBatches(ctx context.Context, conn *bus.Client, topics [][
 }
 
 // topicBatch is what a batch of keys, a topic's (topicKeys), carries from read, what the leader held
-// in each key in order, which need not hold the index keys after a text that decides the batch. For
-// step 1 it carries each key that holds no value, with the value it takes, and nothing where the
-// text holds a value, whatever its age. For step 2 (again) it carries the text where it is older
-// than textRestoreAge, with the bytes read, and each index key that holds no value, one that holds
-// a value other than the one built from sid and cid, a pattern value with topic too, and one older
-// than textRestoreAge, with the built value, never the value read, and answers too each index key
-// of the batch that holds no value; a text that holds no value, or bytes that are not its topic's,
-// is text_missing, so no commit rests on a text that is not there.
+// in each key in order, which need not hold the index keys after a text that decides the batch, and
+// each key of the batch that holds no value. For step 1 it carries each key that holds no value, with
+// the value it takes, so the index keys that a text already stored lacks as well. For step 2 (again)
+// it carries the text where it is older than textRestoreAge, with the bytes read, and each index key
+// that holds no value, one that holds a value other than the one built from sid and cid, a pattern
+// value with topic too, and one older than textRestoreAge, with the built value, never the value
+// read; a text that holds no value, or bytes that are not its topic's, is text_missing, so no commit
+// rests on a text that is not there.
 func (s *Service) topicBatch(keys []topicKey, read []keyHeld, again bool) ([]bus.BatchMessage, []topicKey, error) {
 	var batch []bus.BatchMessage
 	var missing []topicKey
 	for n, k := range keys {
 		msg, held := read[n].msg, read[n].held
-		if !again && k.text && held {
-			return nil, nil, nil
-		}
 		data := k.value
 		switch {
 		case !again && held:
 			continue
 		case !again:
+			missing = append(missing, k)
 		case k.text && (!held || !textHolds(msg.Data, k.digest)):
 			return nil, nil, contextRule(native.ContextRefusalTextMissing)
 		case k.text && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
