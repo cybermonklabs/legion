@@ -637,10 +637,7 @@ else
     if [ "$unread" -gt 0 ]; then
       echo "check-private-names: $unread link(s) under ${shown[*]} reach no file, with links followed" \
         "(PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:" >&2
-      while IFS= read -r -d '' link; do
-        shown_link=$(mask "$link"; printf x)
-        printf '  %s\n' "$(escape_data "${shown_link%x}")" >&2
-      done < "$unresolved"
+      while IFS= read -r -d '' link; do echo "  $(mask "$link")" >&2; done < "$unresolved"
       exit 2
     fi
   fi
