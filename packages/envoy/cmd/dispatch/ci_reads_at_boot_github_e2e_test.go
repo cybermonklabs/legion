@@ -710,7 +710,7 @@ func (r bootReadsRerun) run(id int64) map[string]any {
 }
 
 func (r bootReadsRerun) listingPath() string {
-	return fmt.Sprintf("%s/check-suites/%d/check-runs?filter=latest&per_page=100&page=1", bootReadsRepoPath, r.suite)
+	return fmt.Sprintf("%s/check-suites/%d/check-runs?filter=latest&page=1&per_page=100", bootReadsRepoPath, r.suite)
 }
 
 func (s *bootReadsServer) owe() {
