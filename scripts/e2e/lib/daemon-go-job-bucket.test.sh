@@ -5,7 +5,8 @@ lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 e2e=$(cd -- "$lib/.." && pwd -P)
 scratch=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/daemon-go-job-bucket.XXXXXXXX")
 scratch=$(cd -- "$scratch" && pwd -P)
-trap 'rm -rf -- "$scratch"' EXIT
+other_server=''
+trap 'if [ -n "$other_server" ]; then kill -- "$other_server" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/bin" "$scratch/tmp" "$scratch/gcs"
 failed=0
 
@@ -131,6 +132,11 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
     for object in verdict.tsv run.json step-{1,2}{,.stderr}.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
     printf daemon-go-fake ;;
   *' get job '*)
+    if [[ ${FAKE_STALL_GET:-} = true && ! -e "$FAKE_GCS/first-get-started" ]]; then
+      touch "$FAKE_GCS/first-get-started"
+      /bin/sleep 6
+      touch "$FAKE_GCS/first-get-finished"
+    fi
     if [[ ${FAKE_STALL_FINAL_GET:-} = true ]]; then
       if [ -e "$FAKE_GCS/complete-seen" ]; then
         touch "$FAKE_GCS/reopened-complete-job"
@@ -179,6 +185,26 @@ cat <<'JSONL'
 {"type":"RULE","rule":{"name":"//bazel/postgres:server_pg_stat","attribute":[{"name":"args","type":"STRING_LIST","stringListValue":["-c","shared_preload_libraries=pg_stat_statements"]}]}}
 JSONL
 BASH
+fixture_python=$(command -v python3)
+export FIXTURE_PYTHON="$fixture_python"
+cat >"$scratch/bin/python3" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} = -S && ${2:-} = -c && ${5:-} = kubectl && " ${*:5} " = *' get job daemon-go-fake '* ]]; then
+  if [[ ${FAKE_STALL_GET:-} = true && $4 = 45 ]]; then
+    set -- "$1" "$2" "$3" 2 "${@:5}"
+  fi
+  if [[ ${FAKE_IGNORE_SIGCHLD:-} = true ]]; then
+    exec "$FIXTURE_PYTHON" -c '
+import os, signal, sys
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+' "$@"
+  fi
+fi
+exec "$FIXTURE_PYTHON" "$@"
+BASH
+chmod +x "$scratch/bin/python3"
 chmod +x "$scratch/bin/gcloud" "$scratch/bin/kubectl" "$scratch/bin/go" "$scratch/bin/bazel"
 export FAKE_GCS="$scratch/gcs"
 export PATH="$scratch/bin:$PATH"
@@ -342,27 +368,58 @@ expect 'a worker run: no call on the settings bucket impersonates' \
 expect 'a worker run: the client keeps the run record' "$(jq -r .job "$scratch/run-worker/run.json")" daemon-go-fake
 
 : >"$FAKE_GCS/calls"
-submit run-unimpersonated '{"cluster": "worker-a", "bucket": "example-central"}'
-expect 'a worker run without an account: the client reports a pass' "$status" 0
+FAKE_IGNORE_SIGCHLD=true submit run-unimpersonated '{"cluster": "worker-a", "bucket": "example-central"}'
+expect 'a worker run without an account passes when the caller ignores SIGCHLD' "$status" 0
+if [ "$status" != 0 ]; then cat "$scratch/run-unimpersonated.log" >&2; fi
 expect 'a worker run without an account: no call impersonates' \
   "$(grep -c -- '--impersonate-service-account' "$FAKE_GCS/calls" || true)" 0
 
 cat >"$scratch/bin/sleep" <<'BASH'
 #!/usr/bin/env bash
-if [[ ${FAKE_STALL_COPY:-} = true && $* = 15 ]]; then exit 0; fi
+if [[ $* = 15 && ( ${FAKE_STALL_COPY:-} = true || ${FAKE_STALL_GET:-} = true ) ]]; then exit 0; fi
 exec /bin/sleep "$@"
 BASH
 chmod +x "$scratch/bin/sleep"
+"$FIXTURE_PYTHON" -c '
+import os, sys, time
+from pathlib import Path
+os.setsid()
+Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(120)
+' "$FAKE_GCS/other-server" &
+other_server=$!
+ready_end=$((SECONDS + 5))
+until [ -s "$FAKE_GCS/other-server" ] || [ "$SECONDS" -ge "$ready_end" ]; do /bin/sleep 0.02; done
+if [ ! -s "$FAKE_GCS/other-server" ] || [ "$(<"$FAKE_GCS/other-server")" != "$other_server" ]; then
+  echo 'FAIL control: the other server did not start in its own process group' >&2
+  exit 1
+fi
 FAKE_STALL_COPY=true LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT=4 submit stalled-copy null
 expect 'a timed-out copy can be retried to a pass' "$status" 0
 if [ "$status" != 0 ]; then cat "$scratch/stalled-copy.log" >&2; fi
 expect 'the stalled copy was retried' "$(test -e "$FAKE_GCS/copy-retried" && echo retried || echo missing)" retried
 expect 'the timeout stopped the first copy worker' "$(test ! -e "$FAKE_GCS/copy-outlived-timeout" && echo stopped || echo alive)" stopped
 expect 'the retry did not overlap the first copy worker' "$(test ! -e "$FAKE_GCS/retry-overlapped-copy-worker" && echo stopped || echo alive)" stopped
+other_state=stopped
+if read -r other_stat 2>/dev/null <"/proc/$other_server/stat" && [[ $other_stat != *') Z '* ]]; then
+  other_state=running
+fi
+expect 'copy cleanup leaves the other invocation running' "$other_state" running
+kill -- "$other_server" 2>/dev/null || true
+wait "$other_server" 2>/dev/null || true
+other_server=''
 printf 'Copy stall to wrapper exit: %s ms\n' "$(($(date +%s%3N) - $(<"$FAKE_GCS/copy-started")))"
 
-FAKE_STALL_FINAL_GET=true submit completed-job null
+: >"$FAKE_GCS/kubectl"
+FAKE_STALL_GET=true FAKE_STALL_FINAL_GET=true submit completed-job null
 expect 'the completed Job yields a pass' "$status" 0
+if [ "$status" != 0 ]; then cat "$scratch/completed-job.log" >&2; fi
+expect 'the retained Job read started before hitting its deadline' "$(test -e "$FAKE_GCS/first-get-started" && echo started || echo missing)" started
+expect 'the process deadline stopped the retained Job read' "$(test ! -e "$FAKE_GCS/first-get-finished" && echo stopped || echo finished)" stopped
+expect 'the timed-out Job read was retried' \
+  "$(grep -c '^daemon-go-job: try 2 of 5: kubectl .* get job daemon-go-fake -o json$' "$scratch/completed-job.log" || true)" 1
+expect 'all Kubernetes calls carry the 30-second request timeout' \
+  "$(awk '$0 !~ /(^| )--request-timeout=30s( |$)/ {bad++} END {if (NR) print bad+0; else print "empty"}' "$FAKE_GCS/kubectl")" 0
 expect 'the client uses the terminal Job status it already read' "$(test ! -e "$FAKE_GCS/reopened-complete-job" && echo reused || echo reread)" reused
 expect 'the client reports which Kubernetes attempt is running' \
   "$(grep -c '^daemon-go-job: try 1 of 5: kubectl .* get job daemon-go-fake -o json$' "$scratch/completed-job.log" || true)" 1

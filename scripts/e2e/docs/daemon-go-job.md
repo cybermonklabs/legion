@@ -199,6 +199,7 @@ Within the five-minute collection limit, the artifact archive download can use t
 The client does not forward this setting to the Job.
 Each `kubectl` call has a 30-second request timeout and a 45-second process limit, which also covers the credential plugin.
 The client runs each attempt in its own process group and stops that group before moving on to a retry or the next call.
+If the client can no longer verify that it owns the process group, it reports the error and stops retrying that command.
 After printing the verdict, the client allows 30 seconds to remove its temporary files, and prints the path if cleanup fails.
 `--cpu`, `--memory` and `--disk` set the test container's requests and limits.
 The defaults are `8`, `32Gi` and `20Gi`.

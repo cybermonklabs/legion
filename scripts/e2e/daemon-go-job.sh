@@ -35,6 +35,7 @@ class Interrupted(Exception):
 def interrupt(signum, _):
     raise Interrupted(signum)
 
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 child = subprocess.Popen(args, start_new_session=True)
 for signum in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     if signum == signal.SIGALRM or signal.getsignal(signum) != signal.SIG_IGN:
@@ -46,17 +47,20 @@ try:
     os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
 except Interrupted as error:
     interrupted_by = error.args[0]
+except ChildProcessError:
+    print(f"daemon-go-job: lost ownership of the {args[0]} process group", file=sys.stderr)
+    sys.exit(125)
 finally:
     signal.setitimer(signal.ITIMER_REAL, 0)
-    try:
-        os.killpg(child.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    try:
-        status = child.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-        print(f"daemon-go-job: {args[0]} did not exit after SIGKILL", file=sys.stderr)
-        sys.exit(125)
+try:
+    os.killpg(child.pid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+try:
+    status = child.wait(timeout=1)
+except subprocess.TimeoutExpired:
+    print(f"daemon-go-job: {args[0]} did not exit after SIGKILL", file=sys.stderr)
+    sys.exit(125)
 
 if interrupted_by == signal.SIGALRM:
     print(f"daemon-go-job: {args[0]} exceeded its {limit}s limit", file=sys.stderr)
