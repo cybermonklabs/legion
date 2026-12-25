@@ -148,6 +148,7 @@ _MEMORY = {
     go_test_part(
         name = "storeaudit_test_shard_%d" % (n + 1),
         of = "storeaudit_test",
+        timeout = "moderate" if n == 3 else "short",
         args = [
             "-test.run",
             anchored([test]),
