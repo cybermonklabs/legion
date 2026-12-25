@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"log/slog"
 	"os"
 	"slices"
@@ -227,7 +228,7 @@ func fillGraphMeasureVectors(t *testing.T, ctx context.Context, database *Store)
 			break
 		}
 		if time.Since(logged) > 30*time.Second {
-			t.Logf("the fill wrote %d rows so far", written)
+			t.Logf("PROGRESS the fill wrote %d rows so far", written)
 			logged = time.Now()
 		}
 	}
@@ -305,14 +306,16 @@ func readGraphMeasureResting(t *testing.T, ctx context.Context, conn *pgx.Conn) 
 	return readings[len(readings)/2], file
 }
 
-// graphMeasureBuild is one build a reading found: its backend, its relation and index, its phase,
-// and its parallel workers' backends.
+// graphMeasureBuild is one build a reading found: its backend, its relation and index, its phase
+// with its blocks and tuples done, and its parallel workers' backends.
 type graphMeasureBuild struct {
-	Backend  uint32   `json:"backend"`
-	Relation string   `json:"relation"`
-	Index    string   `json:"index"`
-	Phase    string   `json:"phase"`
-	Workers  []uint32 `json:"workers"`
+	Backend    uint32   `json:"backend"`
+	Relation   string   `json:"relation"`
+	Index      string   `json:"index"`
+	Phase      string   `json:"phase"`
+	BlocksDone int64    `json:"blocks_done"`
+	TuplesDone int64    `json:"tuples_done"`
+	Workers    []uint32 `json:"workers"`
 }
 
 // graphMeasureSample is one reading: its time, the builds, and the server's memory.
@@ -335,18 +338,26 @@ func (s *graphMeasureSamples) taken() []graphMeasureSample {
 	return slices.Clone(s.samples)
 }
 
-// run reads every every until ctx ends, and answers a channel closed once it has stopped.
+// run reads every every until ctx ends, and answers a channel closed once it has stopped. It prints
+// a PROGRESS line, which a seed Job's step reads as the builds moving (seed/common.sh, step), where
+// the builds' phases, blocks or tuples changed since the last it printed, at most once a minute.
 func (s *graphMeasureSamples) run(ctx context.Context, t *testing.T, conn *pgx.Conn, every time.Duration) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(every)
 		defer ticker.Stop()
+		var printed string
+		var at time.Time
 		for {
 			sample := readGraphMeasureSample(conn)
 			s.mu.Lock()
 			s.samples = append(s.samples, sample)
 			s.mu.Unlock()
+			if line := graphMeasureProgressOf(sample); line != printed && time.Since(at) >= time.Minute {
+				t.Logf("PROGRESS %s", line)
+				printed, at = line, time.Now()
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -357,6 +368,18 @@ func (s *graphMeasureSamples) run(ctx context.Context, t *testing.T, conn *pgx.C
 	return done
 }
 
+// graphMeasureProgressOf is each build of sample with its phase, blocks and tuples done.
+func graphMeasureProgressOf(sample graphMeasureSample) string {
+	if len(sample.Builds) == 0 {
+		return "no build runs"
+	}
+	builds := make([]string, 0, len(sample.Builds))
+	for _, build := range sample.Builds {
+		builds = append(builds, fmt.Sprintf("%s %s, %d blocks, %d tuples", build.Index, build.Phase, build.BlocksDone, build.TuplesDone))
+	}
+	return "builds: " + strings.Join(builds, "; ")
+}
+
 // readGraphMeasureSample reads one sample on conn, with a context of its own so that a reading in
 // flight when the sampler stops still ends.
 func readGraphMeasureSample(conn *pgx.Conn) graphMeasureSample {
@@ -364,14 +387,14 @@ func readGraphMeasureSample(conn *pgx.Conn) graphMeasureSample {
 	defer cancel()
 	sample := graphMeasureSample{At: time.Now()}
 	rows, err := conn.Query(ctx, `
-		select p.pid, p.relid::regclass::text, coalesce(p.index_relid::regclass::text, ''), p.phase,
+		select p.pid, p.relid::regclass::text, coalesce(p.index_relid::regclass::text, ''), p.phase, p.blocks_done, p.tuples_done,
 		       coalesce((select array_agg(a.pid order by a.pid) from pg_stat_activity a where a.leader_pid = p.pid and a.pid <> p.pid), '{}')
 		  from pg_stat_progress_create_index p order by p.pid`)
 	if err == nil {
 		sample.Builds, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphMeasureBuild, error) {
 			var build graphMeasureBuild
 			var workers []int32
-			err := row.Scan(&build.Backend, &build.Relation, &build.Index, &build.Phase, &workers)
+			err := row.Scan(&build.Backend, &build.Relation, &build.Index, &build.Phase, &build.BlocksDone, &build.TuplesDone, &workers)
 			for _, worker := range workers {
 				build.Workers = append(build.Workers, uint32(worker))
 			}
@@ -407,10 +430,19 @@ type graphMeasureLines struct {
 
 func captureGraphMeasureLines(t *testing.T) *graphMeasureLines {
 	t.Helper()
-	previous := slog.Default()
+	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
 	lines := &graphMeasureLines{next: previous.Handler(), mu: &sync.Mutex{}, records: &[]map[string]string{}}
 	slog.SetDefault(slog.New(lines))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	// SetDefault points package log at the new handler, and slog's own default handler, which the
+	// new one hands records on to, writes through package log: package log keeps its writer, or
+	// that handler would hand each record back and wait on the lock it already holds.
+	log.SetOutput(writer)
+	log.SetFlags(flags)
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
 	return lines
 }
 
@@ -604,7 +636,8 @@ func emitGraphMeasure(t *testing.T, kind string, fields map[string]any) {
 	t.Logf("GRAPH_MEASURE %s", line)
 }
 
-// graphMeasurePhaseClock prints a phase's start and its time.
+// graphMeasurePhaseClock prints a phase's start, as the line a seed Job's step copies to the Job's
+// log (seed/common.sh, step), and its time.
 type graphMeasurePhaseClock struct {
 	t       *testing.T
 	name    string
@@ -612,7 +645,7 @@ type graphMeasurePhaseClock struct {
 }
 
 func graphMeasurePhase(t *testing.T, name string) graphMeasurePhaseClock {
-	t.Logf("phase %s starts", name)
+	t.Logf("PHASE %s", name)
 	return graphMeasurePhaseClock{t: t, name: name, started: time.Now()}
 }
 

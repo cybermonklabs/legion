@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -78,9 +79,18 @@ func installKeptCountsStamps(t *testing.T) *keptCountsStampBook {
 	t.Helper()
 	book := &keptCountsStampBook{seen: map[string]bool{}, committed: map[store.SearchItemKey][]keptCountsStamp{},
 		taken: map[store.SearchItemKey][]keptCountsStamp{}, lines: map[string][]time.Time{}}
-	previous := slog.Default()
+	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(&keptCountsStampLog{next: previous.Handler(), book: book}))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	// SetDefault points package log at the new handler, and slog's own default handler, which the
+	// new one hands records on to, writes through package log: package log keeps its writer, or
+	// that handler would hand each record back and wait on the lock it already holds.
+	log.SetOutput(writer)
+	log.SetFlags(flags)
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
 	return book
 }
 
@@ -479,12 +489,14 @@ func TestSearchWriteStampsCostOnTheSeededDatabase(t *testing.T) {
 		stopWorker()
 		<-workerDone
 	}()
+	logKeptCountsPhase(t, "the load's documents and the drained queue")
 	load.makeDocuments(t)
 	awaitKeptCountsQueueEmpty(t, ctx, database.Pool)
 	statements := keptCountsStatementsReadable(t, ctx, database.Pool)
 
 	var blocks []keptCountsStampBlockRun
 	for index, on := range keptCountsStampOrder {
+		logKeptCountsPhase(t, fmt.Sprintf("block %d of %d, trigger on %v", index+1, len(keptCountsStampOrder), on))
 		setKeptCountsStampTrigger(t, database.Pool, on)
 		if statements {
 			if _, err := database.Pool.Exec(ctx, `select pg_stat_statements_reset()`); err != nil {
@@ -511,6 +523,7 @@ func TestSearchWriteStampsCostOnTheSeededDatabase(t *testing.T) {
 	}
 	setKeptCountsStampTrigger(t, database.Pool, true)
 
+	logKeptCountsPhase(t, "the stamps' cost report")
 	writes := load.taken()
 	commits, strays := clock.taken()
 	logKeptCountsStampCost(t, blocks, writes, commits, strays, stamps)

@@ -36,17 +36,109 @@ esac
 # several item counts) is there.
 smoke_scale=0.01
 
+# stall_seconds is how long a step may print no PHASE or PROGRESS line before step stops it and the
+# Job: a measurement prints a PHASE line as each phase starts and a PROGRESS line as its work moves.
+stall_seconds=${SEED_STALL_SECONDS:-1200}
+
+# step runs "$@" with its output in $out/<name>.log, and prints its start, each phase a measurement
+# starts (a PHASE line), its exit and the log's last 40 lines. Where the step prints no PHASE or
+# PROGRESS line for stall_seconds, step stops it, names the step and its last phase, and ends the
+# Job, so that a hung step costs that long rather than the Job's deadline.
 step() {
-	local name=$1
+	local name=$1 rc stalled=0
 	shift
 	printf '%s\tstart\t%s\n' "$name" "$(date -u +%FT%TZ)" >>"$out/steps.tsv"
-	"$@" >"$out/$name.log" 2>&1
-	local rc=$?
+	printf '%s: start at %s\n' "$name" "$(date -u +%T)"
+	"$@" >"$out/$name.log" 2>&1 &
+	local pid=$!
+	follow_step "$name" "$pid" || stalled=1
+	wait "$pid"
+	rc=$?
+	((stalled)) && rc=124
 	printf '%s\texit %d\t%s\n' "$name" "$rc" "$(date -u +%FT%TZ)" >>"$out/steps.tsv"
 	printf '%s: exit %d\n' "$name" "$rc"
 	tail -n 40 "$out/$name.log"
 	if ((rc != 0 && first == 0)); then first=$rc; fi
+	if ((stalled)); then
+		collect_default_logs
+		exit "$rc"
+	fi
 	return "$rc"
+}
+
+# follow_step follows the log of step $1 while its process $2 runs, and prints each PHASE line it
+# finds. It answers 1 where it stopped the step, which printed no PHASE or PROGRESS line for
+# stall_seconds.
+follow_step() {
+	local name=$1 pid=$2 log=$out/$1.log seen=0 moved=$SECONDS phase=none tick=0 running=1 line
+	local -a lines
+	while ((running)); do
+		sleep 1
+		kill -0 "$pid" 2>/dev/null || running=0
+		((!running || ++tick % 5 == 0)) || continue
+		mapfile -t lines < <(grep -a -E '(^|[[:space:]])(PHASE|PROGRESS) ' "$log")
+		if ((${#lines[@]} > seen)); then
+			moved=$SECONDS
+			for line in "${lines[@]:seen}"; do
+				[[ $line =~ (^|[[:space:]])PHASE\ (.*) ]] || continue
+				phase=${BASH_REMATCH[2]}
+				printf '%s: phase %s at %s\n' "$name" "$phase" "$(date -u +%T)"
+			done
+			seen=${#lines[@]}
+		elif ((running && SECONDS - moved >= stall_seconds)); then
+			printf '%s: stalled, no PHASE or PROGRESS line for %d s, in its phase %s: stopping it\n' \
+				"$name" "$((SECONDS - moved))" "$phase"
+			stop_tree "$pid"
+			return 1
+		fi
+	done
+}
+
+# stop_tree ends process $1 and every process under it, the deepest first.
+stop_tree() {
+	local child
+	for child in $(cat /proc/"$1"/task/*/children 2>/dev/null); do
+		stop_tree "$child"
+	done
+	kill "$1" 2>/dev/null
+}
+
+# with_seed_progress runs "$@", and every 30 s while it runs prints a PROGRESS line where the work in
+# $seed_database moved since the line before (seed_progress_line); a line that did not change is
+# not printed, so a stuck command prints none.
+with_seed_progress() {
+	"$@" &
+	local pid=$! line before="" tick=0
+	while kill -0 "$pid" 2>/dev/null; do
+		sleep 1
+		((++tick % 30 == 0)) || continue
+		line=$(seed_progress_line) || continue
+		if [[ -n $line && $line != "$before" ]]; then
+			printf 'PROGRESS %s\n' "$line"
+			before=$line
+		fi
+	done
+	wait "$pid"
+}
+
+# seed_progress_line is the work running in $seed_database: the rows each COPY has read, each index
+# build's, vacuum's and analyze's phase and blocks, and the statements its sessions run, since when.
+seed_progress_line() {
+	psql "$(admin_url "$seed_database")" -X -At 2>/dev/null <<'SQL'
+select concat_ws('; ',
+  (select 'copy ' || string_agg(format('%s %s rows', relid::regclass, tuples_processed), ', ' order by pid)
+     from pg_stat_progress_copy where datname = current_database()),
+  (select 'index ' || string_agg(format('on %s %s, blocks %s/%s, tuples %s/%s', relid::regclass, phase,
+            blocks_done, blocks_total, tuples_done, tuples_total), ', ' order by pid)
+     from pg_stat_progress_create_index where datname = current_database()),
+  (select 'vacuum ' || string_agg(format('%s %s, blocks %s/%s', relid::regclass, phase, heap_blks_scanned, heap_blks_total), ', ' order by pid)
+     from pg_stat_progress_vacuum where datname = current_database()),
+  (select 'analyze ' || string_agg(format('%s %s, blocks %s/%s', relid::regclass, phase, sample_blks_scanned, sample_blks_total), ', ' order by pid)
+     from pg_stat_progress_analyze where datname = current_database()),
+  (select 'running ' || string_agg(format('%s since %s', left(regexp_replace(query, '\s+', ' ', 'g'), 60),
+            to_char(query_start, 'HH24:MI:SS')), ', ' order by query_start)
+     from pg_stat_activity where datname = current_database() and state = 'active' and pid <> pg_backend_pid()))
+SQL
 }
 
 # identity prints what the Job measures: the harness commit and the head, that the harness commit
@@ -88,7 +180,7 @@ restore_seed() {
 	# 1GB of their own memory whatever the Job's server sets: four at most, beside shared_buffers in
 	# the sidecar's 16Gi. pg_restore exits 1 on any error it passed over; the one a restore of the
 	# seed may pass over is the public schema, which a new database already holds.
-	PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB' pg_restore --jobs 4 \
+	with_seed_progress env PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB' pg_restore --jobs 4 \
 		--no-owner --no-privileges -d "$(admin_url "$seed_database")" /work/tmp/seed/expert-press-scale1 2>/work/tmp/restore.err
 	local rc=$?
 	cat /work/tmp/restore.err
@@ -97,7 +189,7 @@ restore_seed() {
 		printf 'pg_restore exited %d and failed on an object of the seed; its errors are above\n' "$rc"
 		return 1
 	fi
-	psql "$(admin_url "$seed_database")" -X -v ON_ERROR_STOP=1 -c 'vacuum (analyze)' || return 1
+	with_seed_progress psql "$(admin_url "$seed_database")" -X -v ON_ERROR_STOP=1 -c 'vacuum (analyze)' || return 1
 	seed_census
 }
 
