@@ -62,6 +62,7 @@ go_test(
         "lane_hold_batch_lock_test.go",
         "lane_hold_kinds_test.go",
         "lane_hold_lock_test.go",
+        "lane_hold_retry_lock_test.go",
         "lane_read_snapshot_test.go",
         "lanestart_test.go",
         "lock_test.go",
