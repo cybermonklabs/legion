@@ -172,7 +172,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the page budget of the source limit %d: %v", sourceLimit, err)
 		}
-		cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+		cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 		for _, store := range catchuptest.Stores() {
 			if store.Name() == bus.Stream {
 				store.Stream.MaxMsgSize = sourceLimit
@@ -198,7 +198,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 // SIGTERM then stops it with exit 0.
 func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	p := startProgram(t, binary, catchuptest.Environ(t, cluster,
 		bus.SenderMessagesPerMinuteEnvVar+"=60", bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(listenerwire.CatchupSenderBurstMax)))
 
@@ -248,7 +248,7 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 // fails at it whether or not the callout admitted it, and whether or not it then dials the rest.
 func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	raw, err := os.ReadFile(cluster.TokenFile())
 	if err != nil {
@@ -299,7 +299,7 @@ func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
 // and not when the wait gives up.
 func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
 			store.Consumers = nil
@@ -369,7 +369,7 @@ const (
 // rule fails at the verdict it logs there.
 func TestTheProgramReadsNoTestHubRule(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 
 	invalid := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp}}
@@ -916,7 +916,7 @@ func newDrainRig(t *testing.T) *drainRig {
 	t.Helper()
 	r := &drainRig{
 		binary:  cmdtest.Build(t, name, "natslive"),
-		cluster: testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{drainSession}}),
+		cluster: catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{drainSession}}),
 	}
 	catchuptest.CreateStores(t, r.cluster)
 	for _, store := range catchuptest.Stores() {
@@ -1147,8 +1147,8 @@ type storedReadAnswer struct {
 
 // storedReadInFlight registers drainSession's context, whose id its authority hashes, and sends, as
 // that context, a stored read of a team subject that holds nothing with the longest wait, and
-// returns once the program waits on it: once the subject has interest in the store account, which
-// only a waiting read's subscription gives it.
+// returns once the program has sent its first read of that subject, which the row's proxy holds
+// back until then; after it the read finds nothing and waits, holding no subscription.
 func (row *drainRow) storedReadInFlight() inFlightRead {
 	row.t.Helper()
 	ctx, err := native.ContextID(drainSession, native.ProjectScopePerson, false, []string{catchuptest.CopyProject})
@@ -1183,6 +1183,7 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 	conn := row.rig.cluster.Connect(row.t, 1, row.rig.cluster.Session(row.t, drainSession, ctx))
 	answers := make(chan storedReadAnswer, 1)
 	requestCtx := testwait.Context(row.t)
+	first := row.proxy.Withhold("", topic)
 	read.sent = time.Now()
 	go func() {
 		msg, err := conn.RequestWithContext(requestCtx, subject, body)
@@ -1193,7 +1194,8 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupStoredReadAnswer](msg.Data)
 		answers <- storedReadAnswer{answer: answer, err: err, at: time.Now()}
 	}()
-	row.rig.cluster.AwaitAccountInterest(row.t, testnats.CatchupStoreAccount, topic)
+	testwait.Receive(row.t, "the program's first read of the subject the stored read reads", first.Held())
+	first.Release()
 	read.answer = answers
 	return read
 }

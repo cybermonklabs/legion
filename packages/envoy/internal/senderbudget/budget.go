@@ -110,6 +110,15 @@ type Budget struct {
 	// last sequence the read found: a test changes the key there, so the decision rests on a read
 	// the key has moved past.
 	afterRead func(ctx context.Context, sender string, last uint64)
+	writeHook func(ctx context.Context, empty bool, subject string, expected uint64) error
+}
+
+// SetWriteHook makes hook answer each write of a budget record before it is sent, in the place of
+// the stream's answer where hook answers an error: hook is told whether the key held no value, so
+// the write goes through the guard, the record's subject and the last sequence the write expects.
+// Production sets none; a test of catch-up refuses a budget write through it.
+func (b *Budget) SetWriteHook(hook func(ctx context.Context, empty bool, subject string, expected uint64) error) {
+	b.writeHook = hook
 }
 
 // CheckBurst refuses a sender rate of perMinute messages a minute whose effective burst, burst
@@ -510,6 +519,12 @@ func (b *Budget) write(ctx context.Context, sender string, r record, last uint64
 		sent = true
 		attempt, cancel := context.WithTimeout(ctx, attemptWait)
 		defer cancel()
+		if b.writeHook != nil {
+			if err := b.writeHook(attempt, empty, msg.Subject, expected); err != nil {
+				failedAtOnce = true
+				return 0, err
+			}
+		}
 		seq, err := b.client.PublishIfLastSubjectSequence(attempt, budgetStream, msg, "", expected)
 		failedAtOnce = attempt.Err() == nil
 		return seq, err

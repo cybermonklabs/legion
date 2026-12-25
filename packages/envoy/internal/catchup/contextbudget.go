@@ -105,6 +105,12 @@ func (s *Service) writeContextBudget(ctx context.Context, conn *bus.Client, subj
 	if err != nil {
 		return 0, err
 	}
+	refusal := func(err error) error {
+		if revision != 0 {
+			return err
+		}
+		return s.budgetWriteRefusal(subject, err)
+	}
 	write := func(ctx context.Context, expected uint64) (uint64, error) {
 		s.hooks.bucketWrites(ctx, subject)
 		if kind == kindBudgetCharge {
@@ -117,12 +123,8 @@ func (s *Service) writeContextBudget(ctx context.Context, conn *bus.Client, subj
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
-		writeKind := kind
-		if expected == 0 {
-			writeKind = kindBudgetFirst
-		}
-		if err := s.hooks.conditional(attempt, writeKind, subject, expected); err != nil {
-			return 0, s.budgetWriteRefusal(subject, err)
+		if err := s.hooks.conditional(attempt, writeKindAt(revision, kindBudgetFirst, kind), subject, expected); err != nil {
+			return 0, refusal(err)
 		}
 		if err := attempt.Err(); err != nil {
 			return 0, err
@@ -132,7 +134,7 @@ func (s *Service) writeContextBudget(ctx context.Context, conn *bus.Client, subj
 			Data:    body,
 			Header:  map[string][]string{messageTTLHeader: {(contextBudgetTTL / time.Duration(s.budgetSpeed())).String()}},
 		}, "", expected, sent)
-		return revision, s.budgetWriteRefusal(subject, err)
+		return revision, refusal(err)
 	}
 	if revision == 0 {
 		return s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindBudgetFirst, write)
@@ -149,10 +151,13 @@ type contextBudgetRequest struct {
 	keys     map[string]*chargedContextKey
 	planned  map[string]bool
 	rate     error
-	// mu guards finished and the state of each charged key, which a store the request left in
-	// flight settles after the request has returned (settleChargedStore).
+	// mu guards finished, answered and the state of each charged key, which a store the request left
+	// in flight settles after the request has returned (settleChargedStore).
 	mu       sync.Mutex
 	finished bool
+	// answered is when the request answered, which a refund that a store left in flight starts
+	// after that answer counts its lateness from.
+	answered time.Time
 }
 
 type chargedContextKey struct {
@@ -462,17 +467,19 @@ func (r *contextBudgetRequest) unansweredLocked(key *chargedContextKey) {
 }
 
 // sendChargedStore runs send, the one send of a store of the charged keys on subjects, under an
-// attempt bounded by recordAttemptWait from the send and not by ctx, and answers its error. At
-// ctx's end, request_time or the stop, it answers ctx's error at once and leaves the store in
-// flight: the change's answer does not wait for the store, and the charge of the store's keys
-// follows the store's own answer (settleChargedStore), which the drain waits for. Once ctx has
-// ended it sends nothing, since a change answered sends no further write.
-func (s *Service) sendChargedStore(ctx context.Context, subjects []string, send func(context.Context) error) error {
+// attempt bounded by recordAttemptWait from the send and not by ctx, and answers its error. send
+// calls dispatched just before it hands its write to the connection: a write dispatched once ctx
+// has ended, request_time or the stop, is not sent, since dispatched ends its attempt, so a change
+// answered sends no further write and the charge of the store, which stored nothing, is refunded.
+// At ctx's end it answers ctx's error at once and leaves the store in flight: the change's answer
+// does not wait for the store, and the charge of the store's keys follows the store's own answer
+// (settleChargedStore), which the drain waits for.
+func (s *Service) sendChargedStore(ctx context.Context, subjects []string, send func(attempt context.Context, dispatched func()) error) error {
 	request, ok := ctx.Value(contextBudgetRequestKey{}).(*contextBudgetRequest)
 	if !ok {
 		return errors.New("context stores have no request byte-budget ledger")
 	}
-	if err := ctx.Err(); err != nil {
+	if err := headWriteError(ctx); err != nil {
 		return err
 	}
 	keys := make([]*chargedContextKey, 0, len(subjects))
@@ -490,12 +497,19 @@ func (s *Service) sendChargedStore(ctx context.Context, subjects []string, send 
 	s.refunds.inFlight++
 	s.refunds.signal()
 	s.refunds.mu.Unlock()
-	attempt, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.hooks.recordAttemptWait())
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.hooks.recordAttemptWait())
+	attempt, unsent := context.WithCancelCause(bounded)
 	deadline, _ := attempt.Deadline()
+	dispatched := func() {
+		if err := headWriteError(ctx); err != nil {
+			unsent(err)
+		}
+	}
 	answered := make(chan error, 1)
 	go func() {
 		defer cancel()
-		answered <- send(attempt)
+		defer unsent(nil)
+		answered <- send(attempt, dispatched)
 	}()
 	var err error
 	select {
@@ -546,9 +560,10 @@ func (s *Service) settleChargedStore(request *contextBudgetRequest, keys []*char
 			refund += key.cost
 		}
 	}
+	answeredAt := request.answered
 	request.mu.Unlock()
 	if refund > 0 {
-		s.startContextRefund(request.sid, request.cid, refund, time.Now())
+		s.startContextRefund(request.sid, request.cid, refund, answeredAt)
 	}
 	s.endInFlightStore()
 }
@@ -578,7 +593,7 @@ func (r *contextBudgetRequest) finish(answered time.Time) {
 	if r.finished {
 		return
 	}
-	r.finished = true
+	r.finished, r.answered = true, answered
 	for _, charge := range r.charges {
 		var amount int64
 		for _, key := range charge.keys {

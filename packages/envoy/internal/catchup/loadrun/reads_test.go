@@ -53,22 +53,22 @@ func checkStoredRun(t *testing.T, load *Load, tenTimes, floor bool) {
 func TestCatchupLoadMixed(t *testing.T) {
 	run := storedRun(t, 12, 1200, false, false)
 	run.Producers = 300
-	load := Start(t, run)
+	load := Start(t, run, artifactDir(t))
 	checkStoredRun(t, load, false, true)
 }
 
 func TestCatchupLoadTenTimes(t *testing.T) {
-	load := Start(t, storedRun(t, 12, 723.2, true, false))
+	load := Start(t, storedRun(t, 12, 723.2, true, false), artifactDir(t))
 	checkStoredRun(t, load, true, false)
 }
 
 func TestCatchupLoadTenTimesRollout(t *testing.T) {
-	load := Start(t, storedRun(t, 12, 723.2, true, true))
+	load := Start(t, storedRun(t, 12, 723.2, true, true), artifactDir(t))
 	checkStoredRun(t, load, true, false)
 }
 
 func TestCatchupLoadRollout(t *testing.T) {
-	load := Start(t, storedRun(t, 12, 1200, false, true))
+	load := Start(t, storedRun(t, 12, 1200, false, true), artifactDir(t))
 	checkStoredRun(t, load, false, false)
 }
 
@@ -81,7 +81,7 @@ func TestCatchupLoadThreeReplicas(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			run := storedRun(t, 3, 1200, false, false)
 			load := newLoad(t, run, options{singlePage: single})
-			load.execute(t)
+			load.execute(t, artifactDir(t))
 			checkStoredRun(t, load, false, false)
 		})
 	}

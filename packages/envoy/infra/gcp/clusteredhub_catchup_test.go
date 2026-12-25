@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // clusteredCatchupName is the catch-up service's name under clusteredArgs, <name>-catchup: its
@@ -38,17 +39,25 @@ const catchupDispatchHealthURL = "http://example-dispatch.dispatch.svc.cluster.l
 // placeholder.
 const catchupIdentity = "example-catchup"
 
+// catchupBuildCommit is the commit of withCatchup's one catch-up build, a placeholder.
+const catchupBuildCommit = "0123456789abcdef0123456789abcdef01234567"
+
 // withCatchup gives args the catch-up service at two replicas, presenting its ServiceAccount's
-// token for clusteredNatsAudience, with the context cap, the inputs it requires, unless args
-// already has one, and returns it for the rows that edit it. Catch-up's token is admitted by the
-// auth service alone, so a hub without authCallout gets the auth service's user and callout too.
+// token for clusteredNatsAudience, with the context cap and a list of one catch-up build, its
+// image's digest and catchupBuildCommit, the inputs it requires, unless args already has one, and
+// returns it for the rows that edit it. Catch-up's token is admitted by the auth service alone, so
+// a hub without authCallout gets the auth service's user and callout too.
 func withCatchup(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubCatchupArgs {
 	if args.Catchup == nil {
 		if args.AuthCallout == nil {
 			args.Users = append(args.Users, authServiceUser())
 			args.AuthCallout = authCallout()
 		}
-		args.Catchup = &gcp.ClusteredHubCatchupArgs{Image: listenerImage, Replicas: 2, NatsAudience: clusteredNatsAudience, Identity: catchupIdentity, ContextCap: 8}
+		_, digest, _ := strings.Cut(listenerImage, "@")
+		args.Catchup = &gcp.ClusteredHubCatchupArgs{
+			Image: listenerImage, Builds: []gcp.ClusteredHubCatchupBuildArgs{{Digest: digest, Commit: catchupBuildCommit}},
+			Replicas: 2, NatsAudience: clusteredNatsAudience, Identity: catchupIdentity, ContextCap: 8,
+		}
 	}
 	return args.Catchup
 }
@@ -171,6 +180,61 @@ func TestACatchupInputOfOneReplicaIsRefusedByName(t *testing.T) {
 	require.NoError(t, err, "two replicas are taken")
 }
 
+// A pin renders only where an entry of catchup.builds, each an image digest and the commit it was
+// built from, names its digest. Over a list of two builds, a pin of either renders as the catch-up
+// container's image. A pin of a build below the list, built from a commit before the first
+// entry's, and a pin of a digest the list does not name at all are each refused, naming
+// catchup.image; an empty list and no list are each refused, naming catchup.builds, whether the pin
+// is listed or not. A refused input registers nothing.
+func TestTheCatchupRendersOnlyAPinItsBuildListNames(t *testing.T) {
+	t.Parallel()
+	pin := func(digest string) string { return "example.invalid/envoy@" + digest }
+	builds := []gcp.ClusteredHubCatchupBuildArgs{
+		{Digest: "sha256:" + strings.Repeat("1a", 32), Commit: strings.Repeat("1", 40)},
+		{Digest: "sha256:" + strings.Repeat("2b", 32), Commit: strings.Repeat("2", 40)},
+	}
+	below := gcp.ClusteredHubCatchupBuildArgs{Digest: "sha256:" + strings.Repeat("0c", 32), Commit: strings.Repeat("0", 40)}
+	unlisted := "sha256:" + strings.Repeat("3d", 32)
+	hub := func(image string, list []gcp.ClusteredHubCatchupBuildArgs) *gcp.ClusteredNatsHubArgs {
+		args := clusteredArgs()
+		c := withCatchup(args)
+		c.Image, c.Builds = image, list
+		return args
+	}
+	for i, b := range builds {
+		t.Run(fmt.Sprintf("a pin of listed build %d", i), func(t *testing.T) {
+			m := runClusteredHub(t, hub(pin(b.Digest), builds))
+			container := podContainer(t, deploymentPodTemplate(t, m, clusteredCatchupName), "catchup")
+			require.Equal(t, pin(b.Digest), container["image"])
+		})
+	}
+	for _, row := range []struct {
+		name    string
+		args    *gcp.ClusteredNatsHubArgs
+		input   string
+		message string
+	}{
+		{"a pin below the list", hub(pin(below.Digest), builds), "catchup.image",
+			fmt.Sprintf("catchup.image %q names no build that catchup.builds lists", pin(below.Digest))},
+		{"a pin the list does not name", hub(pin(unlisted), builds), "catchup.image",
+			fmt.Sprintf("catchup.image %q names no build that catchup.builds lists", pin(unlisted))},
+		{"an empty list with a listed pin", hub(pin(builds[0].Digest), []gcp.ClusteredHubCatchupBuildArgs{}), "catchup.builds", "catchup.builds lists no build"},
+		{"an empty list with an unlisted pin", hub(pin(unlisted), []gcp.ClusteredHubCatchupBuildArgs{}), "catchup.builds", "catchup.builds lists no build"},
+		{"no list with a listed pin", hub(pin(builds[0].Digest), nil), "catchup.builds", "catchup.builds lists no build"},
+		{"no list with an unlisted pin", hub(pin(unlisted), nil), "catchup.builds", "catchup.builds lists no build"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := gcp.ResolveClusteredNatsHub(row.args)
+			requireInputError(t, err, row.input)
+			require.ErrorContains(t, err, row.message)
+
+			m, err := runClustered(t, "example-clustered-hub", row.args, nil)
+			require.ErrorContains(t, err, "envoy-infra:gcp:ClusteredNatsHub example-clustered-hub: "+row.message)
+			require.Empty(t, m.Types(), "a refused input registers nothing")
+		})
+	}
+}
+
 // catchupSeedRows are the catch-up service's plain string inputs, each holding a seed: the image,
 // the audience, the identity, the optional durations and Dispatch's health address.
 // clusteredSeedRows holds them among the hub's.
@@ -199,8 +263,9 @@ func catchupSeedRows() []clusteredSeedRow {
 // A seed in any plain string input of the catch-up service is refused through bus.HoldsSeed and
 // core.SeedRefusal, naming the input by its path and never quoting the seed, before any other
 // refusal of that input could quote it. The inputs are read off ClusteredHubCatchupArgs itself,
-// each string and optional string field by its schema name, so an input the hub's seed check
-// leaves out fails here.
+// each string and optional string field by its schema name, and off ClusteredHubCatchupBuildArgs,
+// each string field of a build as catchup.builds[0].<name>, so an input the hub's seed check leaves
+// out fails here.
 func TestACatchupSeedInAnyPlainInputIsRefusedByPath(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -235,7 +300,27 @@ func TestACatchupSeedInAnyPlainInputIsRefusedByPath(t *testing.T) {
 	}
 	require.NotZero(t, plain, "the walk read no plain string input")
 	require.NotZero(t, optional, "the walk read no optional string input")
-	t.Logf("%d plain and %d optional string input(s) read", plain, optional)
+	build := reflect.TypeFor[gcp.ClusteredHubCatchupBuildArgs]()
+	listed := 0
+	for i := range build.NumField() {
+		f := build.Field(i)
+		if f.Type != reflect.TypeFor[string]() {
+			continue
+		}
+		listed++
+		name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
+		path := "catchup.builds[0]." + name
+		t.Run(path, func(t *testing.T) {
+			args := clusteredArgs()
+			reflect.ValueOf(&withCatchup(args).Builds[0]).Elem().Field(i).SetString(seed)
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			require.EqualError(t, err, path+" holds an nkey seed (not echoed)")
+			requireInputError(t, err, path)
+			require.NotContains(t, strings.ToUpper(err.Error()), seed)
+		})
+	}
+	require.NotZero(t, listed, "the walk read no string field of a build")
+	t.Logf("%d plain and %d optional string input(s) read, and %d string field(s) of a build", plain, optional, listed)
 }
 
 // A context cap of 64, the most envoy-catchup takes, renders as the program's setting.
@@ -354,6 +439,19 @@ func TestTheCatchupComponentRendersItsIdentity(t *testing.T) {
 	withCatchup(args).Identity = "catchup-of-the-hub"
 	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredCatchupName), "catchup"))
 	require.Equal(t, "catchup-of-the-hub", env["ENVOY_CATCHUP_IDENTITY"])
+}
+
+// An identity of 1,973 bytes, the longest token the role chain's builder takes and so the longest
+// envoy-catchup starts on, renders as ENVOY_CATCHUP_IDENTITY; one byte more is refused by name
+// (TestClusteredNatsHubResolverRefusesInvalidInputs).
+func TestTheCatchupComponentRendersTheLongestIdentityTheProgramTakes(t *testing.T) {
+	t.Parallel()
+	identity := strings.Repeat("a", native.RoleChainIdentityMaxBytes)
+	require.Len(t, identity, 1973)
+	args := clusteredArgs()
+	withCatchup(args).Identity = identity
+	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredCatchupName), "catchup"))
+	require.Equal(t, identity, env["ENVOY_CATCHUP_IDENTITY"])
 }
 
 // The Deployment rolls with maxUnavailable 0 and maxSurge 1, so a release whose replicas never

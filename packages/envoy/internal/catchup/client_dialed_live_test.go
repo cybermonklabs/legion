@@ -15,7 +15,7 @@ import (
 )
 
 func TestEachClientAReplicaDialsReachesClientDialed(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL())
 	var mu sync.Mutex

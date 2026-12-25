@@ -300,10 +300,14 @@ const (
 	CatchupBucketRecoveryRecordMaxBytes = 781
 )
 
-// CatchupPredecessorProgressMaxBytes is the largest encoded value of p.<pred>, past which a decoder
-// refuses. Generated from CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment gives its
-// derivation; catchup_live_test.go builds the largest legal value.
-const CatchupPredecessorProgressMaxBytes = 161
+// The bounds of p.<pred>'s value (CatchupPredecessorProgress): the most ranges of unsent
+// sequences it holds, and its largest encoding, past which a decoder refuses. Generated from
+// CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX and CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment
+// gives the derivation; catchup_live_test.go builds the largest legal value.
+const (
+	CatchupPredecessorProgressUnsentMax = 8
+	CatchupPredecessorProgressMaxBytes  = 580
+)
 
 // CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
 // envoy_context_records (CatchupGenerationKey), which holds an empty body once for each logical
@@ -1874,22 +1878,41 @@ type CatchupSlotRecord struct {
 	Latch *CatchupSlotLatch `json:"latch,omitempty"`
 }
 
+// CatchupUnsentRange is one range of a predecessor progress's unsent sequences: first through last,
+// both in it. Compatibility: that of the record, context value, budget record or slot record that
+// holds it, which refuses a field it does not know.
+type CatchupUnsentRange struct {
+	// The range's first sequence.
+	First uint64 `json:"first"`
+	// The range's last sequence, at or above first.
+	Last uint64 `json:"last"`
+}
+
 // CatchupPredecessorProgress is n's progress through predecessor P, the value of p.<pred> in
 // envoy_session_positions, which the catch-up service alone writes, only by an update on the key's
-// revision or a create. Under another mailbox_stream_id, or with no key, both sequences read as 0.
-// Its encoding is at most CatchupPredecessorProgressMaxBytes. Compatibility: it carries protocol,
-// CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and
-// a field it does not know, as native's presence, position and transfer decoders do; a record that
-// gains a field takes a new protocol version, which may require that field, since a decoder of an
-// earlier protocol refuses the record.
+// revision or a create. Under another mailbox_stream_id, or with no key, both sequences read as 0
+// and unsent as empty. Its encoding is at most CatchupPredecessorProgressMaxBytes. Protocol 2 added
+// unsent. Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape
+// names, and a decoder refuses another protocol and a field it does not know, as native's presence,
+// position and transfer decoders do; a record that gains a field takes a new protocol version,
+// which may require that field, since a decoder of an earlier protocol refuses the record.
 type CatchupPredecessorProgress struct {
-	// The identity of ENVOY_MAILBOXES that both sequences count in.
+	// The identity of ENVOY_MAILBOXES that every sequence counts in.
 	MailboxStreamID string `json:"mailbox_stream_id"`
 	// The sequence of the last copy of P's that N handled, never above sent_through.
 	Progress uint64 `json:"progress"`
-	// The sequence of the last copy of P's that the service selected to send N, raised before the
-	// first frame that sends it, so no progress report or dead letter names a copy above it.
+	// The sequence of the last frame of P's mailboxes that the service sent N, a copy or a gap item in
+	// a copy's place, raised once the read that sends it has sent its frames, so no progress report it
+	// stores or refusal it accepts names a copy above it.
 	SentThrough uint64 `json:"sent_through"`
+	// The sequences above progress and at or below sent_through whose copy of P's the service did not
+	// send N in a frame: a copy passed over at selection, one withheld at its send, and one in whose
+	// place a gap item went. A sequence that holds no copy of P's N can inherit may sit in a range
+	// too; a copy the service sent N never does. At most CatchupPredecessorProgressUnsentMax ranges in
+	// ascending order, the first above progress, the last at or below sent_through, and a sequence or
+	// more between each and the next, so one set of sequences has one encoding; always written, empty
+	// for none.
+	Unsent []CatchupUnsentRange `json:"unsent"`
 }
 
 // CatchupResolutionHistory is the selected history a resolution reads: ENVOY_NOTIFICATIONS's
@@ -2521,10 +2544,15 @@ var catchupShapes = map[string]catchupShape{
 		{json: "slots", goName: "Slots", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupSlot"}, minItems: 0, maxItems: 64, unique: true, by: "ctx"},
 		{json: "latch", goName: "Latch", kind: catchupObject, shape: "CatchupSlotLatch", optional: true},
 	}},
-	"CatchupPredecessorProgress": {kind: catchupRecord, maxBytes: 161, fields: []catchupField{
+	"CatchupUnsentRange": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "first", goName: "First", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "last", goName: "Last", kind: catchupCount, min: 1, max: 9007199254740991},
+	}},
+	"CatchupPredecessorProgress": {kind: catchupRecord, protocol: 2, maxBytes: 580, fields: []catchupField{
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "progress", goName: "Progress", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "sent_through", goName: "SentThrough", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "unsent", goName: "Unsent", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupUnsentRange"}, minItems: 0, maxItems: 8},
 	}},
 	"CatchupResolutionHistory": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "identity", goName: "Identity", kind: catchupStreamID},

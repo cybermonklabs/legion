@@ -618,7 +618,7 @@ func TestAFollowsRequestOutsideDispatchsReplyFamilyIsDropped(t *testing.T) {
 	if err := d.r.operator.PublishRequest(followsEndpoint(t), inbox, body); err != nil {
 		t.Fatal(err)
 	}
-	requireDropped(t, d.r, d.logs, mark, func(subject string) bool {
+	requireDropped(t, d.logs, mark, func(subject string) bool {
 		return strings.HasPrefix(subject, "$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream) || strings.HasPrefix(subject, "$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream)
 	}, sent{kind: listenerwire.CatchupDispatchKind, subject: followsEndpoint(t), reply: inbox})
 	if pending, _, err := sub.Pending(); err != nil || pending != 0 {

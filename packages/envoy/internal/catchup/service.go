@@ -45,7 +45,7 @@ import (
 
 const (
 	// ServiceName is the name the service answers NATS Services' $SRV requests under.
-	ServiceName = "envoy-catchup"
+	ServiceName = topology.CatchupServiceName
 	// serviceVersion is the version NATS Services lists the service at: that of the catch-up
 	// protocol, envoy.catchup.v1.
 	serviceVersion = "1.0.0"
@@ -125,8 +125,7 @@ type Service struct {
 	stop chan struct{}
 	// startDone closes when Start returns, so Stop takes the connections only once Start has
 	// stopped making them.
-	startDone      chan struct{}
-	startWaitEnded chan struct{}
+	startDone chan struct{}
 	// handlers counts the work Stop waits for, each on a goroutine of its own (goTracked): the
 	// requests whose handler runs, until they answer, the tail checks' oldest-owed observations
 	// and the senders of dead letters' notices.
@@ -167,8 +166,8 @@ type Service struct {
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
 	// pinnedRenewBefore is how long before the expiry of the token the pinned connection
-	// presented the replica ends it and dials its replacement: natscred.ServiceRenewBefore, or a
-	// test's (hooks.pinnedRenewBefore).
+	// presented the replica ends it and dials its replacement: pinnedRenewLead, or a test's
+	// (hooks.pinnedRenewBefore).
 	pinnedRenewBefore time.Duration
 	// clockSkew is S, the bound on the skew between the service's clock and each NATS server's:
 	// contracts.ClockSkewBound, or a test's (hooks.clockSkew).
@@ -327,7 +326,7 @@ func New(cfg Config) (*Service, error) {
 	if cfg.hooks.clockSkew != nil {
 		clockSkew = *cfg.hooks.clockSkew
 	}
-	pinnedRenewBefore := cmp.Or(cfg.hooks.pinnedRenewBefore, natscred.ServiceRenewBefore)
+	pinnedRenewBefore := cmp.Or(cfg.hooks.pinnedRenewBefore, pinnedRenewLead)
 	retentionTTL := cfg.hooks.retentionTTL
 	if retentionTTL == 0 {
 		ttl, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
@@ -348,7 +347,6 @@ func New(cfg Config) (*Service, error) {
 		registry:          metrics.New(),
 		stop:              make(chan struct{}),
 		startDone:         make(chan struct{}),
-		startWaitEnded:    make(chan struct{}),
 		pinnedStop:        make(chan struct{}),
 		hooks:             cfg.hooks,
 		history:           cfg.ProfileHistory,
@@ -365,7 +363,7 @@ func New(cfg Config) (*Service, error) {
 		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 		holdReplica:       nonce64(),
 		senders:           sendingLease{connections: make(map[*sendingConn]struct{}), changed: make(chan struct{})},
-		keys:              keySightings{held: map[string]*keySighting{}},
+		keys:              keySightings{held: map[string]*keySighting{}, wake: make(chan struct{}, 1)},
 		keyWindow:         cmp.Or(cfg.hooks.keyWindow, keyConfirmWindow),
 		keyDrop:           cmp.Or(cfg.hooks.keyDrop, keyDropWindow),
 	}
@@ -436,6 +434,7 @@ func New(cfg Config) (*Service, error) {
 	s.transferLatchWrittenBack.Declare()
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
+	s.unfinishedPasses.Declare()
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
 	s.unreadable = bus.RegisterUnreadableSubjects(s.registry)
@@ -446,6 +445,7 @@ func New(cfg Config) (*Service, error) {
 		}
 	}
 	s.contextCapRefusals = s.registry.NewCounter(ContextCapRefusalsSeries, "Registrations refused too_many_contexts: the session's slot record held no slot for the context.")
+	s.contextCapRefusals.Declare()
 	s.unavailableAnswers = s.registry.NewCounter(UnavailableAnswersSeries, "Unavailable answers whose error carries a reason.")
 	s.storedReadRefusals = s.registry.NewCounter(StoredReadRefusalsSeries, "Stored reads refused unavailable for admission, by caller kind (session, daemon) and reason: rate, where the replica had no admission left to give, and in_flight, where a read of the same context ran on it.")
 	s.admittedReads = s.registry.NewCounter(StoredReadsSeries, "Stored reads admitted, by caller kind: session and daemon.")
@@ -594,12 +594,22 @@ func (s *Service) start(ctx context.Context) error {
 		return &startRefusal{err}
 	}
 	s.budget = budget
+	if s.hooks.conditionalWrite != nil {
+		budget.SetWriteHook(func(ctx context.Context, empty bool, subject string, expected uint64) error {
+			kind := kindBudgetWrite
+			if empty {
+				kind = kindBudget
+			}
+			return s.hooks.conditional(ctx, kind, subject, expected)
+		})
+	}
 	if err := s.awaitStores(ctx, store); err != nil {
 		return err
 	}
 	s.startOperationsSignals(ctx, store)
 	s.report(listenerwire.HealthHealthy, "")
 	s.startConfirmation(ctx)
+	s.startKeySightings(ctx)
 	s.startFollowingPasses(ctx)
 	s.startSending(ctx)
 	checked := s.startCheck(ctx)
@@ -799,7 +809,7 @@ func retirementsDurable(ctx context.Context, store *bus.Client) error {
 	if err != nil {
 		return err
 	}
-	want := bus.ConsumerSettingsOf(topology.CatchupRetirementsFixedSettings().Config)
+	want := bus.DeclaredConsumerSettings(topology.CatchupRetirementsFixedSettings())
 	if !durable.ConsumerSettings.Equal(want) {
 		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t, delivers from the first request %t, filters on %q and has MaxAckPending %d, AckWait %s and MaxDeliver %d: the service requires the durable storage provisions, pulled %t, taking an explicit acknowledgement %t, delivering from the first request %t, filtering on %q, with MaxAckPending %d, AckWait %s and MaxDeliver %d, and never creates or changes it",
 			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.DeliverAll, durable.FilterSubjects, durable.MaxAckPending, durable.AckWait, durable.MaxDeliver,

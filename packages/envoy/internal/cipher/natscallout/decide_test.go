@@ -1102,12 +1102,12 @@ func TestEachCatchupKindIsAdmittedWithItsOwnGrant(t *testing.T) {
 	services := catchupServices(t)
 	decision, err := Decide(t.Context(), deps, services, catchupRequest("catchup-token", natscred.CatchupStoreUser, "NSERVER", now))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "catchup-store/" + catchupAccount, Grant: natsgrant.CatchupStore(), Expires: expiry}, decision)
+	require.Equal(t, Decision{Name: "catchup-store/" + catchupAccount, Grant: natsgrant.CatchupStore(), Expires: expiry, Uncapped: true}, decision)
 
 	decision, err = Decide(t.Context(), deps, services, catchupRequest("catchup-token", natscred.CatchupAnswerUser, "NSERVER", now))
 	require.NoError(t, err)
 	require.Equal(t, Decision{
-		Name: "catchup-answer/" + catchupIdentity, Grant: must(natsgrant.CatchupAnswer(catchupIdentity)), Expires: now.Add(contracts.CatchupSendingLife),
+		Name: "catchup-answer/" + catchupIdentity, Grant: must(natsgrant.CatchupAnswer(catchupIdentity)), Expires: now.Add(contracts.CatchupSendingLife), Uncapped: true,
 	}, decision)
 	require.NotEqual(t, natsgrant.CatchupStore(), decision.Grant, "the two kinds hold one grant")
 }
@@ -1155,6 +1155,59 @@ func TestACatchupAnswerUserExpiresAtTheEarlierOfItsTokenAndIatPlusL(t *testing.T
 		require.NoError(t, err, "a catchup-store request with no iat")
 		require.Equal(t, hub.Add(time.Hour), decision.Expires)
 	})
+}
+
+// Each catch-up kind's user is signed with its decision's expiry, not cut at userLife from this
+// service's clock: with a fresh token of a projected ServiceAccount's hour, the catchup-store user
+// expires with the token and the catchup-answer user at the request's iat plus L, with this
+// service's clock at the hub's and an hour behind it; an hour ahead, where that token reads as
+// lapsed here, with a token that outlives this service's clock.
+func TestEachCatchupKindsUserIsSignedAtItsDecisionsExpiry(t *testing.T) {
+	t.Parallel()
+	issuer, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	user, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	userKey, err := user.PublicKey()
+	require.NoError(t, err)
+	server, err := nkeys.CreateServer()
+	require.NoError(t, err)
+	serverID, err := server.PublicKey()
+	require.NoError(t, err)
+	hub := time.Now().Truncate(time.Second)
+	services := catchupServices(t)
+	for _, row := range []struct {
+		name                  string
+		clock, issued, expiry time.Time
+	}{
+		{"the clock at the hub's", hub, hub, hub.Add(time.Hour)},
+		{"the clock an hour behind", hub.Add(-time.Hour), hub, hub.Add(time.Hour)},
+		{"the clock an hour ahead", hub.Add(time.Hour), hub.Add(5 * time.Minute), hub.Add(65 * time.Minute)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			deps := Deps{
+				Now:          func() time.Time { return row.clock },
+				ServiceToken: serviceTokens(map[string]platformToken{"catchup-token": {account: catchupAccount, issued: row.issued, expiry: row.expiry}}),
+			}
+			for kind, want := range map[string]time.Time{
+				natscred.CatchupStoreUser:  row.expiry,
+				natscred.CatchupAnswerUser: hub.Add(contracts.CatchupSendingLife),
+			} {
+				req := catchupRequest("catchup-token", kind, serverID, hub)
+				req.UserNkey = userKey
+				decision, err := Decide(t.Context(), deps, services, req)
+				require.NoError(t, err, "the %s request", kind)
+				encoded, err := encodeAnswer(issuer, req, row.clock, decision, nil)
+				require.NoError(t, err)
+				response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
+				require.NoError(t, err)
+				admitted, err := jwt.DecodeUserClaims(response.Jwt)
+				require.NoError(t, err, "the %s user: %s", kind, response.Error)
+				require.Equal(t, want.Unix(), admitted.Expires, "the %s user expires at %s, want %s",
+					kind, time.Unix(admitted.Expires, 0).UTC(), want.UTC())
+			}
+		})
+	}
 }
 
 // A catchup-answer request whose iat lies 4 seconds behind this service's clock, and one 4 seconds

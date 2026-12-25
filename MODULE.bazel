@@ -58,7 +58,6 @@ image_tar = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
 use_repo(image_tar, "bsd_tar_toolchains")
 
 include("//bazel/images:images.MODULE.bazel")
-
 include("//bazel/tools:tools.MODULE.bazel")
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
@@ -191,7 +190,6 @@ use_repo(
     "com_github_pganalyze_pg_query_go_v6",
     "com_github_pires_go_proxyproto",
     "com_github_pmezard_go_difflib",
-    "com_github_prometheus_client_golang",
     "com_github_pulumi_pulumi_aws_sdk_v7",
     "com_github_pulumi_pulumi_command_sdk",
     "com_github_pulumi_pulumi_docker_sdk_v5",

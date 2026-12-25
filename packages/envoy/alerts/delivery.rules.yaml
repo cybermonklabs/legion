@@ -130,7 +130,7 @@ rules:
 
   - name: envoy_catchup_iat_offset
     owner: catchup
-    summary: A broker rejected a catch-up answer token for its issued-at offset or exported no counter sample for ten minutes.
+    summary: A broker observed a catch-up answer authentication whose issued-at offset exceeded three seconds or exported no counter sample for ten minutes.
     expr: 'sum(increase(cipher_callout_iat_offset_exceeded_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[120s])) > ${count} or absent_over_time(cipher_callout_iat_offset_exceeded_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[600s])'
     for: 0s
     params:

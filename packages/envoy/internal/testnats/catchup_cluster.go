@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// notificationsStream is bus.Stream, which testnats cannot import: the bus package's own tests
-// import testnats.
-const notificationsStream = "ENVOY_NOTIFICATIONS"
-
 // fanoutBucket is fanoutready.Bucket, fan-out's bucket that holds its readiness entry, which
 // testnats cannot import: fanoutready imports the bus, whose own tests import testnats.
 const fanoutBucket = "envoy_fanout"
@@ -237,9 +233,10 @@ type CatchupCluster struct {
 // callout's auth_users, so the member never asks the callout about it. The callout
 // (config.Callout) admits catch-up's two kinds, natscred.CatchupStoreUser and
 // natscred.CatchupAnswerUser, each with the cluster's token as its password (TokenFile), into
-// CatchupStoreAccount with CatchupStorageGrant or CatchupAnswererGrant, and refuses every other
-// user. A test opens a connection as a static user with Connect or the user's Options, and as a
-// kind with ConnectCatchup.
+// CatchupStoreAccount with its kind's grant (CatchupKindGrant), Cipher's own grants, which a test
+// gives with UseCatchupKindGrants since testnats cannot import natsgrant, and refuses every other
+// user. A test opens a connection as a static user with Connect or the user's Options, and as a kind
+// with ConnectCatchup.
 //
 // Each member's directory, and with it its JetStream store, is under /dev/shm, with the filesystem
 // check of StartClusterOnMemoryFilesystem and the room check of config.StoreRoom: a member's
@@ -372,104 +369,6 @@ func (c *CatchupCluster) reportOutOfRoom(t testing.TB) {
 			free, err := memoryFree(memoryRoot)
 			t.Errorf("testnats: the catch-up cluster's member %s (store %s) runs with its JetStream shut down, as nats-server does when its store runs out of room; %s has %d bytes free (%v)", s.name, s.store, memoryRoot, free, err)
 		}
-	}
-}
-
-// CatchupAnswererGrant is the grant the catch-up cluster's callout gives an answering user
-// (natscred.CatchupAnswerUser): it publishes answers, on catchupImportReplies and envoyInboxes,
-// the frames of a sending connection on the session live subjects, the request for its own user on
-// $SYS.REQ.USER.INFO and the ping of catch-up's replicas on $SRV.PING.envoy-catchup, and
-// subscribes only to the catch-up endpoints, the NATS Services discovery subjects ($SRV.>) and its
-// identity's own replies (CatchupReplyPrefix), where those requests' answers come.
-func CatchupAnswererGrant() Grant {
-	return Grant{
-		Publish:   GrantRules{Allow: []string{catchupImportReplies, envoyInboxes, native.SessionLivePrefix + ">", "$SYS.REQ.USER.INFO", catchupPing}},
-		Subscribe: GrantRules{Allow: []string{native.CatchupPrefix + ">", "$SRV.>", CatchupReplyPrefix + ".>"}},
-	}
-}
-
-// catchupPing is the NATS Services ping of the catch-up service, envoy-catchup, through which a
-// replica counts the replicas that share the rate slots.
-const catchupPing = "$SRV.PING.envoy-catchup"
-
-// CatchupStorageGrant is the grant the catch-up cluster's callout gives a storage user
-// (natscred.CatchupStoreUser): it publishes the queue subjects of
-// topology.CatchupRequestsStream with the acknowledgements of its durable, the
-// context and dead-letter records, the dead-letter notice on the notice lane, catch-up's
-// witness and confirmation record in ENVOY_CONTROL, the JetStream API calls catch-up makes on its
-// stores and the KV subjects it writes, and only the direct get of envoy_fanout's readiness key,
-// and subscribes to JetStream's answers and under
-// notifications.: a stored read's event-driven wait subscribes the one subject it reads, never a
-// wildcard, so a publish there tells it to read the store again.
-func CatchupStorageGrant() Grant {
-	return Grant{
-		Publish: GrantRules{Allow: []string{
-			topology.CatchupRequestsSubjects,
-			// The acknowledgements of the queue's durable and of catchup-retirements, each in the
-			// two forms nats-server's consumer takes them on (server/consumer.go in v2.15.4):
-			// $JS.ACK.<stream>.<consumer> and five fields, and the form its ack format v2 feature
-			// flag turns on (FeatureFlagJsAckFormatV2), which puts the domain and the account's
-			// hash first and takes five fields or more. Neither form matches an acknowledgement of
-			// another stream's consumer, whatever that stream is named.
-			"$JS.ACK." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".*.*.*.*.*",
-			"$JS.ACK.*.*." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".*.*.*.*.>",
-			"$JS.ACK." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".*.*.*.*.*",
-			"$JS.ACK.*.*." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".*.*.*.*.>",
-			native.ContextPrefix + ">",
-			native.DeadLetterPrefix + ">",
-			// The dead-letter notice goes to the sender's notice lane,
-			// notifications.envoy.notice.<project>.<sender sid>.
-			native.NoticePrefix + ">",
-			native.CatchupWitnessSubject,
-			native.CatchupVisibilitySubject,
-			// The JetStream API calls of internal/bus that catch-up makes, stream by stream: a
-			// stream's state (StreamStatus, and a stored publish's read of the stream it expects)
-			// is STREAM.INFO, and a message read (LastBySubject, NextBySubject, MessageAt) is
-			// STREAM.MSG.GET.
-			"$JS.API.STREAM.INFO." + notificationsStream,
-			"$JS.API.STREAM.MSG.GET." + notificationsStream,
-			// The consumption of catchup-retirements binds the durable (CONSUMER.INFO) and pulls
-			// from it (CONSUMER.MSG.NEXT).
-			"$JS.API.CONSUMER.INFO." + notificationsStream + "." + topology.CatchupRetirementsDurable,
-			"$JS.API.CONSUMER.MSG.NEXT." + notificationsStream + "." + topology.CatchupRetirementsDurable,
-			"$JS.API.STREAM.INFO." + native.MailboxStream,
-			"$JS.API.STREAM.MSG.GET." + native.MailboxStream,
-			// ENVOY_CONTROL is read at its leader alone, for the walk of the copies and the
-			// witness's and the confirmation record's reads: no direct get of it, which any replica
-			// of the stream answers.
-			"$JS.API.STREAM.INFO." + native.ControlStream,
-			"$JS.API.STREAM.MSG.GET." + native.ControlStream,
-			// A capture's reader (bus.Client.OpenReader) is an ephemeral consumer of a name of its
-			// own: created with its one filter in the subject, or with more filters without it,
-			// read, pulled from and deleted.
-			"$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".*",
-			"$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".*.>",
-			"$JS.API.CONSUMER.INFO." + native.MailboxStream + ".*",
-			"$JS.API.CONSUMER.MSG.NEXT." + native.MailboxStream + ".*",
-			"$JS.API.CONSUMER.DELETE." + native.MailboxStream + ".*",
-			"$JS.API.STREAM.INFO.KV_" + native.ContextRecordsBucket,
-			"$JS.API.STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
-			"$JS.API.STREAM.INFO." + topology.CatchupRequestsStream,
-			// The endpoint reads a context's queue subject that refused its store as held, to find a
-			// request the stream's leader lists but cannot read.
-			"$JS.API.STREAM.MSG.GET." + topology.CatchupRequestsStream,
-			"$JS.API.CONSUMER.INFO." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable,
-			"$JS.API.CONSUMER.MSG.NEXT." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable,
-			"$JS.API.STREAM.INFO.KV_" + native.TransfersBucket,
-			"$JS.API.STREAM.MSG.GET.KV_" + native.TransfersBucket,
-			"$JS.API.STREAM.INFO.KV_" + native.PositionsBucket,
-			"$JS.API.STREAM.MSG.GET.KV_" + native.PositionsBucket,
-			"$JS.API.STREAM.INFO.KV_" + topology.SenderBudgetBucket,
-			"$JS.API.STREAM.MSG.GET.KV_" + topology.SenderBudgetBucket,
-			// A stored publish that no stream answered asks which stream holds its subject.
-			"$JS.API.STREAM.NAMES",
-			"$KV." + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
-			"$KV." + topology.SenderBudgetBucket + ".*",
-			// A stream message get would also expose fan-out's secret wake-key.
-			"$JS.API.DIRECT.GET.KV_" + fanoutBucket + ".$KV." + fanoutBucket + ".readiness",
-			"$KV." + native.ContextRecordsBucket + ".>",
-		}},
-		Subscribe: GrantRules{Allow: []string{jetStreamInboxes, "notifications.>"}},
 	}
 }
 

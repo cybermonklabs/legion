@@ -49,7 +49,8 @@ const (
 // is answered the sequence of the copy's dead-letter record once that record is durable and its
 // notice stored (deadLetter). Each request so answered is a permanent refusal a library reported,
 // and counts once on the refused series (RefusedSeries), a refusal sent again among them. A
-// sequence below the stream's first, or one that holds no data copy of the session, is refused
+// sequence below the stream's first, one that holds no data copy of the session, and a
+// predecessor's copy the service did not send the session (refusedCopy) are refused
 // copy_not_found; a sequence that reads as holding nothing at or above the first is answered
 // unavailable, and so is a dead letter whose reads or writes fail or do not end within
 // deadLetterOperationWait; none counts.
@@ -153,8 +154,10 @@ type refusedCopy struct {
 	eventID string
 }
 
-// A predecessor copy is authorized from the current chain and sent_through rather than from a
-// mailbox subject supplied by the caller.
+// A predecessor copy is authorized from the current chain, sent_through and the unsent ranges
+// rather than from a mailbox subject supplied by the caller: a copy above sent_through is answered
+// unavailable, since its read may not have raised sent_through yet, and one in an unsent range,
+// which the service did not send, copy_not_found.
 func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, seq uint64) (refusedCopy, error) {
 	pair, err := s.captureTail(ctx, s.store)
 	if err != nil {
@@ -212,6 +215,9 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 		if seq > p.progress.value.SentThrough {
 			return refusedCopy{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 		}
+		if slices.ContainsFunc(p.progress.value.Unsent, func(r listenerwire.CatchupUnsentRange) bool { return r.First <= seq && seq <= r.Last }) {
+			return refusedCopy{}, notFound
+		}
 	}
 	refused := refusedCopy{identity: pair.identity, subject: msg.Subject, seq: seq, copy: *frame.Item.Copy}
 	if sender := native.StatedSender(msg.Data); native.ValidNativeSessionID(sender) {
@@ -239,9 +245,10 @@ type storedDeadLetter struct {
 // acknowledgement does not come within recordAttemptWait, or that fails otherwise, is resolved by
 // the same read, which finds it by its digest where it landed, and whose conditional write the
 // stream refuses should it land after. A write that ENVOY_NOTIFICATIONS refuses because it is full,
-// and one on a subject whose record the leader cannot read, stored nothing and are an error at
-// once, which the request answers unavailable: the library sends the refusal again, and that is
-// stored once room frees or the leader reads the subject.
+// one on a subject whose record the leader cannot read, and one the replica holds back because it
+// may store nothing now (mayStore), stored nothing and are an error at once, which the request
+// answers unavailable: the library sends the refusal again, and that is stored once room frees,
+// the leader reads the subject or the replica may store again.
 // Each record this call stores counts once on the dead-lettered series: at its acknowledgement,
 // or, for a write it could not confirm, when the read finds the very record it wrote stored after
 // the sequence that write was conditional on.
@@ -276,9 +283,19 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 		s.hooks.recordWrites(ctx, subject)
 		after, failedAtOnce := last, true
 		write := func(ctx context.Context, expected uint64) (uint64, error) {
+			if !s.mayStore(ctx) {
+				return 0, errStoresHeld
+			}
 			after = expected
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
+			kind := kindDeadLetterAgain
+			if !valued {
+				kind = kindDeadLetter
+			}
+			if err := s.hooks.conditional(attempt, kind, subject, expected); err != nil {
+				return 0, err
+			}
 			seq, err := conn.PublishIfLastSubjectSequence(attempt, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, "", expected)
 			failedAtOnce = attempt.Err() == nil
 			return seq, err
@@ -295,7 +312,7 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 			return storedDeadLetter{record: fresh, seq: seq}, nil
 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
 			continue
-		case errors.Is(err, bus.ErrStreamFull), errors.Is(err, bus.ErrUnreadableSubject):
+		case errors.Is(err, bus.ErrStreamFull), errors.Is(err, bus.ErrUnreadableSubject), errors.Is(err, errStoresHeld):
 			return storedDeadLetter{}, fmt.Errorf("store the dead letter on %s: %w", subject, err)
 		case ctx.Err() != nil:
 			return storedDeadLetter{}, ctx.Err()
@@ -352,12 +369,13 @@ func (s *Service) deadLetterOf(ctx context.Context, conn *bus.Client, subject st
 // was refused. One the full stream refused, one whose acknowledgement did not come within
 // noticeAttemptWait, one with no pinned connection standing, one whose subject the leader cannot
 // read and one whose read or connection failed are sent again under the same id, after
-// retryPause where they failed at once, so one that did land is answered as a duplicate. A
-// duplicate answer is read, never taken as stored: the message at the sequence it names is the
-// notice when it is on the notice's subject and names the same refused message (noticeAt); any
-// other message took the id first, which reports false. A read that finds no message there, a
-// refusal that no resend changes and ctx's end are errors, and so is an envelope past
-// listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes, before any send.
+// retryPause where they failed at once, so one that did land is answered as a duplicate; one the
+// replica holds back because it may store nothing now (mayStore) is not sent, and is tried again
+// after retryPause. A duplicate answer is read, never taken as stored: the message at the sequence
+// it names is the notice when it is on the notice's subject and names the same refused message
+// (noticeAt); any other message took the id first, which reports false. A read that finds no
+// message there, a refusal that no resend changes and ctx's end are errors, and so is an envelope
+// past listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes, before any send.
 func (s *Service) publishNotice(ctx context.Context, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
 	letter, err := noticeEnvelope(record, eventID, s.now())
 	if err != nil {
@@ -394,9 +412,19 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 		var ack bus.StoredAck
 		failedAtOnce := true
 		send := func(ctx context.Context, expected uint64) (uint64, error) {
+			if !s.mayStore(ctx) {
+				return 0, errStoresHeld
+			}
 			attempt, cancel := context.WithTimeout(ctx, noticeAttemptWait)
 			defer cancel()
 			var err error
+			kind := kindNoticeAgain
+			if read != keyFound {
+				kind = kindNotice
+			}
+			if err := s.hooks.conditional(attempt, kind, record.NoticeSubject, expected); err != nil {
+				return 0, err
+			}
 			ack, err = conn.PublishIfLastSubjectSequenceWithID(attempt, bus.Stream, write, "", expected, publication)
 			failedAtOnce = attempt.Err() == nil
 			return ack.Sequence, err
@@ -412,6 +440,9 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 		case err == nil:
 			return s.noticeAt(ctx, ack.Sequence, letter)
 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
+			continue
+		case errors.Is(err, errStoresHeld):
+			waitOut(ctx, retryPause)
 			continue
 		case ctx.Err() != nil:
 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, ctx.Err())

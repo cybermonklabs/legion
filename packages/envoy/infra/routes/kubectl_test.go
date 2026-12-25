@@ -113,6 +113,7 @@ func kubePod(name, uid, ip string, ready bool, restarts int, startedAt time.Time
 
 const fixtureServiceAccountCA = "service-account-ca.crt"
 
+// fakeKubectlEnv is the environment the fake kubectl in dir runs under, with env after it.
 func fakeKubectlEnv(dir string, env ...string) []string {
 	return append([]string{
 		"FAKE_KUBECTL_DIR=" + dir,
@@ -128,6 +129,8 @@ func fakeKubectlOpener(dir string, env ...string) routes.Opener {
 	}
 }
 
+// fakeKubectlJSON opens the JSON reader on the fake kubectl in dir, as fakeKubectlOpener opens the
+// Source.
 func fakeKubectlJSON(dir string, target routes.Target) (routes.JSONReader, error) {
 	return routes.OpenKubectlJSONWithEnv(target, fakeKubectlEnv(dir), filepath.Join(dir, fixtureServiceAccountCA))
 }

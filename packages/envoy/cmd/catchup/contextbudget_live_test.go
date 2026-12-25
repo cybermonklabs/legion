@@ -25,7 +25,7 @@ import (
 // that a rule on its increase reads, and the gauge's first sample at 1 follows one at 0.
 func TestTheProgramExportsItsFaultCountersAndTheMissingKeyGaugeAtZero(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	p := startProgram(t, binary, catchuptest.Environ(t, cluster))
 	if health, running := p.waitHealth(t, "the program to start before its first fault", func(h listenerwire.Health) bool { return h.Status == listenerwire.HealthHealthy }); !running || health.Status != listenerwire.HealthHealthy {

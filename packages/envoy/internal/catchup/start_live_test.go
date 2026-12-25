@@ -33,7 +33,7 @@ import (
 // the last store exists it serves its endpoints, and both answer 200. A service that reports
 // healthy while a store does not exist yet fails the test, naming the stores it did not wait for.
 func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	service := catchuptest.New(t, cluster)
 	started := make(chan error, 1)
 	go func() { started <- service.Start(testnats.Context(t)) }()
@@ -93,7 +93,7 @@ func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 // connected while no endpoint takes a request, so the service is degraded, naming the endpoints'
 // connection: /healthz answers 200 and /readyz 503.
 func TestTheServiceIsDegradedOnceItsEndpointsConnectionCloses(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	service := catchuptest.New(t, cluster)
 	// Start returns before the replica serves, which waits for its first sending connection's
@@ -120,7 +120,7 @@ func TestTheServiceIsDegradedOnceItsEndpointsConnectionCloses(t *testing.T) {
 // The rig's stream of envoy_context_records carries a stream identity in its metadata, as its
 // ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS carry theirs.
 func TestTheRigsContextRecordsStreamCarriesAStreamIdentity(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	status, err := (&bus.Client{Conn: cluster.Connect(t, 0, cluster.Operator)}).StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
 	if err != nil {
@@ -136,7 +136,7 @@ func TestTheRigsContextRecordsStreamCarriesAStreamIdentity(t *testing.T) {
 // Every other test starts it under the declared durable, whose AckWait is the 10 seconds at the
 // bound.
 func TestStartRefusesADurableWhoseAckWaitIsLongerThan10Seconds(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == topology.CatchupRequestsStream {
 			store.Consumers[0].Config.AckWait = 10*time.Second + time.Millisecond
@@ -162,7 +162,7 @@ func TestStartRefusesADurableWhoseAckWaitIsLongerThan10Seconds(t *testing.T) {
 // subject they publish on, send no consumer create. Once the durable is made as topology declares
 // it, the service starts, still having sent none.
 func TestTheServiceWaitsForCatchupRetirementsAndNeverCreatesIt(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
 			store.Consumers = nil
@@ -261,7 +261,7 @@ func refusedRetirementsDurables(t *testing.T, part, parts int) {
 
 func refusedRetirementsDurable(t *testing.T, name string, change func(config *natsgo.ConsumerConfig)) {
 	t.Helper()
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	var differing natsgo.ConsumerConfig
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
@@ -322,7 +322,7 @@ func refusedRetirementsDurable(t *testing.T, name string, change func(config *na
 // refuses, so no reservation could be counted. It is then unhealthy: /healthz and /readyz each
 // answer 503. Every other test starts it on the declared store, which allows them.
 func TestStartRefusesASenderBudgetStoreWithoutMessageTTLs(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == "KV_"+topology.SenderBudgetBucket {
 			store.Stream.AllowMsgTTL = false
@@ -399,7 +399,7 @@ func TestStartRefusesAPageBoundBelowOneSourceAtTheDeployedLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the page budget of the source limit %d: %v", sourceLimit, err)
 	}
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
 			store.Stream.MaxMsgSize = sourceLimit
