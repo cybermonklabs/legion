@@ -2,13 +2,14 @@ package docs
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 type roomIssueState struct {
 	room string
-	open bool
+	read issueRead
 }
 
 const issueDocumentsStatement = `
@@ -24,13 +25,14 @@ const residentIssuesStatement = `
 func (s *Service) readRoomIssueStates(ctx context.Context, sql string, arg any) ([]roomIssueState, error) {
 	var states []roomIssueState
 	err := s.inBackgroundTx(ctx, "the document issue states read", func(ctx context.Context, tx pgx.Tx) error {
+		at := time.Now()
 		rows, err := tx.Query(ctx, sql, arg)
 		if err != nil {
 			return err
 		}
 		states, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (roomIssueState, error) {
-			var state roomIssueState
-			err := row.Scan(&state.room, &state.open)
+			state := roomIssueState{read: issueRead{at: at}}
+			err := row.Scan(&state.room, &state.read.open)
 			return state, err
 		})
 		return err
@@ -39,7 +41,7 @@ func (s *Service) readRoomIssueStates(ctx context.Context, sql string, arg any) 
 }
 
 type issueRoomUpdate struct {
-	open     bool
+	read     issueRead
 	notified bool
 }
 
@@ -102,7 +104,7 @@ func (i *issueRoomSync) enqueue(states []roomIssueState, notified bool) {
 		if !queued {
 			i.rooms = append(i.rooms, state.room)
 		}
-		i.pending[state.room] = issueRoomUpdate{open: state.open, notified: notified || prior.notified}
+		i.pending[state.room] = issueRoomUpdate{read: state.read, notified: notified || prior.notified}
 	}
 	if start {
 		i.lane.push(i.turn)
@@ -115,7 +117,7 @@ func (i *issueRoomSync) visit(ctx context.Context) {
 	i.rooms = i.rooms[1:]
 	update := i.pending[room]
 	delete(i.pending, room)
-	i.service.setRoomIssueOpen(ctx, room, update.open, update.notified)
+	i.service.setRoomIssueOpen(ctx, room, update.read, update.notified)
 	if update.notified {
 		i.service.hooks.countNotifiedIssueClose(room)
 	}

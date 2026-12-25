@@ -1910,7 +1910,7 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		if instance == nil {
 			if refusal == appendCloseIssue {
-				s.setRoomIssueOpen(ctx, room, false, true)
+				s.setRoomIssueOpen(ctx, room, issueRead{at: time.Now()}, true)
 			} else {
 				s.documentRemoved(ctx, room)
 			}
@@ -2019,7 +2019,8 @@ func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance
 	}()
 }
 
-func (s *Service) setRoomIssueOpen(ctx context.Context, room string, open, notified bool) {
+func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueRead, notified bool) {
+	open := read.open
 	var row settlementRowFacts
 	if !open {
 		row = s.readCloseRowFacts(ctx, room)
@@ -2035,7 +2036,11 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, open, notif
 		return
 	}
 	matched := state.closed == !open
-	state.recordIssueLocked(issueRead{open: open, at: time.Now()})
+	if !matched && read.at.Before(state.closedRead) {
+		s.unlockState(room, state)
+		return
+	}
+	state.recordIssueLocked(read)
 	if !notified && matched {
 		s.unlockState(room, state)
 		return
