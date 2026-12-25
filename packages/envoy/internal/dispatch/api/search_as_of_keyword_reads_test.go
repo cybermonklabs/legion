@@ -78,7 +78,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			{[]string{"document", "comment"}, searchNoKind &^ searchMeaningUnindexedKinds},
 		} {
 			t.Run(fmt.Sprintf("project=%s/kinds=%s", project, strings.Join(kind.names, "+")), func(t *testing.T) {
-				var oldKeyword explaintest.Statement
+				var want statementAnswer
 				var mainArtifacts, mainTotal, oldArtifacts, oldTotal float64
 				for _, explicit := range []bool{false, true} {
 					query := url.Values{"q": {"survey"}, "kind": kind.names}
@@ -95,7 +95,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						}, cutRoutedPageCheck(0))
 					if !explicit {
 						set := uint8(kind.set)
-						oldKeyword = explaintest.Statement{
+						oldKeyword := explaintest.Statement{
 							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(false, true, false, set), false, cut.Time(), set)),
 							Args: slices.Clone(live.Args),
 						}
@@ -110,8 +110,9 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						if oldArtifacts <= mainArtifacts {
 							t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 						}
+						// Both requests compare with this same frozen keyword statement.
+						want = readStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					}
-					want := readStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					got := readStatementAnswer(t, context.Background(), database, live.SQL, live.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					if !slices.Equal(got.rows, want.rows) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
