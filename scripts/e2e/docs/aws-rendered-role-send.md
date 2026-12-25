@@ -34,7 +34,7 @@ The test's CA replaces the image's system roots and its RDS bundle, so the servi
 The IAM database users sign in with passwords the test sets after the bootstraps, where Aurora takes an IAM token.
 The auth service runs with `BROKER_SECRETS_STORE=none`, without its KMS key's variable, in place of Secrets Manager.
 Dispatch's database holds `vector`, which `aws:Dispatch`'s bootstrap makes, and `pg_textsearch`, which the test's superuser makes there: Dispatch's migrations need it, and [Aurora PostgreSQL offers no such extension](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraPostgreSQLReleaseNotes/AuroraPostgreSQL.Extensions.html).
-So a pass shows nothing about Dispatch's database on Aurora, which offers no `pg_textsearch`; that defect is [INFRA-9980](dispatch://INFRA-9980).
+So a pass shows nothing about Dispatch's database on Aurora, which offers no `pg_textsearch`; how Dispatch runs there is the open issue [INFRA-9980](dispatch://INFRA-9980).
 Each container has a network namespace of its own, where a Fargate task's containers share one.
 
 On a case's failure the test prints each container's name, its state and exit code as Docker reads them, and the last 200 lines of its log, and it prints the same at the end of the bring-up when a long-running container is not running.
