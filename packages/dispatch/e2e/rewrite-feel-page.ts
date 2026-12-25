@@ -16,6 +16,7 @@ export interface FeelLog {
   readonly marks: readonly Json[];
   readonly paints: readonly Json[];
   readonly controls: readonly Json[];
+  readonly layouts: readonly Json[];
 }
 
 export interface FeelRecorder {
@@ -356,9 +357,48 @@ export function recordFeel(): void {
     };
   };
 
+  // At a frame where the question moves between its places, the height of each block of each
+  // place shows which block the two draw differently.
+  const blocksOf = (root: Element | null | undefined) =>
+    root == null
+      ? null
+      : [...root.children].map((child) => {
+          const style = getComputedStyle(child);
+          const rect = child.getBoundingClientRect();
+          return {
+            h: round(rect.height),
+            mb: style.marginBottom,
+            mt: style.marginTop,
+            tag: child.tagName.toLowerCase(),
+            text: (child.textContent ?? "").slice(0, 32),
+            top: round(rect.top),
+          };
+        });
+  const layouts: Json[] = [];
+  let lastPlaces: Json | null = null;
+  let lastVisible: unknown;
+
   const tick = (now: number) => {
     const card = cardSelector === null ? null : mainCard(cardSelector);
-    const values = card === null ? { card: null } : readCard(card);
+    const values: Json = card === null ? { card: null } : readCard(card);
+    if (card !== null) {
+      const { doc, question, slot } = parts(card);
+      const places = {
+        doc: blocksOf(doc),
+        draft: blocksOf((slot ?? question)?.querySelector(".dispatch-markdown")),
+      };
+      if (lastVisible !== undefined && values.visible !== lastVisible) {
+        layouts.push({
+          at: places,
+          before: lastPlaces,
+          from: lastVisible,
+          t: now,
+          to: values.visible,
+        });
+      }
+      lastVisible = values.visible;
+      lastPlaces = places;
+    }
     const signature = JSON.stringify(values);
     const mutated = counts.card + counts.question + counts.doc > 0;
     if (signature !== last || mutated) {
@@ -402,6 +442,7 @@ export function recordFeel(): void {
       controls,
       flash,
       frames,
+      layouts,
       loafs,
       longFrames,
       marks: performance.getEntriesByType("mark").map((mark) => ({

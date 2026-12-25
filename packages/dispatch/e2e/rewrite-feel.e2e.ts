@@ -17,6 +17,7 @@ import {
   framesTo,
   keptRewrite,
   openSurface,
+  PICTURE_LINE,
   PROJECT,
   REWRITE_PROMPT,
   rewriteCalls,
@@ -58,6 +59,11 @@ const SIDE_ANSWER =
 
 const SURFACES = ["reading pane", "decision block"] as const;
 
+// Production's question has no picture line. With this switch the seeded question leaves the
+// fixture's picture out; the replies are made from the recorded question, so they leave it out
+// too, as a rewrite that drops a kept picture would be refused.
+const NO_PICTURE = process.env.DISPATCH_E2E_REWRITE_FEEL_NO_PICTURE === "1";
+
 function productionTexts(): Texts {
   const path = process.env.DISPATCH_E2E_REWRITE_FEEL_TEXTS;
   if (path === undefined || path === "") {
@@ -97,7 +103,9 @@ async function seed(original: Wording): Promise<Seeded> {
   const spec = [
     `# Flip audit\n\n${DEFINING_PARAGRAPH}\n`,
     `:::ask{#${BLOCK} urgency="high" multiple="false"}`,
-    `${fixtureQuestion(original.body)}\n`,
+    NO_PICTURE
+      ? `${fixtureQuestion(original.body).replace(`\n${PICTURE_LINE}`, "")}\n`
+      : `${fixtureQuestion(original.body)}\n`,
     ...optionLines,
     ":::\n",
   ].join("\n");
@@ -120,6 +128,11 @@ async function modelReply(askId: string, from: Wording, to: Wording): Promise<st
       if (!question.includes(from.body)) {
         throw new Error(
           `the recorded question does not hold the seeded text: ${JSON.stringify(question)}`
+        );
+      }
+      if (NO_PICTURE && question.includes(PICTURE_LINE)) {
+        throw new Error(
+          `the recorded question holds the picture line: ${JSON.stringify(question)}`
         );
       }
       return question.replace(from.body, () => to.body);
@@ -155,6 +168,7 @@ function pressZeroed(log: FeelLog): Record<string, unknown> {
     loafs: zeroed(log.loafs, ["t", "renderStart", "styleAndLayoutStart"]),
     longFrames: zeroed(log.longFrames, ["t"]),
     marks: zeroed(log.marks, ["t"]),
+    layouts: zeroed(log.layouts, ["t"]),
     paints: zeroed(log.paints, ["t", "render", "load", "taggedAt"]),
     controls: zeroed(log.controls, ["at"]),
     shifts: zeroed(log.shifts, ["t"]),
@@ -270,6 +284,7 @@ for (const surface of SURFACES) {
             commit: process.env.DISPATCH_E2E_REWRITE_FEEL_COMMIT ?? null,
             controls: zeroed.controls,
             flash: zeroed.flash,
+            layouts: zeroed.layouts,
             loafs: zeroed.loafs,
             longFrames: zeroed.longFrames,
             marks: zeroed.marks,
@@ -283,7 +298,7 @@ for (const surface of SURFACES) {
             node: Object.fromEntries(
               Object.entries(wall).map(([key, value]) => [key, fromPress(log, value)])
             ),
-            paints: zeroed.paints,
+            noPicture: NO_PICTURE,
             press: log.press,
             scroller: log.scroller,
             shifts: zeroed.shifts,
