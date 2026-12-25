@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -167,7 +168,12 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		return
 	}
 	recipients := w.server.writeRecipientAudience(w.request.Context(), ids, func() (model.Viewer, error) {
-		return w.server.callerViewer(w.request)
+		ctx := accesslog.Detached(w.request.Context())
+		caller, _, err := w.server.optionalActor(w.request.WithContext(ctx))
+		if err != nil {
+			return model.Viewer{}, err
+		}
+		return w.server.viewerOf(ctx, caller)
 	})
 	if !w.capture.complete {
 		recipients.Known = false
@@ -226,9 +232,8 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	})
 }
 
-func (s *server) visibleCommittedWriteIDs(ctx context.Context, ids []int64, readViewer func() (model.Viewer, error)) []int64 {
-	viewer, err := readViewer()
-	if err != nil || s.deps.Store == nil {
+func (s *server) visibleCommittedWriteIDs(ctx context.Context, ids []int64, viewer model.Viewer, viewerErr error) []int64 {
+	if viewerErr != nil || s.deps.Store == nil {
 		return []int64{}
 	}
 	if viewerSeesEveryRow(viewer) {
@@ -282,47 +287,30 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	if len(ids) == 0 {
 		return answer
 	}
+	audienceViewer, carried := cachedViewerFrom(ctx, false)
+	var viewerErr error
+	if !carried {
+		audienceViewer, viewerErr = readViewer()
+	}
 	if s.deps.ResolveWriteDestinations == nil {
 		answer.Known = false
-		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
+		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
 		return answer
 	}
 	selected, resolveErr := s.deps.ResolveWriteDestinations(ctx, ids)
+	if carried && slices.ContainsFunc(selected, func(selection model.WriteEventDestinations) bool {
+		event := selection.Event
+		return contracts.IsDispatchChildEvent(event.Type) ||
+			event.Project != "" && !viewerReads(audienceViewer, event.Project)
+	}) {
+		audienceViewer, viewerErr = readViewer()
+	}
 	viewer, limited := restrictedPersonViewer(ctx)
-	answer.Known = resolveErr == nil && !limited
+	answer.Known = resolveErr == nil && viewerErr == nil && !limited
 	if resolveErr != nil {
-		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
+		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
 	}
 	var hidden map[int64]bool
-	if slices.ContainsFunc(selected, func(selection model.WriteEventDestinations) bool {
-		return contracts.IsDispatchChildEvent(selection.Event.Type)
-	}) {
-		childViewer, err := readViewer()
-		for _, selection := range selected {
-			event := selection.Event
-			if !contracts.IsDispatchChildEvent(event.Type) {
-				continue
-			}
-			payload, _ := event.Payload.(map[string]any)
-			child, _ := payload[contracts.DispatchChildKeyField].(string)
-			if err != nil || !writeEventVisible(childViewer, event.Project, event.Type, child) {
-				if hidden == nil {
-					hidden = make(map[int64]bool)
-				}
-				hidden[event.ID] = true
-				answer.Known = false
-			}
-		}
-		if len(hidden) != 0 {
-			visible := make([]int64, 0, len(answer.EventIDs))
-			for _, id := range answer.EventIDs {
-				if !hidden[id] {
-					visible = append(visible, id)
-				}
-			}
-			answer.EventIDs = visible
-		}
-	}
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
@@ -341,8 +329,18 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
-		if hidden[event.Event.ID] {
+		payload, _ := event.Event.Payload.(map[string]any)
+		child, _ := payload[contracts.DispatchChildKeyField].(string)
+		if viewerErr != nil || !writeEventVisible(audienceViewer, event.Event.Project, event.Event.Type, child) {
+			if hidden == nil {
+				hidden = make(map[int64]bool)
+			}
+			hidden[event.Event.ID] = true
+			answer.Known = false
 			continue
+		}
+		if event.AwaitingArchitect {
+			answer.Known = false
 		}
 		addRecipient := add
 		if limited {
@@ -395,6 +393,15 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 			clear(pendingPeople)
 			pendingPeople = pendingPeople[:0]
 		}
+	}
+	if len(hidden) != 0 {
+		visible := make([]int64, 0, len(answer.EventIDs))
+		for _, id := range answer.EventIDs {
+			if !hidden[id] {
+				visible = append(visible, id)
+			}
+		}
+		answer.EventIDs = visible
 	}
 	holders := map[string]int{}
 	for index, item := range answer.Items {

@@ -664,24 +664,27 @@ func TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild(t *testing.T) {
 
 func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 	t.Parallel()
-	listenerURL, _ := newFakeListener(t, nil, nil)
+	listenerURL, listener := newFakeListener(t, nil, nil)
 	rig := newPrivateProjectRig(t, testServerOptions{
 		settle: time.Hour, envoyURL: listenerURL, parentStatusRuleProjects: []string{brokerTestProject, privateTestProject},
 	})
 	const architect = "ses_parent_architect"
+	const privateObserver = "ses_private_child_observer"
 	const restrictedPerson = "bob@example.com"
 	seedExec(t, rig.database, "add a person who can write public issues",
 		`insert into people (email, member_kind) values ($1, 'full')`, restrictedPerson)
 	for _, row := range []struct {
 		name                    string
 		privateParent, seesBoth bool
-		resolverUnavailable     bool
+		resolver                string
 	}{
 		{name: "restricted writer, private parent", privateParent: true},
 		{name: "authorized writer, private parent", privateParent: true, seesBoth: true},
 		{name: "restricted writer, private child"},
 		{name: "authorized writer, private child", seesBoth: true},
-		{name: "restricted writer, resolver unavailable", resolverUnavailable: true},
+		{name: "restricted writer, resolver unavailable", resolver: "unavailable"},
+		{name: "restricted writer, partial resolution", resolver: "partial"},
+		{name: "authorized writer, partial resolution", seesBoth: true, resolver: "partial"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			parentProject, childProject := brokerTestProject, privateTestProject
@@ -698,15 +701,22 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 			written := child
 			if !row.privateParent {
 				written = rig.issue(t, brokerTestProject, row.name+" public grandchild", map[string]any{"parent": child})
+				listener.mu.Lock()
+				listener.interests[privateObserver] = []string{"notifications.dispatch.issue." + child + ".>"}
+				listener.mu.Unlock()
 				seedExec(t, rig.database, "close the child and grandchild before reopening the grandchild",
 					`update issues set status = 'done', closed_at = now() where key = any($1)`, []string{child, written})
 			}
 			rig.makePrivate(t)
 			rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-				if row.resolverUnavailable {
+				if row.resolver == "unavailable" {
 					return nil, errors.New("recipient resolution unavailable")
 				}
-				return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+				selected, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+				if err == nil && row.resolver == "partial" {
+					err = errors.New("recipient resolution incomplete")
+				}
+				return selected, err
 			}
 			from := lastEventID(t, rig.database)
 			path := "/api/v1/issues/" + written
@@ -746,9 +756,74 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 			}); got != row.seesBoth {
 				t.Errorf("write answer names the parent architect = %v, want %v: %+v", got, row.seesBoth, answer)
 			}
-			if answer.Known != row.seesBoth {
-				t.Errorf("write answer complete = %v, want %v: %+v", answer.Known, row.seesBoth, answer)
+			if !row.privateParent {
+				for _, kind := range []string{"issue.updated", "comment.created"} {
+					var privateIDs []int64
+					if err := rig.database.Pool.QueryRow(t.Context(), `
+						select array_agg(id order by id) from events
+						where id > $1 and issue_key = $2 and type = $3
+					`, from, child, kind).Scan(&privateIDs); err != nil || len(privateIDs) == 0 {
+						t.Fatalf("no committed %s events on the private child %s: %v", kind, child, err)
+					}
+					for _, id := range privateIDs {
+						if got := slices.Contains(answer.EventIDs, id); got != row.seesBoth {
+							t.Errorf("write answer names private child %s event %d = %v, want %v: %+v", kind, id, got, row.seesBoth, answer)
+						}
+					}
+				}
+				if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+					return item.Kind == "session" && item.ID == privateObserver
+				}); got != row.seesBoth {
+					t.Errorf("write answer names the private child subscriber = %v, want %v: %+v", got, row.seesBoth, answer)
+				}
+			}
+			if want := row.seesBoth && row.resolver == ""; answer.Known != want {
+				t.Errorf("write answer complete = %v, want %v: %+v", answer.Known, want, answer)
 			}
 		})
+	}
+}
+
+func TestWriteAudienceIsUnknownWhileAChildFactWaitsForItsArchitect(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := newFakeListener(t, nil, nil)
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
+	parent := rig.issue(t, brokerTestProject, "Parent awaiting an architect", map[string]any{"labels": []string{"legion"}})
+	child := rig.issue(t, brokerTestProject, "Child that changes status", map[string]any{"parent": parent})
+	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+	}
+	const architect = "ses_waiting_parents_next_architect"
+	for _, row := range []struct {
+		status string
+		holder bool
+	}{{status: "in_progress"}, {status: "testing", holder: true}} {
+		if row.holder {
+			seedExec(t, rig.database, "publish the next architect for the parent",
+				`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+				 values ($1, 'architect', $2, 'next-parent-claim', true)`, parent, architect)
+		}
+		from := lastEventID(t, rig.database)
+		response := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": row.status})
+		requireTaken(t, "change the child's status", response, http.StatusOK)
+		var fact int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select id from events where id > $1 and issue_key = $2 and type = 'child.status'
+			and payload->>'child_key' = $3
+		`, from, parent, child).Scan(&fact); err != nil {
+			t.Fatalf("committed child status fact: %v", err)
+		}
+		answer := decodeBody[writeRecipientFields](t, response).Recipients
+		if answer == nil || !slices.Contains(answer.EventIDs, fact) {
+			t.Fatalf("no write audience for the committed child fact %d: %s", fact, response.Body.String())
+		}
+		if answer.Known != row.holder {
+			t.Errorf("write audience complete with architect present=%v: got %v for event %d", row.holder, answer.Known, fact)
+		}
+		if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+			return item.Kind == "session" && item.ID == architect
+		}); got != row.holder {
+			t.Errorf("write answer names the receiving architect = %v, want %v: %+v", got, row.holder, answer)
+		}
 	}
 }

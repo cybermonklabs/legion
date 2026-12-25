@@ -87,6 +87,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			continue
 		}
 		selected, selectErr := selectEventDestinations(item, found)
+		answer.AwaitingArchitect = selected.awaitingArchitect
 		if selectErr != nil {
 			failures = append(failures, selectErr)
 		}
