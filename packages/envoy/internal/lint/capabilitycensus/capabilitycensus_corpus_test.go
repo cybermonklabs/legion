@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// corpusRow is one row of the corpus: its kind and form, the check its report is of (ckAdmitted
-// for no report), the tree it lives in where that is not its kind, the subject its report names
-// where that is not the function or variable that carries the row's line (the go and handed-value
-// rule names the context key, Census.RequestStrips), and what the report must name besides.
 type corpusRow struct {
 	kind, form, check, tree, subject string
 	naming                           []string
@@ -52,8 +48,6 @@ const (
 	ckLayers   = "layers"
 )
 
-// corpusRequestKey is the key of the shared tree's request-write step (corpusTables["shared"]),
-// which each report of the go and handed-value rule names as its subject.
 const corpusRequestKey = "store.beforeRequestWriteCommitKey"
 
 type corpusPlace struct {

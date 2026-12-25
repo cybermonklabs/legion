@@ -14,9 +14,6 @@ import (
 
 const controllerRuleName = "controllerRule"
 
-// installers is each function the walk of routeLayers enters that calls a setter whose parameter
-// a key of Census.RequestScoped stores, the calls scopedSetterFaults holds to a route's request
-// path.
 func (r *run) installers() []*node {
 	if r.layers == nil {
 		return nil
@@ -36,10 +33,6 @@ func (r *run) installers() []*node {
 	return held
 }
 
-// admittingRoutes is each route whose declaration names the controller rule as an alternative,
-// or whose alternatives the census cannot read: the routes on which routeLayers' installers run.
-// Every route counts where package api declares no constant controllerRule, or one that holds its
-// type's zero value, which a declaration names unseen by leaving the field out.
 func (c *checker) admittingRoutes() map[string]bool {
 	rule := c.controllerRule()
 	every := rule == nil || program.ZeroConstant(rule.Val())
@@ -70,9 +63,6 @@ func (c *checker) controllerRule() *types.Const {
 	return rule
 }
 
-// uninstalledLayers walks routeLayers as a covered route that names no controller rule meets it:
-// each installer Census.Admission pins installs only for a route that names one, so the walk does
-// not enter it.
 func (r *run) uninstalledLayers(layers *node, admission Admission) *walk {
 	var pinned []*node
 	for _, n := range r.installers() {
@@ -96,9 +86,6 @@ func (r *run) uninstalledLayers(layers *node, admission Admission) *walk {
 	return w
 }
 
-// admissionFaults holds Census.Admission to the code its reason reads: each pin to its function's
-// code, and each installer, and each declared function whose code calls one on routeLayers' walk,
-// to a pin; and controllerRule to a value no declaration names by leaving its field out.
 func (r *run) admissionFaults(admission Admission) []finding {
 	if admission.Reason == "" && len(admission.Code) == 0 {
 		return nil

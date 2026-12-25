@@ -949,8 +949,6 @@ var corpusTables = map[string]corpusTable{
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
-		// The tree's handlers run nothing before their read check but what the rows plant, so no
-		// function is admitted before it; a non-nil table turns the READ-FIRST rule on.
-		rowIndependent: map[string]string{},
+		rowIndependent:  map[string]string{},
 	},
 }

@@ -108,7 +108,6 @@ var fieldWrites = map[string]fieldWrite{
 			},
 		},
 	},
-	// Following records a choice by the calling session. Comment-thread rows have no v2 successor.
 	"dispatch_follow": {
 		class: Link, undo: NotUndone, event: "ask.follower_added",
 		routes: []Route{{

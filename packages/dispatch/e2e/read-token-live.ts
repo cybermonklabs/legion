@@ -1,5 +1,3 @@
-// Read-only tokens may call POST /api/v2/me/capability-checks and GET /api/v2/openapi because
-// caller introspection stores nothing; a token carrying a cut gets these answers with no cut.
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

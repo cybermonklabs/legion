@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Caller introspection stores nothing, so read-only tokens may call
-# POST /api/v2/me/capability-checks and GET /api/v2/openapi.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

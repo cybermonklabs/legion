@@ -13,456 +13,63 @@ import (
 // and a walk, a route or a writer stop the lines Held pins for it, so a refusal or a caller added
 // beneath one cannot pass unseen.
 type Census struct {
-	// Walk are the functions of the server the walk does not enter, by name ("api.server.asOfGate").
-	Walk map[string]WalkStop
-	// Sites are the refusals the census does not count, by the function that makes them, a
-	// literal by its place in the function that declares it ("the function literal #2 in
-	// api.server.commentActionAs", literalName), and their code; an access predicate's not-found
-	// is keyed by the predicate's name, and a function that resolves a path value by "" for each
-	// code it makes. A stop holds only as many refusals of its code as it counts, each one whose
-	// code the function's own body names: a refusal whose code a parameter brings is counted as
-	// any other.
-	Sites map[string]map[string]SiteStop
-	// OneRow are the reads of one row whose statement answers exactly one row though no shape the
-	// summary reads admits it (program's oneRowStatement): by the function whose body runs the
-	// statement's QueryRow, whether its own Scan reads the row or a function it hands the row to
-	// does, and the hash of the statement (program.Function.RowStatements, which the summary
-	// prints as "notfound <hash>"). Such a read's not-found is the database's own error, which
-	// makes no refusal. Only a SELECT and an INSERT ... RETURNING of one VALUES row with no ON
-	// CONFLICT can take one. A stop whose hash none of its function's statements has, as after an
-	// edit of the statement, that pins a statement of another form, or that names another table
-	// than its INSERT inserts into, is a fault at the function.
-	OneRow map[string]map[string]OneRowStop
-	// Built are the reads of one row whose statement a function's QueryRow builds at run time and
-	// which answers exactly one row: by that function and the hash of the code that builds the
-	// statement (builtCode.closure), each with why the built statement answers one row. Such a
-	// read's not-found is the database's own error. A stop that cannot pin its statement, since its
-	// text takes a value no hash of code holds, or whose hash the code no longer has, is a fault at
-	// the function.
-	Built map[string]map[string]string
-	// SameRead are the reads of one row whose row an earlier read reads first and refuses where it
-	// is missing: by the function whose body runs the later read's QueryRow and the hash of its
-	// statement, whatever statement it is (an UPDATE ... RETURNING among them), or of the code
-	// that builds it at run time, each naming the earlier reads, one of which each route's judge
-	// reaches. Such a read's not-found is the database's own error. A stop is a fault at the
-	// function where a statement it pins is no longer its function's, where it pins a statement
-	// built at run time and an earlier read is neither the same function nor one whose statement
-	// the same code builds, and where a route's walk runs the later read and its judge reaches
-	// none of the earlier ones.
-	SameRead map[string]map[string]SameReadStop
-	// Routes are the (route, function) pairs the census does not count on that route, by the route
-	// ("<METHOD> <pattern>") and the function.
-	Routes map[string]map[string]RouteStop
-	// AtCalls are the rules each ruleAtCallOf call of package api names at-call, by site (the
-	// declared function whose body makes the call, the form "ruleAtCallOf", and the call's ordinal
-	// among that function's ruleAtCallOf calls, literals' among them): first the predicate whose
-	// rule the at-call answers, which must make a refusal of the code the call passes, then each
-	// rule the write meets after it at that point, which keeps its own codes. Each counts as
-	// reached from the judge that makes the call, and Held pins what it holds. A call with no
-	// entry, an entry that names no call, and an entry that names no rule or a name that is no
-	// function of package api or of a package it imports, are faults.
-	AtCalls map[SiteKey][]string
-	// AtCallReasons are, by the census's name of each rule an entry of AtCalls names, why that
-	// rule cannot be judged before the call: what it reads or writes that only the call itself
-	// reads or writes. An entry of AtCalls that names a rule with no reason here, and a reason
-	// of a rule no entry names, are faults.
-	AtCallReasons map[string]string
-	// Callbacks are, by a function outside the module ("<import path>.<name>", a method as
-	// "<type>.<method>"), the func parameter it hands the callback a call of it passes (Arg, the
-	// callback's index among the call's arguments; Param, that parameter's index in the callback),
-	// with the functions of the module a call of that parameter runs, by the census's name, and why
-	// it runs those alone. The walks read each call of the parameter in a function literal passed
-	// there as running them; an entry naming a function the program does not hold is a fault.
-	Callbacks map[string]Callback
-	// Undeleted are the tables no statement of the module deletes a row of, each with the stops
-	// ("route <METHOD> <pattern> <function>") and the verdict-matrix states ("state <key>") whose
-	// reasons lean on that, as a later read of a row an earlier read found cannot miss it: the pass
-	// of each package of the server's code (serverCode) holds its non-test files to the list
-	// (factFaults), and package schemaclaims holds the migrated schema to deleting none of their
-	// rows by a foreign key's delete action, a trigger or a rule (DeletedTables).
-	Undeleted map[string][]string
-	// UnreadDeletes are the functions of the module that delete or truncate rows of a table they
-	// name at run time, which the census cannot read, by the census's name of the function, each
-	// with why no table it can name is one Stops limits the deletes of and the code that reason
-	// reads (UnreadDelete). While Stops limits a delete, any other such statement fails its
-	// package's pass (unreadDeleteFaults).
-	UnreadDeletes map[string]UnreadDelete
-	// Held pins what each stop holds, one line per item: "<stop>\t<item>\t<count>", where the stop
-	// is "walk <name>", "route <METHOD pattern> <name>", "writer <name>", "atcall <rule>" (a rule a
-	// judge names with ruleAtCallOf, which counts as reached), "notfound <name>", "returns <name>",
-	// "value <name>" (an entry of ValueMethods, whose items its doc gives), "unread <kind>" (an
-	// origin pin, below) or "readfirst <route>" (a read-first line, below). The item is
-	// "<function> <code>", the refusals of that code the function makes in or
-	// beneath the stop, a status it writes (sink.go) among them; beneath a route stop, a func
-	// parameter of the stopped function runs what the route's own calls of it pass, and what every
-	// call of the program passes only where the route reaches it by a call whose arguments the walk
-	// does not read (a stored or a startup value). A route stop and an at-call rule hold no read's
-	// not-found: the not-found stop of their function ("notfound <name>") holds the reads'
-	// not-founds beneath it, once for it whatever routes stop at it or name it at-call, and
-	// nothing else. A walk, a writer and a not-found stop hold a read's not-found only where it
-	// reaches a writer through the stop (a function beneath the stop hands the writer the read's
-	// error, or the stop's own function returns it), once for each place it is read. Other items
-	// are "caller <function>", the calls of the stopped function a function makes: anywhere in the
-	// program for a walk stop, in the route's walk for a route stop, and none for a writer, which is
-	// called wherever a refusal is written, or for an at-call rule; "<function> tests <form>
-	// <sentinel or type>", the tests of an error a function makes against a package-level error or
-	// a type an error writer maps to a refusal (errors.Is, errors.As, ==, !=, a type switch's case,
-	// a type assertion), for each walk or route stop that a route's walk or routeLayers' reaches
-	// from the function, where what it tests maps to a code a refusal the stop holds carries, or the
-	// stop holds a refusal whose code the census cannot read; or, for a Drops stop alone,
-	// "<function> leaves <how> <type> <target>", each panic and each channel send of a value that
-	// can hold an error in the stopped function's own body (leaves), and "<function> writes
-	// <table>" or "<function> writes unread", each write beneath it and each statement there whose
-	// SQL the census cannot read (writes.go). The returns of the function of
-	// a Holds walk or route stop ("returns <name>") hold "<holder> returns <origin>", each origin
-	// the follow reaches from an error the function returns that the census reads as a code, by the
-	// function whose own body holds it, once whatever routes stop at it (stopReturns). An origin pin
-	// is "unread <kind>\t<holder> <origin>\t<stops>": each origin the census reads as an unread code
-	// that a function of a site stop of that code (Sites[f][""]) hands a writer, by the function
-	// whose own body holds it, pinned once under its kind (Origins) with the number of such site
-	// stops it reaches. A read-first line is "readfirst <route>\t<checks>\t1": the read checks the
-	// READ-FIRST rule finds first on a route that sets HidesRow ("<function> <check>", " or "
-	// between alternative paths), and on api.server.answerHeldKey. Later workers have independent
-	// ordering obligations; their checks do not replace or extend a route's first checks.
-	Held string
-	// Origins are the kinds of the unread origins the origin pins hold (originKind), each with why
-	// an origin of the kind carries no error a writer maps, or the refusal the judge reaches for
-	// it: one reason for every pin of the kind. A kind the census holds that names no reason, and a
-	// reason of a kind it holds none of, are faults. A table with no Origins pins no origin.
-	Origins map[string]string
-	// StatusAnswerers are the functions whose int result is the status of the code they are given:
-	// a status a WritesStatus site writes off one is the refusal of that code, its first argument
-	// of apicode.Code, at the status of its first int argument where the code's status is the
-	// call's (sink.go). Each is named by the census's name for it, with its reason.
+	Walk            map[string]WalkStop
+	Sites           map[string]map[string]SiteStop
+	OneRow          map[string]map[string]OneRowStop
+	Built           map[string]map[string]string
+	SameRead        map[string]map[string]SameReadStop
+	Routes          map[string]map[string]RouteStop
+	AtCalls         map[SiteKey][]string
+	AtCallReasons   map[string]string
+	Callbacks       map[string]Callback
+	Undeleted       map[string][]string
+	UnreadDeletes   map[string]UnreadDelete
+	Held            string
+	Origins         map[string]string
 	StatusAnswerers map[string]string
-	// StatusReaders are the functions outside the module that take the ResponseWriter and write a
-	// status the census reads: by its argument, or the statuses it writes itself; by the
-	// function's package path and its name there ("net/http.Error").
-	StatusReaders map[string]StatusReader
-	// NoStatus are the functions outside the module that take the ResponseWriter, or are methods
-	// of net/http.ResponseController, and write no status, each with its reason.
-	NoStatus map[string]string
-	// ServeHTTP are the calls of a handler's ServeHTTP outside the module, through http.Handler or
-	// on a type of another module, that write no status the census must read, by site, each with
-	// its reason; any other is a status the census cannot read.
-	ServeHTTP map[SiteKey]string
-	// RowIndependent are the functions a route that sets HidesRow, or one of its shared workers,
-	// may call before its own read check (readFirst), by the census's name for each, with why it
-	// depends on no stored row: it reads the request's shape, or the caller's class and scopes; one
-	// handed the http.ResponseWriter answers only a refusal. A method of the module that a call
-	// outside it runs on a value it is handed (fmt.Sprint runs String) counts as called there. A
-	// field ("<package>.<type>.<field>") is a flag that a condition reads, and "<function> under
-	// <flag>" admits the function only in a branch whose condition holds the flag as a conjunct.
-	RowIndependent map[string]string
-	// WriterReads are the functions an error writer (api.handlerErrorWriters) calls that read
-	// rows, by the census's name for each (WriterRead). A writer's stop holds that it answers an
-	// error made elsewhere, and Census.RowIndependent admits a writer before a read check, so a
-	// read beneath a writer is one neither holds: each entry's Reason says why what its function
-	// reads decides no refusal and answers nothing of a row the caller may not read, wherever a
-	// writer runs it. The writer's stop counts nothing in or beneath such a function
-	// (Census.Held). A function reads rows where it makes a read call itself, or where a function
-	// it runs reads rows outside the error writers and these functions: each one the census's
-	// edge iterator reaches from it (edges.go), one it calls, one a func value it calls or passes
-	// holds, a method that renders or unwraps a value (program.Rendering), one that a call outside
-	// the module runs on a value it is handed among them, and a function literal it declares. The
-	// census reports each call an error writer makes, in its body or a function
-	// literal of it, of a function that is no error writer and reads rows; each read of a
-	// writer's own; and an entry that no error writer runs, through functions that are neither,
-	// as a function that reads rows.
-	WriterReads map[string]WriterRead
-	// JudgeStepCalls are the functions and methods judgeStep may call besides its table loop's
-	// calls of a row's applies and judge and its call of the route's judge, each by the full name
-	// the type checker gives it (types.Func.FullName, of the generic function where it is an
-	// instance), with why it judges no layer (layers.go). An entry judgeStep does not call is a
-	// fault.
-	JudgeStepCalls map[string]string
-	// LayerVerdicts are the fields of the answer of a row's judge (routeLayerTable) that end the
-	// step, by "<package>.<type>.<field>", each with why the call stops at that layer: judgeStep's
-	// loop may return after a row's judge only in a branch that the judge's error, or one of these
-	// fields not nil or true, decides, since a return on any other field, as one that marks the
-	// step for the layers after it, skips layers the call meets (layers_loops.go). An entry that
-	// names no field of the answer of a row's judge is a fault.
-	LayerVerdicts map[string]string
-	// ResultOnly are the calls of the standard library that compute only their result, which the
-	// walk of the capability route's writes passes (writes.go): a package by its path ("strings"),
-	// a function by its package's path and its name ("fmt.Sprintf"), a type by its package's path
-	// and its name ("time.Time"), whose value methods, or an interface's methods, or a call
-	// through a value of a func type, it passes, a method by its type's name and its own
-	// ("sync.Mutex.Lock"), a function with its constant first argument
-	// ("runtime.GOMAXPROCS(0)"), and any of these in one function alone ("<function> <call>",
-	// the function that makes the call as the census names it), each with its reason.
-	ResultOnly map[string]string
-	// ThirdParty are the functions and methods of another module than the standard library that
-	// compute only their result, which the walk passes: each by its exact name, as ResultOnly
-	// names a function or a method, never a package or a type, with the module and the version
-	// of it the entry was read against, which go.mod must require (or replace it with), and its
-	// reason.
-	ThirdParty map[string]ThirdPartyRead
-	// DocsReads are the methods of docs.Service the walk of the capability route's writes passes,
-	// by the census's name ("docs.Service.ReadDocument"), each with why it writes nothing; it
-	// reports a call of any other.
-	DocsReads map[string]string
-	// OutboundReads are the outbound calls the walk of the capability route's writes passes, each
-	// with why it changes nothing where it goes: one outside the module by its name as ResultOnly
-	// names a method ("net/http.Client.Head"), one of the module's clients by the census's name.
-	OutboundReads map[string]string
-	// AtCut are the functions of the module only a context that carries a cut runs, which the walk
-	// of the capability route's writes passes on every walk, by the census's name with the code
-	// that makes it hold: no cut reaches that route's context, though a row read the census cannot
-	// tell still enters a type only a cut makes. The census reports an entry that names no
-	// function of the program, and store.endRead's while the route's row declares an as-of read.
-	AtCut map[string]string
-	// ValueMethods are the methods of the module that the walk of the capability route's writes
-	// reaches only through a value whose type the census reads from conversions alone, and does not
-	// enter there (writes.go): where a call of the standard library or of pgx, or a statement,
-	// runs them on a value it is handed (methodsRun, statementRuns, argumentRuns), and where a call
-	// of an interface's method dispatches to them. Each is named by the census's name, with why no
-	// value the capability route's walk holds is one: where each value of its type is made and
-	// converted. A call that names one still enters it. Census.Held pins what each holds ("value
-	// <name>"): each write beneath it and each statement there whose SQL the census cannot read, as
-	// beneath a Drops stop, each call outside the module the walk does not pass there ("<function>
-	// calls <call>"), each call there of the standard library or of pgx, and each statement there,
-	// that runs the methods of a value it is handed ("<function> runs the methods <call> runs"),
-	// whose methods the walk enters where a call of its own runs them, and each call there
-	// of another entry ("<function> runs <entry>"), which its own pins hold; so a change beneath one
-	// fails it until it is read again. An entry that names no method of the program, or one the
-	// walk reaches through no value, is a fault.
-	ValueMethods map[string]string
-	// ResolutionCalls are the functions of the module the caller resolution calls that the walk
-	// passes and does not enter only where the walk from the capability route's handler reaches
-	// the call, never a judge, each by the census's name with its reason.
+	StatusReaders   map[string]StatusReader
+	NoStatus        map[string]string
+	ServeHTTP       map[SiteKey]string
+	RowIndependent  map[string]string
+	WriterReads     map[string]WriterRead
+	JudgeStepCalls  map[string]string
+	LayerVerdicts   map[string]string
+	ResultOnly      map[string]string
+	ThirdParty      map[string]ThirdPartyRead
+	DocsReads       map[string]string
+	OutboundReads   map[string]string
+	AtCut           map[string]string
+	ValueMethods    map[string]string
 	ResolutionCalls map[string]string
-	// Calls are the calls of a method or a func value of a field of package api's Deps the walk
-	// of the capability route's writes passes, by site (the form the method's or the field's
-	// name, the ordinal among the function's Deps calls of that form), each with its reason.
-	Calls map[SiteKey]Call
-	// Seams are the test seams, each a func-typed variable or field that no non-test file of its
-	// package stores, by the census's name ("api.lockHook", "docs.Service.hook"), each with its
-	// reason: a call through one calls nothing on every walk, and a call through any other such
-	// variable or field the walks cannot follow (unread.go).
-	Seams map[string]string
-	// BatchCallbacks are the func-typed fields that hold the callbacks of a batch's queued
-	// statements, by the census's name ("store.cutStatement.fn"), each with why a callback stored
-	// there runs only in the batch whose own queue call stored it. A walk follows such a callback
-	// where the queue call that passes it runs, as an argument and as a literal of the function
-	// that declares it, so a call through the field runs nothing more on any walk; the follow of an
-	// error still reads every function stored there. An entry that names no field a call of the
-	// program runs through is a fault.
-	BatchCallbacks map[string]string
-	// DepsFields are the func-typed fields whose functions main wires in, by the census's name: a
-	// field of package api's Deps that only the copy from DepsInput stores
-	// ("api.Deps.ResolveWriteDestinations"), and an exported field of another package of api's
-	// closure ("ciphertoken.Options.Address"), each with what the write does with the field's error
-	// and results, checked against main's implementation: a call through one runs what the closure's
-	// non-test files store there, and nothing where they store nothing, on the walks of the rules
-	// (storedFuncs); main's stores are pinned (MainHashes), the server's pass reports no write of
-	// main's there, and a field of that shape the table does not name reports.
-	DepsFields map[string]string
-	// MainHashes pins, for each entry of DepsFields, main's functions that store the field
-	// (cmd/dispatch; for a Deps field, DepsInput's field of its name), by the hash of their text
-	// (mainStoresHash), "" where no function of main stores it: the pass of cmd/dispatch reports an
-	// entry whose functions hash otherwise, so a change to what main wires in is read again against
-	// the entry's reason.
-	MainHashes map[string]string
-	// DepsReads pins, for each entry of DepsFields, what main's implementation of the field reads:
-	// by the census's name of each declared function beneath what main stores there (its calls,
-	// what they store, pass and hook, and its literals, but not the implementations of another
-	// module's interface a call runs, such as the ServeHTTP of an http.Handler the code is handed,
-	// which are its caller's code) that reads rows, itself or beneath, the hash of its own code,
-	// which no build tag of another file changes (builtCode.ownCode), leaving out the test helper
-	// packages (a name ending "test"), which only tests link. Package api's walks stop at the field, so an
-	// entry's reason, and a reason that leans on it (a WriterRead's among them), reads that code;
-	// the pass of cmd/dispatch reports an entry whose functions hash otherwise, or that misses a
-	// function or pins one that reads nothing, so a change to a statement main's implementation
-	// runs fails the entry until it is read again.
-	DepsReads map[string]map[string]string
-	// Implementers are, for an interface of the module whose values an assertion of any or of
-	// error makes, or whose values only main makes (each one the program cannot list from package
-	// api's pass), by its name ("events.ownerLastSeqPayload"), the types of the module ("<package
-	// name>.<type>") whose method of it runs something a rule reads. Package api's pass reads a
-	// call of the interface's method as running those, each of which its own program must hold,
-	// and the walk of the capability route's writes reads a value of each as one main makes; the
-	// pass of cmd/dispatch, which holds the server's whole program, reports a type that the list
-	// misses and one it names that is no such type there.
-	Implementers map[string][]string
-	// Packages is the import path a census name means by each package name that more than one
-	// package of package api's program carries ("store": the server's store package): a name
-	// that begins with it ("store.bindBatch") names a member of that package alone, and the
-	// census names a function of each other package of that name by its import path. Every
-	// pass matches an entry to its own package by its path, so an entry of another package of
-	// the same name is never this package's. Package api's pass reports a name its program's
-	// packages share that the map does not give a path for, and a path the map gives that is no
-	// package of that name in the program.
-	Packages map[string]string
-	// RequestScoped are the types of the module whose values only the run that makes one holds (a
-	// request, a background pass, a startup step), by the census's name ("docs.Ledger"), each with
-	// why: where every value is made, and that none is kept past its run. A function a setter's
-	// parameter stores into a field of such a type runs only on the walks that run the call that
-	// hands it over (run.callees, walk.storedFor); a store into any other value, a field of another
-	// type or a package-level variable, is entered at every call through it, on every walk. Every
-	// package's pass reports a place a value of such a type can outlive its run (scopedEscapes), and
-	// an entry that names no type of its package.
-	RequestScoped map[string]string
-	// RequestStrips are the functions that answer the context they are handed with nil under a
-	// context key of RequestScoped, by the census's name ("store.WithoutRequestWriteCommit"), each
-	// with that key. Work that a runner can run for a request other than the one whose code hands
-	// it over must not commit under that request's steps. So the test pass of package api reports,
-	// in each function of the module on the walk of a route whose own path calls a setter of such a
-	// key (its handler, routeLayers where the route admits its installers, and the steps the
-	// setters' callers install, following go statements too, each walked forward and back on the
-	// census's one edge iterator; the setters' callers are the census's own list,
-	// scopedSetterFaults'), each function value that a go statement starts, that is handed to
-	// singleflight.Group's Do or DoChan, handed to sync.Once.Do on a value that is not the
-	// function's own, sent on a channel, or stored in anything but the function's own (a local, a
-	// field of a struct value a local holds, or a field of a value of a type RequestScoped names),
-	// where the value hands a context on to anything but one of these functions. A runner is
-	// matched by its types.Func, called as a method or as a method expression, and the value by the
-	// type of the parameter it is handed to. Each package of the module finds its own such values
-	// and hands them to package api's pass as a fact (sharedWorkFaults), which reads those of the
-	// packages on such a walk; a package that imports api, and cmd/dispatch, is on no walk that pass
-	// reads.
-	// A context is a context.Context, an *http.Request, or a struct, or a pointer to one, that
-	// holds either in a field or in a field of a struct value it holds.
-	// The value hands one on where a function literal it holds captures one, where a go statement
-	// hands its function one, as an argument, as a result of a call whose results its arguments
-	// spread, or as the receiver (the first argument of a method expression), that no such
-	// function has taken the steps off, and where a method value's receiver is one. The census
-	// follows each use through field reads, context derivations and calls of its package's own
-	// functions and methods: a comparison, a method context.Context or net/http.Request declares
-	// whose result holds none, a method whose receiver holds none, and a read of a field that holds
-	// none hand nothing on, and any other use, such as a return, a store, a method of another
-	// package on a value that holds a context, or a call of a function of another package, does. A
-	// function value the census cannot follow to function literals, or to a function or method
-	// whose code it reads (a parameter, a field, a call's result, a result of a spread call, a
-	// method value of an interface, a range variable), and a runner's method taken as a value, are
-	// faults too. A literal held by a local counts, and so does one in a composite literal, an
-	// append or a sync.OnceFunc, OnceValue or OnceValues; a value of another type, such as a
-	// pointer to a struct with function fields, is followed through those alone and held to
-	// nothing elsewhere.
-	// The pass of the package that declares a key reports an entry of it that names no
-	// function of that package, one with a return that is not context.WithValue of its parameter,
-	// the key and nil, wrapped only in context.WithValue of a key of another named type or in
-	// another entry's call, and one that hands its parameter anywhere else.
-	RequestStrips map[string]string
-	// UnsharedWork names, by the census's name of a function ("store.bindBatch"), why the work
-	// that function starts with a go statement, or hands on as a function value, reaches no
-	// request but the one that runs it, read against the function's code, and pins that code
-	// (CarryEntry, declarationHash). An entry silences each fault of RequestStrips in its
-	// function, a go statement's and a handed value's alike, that package api's pass finds on
-	// the walk of a route that installs a request's steps, while the function's code hashes to
-	// its pin. A pin that no longer matches is a fault, and so is an entry of a function with no
-	// such fault on such a walk, an entry that names no function among them.
-	UnsharedWork map[string]CarryEntry
-	// Unfollowed are the functions of the program in which a static walk (the read order's, the
-	// installers', their callers') meets a call it cannot follow, by the census's name, each with
-	// what such a call can run and where every walk enters that code all the same (a literal of a
-	// function the walk meets), and the hash of the function's code (CarryEntry). An entry
-	// settles those faults while the code hashes to its pin; a pin that no longer matches is a
-	// fault, and so is an entry of a function in which no static walk meets such a call.
-	Unfollowed map[string]CarryEntry
-	// Renderings are the methods that render or unwrap a value (program.Rendering) and reach a
-	// code, which the judges' and the routes' walks leave out, by the census's name, each with
-	// why no refusal comes of the code, and the hash of the method's code. Any other such method
-	// is a fault, as is a pin that no longer matches and an entry of a method that reaches none.
-	Renderings map[string]CarryEntry
-	// Admission is why the walk of routeLayers that answers a covered route whose declaration
-	// names no controller rule leaves out routeLayers' installers (Admission).
-	Admission Admission
-	// Resolution is the caller resolution's list of writes: each statement site the walk from the
-	// capability route's handler admits, but no judge reaches, with the table and the columns
-	// its write writes, or no table for a statement that writes none, and each lock, notify,
-	// locking function and transaction control its text takes. A text that calls a function
-	// provenCall cannot prove passes under no entry.
-	Resolution []ResolutionWrite
-	// Triggers name what the migrations leave that runs where a write of a table an entry of
-	// Resolution writes runs, which the entry's table and columns do not show (Trigger): a
-	// trigger on such a table, or on a partition or an inheritance child of one at any depth, that
-	// can fire on an entry's write, "trigger <table>.<trigger>" (a trigger for each statement, an
-	// insert or a delete trigger, or an update trigger with no OF list or whose OF list names a
-	// column the entry writes); a rule on such a table, whatever it does, "rule <table>.<rule>";
-	// and a partition or an inheritance child of such a table or of another such child, which
-	// takes the writes its rows match, "child <table> of <parent>". A test of the migrations holds
-	// each of these to an entry here, each entry to one of these, and each entry's Code to what
-	// its reason reads.
-	Triggers map[string]Trigger
-	// BuiltReads are the statements the walk of the capability route's writes meets whose SQL is
-	// built at run time, by site (the statement method's name, the ordinal among the function's
-	// statements of that name), each with the hash of the code that builds its text, as a
-	// built-statement stop pins it, and why every text it builds only reads.
-	BuiltReads map[SiteKey]BuiltRead
-	// ParamSent are the functions the walk of the capability route's writes meets that send, through
-	// a func value they hand another function of the module, a statement whose SQL the program
-	// summary keeps no text of (OutsideCall.Via), by the census's name for the sending function,
-	// each with the hash of the code that builds and sends those statements and why each one
-	// writes nothing another transaction reads.
-	ParamSent map[string]ParamSent
-	// Views are the views the migrations create, each with each call of its query, and of each
-	// view it reads, that provenCall cannot prove: a statement that names one runs those calls,
-	// which its text does not show (writesWalk.throughViews).
-	Views map[string][]string
-	// ReadFunctions are the functions the migrations create that the census proves change nothing
-	// outside the statement that calls them: written in SQL, their body only reads, and each
-	// function it calls is proven, a built-in readOnlyBuiltins names or one of these
-	// (readOnlyFunctions). provenCall passes a call of one by its name alone or in public.
-	ReadFunctions []string
-	// CheckLayers are the rows of routeLayerTable that wrap the capability route's request, each
-	// by its wrap function's census name ("api.server.drainBeforeAnswer"), which a test of package
-	// api holds to the rows whose applies holds for the mounted route. The walk of the
-	// capability route's writes admits the types these rows' wrappers convert, and no other row's.
-	CheckLayers []string
-	// Mappings are the 4xx mappings of an error declared outside the module: each one an error
-	// writer (writeHandlerError and the forwarding writers, readMappings) makes of such a type or
-	// package-level variable, by the function whose branch maps it, the error and the code; and
-	// each unique violation (23505) a function on a route's walk answers with a refusal, by the
-	// function, the constraint its test names and the code. A mapping the census reads that no
-	// entry names is a fault at its branch, and so is a 23505 test that names no constraint, since
-	// it admits every unique index behind the statements the error comes from; an entry that names
-	// no mapping the census reads is a fault too.
-	Mappings []Mapping
-	// NotFoundReads are the functions whose value use of pgx.ErrNoRows is the not-found of a read
-	// of one row, that read's own as a pgx read's is, by the census's name for each, with its
-	// reason. Any other value use of pgx.ErrNoRows (a return, an assignment, an argument, a %w
-	// operand, a composite literal's element; not a comparison or an errors.Is target), or of a
-	// package-level error of the module whose initializer holds a mapped error, is a refusal of
-	// its function, of the code the writers answer pgx.ErrNoRows with. An entry whose function
-	// makes no such use is a fault.
-	NotFoundReads map[string]string
-	// CarryHelpers are the carry helpers of the judges' walks (carry.go), each with its reason and
-	// the code it pins (CarryEntry): a function, or "<function>.<local>" for a local of a declared
-	// function of package api bound once to a function literal, that a judge hands an error or an
-	// at-call to and whose result it carries, as it would carry the error. Each return statement
-	// of a helper's own body answers the parameter itself in its error position, or a
-	// ruleAtCallOf(...), deniedStep(...), inputRefusedStep(...), atCallStep(...) or
-	// unreadableTargetStep() in its first, or is a clause Translations names; any other is a fault.
-	CarryHelpers map[string]CarryEntry
-	// Translations are the clauses of a function on a judge's walk that test an error or an
-	// at-call and answer something else for it, which a judge carries as that answer (judgeStep's
-	// errStepTargetUnreadable to unreadableTargetStep()): by site, the form the clause's
-	// condition as the source writes it ("else" and "default" for those), the ordinal among the
-	// function's clauses of that condition; and the calls whose result no form carries that the
-	// judge keeps so on purpose (a held at-call a closure returns later), by the call's site, the
-	// form the function the call names; each with its reason, the later call that reason leaves a
-	// dropped error to, and the code of its function (Translation).
-	Translations map[SiteKey]Translation
-	// Joins are the errors.Join calls a judge's walk carries an error through, by site (the form
-	// "errors.Join"), each with why a join of two refusals cannot answer the other's code there,
-	// and the code it pins (CarryEntry).
-	Joins map[SiteKey]CarryEntry
-	// Results are the calls on a judge's walk whose result reaches an error, an error type,
-	// apicode.Code or *ruleAtCall through a part of it, or is an interface other than error that
-	// an error can be the value of (any), by site (the form the function the call names, or its
-	// function expression), each with how the judge carries that part and the code of its
-	// function (ResultCarry).
-	Results map[SiteKey]ResultCarry
-	// Contexts are the functions on a judge's walk that return a context.Context they derive with
-	// a cause or a value, each with why that context carries no refusal, and the code it pins
-	// (CarryEntry).
-	Contexts map[string]CarryEntry
-	// Rewrites are the defer statements on a judge's walk that change a result after a return
-	// statement and change no answer, by site (the form of the deferred call, as Results names
-	// one, and its ordinal among the function's defer statements of that form), each with why,
-	// and the code it pins (CarryEntry).
-	Rewrites map[SiteKey]CarryEntry
+	Calls           map[SiteKey]Call
+	Seams           map[string]string
+	BatchCallbacks  map[string]string
+	DepsFields      map[string]string
+	MainHashes      map[string]string
+	DepsReads       map[string]map[string]string
+	Implementers    map[string][]string
+	Packages        map[string]string
+	RequestScoped   map[string]string
+	RequestStrips   map[string]string
+	UnsharedWork    map[string]CarryEntry
+	Unfollowed      map[string]CarryEntry
+	Renderings      map[string]CarryEntry
+	Admission       Admission
+	Resolution      []ResolutionWrite
+	Triggers        map[string]Trigger
+	BuiltReads      map[SiteKey]BuiltRead
+	ParamSent       map[string]ParamSent
+	Views           map[string][]string
+	ReadFunctions   []string
+	CheckLayers     []string
+	Mappings        []Mapping
+	NotFoundReads   map[string]string
+	CarryHelpers    map[string]CarryEntry
+	Translations    map[SiteKey]Translation
+	Joins           map[SiteKey]CarryEntry
+	Results         map[SiteKey]ResultCarry
+	Contexts        map[string]CarryEntry
+	Rewrites        map[SiteKey]CarryEntry
 }
 
 // Translation is an entry of Census.Translations. Reason says why the judge carries the site's

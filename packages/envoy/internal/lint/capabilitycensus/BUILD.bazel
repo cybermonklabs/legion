@@ -44,8 +44,6 @@ _FORWARDS = [
     "TestMainWiredDepsInputAliasesKeepCanonicalChecks",
 ]
 
-# The corpus kinds capabilitycensus_corpus_rows_test runs; capabilitycensus_corpus_rest_test runs
-# every other kind but judgecarry, so a new kind runs there.
 _CORPUS_ROWS = [
     "mapping",
     "nostop",
@@ -55,9 +53,6 @@ _CORPUS_ROWS = [
     "unread",
 ]
 
-# The rows of six of the writes corpus's trees, which capabilitycensus_corpus_writes_trees_test
-# runs and capabilitycensus_corpus_writes_test skips: a part reads only the trees of its rows, so
-# the two parts split the reading of the trees. A row this list misses runs in the first part.
 _WRITES_TREES = [
     "tee-writer-under-readall",
     "context-method-module-writes",
@@ -74,8 +69,6 @@ _WRITES_TREES = [
     "built-read-case-end-piece-beside-a-leaf",
 ]
 
-# The rows of five of the sink corpus's trees, which capabilitycensus_corpus_sink_trees_test runs
-# and capabilitycensus_corpus_sink_test skips, split as _WRITES_TREES is.
 _SINK_TREES = [
     "wrapper-status-from-row",
     "writer-maps-by-message",

@@ -46,25 +46,18 @@ type Func struct {
 }
 
 type CallSite struct {
-	Func      *Func
-	Call      *Call
-	Callee    Ref
-	Name      string
-	Named     []*Func
-	Stored    []*Func
-	Passed    []*Func
-	Handed    []*Func
-	Arguments []Argument
-	Field     string
-	// Implementers is, for a call of an interface method, each type of the closure whose method a
-	// function of Named is ("<package path>.<type name>"): the declaring type and each type that
-	// promotes the method from it.
+	Func         *Func
+	Call         *Call
+	Callee       Ref
+	Name         string
+	Named        []*Func
+	Stored       []*Func
+	Passed       []*Func
+	Handed       []*Func
+	Arguments    []Argument
+	Field        string
 	Implementers map[*Func][]string
-	// Hooks is, for a call of a method hookErrors names, each of its hooks (Call.Hooks): the
-	// functions the closure stores in its field, or each implementation of its interface method,
-	// with the result that is their error; Open where a write of the field stores anything but a
-	// function the closure names.
-	Hooks []HookSite
+	Hooks        []HookSite
 }
 
 // HookSite is one hook of a call (CallSite.Hooks).

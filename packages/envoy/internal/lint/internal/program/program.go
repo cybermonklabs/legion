@@ -76,100 +76,40 @@ func (s *Summary) String() string {
 }
 
 type Package struct {
-	Path       string
-	Name       string
-	Files      []string
-	Refs       []Ref
-	Strings    []string
-	Imports    []Import
-	Declared   int
-	Clause     Pos
-	CopyLock   string
-	CopyLockAt Pos
-	Bodies     []string
-	Codes      []Code
-	Functions  []Function
-	Types      []Type
-	Generics   []Type
-	Interfaces []Interface
-	// Conversions is each conversion the package's non-test files make to a named interface of the
-	// module (refactor/satisfy's constraints, and each type assertion and type switch case to one):
-	// the capability census follows a call of a method of such an interface only while no type
-	// outside the module can be its value.
-	Conversions []Conversion
-	// Converted is each named type of the module that a declaration of the package's non-test
-	// files converts to an interface, its own or its pointer, implicitly or not, the empty interface
-	// among them (refactor/satisfy's constraints and convertedToAny, which equal ssa's MakeInterface
-	// and ChangeInterface), or gives a generic function or type as a type argument, which its body
-	// may convert. Func is the declared function that holds it, a Value's Func, also for a
-	// conversion in a function literal of its body; 0 for a package-level declaration and for a
-	// function no summary keeps. The capability census admits such a type as the value of an
-	// interface declared outside the module only where a function the route walks, or one no route
-	// walks, converts it.
-	Converted []Converted
-	// Stores is each variable or field the package's non-test files store a function in, and the
-	// functions stored there that the summaries keep.
-	Stores []Store
-	// OpenElements is each func type, Strings[e], whose values the package's non-test files write
-	// into a slice or a map that is no Store's: the capability census closes no Store of elements
-	// of that type.
-	OpenElements []int
-	// Sentinels is each package-level variable of type error the package declares with a value,
-	// and where that value comes from (Sink.Origins), by its declaration alone: the capability
-	// census follows a sentinel no writer maps to it, while no body assigns the variable.
-	Sentinels []Sentinel
-	// Contexts is each type the package's non-test files declare that implements
-	// context.Context with an Err method of its own, Strings[c] "<path>.<name>" for each c: the
-	// capability census reads context.Context's Err as carrying no mapped error only while no type
-	// of the served program does, since a type that embeds a context takes its Err.
-	Contexts []int
-	// Rows is each type of the module whose value the package's non-test files hand on as a
-	// pgx.Row or a pgx.CollectableRow, Strings[r] "<path>.<name>" for each r: the capability census
-	// enters the Scan of such a type through those interfaces, and no other type's.
-	Rows []int
-	// Texts and Declarations are what the capability census's built-statement stops hash: each
-	// declared function with a string result, a call of a function of the module with a string
-	// or an integer parameter, or a QueryRow whose statement is no constant; and each
-	// package-level constant or variable of a string or an integer type (recordTexts).
-	Texts        []TextFunc
-	Declarations []TextDeclaration
-	// Hashes is the code hash of each other declared function, which a stop of the capability
-	// census that pins a function's code reads (recordTexts).
-	Hashes []TextHash
-	// Taken is each function of the module, by TextName, that the package's non-test files name
-	// other than as a call's callee: a func value, whose parameters a closure cannot follow.
-	Taken []string
-	// Unkept is each function of the package the summary does not keep that code can run by other
-	// than a call naming it that a summary keeps (an exported function or method, a method of any
-	// name, a function literal it does not call in place, by "function literal at <file>:<line>:
-	// <column>", and a function it takes as a value), whose body runs code outside the module
-	// (Function.Outside), itself or through a function of the module no summary keeps, with each
-	// such call, by what it runs alone: what a summary of an importer records at a call of it, and
-	// what the capability census's walk of the writes judges where an interface's call or a func
-	// value runs it.
-	Unkept []UnkeptFunc
-	// Idle is each function of the package Unkept would list, by Function.Name, whose body runs
-	// nothing outside the module, itself or through a function of the module (recordUnkept): an
-	// importer whose export data omits the function's type, an unexported one, still knows from it
-	// that the function exists and runs nothing.
-	Idle []string
-	// AssignedVars is each package-level variable, "<path>.<name>", that a function or a function
-	// literal of the package assigns, takes the address of or stores through, whether the summary
-	// keeps it or not, init included, or that a package-level declaration takes the address of
-	// (recordAssignedVars).
-	AssignedVars []string
-	// FieldLiterals is how each composite literal of the package's files sets each string field
-	// of a struct type of the module, and FieldStores each such field the files assign, increment,
-	// range into or take the address of (recordFieldsAndMaps).
-	FieldLiterals []FieldLiteral
-	FieldStores   []string
-	// Maps is each package-level map of the package whose elements are strings, and MapWrites
-	// each such map of the module the files use other than to read an element, to range over it
-	// or to take its length (recordFieldsAndMaps).
-	Maps      []TextMap
-	MapWrites []string
-	// CalledExported is each exported function and method of the module the package's files
-	// call, by TextName (recordCalledExported).
+	Path           string
+	Name           string
+	Files          []string
+	Refs           []Ref
+	Strings        []string
+	Imports        []Import
+	Declared       int
+	Clause         Pos
+	CopyLock       string
+	CopyLockAt     Pos
+	Bodies         []string
+	Codes          []Code
+	Functions      []Function
+	Types          []Type
+	Generics       []Type
+	Interfaces     []Interface
+	Conversions    []Conversion
+	Converted      []Converted
+	Stores         []Store
+	OpenElements   []int
+	Sentinels      []Sentinel
+	Contexts       []int
+	Rows           []int
+	Texts          []TextFunc
+	Declarations   []TextDeclaration
+	Hashes         []TextHash
+	Taken          []string
+	Unkept         []UnkeptFunc
+	Idle           []string
+	AssignedVars   []string
+	FieldLiterals  []FieldLiteral
+	FieldStores    []string
+	Maps           []TextMap
+	MapWrites      []string
 	CalledExported []string
 }
 
@@ -215,77 +155,31 @@ type Function struct {
 	RuntimeWrites  []RuntimeWrite
 	StoreWrites    []Selector
 	DecisionChecks []Pos
-	// Census is each place of the body the capability census reads a refusal, a test of one, a
-	// read of the stored rows or a status written at (CensusSite), in the order of the body's
-	// source.
-	Census []CensusSite
-	// Returns is where each result of the function that is an error or a code comes from at its
-	// returns (Sink.Returns), which the capability census follows an error or a code into.
-	Returns []Returned
-	// FuncReturns is where each result of a func type comes from at its returns
-	// (Sink.FuncReturns), which the capability census follows a func value into.
-	FuncReturns []Returned
-	// Variadic is the index + 1 of the function's variadic parameter, 0 where it has none: the
-	// capability census follows a func value a range over that parameter gives (ReadVariadic) to
-	// each argument a call gives it, a spread slice's elements among them (Call.Funcs).
-	Variadic int
-	// Signed is set where the summary read the function's signature, and CarriesOut is then each
-	// way that signature can carry an error out to its caller (CarriesOut): a Drops stop of the
-	// capability census on a function of another package holds only where Signed is set and
-	// CarriesOut is empty, since its types are not in the census's pass.
-	Signed     bool
-	CarriesOut []string
-	// RowStatements are the statements a stop of the capability census can pin in the function,
-	// each once: those of the reads of one row whose not-found the summary keeps (ReadNotFound's
-	// Name) and those whose QueryRow row a call hands on (Call.Rows).
-	RowStatements []RowStatement
-	// Assigns is each package-level variable the body assigns, takes the address of, or stores
-	// through (a field, an element or a pointee reached from it), by Strings[v], "<path>.<name>":
-	// the capability census reads a sentinel as itself, and a package outside the module as
-	// keeping no state of the module's, only while no body changes them.
-	Assigns []int
-	// Shape is what the capability census reads of the function's signature.
-	Shape Shape
-	// Unwraps is, for an Unwrap method that Shape marks Renders, the index + 1 in Strings of its
-	// receiver's named type, "<path>.<name>"; 0 for any other function.
-	Unwraps int
-	// Within is, for a literal, the index + 1 in Functions of the function whose own body holds
-	// it, the declared function or another literal; 0 for a declared function and for a literal of
-	// a package-level declaration that no other literal holds. Goes marks a literal that a go
-	// statement of that body holds, which runs on a goroutine of its own.
-	Within int
-	Goes   bool
-	// Outside is each call of the body that runs code outside the module (OutsideCall): its own,
-	// and, at a call of a function of the module no summary keeps, a literal's or a function's it
-	// calls or is handed, each call that function runs, itself or further down; for the capability
-	// census's walk of the capability route's writes, which reads no body the summary does not keep.
-	Outside []OutsideCall
-	// Rewrites is each place a result of the function can change after a return statement, and
-	// Derives each call that derives the context.Context it returns with a cause or a value: what
-	// the capability census's carry rule reads of a function on a judge's walk (kept.go).
-	Rewrites []Rewrite
-	Derives  []Selector
-	// Works is each place of the function's own body that does work another request can share
-	// (WorkOf, through no func value): a function that does any is kept, so the capability
-	// census's walk beneath each method that renders or unwraps a value meets it.
-	Works []Work
+	Census         []CensusSite
+	Returns        []Returned
+	FuncReturns    []Returned
+	Variadic       int
+	Signed         bool
+	CarriesOut     []string
+	RowStatements  []RowStatement
+	Assigns        []int
+	Shape          Shape
+	Unwraps        int
+	Within         int
+	Goes           bool
+	Outside        []OutsideCall
+	Rewrites       []Rewrite
+	Derives        []Selector
+	Works          []Work
 }
 
 // CensusSite is one place of a function's own body the capability census reads.
 type CensusSite struct {
-	At   Pos
-	Kind CensusKind
-	// Name is Strings[Name], what the site names, "<path>.<name>": the type, the variable, the
-	// receiver or the predicate CensusKind says; for a LeavesError site, where the value goes
-	// (Package.Leaving); for a WritesStatus site, the function outside the module it calls, empty
-	// for a WriteHeader call (StatusSite).
-	Name int
-	// Leaves is how a LeavesError site's value leaves its function, and Type the value's type,
-	// Strings[Type]; zero for any other site.
+	At     Pos
+	Kind   CensusKind
+	Name   int
 	Leaves Leave
 	Type   int
-	// Status is how a WritesStatus site reads its status: the one a WriteHeader call writes, or
-	// each argument of the call of Name, by its index; nil for any other site.
 	Status []Read
 }
 
@@ -363,64 +257,32 @@ type Value struct {
 }
 
 type Call struct {
-	At       Pos
-	Names    Value
-	Var      int
-	Expr     string
-	Passed   []Value
-	PassedAt []int
-	Handed   []int
-	HandedAt []int
-	Field    int
-	Flags    Flags
-	After    []int
-	Args     []Arg
-	Arity    int
-	Inside   []int
-	Holds    []Held
-	// Rows is each argument of type pgx.Row whose origin the capability census reads: Param -1 for
-	// a row a QueryRow on a DatabaseReceivers type or a pgx.BatchResults answers, -2 for such a row
-	// whose statement answers exactly one row (Sink.RowOrigin), and otherwise the calling
-	// function's own pgx.Row parameter, which it never assigns (Sink.RowOrigin).
-	Rows []Held
-	// InertVariadic is whether each argument the call gives its callee's variadic parameter is of an
-	// inert type, or a spread of a slice of the addresses of inert locals, or of the calling
-	// function's own variadic parameter, which ForwardsVariadic names by its index+1, 0 for none
-	// (Sink.InertVariadic): the capability census reads a Scan into destinations the callee takes
-	// from that parameter (ReadRowParam's Variadic) as inert only where it is, and where the call
-	// forwards its own variadic parameter, only where each call of the calling function is.
+	At               Pos
+	Names            Value
+	Var              int
+	Expr             string
+	Passed           []Value
+	PassedAt         []int
+	Handed           []int
+	HandedAt         []int
+	Field            int
+	Flags            Flags
+	After            []int
+	Args             []Arg
+	Arity            int
+	Inside           []int
+	Holds            []Held
+	Rows             []Held
 	InertVariadic    bool
 	ForwardsVariadic int
-	// Errors is where each argument given to a parameter of type error comes from (Sink.Origins),
-	// by its index; a spread to a variadic parameter has none. The capability census follows a
-	// parameter of the function the call runs to it.
-	Errors []ArgFrom
-	// Funcs is where each argument given to a parameter of a func type comes from as a func value
-	// (Sink.FuncOrigins), by its index, and the receiver of a method of a func type at index -1; a
-	// slice of func values spread to a variadic parameter is where its elements come from
-	// (Sink.SpreadFuncs). The capability census follows a func parameter of the function the call
-	// runs to it.
-	Funcs []ArgFrom
-	// Through is where the func value a call runs through comes from (Sink.FuncOrigins), for a
-	// call of no function or method: the capability census walks into each function it can be.
-	// Arguments is, for such a call, each argument whose value can run code of the module
-	// (ReadArgument), which a function outside the module the value can be can run.
-	Through   []Read
-	Arguments []Read
-	// Kept is how the calling function keeps each result of the call that can hold a refusal, for
-	// the capability census's carry rule (kept.go); none where no result can.
-	Kept []Kept
-	// From is, where Reads is set, the place of the call of the same body whose result is the
-	// receiver of this call of a method (resultOrigin): selected on that call itself
-	// (q.QueryRow(…).Scan(…)), or on a local the body sets once, to that call's result, and
-	// never takes the address of. The capability census reads which statement a row's Scan or a
-	// batch's Close reads by it.
-	From  Pos
-	Reads bool
-	// Hooks is, for a call of a method hookErrors names, each of its hooks in that order: the
-	// field that holds it, Strings[Var-1] its key, or the interface method its implementations
-	// answer (Names), and the result that is its error.
-	Hooks []CallHook
+	Errors           []ArgFrom
+	Funcs            []ArgFrom
+	Through          []Read
+	Arguments        []Read
+	Kept             []Kept
+	From             Pos
+	Reads            bool
+	Hooks            []CallHook
 }
 
 // CallHook is one hook of a call (Call.Hooks); Unread where the receiver's type has no field the
@@ -463,9 +325,7 @@ type ParameterUse struct {
 	Calls    []int
 	Hands    []Hand
 	Followed bool
-	// Answers is whether a result of the parameter's function type can hold an error
-	// (HoldsError), so the function a caller passes there can answer a refusal.
-	Answers bool
+	Answers  bool
 }
 
 type Hand struct {

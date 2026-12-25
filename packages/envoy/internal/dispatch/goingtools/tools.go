@@ -13,15 +13,14 @@ const CallerSession = "@session"
 
 // Route describes one installed API route a tool can call. API owns translation and admission.
 type Route struct {
-	Method       string
-	Pattern      string
-	Path         map[string]string
-	WhenArgument string
-	WhenValue    any
-	Relations    []string
-	Body         map[string]any
-	Members      map[string]Member
-	// BodyArguments maps a tool argument to a differently named JSON member.
+	Method        string
+	Pattern       string
+	Path          map[string]string
+	WhenArgument  string
+	WhenValue     any
+	Relations     []string
+	Body          map[string]any
+	Members       map[string]Member
 	BodyArguments map[string]string
 	UndoRoutes    []string
 }
@@ -111,9 +110,6 @@ var specIndex = func() map[string]int {
 // WritesV2 returns the legacy catalogue's write bindings. Do not modify the table or its rows.
 func WritesV2() map[string][]Route { return writeRoutesV2 }
 
-// The legacy caller sends body arguments by their own names. Leave out rows whose
-// bindings it cannot honor: sending blocked_by instead of needs_add or needs_remove
-// would replace an issue's whole blocker list.
 func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	for name, write := range fieldWrites {
 		if !slices.ContainsFunc(write.routes, func(row Route) bool { return len(row.BodyArguments) != 0 }) {
@@ -123,7 +119,6 @@ func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	return table
 }
 
-// A nil entry means the operation has no v2 successor yet.
 var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_ask": {
 		{
@@ -190,7 +185,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Members:   suggestMembers,
 		},
 	},
-	// The corrections of a post, each at the /api/v2 route its /api/v1 row names.
 	"dispatch_edit_comment": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
 		Path: map[string]string{"id": "comment"}, Relations: []string{"mentions"},
@@ -292,8 +286,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Path: map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
 		Members: map[string]Member{"repo": {To: "repos", List: true}},
 	}},
-	// The phase is a member of the v2 body rather than a segment of the path, so the tool's own
-	// phase argument is sent in the body with the handoff's text.
 	"dispatch_handoff_write": {{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
 		Path: map[string]string{"key": "issue"},
@@ -303,7 +295,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Path:      map[string]string{"key": "issue"},
 		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
 	}},
-	// The remaining reasoning writes await their /api/v2 routes.
 	"dispatch_finding":    nil,
 	"dispatch_risk":       nil,
 	"dispatch_constraint": nil,

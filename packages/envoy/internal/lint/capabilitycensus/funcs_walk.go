@@ -179,9 +179,6 @@ func (r *reader) storedResultCall(each program.StoredResultOf) (*node, *call) {
 	return holder, nil
 }
 
-// scopedRead is, for a value fn reads that holds a step a key of Census.RequestScoped stores (a
-// load of the key, or the parameter of a setter that stores it there), the funcs it holds with
-// each such step held.
 func (r *reader) scopedRead(fn *node, v value) (funcs, bool) {
 	if !r.readsScopedKey(fn, v) {
 		return funcs{}, false
@@ -211,9 +208,6 @@ func (r *reader) readsScopedKey(fn *node, v value) bool {
 	return false
 }
 
-// heldArgument is what an argument that reads a key of Census.RequestScoped runs on this walk: a
-// step a setter's parameter stores there only where the walk has entered that step on its own
-// path, as walk.callees enters a held call's steps.
 func (w *walk) heldArgument(n *node, c *call, got funcs) funcs {
 	r := w.run.c
 	held := funcs{fns: slices.Clone(got.fns), params: got.params, seams: got.seams, unkept: got.unkept, reasons: got.reasons, inert: got.inert,
@@ -241,9 +235,6 @@ func (w *walk) heldArgument(n *node, c *call, got funcs) funcs {
 	return held
 }
 
-// scopedParam is, where a caller of key's function hands it a value that reads a key of
-// Census.RequestScoped, what the parameter runs on this walk with no call of it entered yet: each
-// caller's argument as paramFuncs reads it, but such a value as heldArgument does.
 func (w *walk) scopedParam(n *node, c *call, key paramKey) (funcs, bool) {
 	r := w.run.c
 	callers := r.callersOf(key.fn)
@@ -270,8 +261,6 @@ func (w *walk) scopedParam(n *node, c *call, key paramKey) (funcs, bool) {
 	return all, true
 }
 
-// scopedSetterFaults holds each call of a setter whose parameter a key of Census.RequestScoped
-// stores to a route's request path, and the context it answers to its run.
 func (r *run) scopedSetterFaults() []finding {
 	c := r.c
 	stores := c.readParamStores()
@@ -324,8 +313,6 @@ func (c *checker) requestPath() map[*node]bool {
 	return c.reach(roots, installView, func(each edgeTo) bool { return each.call == nil || !each.call.goes }, installerWalk)
 }
 
-// contextEscape is how the context a setter's call answers can outlive the run that makes it, ""
-// where its caller only returns it, hands it to calls, reads it or keeps it in its own locals.
 func (c *checker) contextEscape(each caller) string {
 	if !each.fn.api || each.call.expr == nil || each.fn.body == nil {
 		return "in " + each.fn.function() + ", whose code the census reads only in package api"

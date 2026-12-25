@@ -25,23 +25,10 @@ import (
 // fails until the stop is read again. A table no statement deletes a row of is no stop's own fact:
 // Census.Undeleted lists it.
 type Facts struct {
-	// Code pins, by the census's name of each function ("api.server.removeArtifact") or
-	// package-level constant or variable ("docs.roomQueryMembersStatement") whose code the reason
-	// reads, the hash of that code and of the code its statements' text is built from
-	// (builtCode.pinned).
-	Code map[string]string
-	// Deleters and Inserters name, by table, the only functions of the server's code (cmd/dispatch
-	// and the packages under internal/dispatch, serverCode) whose statements delete or truncate
-	// its rows, or insert them (factFaults). No foreign key of a table Deleters names deletes its
-	// row with the row it references, and no trigger or rule of the schema deletes its rows
-	// (package schemaclaims, DeletedTables).
+	Code                map[string]string
 	Deleters, Inserters map[string][]string
-	// Callers name, by function, the only functions of the server's code that call it or name it
-	// as a value (factFaults).
-	Callers map[string][]string
-	// ForeignKeys are the foreign keys the reason leans on, which package schemaclaims holds the
-	// migrated schema to (ForeignKeys).
-	ForeignKeys []ForeignKey
+	Callers             map[string][]string
+	ForeignKeys         []ForeignKey
 }
 
 // DeletedTables are the tables Stops says which statements may delete the rows of, sorted: those
