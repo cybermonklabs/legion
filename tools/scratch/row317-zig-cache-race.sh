@@ -7,8 +7,9 @@
 # <max seconds> have passed.
 #
 # Each link gets the environment and argv that hermetic_cc_toolchain 4.3.0's zig-wrapper
-# builds for tools/x86_64-linux-gnu.2.28/c++ under Bazel's `exec env -` (zig-wrapper.zig
-# parseArgs), with the cache dir that the arm chooses in place of /tmp/zig-cache.
+# builds for tools/<target>/c++ under Bazel's `exec env -` (zig-wrapper.zig parseArgs), with
+# the cache dir that the arm chooses in place of /tmp/zig-cache. <target> is the gnu.2.28
+# toolchain that MODULE.bazel registers for the machine's architecture.
 #
 # wide: the links run on every CPU of the machine, as under a pod whose affinity is not
 # narrowed to its CPU limit, so Zig sizes its thread pool to the machine.
@@ -21,9 +22,13 @@ affinity=${4:?pinned or wide}
 out=${5:?out dir}
 
 zig_version=0.15.2
-zig_tarball=zig-x86_64-linux-$zig_version.tar.xz
-zig_sha256=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
-target=x86_64-linux-gnu.2.28
+case $(uname -m) in
+  x86_64) zig_arch=x86_64 zig_sha256=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 ;;
+  aarch64) zig_arch=aarch64 zig_sha256=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f ;;
+  *) echo "no Zig $zig_version pin for $(uname -m)" >&2; exit 2 ;;
+esac
+zig_tarball=zig-$zig_arch-linux-$zig_version.tar.xz
+target=$zig_arch-linux-gnu.2.28
 
 mkdir -p "$out"
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/row317.XXXXXXXX")
@@ -64,7 +69,7 @@ done
 mkdir -p "$work/zig"
 tar -xJf "$work/$zig_tarball" -C "$work/zig" --strip-components=1 || {
   python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2])' "$work/$zig_tarball" "$work/zigx" &&
-    mv "$work/zigx/zig-x86_64-linux-$zig_version"/* "$work/zig/"
+    mv "$work/zigx/zig-$zig_arch-linux-$zig_version"/* "$work/zig/"
 }
 zig=$work/zig/zig
 "$zig" version || exit 2
