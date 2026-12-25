@@ -363,6 +363,15 @@ function profileCheckout(): string {
   writeFileSync(path.join(co, "scripts/e2e/lib/install-plugin-profile.sh"), "exit 0\n");
   return co;
 }
+// A label tree at an older commit carries an older route installer, so the rig must route with its own.
+function labelCheckout(): string {
+  const co = profileCheckout();
+  writeFileSync(
+    path.join(co, "scripts/e2e/lib/install-key-file-model-route.sh"),
+    "echo \"the label's own route installer ran\" >&2\nexit 1\n"
+  );
+  return co;
+}
 const routeEnv = () => ({
   LEGION_E2E_MODEL_ROUTE: "key-file",
   LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile(0o600),
@@ -405,9 +414,9 @@ describe("a setup that fails after install_model_route", () => {
         ...profileFunctions.map(fn),
         "checkout_commit() { printf 'fixture parents=base\\n'; }",
         "install_superpowers() { fail 'the superpowers probe failed'; }",
-        'work=$1 maps=$1/maps; cmd_profile probe "$2"',
+        'work=$1 maps=$1/maps root=$3; cmd_profile probe "$2"',
       ].join("\n");
-      const failed = bash(script, [work, profileCheckout()], {
+      const failed = bash(script, [work, labelCheckout(), root], {
         ...env(),
         SKILL_SCENARIOS_SUPERPOWERS: "set",
       });
@@ -422,7 +431,7 @@ describe("a setup that fails after install_model_route", () => {
       const kept = freshDir("route-work");
       const ok = bash(
         script.replace("fail 'the superpowers probe failed'", ":"),
-        [kept, profileCheckout()],
+        [kept, labelCheckout(), root],
         {
           ...env(),
           SKILL_SCENARIOS_SUPERPOWERS: "set",
@@ -444,7 +453,7 @@ describe("a setup that fails after install_model_route", () => {
       const named = freshDir("route-work");
       const modelled = bash(
         script.replace("fail 'the superpowers probe failed'", ":"),
-        [named, profileCheckout()],
+        [named, labelCheckout(), root],
         { ...env(), LEGION_E2E_MODEL: "anthropic/claude-opus-5-5" }
       );
       expect({ code: modelled.code, stderr: modelled.stderr }).toEqual({ code: 0, stderr: "" });
@@ -606,7 +615,7 @@ esac
         assignment("route_model_id"),
         ...[...profileFunctions, "tree_digest", "profile_artifacts"].map(fn),
         "checkout_commit() { printf 'fixture parents=base\\n'; }",
-        `here=${JSON.stringify(import.meta.dir)}`,
+        `here=${JSON.stringify(import.meta.dir)} root=${JSON.stringify(root)}`,
         'work=$1 maps=$1/maps; cmd_profile prod "$2" --artifacts "$3"',
       ].join("\n"),
       [work, co, file],

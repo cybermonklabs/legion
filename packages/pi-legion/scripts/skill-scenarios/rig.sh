@@ -1059,7 +1059,9 @@ cmd_profile() {
   key-file | id-token) route_model=${LEGION_E2E_MODEL:-} ;;
   provider) route_model=${LEGION_E2E_MODEL_PROVIDER_MODEL:-} ;;
   esac
-  install_model_route "$co" "$profile" "$P" "$route_model" >>"$P/install.log" 2>&1 ||
+  # The route is the rig's, the same for every label: a label tree at an older commit carries an
+  # older installer, which may lack the route's options.
+  install_model_route "$root" "$profile" "$P" "$route_model" >>"$P/install.log" 2>&1 ||
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
   route_model_line >>"$P/built-from"
   cp "$co/.omp-pin" "$P/pin"
