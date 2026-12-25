@@ -16,6 +16,31 @@ FONT_LIBRARIES = (
     "libexpat.so.", "libpng16.so.", "libbrotlidec.so.", "libbrotlicommon.so.",
     "libbz2.so.", "libz.so.",
 )
+CHROMIUM_LIBRARIES = (
+    "libXcomposite.so.1",
+    "libXdamage.so.1",
+    "libXext.so.6",
+    "libXfixes.so.3",
+    "libXi.so.6",
+    "libXrandr.so.2",
+    "libXrender.so.1",
+    "libasound.so.2",
+    "libatk-1.0.so.0",
+    "libatk-bridge-2.0.so.0",
+    "libatspi.so.0",
+    "libdbus-1.so.3",
+    "libgio-2.0.so.0",
+    "libglib-2.0.so.0",
+    "libgmodule-2.0.so.0",
+    "libgobject-2.0.so.0",
+    "libnspr4.so",
+    "libnss3.so",
+    "libnssutil3.so",
+    "libplc4.so",
+    "libplds4.so",
+    "libxkbcommon.so.0",
+)
+LIBRARY_PREFIXES = FONT_LIBRARIES + tuple(name + "." for name in CHROMIUM_LIBRARIES)
 
 
 def selected(path: PurePosixPath) -> bool:
@@ -24,7 +49,7 @@ def selected(path: PurePosixPath) -> bool:
             ("chromium-", "chromium_headless_shell-", "ffmpeg-")
         )
     if path.parent == LIB_DIR:
-        return path.name.startswith(FONT_LIBRARIES)
+        return path.name in CHROMIUM_LIBRARIES or path.name.startswith(LIBRARY_PREFIXES)
     return any(path == tree or tree in path.parents for tree in TREES)
 
 
@@ -61,6 +86,7 @@ def extract(layout: Path, output: Path) -> None:
             "etc/fonts/fonts.conf", "etc/fonts/conf.d", "usr/share/fonts",
             "usr/lib/x86_64-linux-gnu/libfontconfig.so.1",
             "usr/lib/x86_64-linux-gnu/libfreetype.so.6",
+            *(LIB_DIR / name for name in CHROMIUM_LIBRARIES),
         ):
             if not (tree / required).exists():
                 raise ValueError(f"visual runtime is missing {required}")
