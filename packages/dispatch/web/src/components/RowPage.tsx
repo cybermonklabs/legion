@@ -25,11 +25,12 @@ export function RowPage<Row>({
   noun,
   offset,
   onPage,
-  pageSize = ROW_PAGE_SIZE,
+  pageSize: asked = ROW_PAGE_SIZE,
   rowKey,
   rows,
   total,
 }: RowPageProps<Row>): ReactNode {
+  const pageSize = Math.min(Math.max(1, asked), ROW_PAGE_SIZE);
   const shown = rows.slice(0, pageSize);
   const first = shown.length === 0 ? 0 : offset + 1;
   const last = offset + shown.length;

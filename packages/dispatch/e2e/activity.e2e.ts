@@ -521,6 +521,7 @@ test("a refused page of older events keeps the drawn events and offers Retry bes
     await page.setViewportSize(WINDOW_VIEWPORT);
     const olderPage = (url: URL) =>
       url.pathname === `/api/v1/issues/${issue.key}/events` && url.searchParams.has("before");
+    const olderReads = readsOf(page, (request) => olderPage(new URL(request.url())));
     await page.route(olderPage, (route) =>
       route.fulfill({ body: JSON.stringify({ error: "the log is down" }), status: 500 })
     );
@@ -531,6 +532,19 @@ test("a refused page of older events keeps the drawn events and offers Retry bes
     await expect(page.getByRole("alert")).toHaveText("Could not load older activity.");
     await expect(page.getByText("Could not load the activity.")).toHaveCount(0);
     expect(await list.locator(EVENT_ROWS.rows).count()).toBeGreaterThan(0);
+    expect(olderReads).toHaveLength(1);
+
+    const oldest = list.locator(EVENT_ROWS.rows).last();
+    const placeBefore = Number(await oldest.getAttribute("aria-posinset"));
+    await createComment(issue.key, { body: "A live note." }, agent);
+    await expect
+      .poll(async () => Number(await oldest.getAttribute("aria-posinset")), { timeout: 15_000 })
+      .toBe(placeBefore + 1);
+    await frameAndTask(page);
+    await frameAndTask(page);
+    expect(olderReads, "a live event asked for the refused page again without Retry").toHaveLength(
+      1
+    );
 
     await page.unroute(olderPage);
     await page.getByRole("button", { name: "Retry" }).click();
