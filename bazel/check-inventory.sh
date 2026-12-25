@@ -176,10 +176,6 @@ unknown() {
 start=$SECONDS
 git diff --no-renames --name-only -z "$base" "$head" -- bazel/ | checker_paths > "$scratch/changed" ||
   unknown 'could not compare the committed checker paths'
-git diff --no-renames --name-only -z "$head" -- bazel/ | checker_paths >> "$scratch/changed" ||
-  unknown 'could not compare working checker paths'
-git ls-files -z --others --exclude-standard > "$scratch/untracked" || unknown 'could not enumerate untracked inputs'
-checker_paths < "$scratch/untracked" >> "$scratch/changed"
 checker_changed=false
 if [[ $legacy_only == true || -s $scratch/changed ]]; then
   checker_changed=true
@@ -187,17 +183,14 @@ if [[ $legacy_only == true || -s $scratch/changed ]]; then
   graph_for_head=$scratch/candidate.rules
   graph_for_base=$scratch/comparison.rules
   base_tree=$scratch/base-tree
-  snapshot=$(git -c user.name=inventory -c user.email=inventory@example.invalid stash create) ||
-    unknown 'could not snapshot the candidate'
-  git worktree add --quiet --detach "$head_tree" "${snapshot:-$head}" || unknown 'could not check out the candidate'
+  git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
   own_trees+=("$head_tree")
-  tar --null -T "$scratch/untracked" -cf - | tar -xf - -C "$head_tree" || unknown 'could not copy untracked input files'
   git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
   own_trees+=("$base_tree")
   git show "$base:bazel/bazel_patterns.py" > "$scratch/base-graph-reader.py" ||
     unknown "the comparison base has no graph reader"
   graph_started=$SECONDS
-  capture_graph "$PWD" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
+  capture_graph "$head_tree" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
   replay_pids+=("$!")
   capture_graph "$base_tree" "$graph_for_base" > "$scratch/comparison-query.log" 2>&1 &
   replay_pids+=("$!")
@@ -210,11 +203,9 @@ if [[ $legacy_only == true || -s $scratch/changed ]]; then
   if [[ -f bazel/bazel_patterns.py ]] && cmp -s bazel/bazel_patterns.py "$scratch/base-graph-reader.py"; then
     graph_compatible=true
   fi
-  {
-    git ls-tree -rz --name-only "$base" -- bazel/ &&
-      git ls-files -z --cached -- bazel/ &&
-      cat "$scratch/untracked"
-  } | checker_paths | LC_ALL=C sort -zu > "$scratch/checkers" || unknown 'could not enumerate checker paths'
+  { git ls-tree -rz --name-only "$base" -- bazel/ &&
+    git ls-tree -rz --name-only "$head" -- bazel/; } |
+    checker_paths | LC_ALL=C sort -zu > "$scratch/checkers" || unknown 'could not enumerate checker paths'
   while IFS= read -r -d '' path; do
     parent=$head_tree/${path%/*}
     while [[ $parent != "$head_tree" ]]; do
@@ -254,11 +245,15 @@ readonly checker_changed
 
 new_findings=
 if [[ $checker_changed == true ]]; then
+  replay_base=()
+  if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
+    replay_base=(--base-rules "$graph_for_base")
+  fi
   run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format" "$scratch" \
-    --rules "$graph_for_head" > "$scratch/base-checker-tree.output" 2>&1 &
+    --rules "$graph_for_head" "${replay_base[@]}" > "$scratch/base-checker-tree.output" 2>&1 &
   replay_pids+=("$!")
   run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch" \
-    --rules "$graph_for_base" > "$scratch/base-checker-base.output" 2>&1 &
+    --rules "$graph_for_base" "${replay_base[@]}" > "$scratch/base-checker-base.output" 2>&1 &
   replay_pids+=("$!")
   replay_failed=0
   finish_jobs || replay_failed=1
