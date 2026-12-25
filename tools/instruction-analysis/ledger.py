@@ -1,6 +1,7 @@
 """Build a per-turn record of observed instruction passages."""
 
 from collections import Counter
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -13,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -25,6 +27,11 @@ ABSENT = 'not_loaded'
 UNKNOWN = 'unknown'
 PROMPT_DEFAULT = '@prompt'
 SKILL_DEFAULT = '@skill'
+# A turn number counts the provider calls of the session's journal, on every host.
+# The transcript store keeps fewer assistant lines than the journal, so its count is
+# not the same number; a session read only from the store gets no numbered rows.
+JOURNAL_SOURCES = frozenset({'local-journal', 'legion-postgres'})
+PASSAGE_WRITER_PATH = '/v2/passages-write/'
 HEADING = re.compile(r'^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$')
 BULLET = re.compile(r'^\s*(?:[-+*]|\d+[.)])\s+\S')
 FENCE = re.compile(r'^\s*(`{3,}|~{3,})(.*)$')
@@ -257,7 +264,6 @@ def replay(session, catalog, overrides, donors, select_turn):
     last_entry = None
     turns = 0
     complete = session['complete']
-    sparse_store = not complete and session['source'] == 'transcript-store'
     for event in session['events']:
         line = event['line']
         kind = event['kind']
@@ -266,14 +272,10 @@ def replay(session, catalog, overrides, donors, select_turn):
         ts = at.isoformat().replace('+00:00', 'Z') if at is not None else None
         if eid := event.get('entry_id'):
             parent = event.get('parent_id')
-            if sparse_store and 'parent_id' not in event:
-                base, prompt_since_turn, skills, gaps = None, False, (), (line,)
             if parent != last_entry and 'parent_id' in event:
                 base, prompt_since_turn, skills, gaps = branch_states.get(
                     parent, (None, False, (), (line,) if parent else ()))
             last_entry = eid
-        elif sparse_store and kind in {'prompt', 'digest', 'skill'}:
-            continue
         if kind == 'prompt':
             base = catalog.prompt(event['blocks'], ts)
             snapshots.add(event.get('digest'), event['blocks'])
@@ -320,18 +322,17 @@ def replay(session, catalog, overrides, donors, select_turn):
                 if gap_in_summary or (summary is None and dropped):
                     gaps = (*gaps, line)
         elif kind == 'turn':
-            linked_turn = not sparse_store or bool(event.get('entry_id') and 'parent_id' in event)
             turns += 1
             if select_turn(line, at):
                 if override := overrides.get((*entry_key(session), line)):
                     prompt = catalog.prompt(override['blocks'], ts)
-                elif event.get('experiment_unresolved') or not linked_turn:
+                elif event.get('experiment_unresolved'):
                     prompt = None
                 else:
                     prompt = base if complete or prompt_since_turn else None
                 prompt_active, exact_prompt = prompt if prompt is not None else ((), False)
                 skill_active = [(key, origin) for at, records in skills if at not in patched_skill_lines
-                                for key, origin in records] if linked_turn else ()
+                                for key, origin in records]
                 skill_gap = gaps or any(at in patched_skill_lines for at, _ in skills)
                 observed = {}
                 for key, origin in chain(prompt_active, skill_active):
@@ -467,6 +468,7 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
     sources = Counter()
     hosts = Counter()
     gaps = {scope: Counter() for scope in ('store_gaps', 'raw_gaps', 'store_error', 'raw_error')}
+    unread_reasons = Counter()
     keys = set()
     seen_exposures = set()
     used_passages = set()
@@ -492,15 +494,19 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
                 if evidence.get(scope):
                     gaps[scope][evidence[scope]] += 1
             output_turns = 0
+            numbered = session['source'] in JOURNAL_SOURCES
+            stats['sessions_without_journal'] += not numbered
+            if not numbered:
+                unread_reasons[evidence.get('raw_error') or 'no reason recorded'] += 1
 
             def select_turn(line, at):
                 return (at is not None and start <= at < end
                         and (wanted_turns is None or (*session_key, line) in wanted_turns))
 
-            for turn, loaded in replay(session, catalog, overrides, donors, select_turn):
+            for turn, loaded in replay(session, catalog, overrides, donors, select_turn) if numbered else ():
                 if turn_key(turn) in overrides:
                     seen_exposures.add(turn_key(turn))
-                turns_out.write(json.dumps(turn, ensure_ascii=False) + '\n')
+                turns_out.write(json.dumps(dict(turn, written_at=written_at), ensure_ascii=False) + '\n')
                 output_turns += 1
                 stats['turns'] += 1
                 stats['turns_with_loaded_text'] += bool(loaded)
@@ -532,7 +538,13 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
     if not stats['sessions']:
         raise SourceError('No session inventory rows: ledger coverage is unknown')
     if not stats['turns']:
-        raise SourceError('No eligible assistant turns: ledger coverage is unknown')
+        unread = stats['sessions_without_journal']
+        reasons = '; '.join(f'{reason} ({count})' for reason, count in sorted(unread_reasons.items()))
+        if not unread:
+            raise SourceError('No eligible assistant turns: ledger coverage is unknown')
+        which = ('no session was read from its journal' if unread == stats['sessions'] else
+                 f'{unread} of {stats["sessions"]} sessions were not read from their journal')
+        raise SourceError(f'No eligible assistant turns: {which} ({reasons})')
     with _artifact_writer(out_dir, 'catalog.jsonl', compress) as catalog_out:
         for key, item in catalog.entries.items():
             if key in used_passages:
@@ -558,54 +570,191 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
     return receipt
 
 
-def load_passages(path, endpoint, token_file):
-    """Write the verified ledger through the workload-identity route."""
+# The columns of transcripts.passage_turns: where each numbered turn of a ledger is in its
+# journal, so a passage row joins to the raw lines that episodes and screens use.
+TURN_COLUMNS = ('host', 'session_id', 'turn', 'raw_file', 'raw_line', 'source', 'written_at')
+# Builds made before the journal rule numbered some sessions by the store; their turn rows,
+# which carry no write time, load with that build's passages' write time.
+TURN_SOURCES = JOURNAL_SOURCES | {'transcript-store'}
+WRITTEN_AT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}\Z')
+
+
+def _passage_writer(endpoint, token_file):
     url = urlsplit(endpoint)
     if (url.scheme != 'https' and not (url.scheme == 'http' and url.hostname in {'127.0.0.1', '::1', 'localhost'})) or (
             not url.hostname or url.username or url.password or url.query or url.fragment):
         raise SourceError('Passage writer URL must be HTTPS without credentials or query parameters')
-    if url.path != '/v2/passages-write/':
-        raise SourceError('Passage writer URL must use /v2/passages-write/')
+    if url.path != PASSAGE_WRITER_PATH:
+        raise SourceError(f'Passage writer URL must use {PASSAGE_WRITER_PATH}')
     token = Path(token_file).read_text(encoding='utf-8').strip()
     if not token or not token.isascii() or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
         raise SourceError('A projected transcript-store token is required')
-    query = urlencode({'query': 'INSERT INTO transcripts.passages FORMAT JSONEachRow',
-                       'wait_end_of_query': '1', 'async_insert': '0'})
-    path = Path(path)
-    logical_name = path.name.removesuffix('.gz')
-    if logical_name != 'passages.jsonl':
-        raise SourceError('Only passages.jsonl or passages.jsonl.gz can be sent to the passage writer')
+    return url, token
+
+
+def _check_artifact(path, logical_name, data):
+    """Check that the open file is the artifact its completion receipt names, byte for byte."""
+    if path.name.removesuffix('.gz') != logical_name:
+        raise SourceError(f'Only {logical_name} or {logical_name}.gz can be sent to the passage writer')
     expected = _receipt_files(path.parent)['files'].get(logical_name)
     if not isinstance(expected, dict):
         raise SourceError(f'Ledger completion receipt has no entry for {logical_name}')
     compression = expected.get('compression')
     if _artifact_path(path.parent, logical_name, compression) != path:
         raise SourceError('Passage writer path is not the file named by the completion receipt')
+    actual = _stream_digest(data)
+    if compression:
+        actual['compression'] = compression
+    if expected != actual:
+        raise SourceError(f'Ledger artifact does not match its completion receipt: {logical_name}')
+    data.seek(0)
+    return actual
+
+
+# A ClickHouse exception in a response body, where no header carried its code.
+BODY_CODE = re.compile(rb'(?:\A|[^0-9A-Za-z])Code:\s*([0-9]+)')
+
+
+def _raised(response_headers, body):
+    """Whether the server raised an exception, and the ClickHouse code to name if it is readable.
+
+    Any value in the exception header means the server raised; so does a body, which ClickHouse
+    sends only for an error. A code reaches the message when the header or the body gives one as
+    a number, so a caller does not retry an error the server will raise again. A header that is
+    not a number still refuses, with no code named.
+    """
+    header = response_headers.get('X-ClickHouse-Exception-Code') if response_headers else None
+    header = header.strip() if isinstance(header, str) else None
+    found = BODY_CODE.search(body or b'')
+    code = header if header and header.isdigit() else found[1].decode() if found else None
+    return bool(header) or bool(body), code
+
+
+def _insert(url, token, table, data, size, compression):
+    """Send one insert, and refuse any answer that is not a bare confirmation."""
+    query = urlencode({'query': f'INSERT INTO transcripts.{table} FORMAT JSONEachRow',
+                       'wait_end_of_query': '1', 'async_insert': '0'})
+    headers = {'Content-Type': 'application/x-ndjson', 'Content-Length': str(size)}
+    if compression:
+        headers['Content-Encoding'] = compression
+    request = Request(urlunsplit(url._replace(query=query)), data=data, method='POST', headers=headers)
+    request.add_unredirected_header('Authorization', 'Bearer ' + token)
+    try:
+        handlers = (ProxyHandler({}), NoRedirect) if url.scheme == 'http' else (NoRedirect,)
+        with build_opener(*handlers).open(request, timeout=120) as response:
+            raised, code = _raised(response.headers, response.read(4096))
+            if raised:
+                raise SourceError('Passage writer did not confirm the insert'
+                                  + (f' (ClickHouse error {code})' if code else ''))
+    except HTTPError as exc:
+        _, code = _raised(exc.headers, exc.read(4096))
+        raise SourceError(f'Passage writer refused the insert (HTTP {exc.code}'
+                          + (f', ClickHouse error {code})' if code else ')')) from None
+    except (URLError, TimeoutError, ValueError):
+        raise SourceError('Passage writer did not confirm the insert') from None
+
+
+def _build_written_at(directory):
+    """An older build's write time, which its turn rows lack: the one value its passages carry."""
+    expected = _receipt_files(directory)['files'].get('passages.jsonl')
+    if not isinstance(expected, dict):
+        raise SourceError("Turn rows without a write time need their build's passages.jsonl")
+    path = _artifact_path(directory, 'passages.jsonl', expected.get('compression'))
+    try:
+        data = path.open('rb')
+    except FileNotFoundError:
+        raise SourceError("Turn rows without a write time need their build's passages.jsonl") from None
+    with data:
+        actual = _check_artifact(path, 'passages.jsonl', data)
+        with gzip.GzipFile(fileobj=data, mode='rb') if actual.get('compression') else nullcontext(data) as source:
+            first = source.readline()
+    value = json.loads(first).get('written_at') if first.strip() else None
+    if not isinstance(value, str) or not WRITTEN_AT.match(value):
+        raise SourceError("The build's passages carry no valid write time")
+    return value
+
+
+def turn_rows(rows):
+    """Project ledger turns onto passage_turns, refusing any row that cannot join one raw line.
+
+    A session's rows must come from one journal, in the build's order: turn numbers and
+    raw lines both rise, so no turn number is repeated or names two lines.
+    """
+    last = {}
+    for row in rows:
+        out = {column: row.get(column) for column in TURN_COLUMNS}
+        if (not all(isinstance(out[key], str) and out[key] for key in ('host', 'session_id', 'raw_file'))
+                or not all(type(out[key]) is int and out[key] > 0 for key in ('turn', 'raw_line'))
+                or out['source'] not in TURN_SOURCES
+                or not isinstance(out['written_at'], str) or not WRITTEN_AT.match(out['written_at'])):
+            raise SourceError('Ledger turn row lacks a valid passage_turns column')
+        session = out['host'], out['session_id']
+        if (prior := last.get(session)) and (
+                prior[0] != (out['raw_file'], out['source']) or out['turn'] <= prior[1] or out['raw_line'] <= prior[2]):
+            raise SourceError("A session's ledger turns must come from one journal, rising in turn and raw line")
+        last[session] = (out['raw_file'], out['source']), out['turn'], out['raw_line']
+        yield out
+
+
+def _stage_turns(path, body):
+    """Check a turns file against its receipt and write its passage_turns rows, gzipped, to body."""
+    build_written_at = None
+
+    def rows(source):
+        nonlocal build_written_at
+        for line in source:
+            if line.strip():
+                row = json.loads(line)
+                if 'written_at' not in row:
+                    build_written_at = build_written_at or _build_written_at(path.parent)
+                    row = dict(row, written_at=build_written_at)
+                yield row
+
+    count = 0
     with path.open('rb') as data:
-        actual = _stream_digest(data)
-        if compression:
-            actual['compression'] = compression
-        if expected != actual:
-            raise SourceError(f'Ledger artifact does not match its completion receipt: {logical_name}')
-        data.seek(0)
-        size = actual['bytes']
-        if not size:
-            raise SourceError('Empty passage ledger cannot be inserted')
-        headers = {'Content-Type': 'application/x-ndjson', 'Content-Length': str(size)}
-        if compression:
-            headers['Content-Encoding'] = compression
-        request = Request(urlunsplit(url._replace(query=query)), data=data, method='POST', headers=headers)
-        request.add_unredirected_header('Authorization', 'Bearer ' + token)
-        try:
-            handlers = (ProxyHandler({}), NoRedirect) if url.scheme == 'http' else (NoRedirect,)
-            with build_opener(*handlers).open(request, timeout=120) as response:
-                if response.headers.get('X-ClickHouse-Exception-Code') or response.read(4096):
-                    raise SourceError('Passage writer did not confirm the insert')
-        except HTTPError as exc:
-            raise SourceError(f'Passage writer refused the insert (HTTP {exc.code})') from None
-        except (URLError, TimeoutError, ValueError):
-            raise SourceError('Passage writer did not confirm the insert') from None
-    return {'inserted_bytes': size}
+        actual = _check_artifact(path, 'turns.jsonl', data)
+        with (gzip.GzipFile(fileobj=data, mode='rb') if actual.get('compression') else nullcontext(data)) as source, \
+                gzip.GzipFile(fileobj=body, mode='wb', compresslevel=1, mtime=0) as out:
+            for row in turn_rows(rows(source)):
+                out.write((json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8'))
+                count += 1
+    if not count:
+        raise SourceError('Empty ledger turns cannot be inserted')
+    return count
+
+
+def load_ledger(passages, turns, endpoint, token_file):
+    """Write a verified build through the workload-identity route.
+
+    Every file is checked, and the turn rows staged, before the first insert. Turns go first,
+    so no refusal can leave passage rows without the turn rows that join them to raw lines.
+    """
+    if not (passages or turns):
+        raise SourceError('ledger load needs --passages, --turns or both')
+    url, token = _passage_writer(endpoint, token_file)
+    result = {}
+    with ExitStack() as files:
+        if passages:
+            passages = Path(passages)
+            data = files.enter_context(passages.open('rb'))
+            actual = _check_artifact(passages, 'passages.jsonl', data)
+            if not actual['bytes']:
+                raise SourceError('Empty passage ledger cannot be inserted')
+        if turns:
+            body = files.enter_context(tempfile.TemporaryFile())
+            count = _stage_turns(Path(turns), body)
+            size = body.tell()
+            body.seek(0)
+            _insert(url, token, 'passage_turns', body, size, 'gzip')
+            result.update(inserted_turn_rows=count, inserted_turn_bytes=size)
+        if passages:
+            _insert(url, token, 'passages', data, actual['bytes'], actual.get('compression'))
+            result['inserted_bytes'] = actual['bytes']
+    return result
+
+
+def load_passages(path, endpoint, token_file):
+    return load_ledger(path, None, endpoint, token_file)
 
 
 def configure(parser):
@@ -618,9 +767,9 @@ def configure(parser):
     build.add_argument('--gzip', action='store_true', help='Write compressed JSON Lines and verify their exact bytes')
     build.add_argument('--local-host')
     build.add_argument('--local-root', type=Path)
-    build.add_argument('--local-read-rate', type=int, help='Opt into full local reads with this maximum byte rate')
+    build.add_argument('--local-read-rate', type=int, help='Throttle local journal reads to this many bytes per second')
     build.add_argument('--legion-services', type=Path,
-                       help='Opt into gap reads using a verified, read-only host to PostgreSQL service map')
+                       help="Read each Legion session's journal through a verified, read-only host to PostgreSQL service map")
     build.add_argument('--batch-size', type=int, default=10,
                        help='Maximum number of session files in one transcript-store batch (1–50)')
     build.add_argument('--episodes', type=Path, help='Limit source files to linked diagnosis episodes')
@@ -631,7 +780,9 @@ def configure(parser):
     build.add_argument('--digest-donors', type=Path, help='Complete recorded base-prompt blocks keyed by their journal digest')
     build.add_argument('--git-mappings', type=Path, help='Explicit source prefix, origin and checkout mappings for Git annotation')
     load = commands.add_parser('load', help='Insert a completed ledger with the scoped writer')
-    load.add_argument('--passages', type=Path, required=True)
+    load.add_argument('--passages', type=Path, help="A build's passages.jsonl(.gz), named by its receipt")
+    load.add_argument('--turns', type=Path,
+                      help="A build's turns.jsonl(.gz), named by its receipt, for transcripts.passage_turns")
     load.add_argument('--endpoint', required=True)
     load.add_argument('--token-file', type=Path, required=True,
                       help='File holding the projected transcript-store token for the analysis job')
@@ -645,7 +796,7 @@ def configure(parser):
 def run(args):
     try:
         if args.action == 'load':
-            result = load_passages(args.passages, args.endpoint, args.token_file)
+            result = load_ledger(args.passages, args.turns, args.endpoint, args.token_file)
         elif args.action == 'reconstruct':
             import ledger_reconstruct
 
@@ -678,6 +829,10 @@ def run(args):
                 from episodes import LegionSessions
 
                 legion = LegionSessions(json.loads(args.legion_services.read_text(encoding='utf-8')))
+            routed = set(legion.services if legion else ()) | ({args.local_host} if args.local_root else set())
+            if unrouted := sorted(set(args.hosts) - routed):
+                raise SourceError(f'No journal route for {", ".join(unrouted)}: turns are numbered by the journal, '
+                                  'so give --local-host and --local-root, or --legion-services')
             feed = sessions(args.start, args.end, args.hosts, local_host=args.local_host,
                             local_root=args.local_root, target_files=targets,
                             batch_size=args.batch_size, legion_sessions=legion,
