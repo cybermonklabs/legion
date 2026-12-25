@@ -53,13 +53,6 @@ func createBucket(ctx context.Context, conn *nats.Conn, request Requester, confi
 	if err != nil && !errors.Is(err, ErrNoRecord) && !errors.Is(err, ErrRecordDeleted) {
 		return nil, err
 	}
-	_, _, err = untilAnswered(ctx, config.Bucket, func() ([]byte, uint64, error) {
-		revision, err := store.WriteSentinel(ctx, state, 0)
-		return nil, revision, err
-	})
-	if err != nil {
-		return nil, err
-	}
 	return store, nil
 }
 
