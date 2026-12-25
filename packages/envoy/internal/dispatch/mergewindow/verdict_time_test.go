@@ -157,6 +157,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		})
 	}
 	r.h.Reconcile()
+	r.h.Exec("analyze")
 	mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
 

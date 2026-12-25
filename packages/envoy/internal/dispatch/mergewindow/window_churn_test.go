@@ -194,7 +194,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		heads[n-1] = h.Commit(root, fmt.Sprintf("head %d", n), files)
 	}
 	origin := o.ServeStalling(t)
-	holding := origin.HoldOnce(o.Git(t, o.Repository(), "rev-parse", heads[batchMember-1]+":churn.txt"))
+	holding := make([]<-chan struct{}, len(bases))
+	for k, base := range bases {
+		holding[k] = origin.HoldOnce(o.Git(t, o.Repository(), "rev-parse", base+":churn.txt"))
+	}
 
 	worker := conflicts.NewHandler(t.TempDir(), origin.URL, 16)
 	if err := conflicts.SetStallBound(worker, time.Second); err != nil {
@@ -306,7 +309,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		go func() {
 			defer close(moved)
 			_, _ = mover.Conflicts(t.Context(), conflicts.Request{Repo: mergewindowtest.Repo, Base: at,
-				Questions: []conflicts.Question{{Head: heads[0], Protected: heads[top-1]}}})
+				Questions: []conflicts.Question{{Head: at, Protected: at}}})
 		}()
 		return moved
 	}
@@ -355,10 +358,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		before, heldBefore := answered.Load(), origin.Held()
 		started := time.Now()
 		done := make(chan struct{})
-		var hold <-chan struct{}
-		if pass == 1 {
-			hold = holding
-		}
+		hold := holding[pass-1]
 		go func() {
 			defer close(done)
 			h.Pass()
@@ -411,12 +411,17 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		if rivalVerdict != mergewindow.Held || !slices.ContainsFunc(holders, func(h mergewindow.Holder) bool { return h.Number == top }) || slices.Contains(admitted, rival) {
 			t.Fatalf("pass %d: lower-ranked #%d has verdict %v with holders %v and free admissions %v, want it held by #%d", pass, rival, rivalVerdict, holders, admitted, top)
 		}
-		if pass == 1 && held != 1 {
-			t.Fatalf("pass 1: the origin held %d lazy fetches of the in-flight member's blob, want one", held)
+		select {
+		case <-hold:
+		default:
+			t.Fatalf("pass %d: the origin never held the lazy fetch of its base's churn.txt", pass)
+		}
+		if held != 1 {
+			t.Fatalf("pass %d: the origin held %d lazy fetches, want one", pass, held)
 		}
 		if pass < len(bases) {
 			if moved == nil {
-				t.Fatalf("pass %d: the worker did not pause with conflict answers still to work out after the required fetch event", pass)
+				t.Fatalf("pass %d ended before the origin held its lazy fetch and a worker request paused with conflict answers still to work out", pass)
 			}
 			awaitInstalled(moved, pass+1)
 		}
