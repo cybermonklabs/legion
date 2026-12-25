@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -50,9 +49,7 @@ var errOverLimit = errors.New("over the read limit")
 func PackTarballManifest(tag string, r io.Reader) ([]byte, string, error) {
 	in := &io.LimitedReader{R: r, N: maxTarballBytes + 1}
 	out := &cappedBuffer{left: maxPackedBytes}
-	manifest := ManifestFiles(tag)
-	sums := make(map[string][sha256.Size]byte, len(manifest))
-	files, found, err := pack(in, out, manifest, sums)
+	packed, err := pack(in, out)
 	switch {
 	case in.N <= 0:
 		return nil, "", fmt.Errorf("is over the %d MiB this daemon reads of one", maxTarballBytes>>20)
@@ -60,17 +57,31 @@ func PackTarballManifest(tag string, r io.Reader) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("holds a %s directory that packs over the %d MiB this daemon serves", checkDirectory, maxPackedBytes>>20)
 	case err != nil:
 		return nil, "", err
-	case !found:
+	case !packed.found:
 		return nil, "", fmt.Errorf("holds no %s directory", checkDirectory)
-	case files == 0:
+	case packed.count == 0:
 		return nil, "", fmt.Errorf("holds a %s directory with no file", checkDirectory)
 	}
-	digest, err := manifestFromSHA256(manifest, func(name string) ([sha256.Size]byte, error) {
-		sum, held := sums[name]
-		if !held {
-			return sum, fs.ErrNotExist
+	manifest := ManifestFiles(tag)
+	if packed.inventoryHeld {
+		if manifest, err = homeFiles(tag, packed.inventory); err != nil {
+			return nil, "", fmt.Errorf("holds a %s that cannot be read for %s: %w", inventoryPath, tag, err)
 		}
-		return sum, nil
+	}
+	for _, name := range manifest {
+		switch file := packed.files[name]; {
+		case file.size > manifestFileLimit:
+			return nil, "", fmt.Errorf("holds the manifest file %q, which is over the %d MiB read limit", name, manifestFileLimit>>20)
+		case file.copies > 1:
+			return nil, "", fmt.Errorf("holds the manifest file %q more than once", name)
+		}
+	}
+	digest, err := manifestFromSHA256(manifest, func(name string) ([sha256.Size]byte, error) {
+		file, held := packed.files[name]
+		if !held {
+			return file.sum, fs.ErrNotExist
+		}
+		return file.sum, nil
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("holds a %s directory without a file of its manifest: %w", checkDirectory, err)
@@ -78,73 +89,112 @@ func PackTarballManifest(tag string, r io.Reader) ([]byte, string, error) {
 	return out.buf.Bytes(), digest, nil
 }
 
-func pack(r io.Reader, w io.Writer, manifest []string, sums map[string][sha256.Size]byte) (files int, found bool, err error) {
+type packedFile struct {
+	sum    [sha256.Size]byte
+	size   int64
+	copies int
+}
+
+type packResult struct {
+	files         map[string]packedFile
+	count         int
+	found         bool
+	inventory     []byte
+	inventoryHeld bool
+}
+
+func pack(r io.Reader, w io.Writer) (packResult, error) {
+	result := packResult{files: map[string]packedFile{}}
 	zipped, err := gzip.NewReader(r)
 	if err != nil {
-		return 0, false, fmt.Errorf("could not be read: %w", err)
+		return packResult{}, fmt.Errorf("could not be read: %w", err)
 	}
 	archive := tar.NewReader(zipped)
 	out := gzip.NewWriter(w)
 	packed := tar.NewWriter(out)
+	var inventoryTime time.Time
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return 0, false, fmt.Errorf("could not be read: %w", err)
+			return packResult{}, fmt.Errorf("could not be read: %w", err)
+		}
+		if _, rest, nested := strings.Cut(header.Name, "/"); nested && rest == inventoryPath {
+			if result.inventoryHeld {
+				return packResult{}, fmt.Errorf("holds %s more than once", inventoryPath)
+			}
+			if result.inventory, err = readInventory(header, archive); err != nil {
+				return packResult{}, err
+			}
+			result.inventoryHeld, inventoryTime = true, header.ModTime
+			continue
 		}
 		rel, under := memberPath(header.Name)
 		if !under {
 			continue
 		}
-		found = true
+		result.found = true
 		if rel == "" {
 			continue
 		}
 		if !filepath.IsLocal(rel) {
-			return 0, false, fmt.Errorf("holds the member %q, which is no path inside %s/", header.Name, checkDirectory)
+			return packResult{}, fmt.Errorf("holds the member %q, which is no path inside %s/", header.Name, checkDirectory)
+		}
+		if strings.TrimSuffix(rel, "/") == inventoryFile {
+			return packResult{}, fmt.Errorf("holds the member %q, whose name the install keeps for the tag's %s", header.Name, inventoryPath)
 		}
 		mode := int64(header.FileInfo().Mode().Perm())
 		switch header.Typeflag {
 		case tar.TypeDir:
 			err = packed.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: strings.TrimSuffix(rel, "/") + "/", Mode: mode, ModTime: header.ModTime})
 		case tar.TypeReg:
-			covered := slices.Contains(manifest, rel)
-			if covered {
-				if header.Size > manifestFileLimit {
-					return 0, false, fmt.Errorf("holds the manifest file %q, which is over the %d MiB read limit", rel, manifestFileLimit>>20)
-				}
-				if _, twice := sums[rel]; twice {
-					return 0, false, fmt.Errorf("holds the manifest file %q more than once", rel)
-				}
-			}
 			err = packed.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: rel, Mode: mode, Size: header.Size, ModTime: header.ModTime})
 			if err == nil {
-				if !covered {
-					_, err = io.Copy(packed, archive)
-				} else {
-					sum := sha256.New()
-					if _, err = io.Copy(io.MultiWriter(packed, sum), archive); err == nil {
-						sums[rel] = [sha256.Size]byte(sum.Sum(nil))
-					}
+				sum := sha256.New()
+				if _, err = io.Copy(io.MultiWriter(packed, sum), archive); err == nil {
+					result.files[rel] = packedFile{sum: [sha256.Size]byte(sum.Sum(nil)), size: header.Size, copies: result.files[rel].copies + 1}
 				}
 			}
-			files++
+			result.count++
 		default:
-			return 0, false, fmt.Errorf("holds the member %q, which is neither a directory nor a regular file", header.Name)
+			return packResult{}, fmt.Errorf("holds the member %q, which is neither a directory nor a regular file", header.Name)
 		}
 		if err != nil {
-			return 0, false, fmt.Errorf("could not be packed: %w", err)
+			return packResult{}, fmt.Errorf("could not be packed: %w", err)
+		}
+	}
+	if result.inventoryHeld {
+		err := packed.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: inventoryFile, Mode: 0o644, Size: int64(len(result.inventory)), ModTime: inventoryTime})
+		if err == nil {
+			_, err = packed.Write(result.inventory)
+		}
+		if err != nil {
+			return packResult{}, fmt.Errorf("could not be packed: %w", err)
 		}
 	}
 	if err := packed.Close(); err != nil {
-		return 0, false, fmt.Errorf("could not be packed: %w", err)
+		return packResult{}, fmt.Errorf("could not be packed: %w", err)
 	}
 	if err := out.Close(); err != nil {
-		return 0, false, fmt.Errorf("could not be packed: %w", err)
+		return packResult{}, fmt.Errorf("could not be packed: %w", err)
 	}
-	return files, found, nil
+	return result, nil
+}
+
+func readInventory(header *tar.Header, archive io.Reader) ([]byte, error) {
+	switch {
+	case header.Typeflag != tar.TypeReg:
+		return nil, fmt.Errorf("holds the member %q, which is no regular file", header.Name)
+	case header.Size > manifestFileLimit:
+		return nil, fmt.Errorf("holds a %s over the %d MiB read limit", inventoryPath, manifestFileLimit>>20)
+	}
+	body, err := io.ReadAll(archive)
+	if err != nil {
+		return nil, fmt.Errorf("could not be read: %w", err)
+	}
+	return body, nil
 }
 
 type cappedBuffer struct {

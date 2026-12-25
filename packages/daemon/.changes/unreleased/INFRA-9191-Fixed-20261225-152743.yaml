@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The daemon and each role's leak guard take the check's files from the pinned tag's own `shared/leakcheck/install-files.txt`, its home rows for that tag in their order, where they took a fixed list before. The daemon reads the list from the tarball it reads the files from, digests those files, and serves the list with the check as `.install-files.txt`; the guard copies exactly those files into its private copy. So a file a later tag adds to its home files, which its check reads beside itself, is in the copy the guard runs, and is covered by the digest. A tag whose list names a file its `leak-check` directory lacks, or holds a row of another shape, is refused, and so is a role's install that lacks a file the list names. A tag without the list keeps the fixed list.
+
+  For a tag whose list is not the fixed one, set `leak_check.manifest_sha256` (or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) to the digest that `(cd leak-check && sha256sum -- $(bash install-files.sh home <tag>)) | sha256sum` prints in a checkout of the tag (before `leak-check-v69` the script takes no tag). The list of `leak-check-v60` to `leak-check-v69` and `leak-check-v72` to `leak-check-v81` is the fixed one, so their digests are unchanged. `leak-check-v70` and `leak-check-v71`, whose lists drop `public_leak_check.py` and `must-pass-lines.txt` and add `report.tmpl`, were refused before for a file their lists do not name; the daemon now reads them under their own lists.
+time: 2026-12-25T15:27:43Z
+custom:
+  Issue: INFRA-9191
