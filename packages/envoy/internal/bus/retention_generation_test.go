@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -8,11 +9,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -277,25 +281,105 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 	requireStored(t, js, stored)
 }
 
+const tapEnd = "test.tap.end"
+
+// tapJetStreamRequests subscribes, on the server at uri, to every JetStream API subject and to
+// tapEnd. The server hands the tap each request a client of that server publishes, every resend
+// too, in the order that client sent them.
+func tapJetStreamRequests(t *testing.T, uri string) <-chan *nats.Msg {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	tapped := make(chan *nats.Msg, 1024)
+	for _, subject := range []string{"$JS.API.>", tapEnd} {
+		if _, err := conn.ChanSubscribe(subject, tapped); err != nil {
+			t.Fatalf("tap %s: %v", subject, err)
+		}
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the tap's subscriptions: %v", err)
+	}
+	return tapped
+}
+
+// tappedRequestsOf has each conn send tapEnd after everything it sent before, and returns the
+// JetStream API subjects each conn sent up to it, in order. nats.go gives every request of a
+// connection a reply under that connection's one response prefix, which names the sender.
+func tappedRequestsOf(t *testing.T, tapped <-chan *nats.Msg, conns []*nats.Conn) [][]string {
+	t.Helper()
+	of := map[string]int{}
+	for i, conn := range conns {
+		inbox := conn.NewRespInbox()
+		of[responsePrefix(inbox)] = i
+		if err := conn.PublishRequest(tapEnd, inbox, nil); err != nil {
+			t.Fatalf("send the end of a start's requests: %v", err)
+		}
+	}
+	sent := make([][]string, len(conns))
+	ended := make([]bool, len(conns))
+	for left := len(conns); left > 0; {
+		msg := testwait.Receive(t, "the tap to see each start's end of its requests", tapped)
+		i, ok := of[responsePrefix(msg.Reply)]
+		switch {
+		case !ok:
+			t.Fatalf("the tap saw %s with reply %q, which neither start's response prefix names", msg.Subject, msg.Reply)
+		case ended[i]:
+		case msg.Subject == tapEnd:
+			ended[i] = true
+			left--
+		default:
+			sent[i] = append(sent[i], msg.Subject)
+		}
+	}
+	return sent
+}
+
+func responsePrefix(reply string) string {
+	if i := strings.LastIndexByte(reply, '.'); i >= 0 {
+		return reply[:i]
+	}
+	return reply
+}
+
+// pausesUnder counts each wall-clock pause (pause) taken under a context whose wait clock is c.
+func pausesUnder(t *testing.T, c clock.Clock) *atomic.Int64 {
+	var pauses atomic.Int64
+	taken := func(ctx context.Context) {
+		if waitClockOf(ctx) == c {
+			pauses.Add(1)
+		}
+	}
+	pauseTaken.Store(&taken)
+	t.Cleanup(func() { pauseTaken.Store(nil) })
+	return &pauses
+}
+
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets pauseTaken, which every pause in the package calls.
 func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
-	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
 	cfg.Replicas = 1
-	cfg.Metadata = stampGeneration(nil)
+	// A stream with no ID is updated by whichever start reads it before the other's update lands,
+	// an order the row does not hold; one that has its ID, as a stream this build creates does, is
+	// one neither start writes.
+	cfg.Metadata = stampGeneration(map[string]string{StreamIDMetadataKey: id.New()})
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureLogs()
 	logger := slog.New(slog.NewMultiHandler(logs.logger.Handler(), slog.NewTextHandler(os.Stderr, nil)))
-	// Each bound a start can wait out and still succeed is held past the give-up, so only a start
-	// that every answer moves on at once returns before it: the wait before another try, on the
-	// dial clock, and the read limits and hang guards on the client's clock. The checks after the
-	// starts cover the rest: a try that went on to the next server, and a reconnect.
+	// Each bound a start can wait out and still succeed is held past the give-up: the wait before
+	// another try, on the dial clock, and the read limits and hang guards on the client's clock.
+	// The keeper's passes and the subjects reread are held too, so the tap sees the starts' requests
+	// alone. The checks after the starts cover the rest: a try that went on to the next server, a
+	// reconnect, a request more or less than the start's own chain, and a wall-clock pause.
 	urls := cluster.URLs()
 	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	dialClock := clocktest.New(time.Now())
+	tapped := tapJetStreamRequests(t, urls[0])
+	pauses := pausesUnder(t, held)
 	var wg sync.WaitGroup
 	gate := make(chan struct{})
 	clients := make(chan *Client, 2)
@@ -303,7 +387,8 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	for range 2 {
 		wg.Go(func() {
 			<-gate
-			client, err := ConnectOwningStream(urls, answered(t, withRetentionDurable(), WithLogger(logger), WithClock(held), WithDialClock(dialClock))...)
+			client, err := ConnectOwningStream(urls, answered(t, withRetentionDurable(), WithLogger(logger), WithClock(held), WithDialClock(dialClock),
+				WithKeepClock(clocktest.New(time.Now())), WithStreamSubjectsRefresh(untilGiveUp(t)))...)
 			if err != nil {
 				failures <- err
 				return
@@ -330,9 +415,11 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	}
 	close(clients)
 	close(failures)
+	var conns []*nats.Conn
 	for client := range clients {
 		t.Cleanup(client.Close)
 		conn := client.Connection()
+		conns = append(conns, conn)
 		if got := conn.ConnectedUrl(); got != urls[0] {
 			t.Errorf("a start connected to %s, want %s: its dial to the first server failed and its try went on to the next", got, urls[0])
 		}
@@ -345,6 +432,24 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	}
 	if t.Failed() {
 		return
+	}
+	want := []string{
+		jsAPI("STREAM.INFO", Stream),                       // createRetentionDurableFirst
+		jsAPI("CONSUMER.CREATE", Stream, RetentionDurable), // ensureRetentionDurable, not yet confirmed
+		jsAPI("STREAM.INFO", Stream),                       // ensureStreamWithConfig, which then finds nothing to write
+		jsAPI("STREAM.INFO", Stream),                       // switchRetention
+		jsAPI("CONSUMER.INFO", Stream, RetentionDurable),   // ensureRetentionDurable, confirmed
+	}
+	for generation := 1; generation < streamConfigGeneration; generation++ {
+		want = append(want, jsAPI("CONSUMER.INFO", Stream, retentionDurableName(generation))) // olderRetentionDurables
+	}
+	for _, sent := range tappedRequestsOf(t, tapped, conns) {
+		if !slices.Equal(sent, want) {
+			t.Errorf("a start sent the JetStream API\n%s\nwant\n%s", strings.Join(sent, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	if n := pauses.Load(); n != 0 {
+		t.Errorf("the starts took %d wall-clock pauses, want none: a pause follows only a request sent again or an answer that said not yet", n)
 	}
 	if _, err := js.ConsumerInfo(Stream, fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)); err != nil {
 		t.Fatalf("this generation's retention durable: %v", err)
