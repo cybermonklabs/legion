@@ -27,10 +27,7 @@ go_test(
     data = [":environment_read_sources"],  # keep
     deadline = 900,  # keep
     embed = [":textcheck"],
-    deps = [
-        "//packages/envoy/testcheckout",
-        "//packages/envoy/testgo",
-    ],
+    deps = ["//packages/envoy/testgo"],
 )
 
 # keep
@@ -54,17 +51,16 @@ go_test_part(
 # keep
 go_test_part(
     name = "textcheck_orbit_imports_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
+    timeout = "short",
     of = "textcheck_test",
     args = [
         "-test.run",
         "^TestOnlyTheBusImportsOrbit$$",
     ],
     data = [":orbit_import_go_files"],
-    deadline = 300,
+    deadline = 60,
     tags = [],
-    tools = ["source_tree"],
 )
 
 # keep

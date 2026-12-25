@@ -9,15 +9,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestOnlyTheBusImportsOrbit(t *testing.T) {
 	t.Parallel()
 	const orbit = "github.com/synadia-io/orbit.go"
 	const bus = "packages/envoy/internal/bus/"
-	root := testcheckout.In(t, "../../../..")
+	const root = "../../../.."
 	files := token.NewFileSet()
 	read := 0
 	err := filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
