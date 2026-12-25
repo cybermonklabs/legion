@@ -207,29 +207,86 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	assertNoMemberUnclassified(t, pool, admission, lines, "tick-members-back", rmMembers...)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
+func memberStartClaims(t *testing.T, pool *pgxpool.Pool, issue string) [][2]string {
+	t.Helper()
+	var starts [][2]string
+	inTx(t, pool, func(tx pgx.Tx) {
+		rows, err := tx.Query(context.Background(), `select coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'news', '') <> 'true' order by id`, issue)
+		if err != nil {
+			t.Fatalf("read the starts of %s: %v", issue, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var start [2]string
+			if err := rows.Scan(&start[0], &start[1]); err != nil {
+				t.Fatalf("scan a start of %s: %v", issue, err)
+			}
+			starts = append(starts, start)
+		}
+	})
+	return starts
+}
+
+func memberClaimTokens(t *testing.T, pool *pgxpool.Pool, issue string) []string {
+	t.Helper()
+	var tokens []string
+	inTx(t, pool, func(tx pgx.Tx) {
+		rows, err := tx.Query(context.Background(), `select token from claims where issue = $1 order by token`, issue)
+		if err != nil {
+			t.Fatalf("read the claims of %s: %v", issue, err)
+		}
+		if tokens, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatalf("read the claims of %s: %v", issue, err)
+		}
+	})
+	return tokens
+}
+
+func TestAReadmittedTreesMembersWaitForTheRootsOwnAdmissionAndComeBackOnTheirOwnClaims(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
+	claimsBefore := map[string][]string{}
 	for _, key := range rmMembers {
-		if starts := memberStarts(t, pool, key); len(starts) != 0 {
-			t.Fatalf("the starts of %s while its root waits in the line = %+v, want none", key, starts)
-		}
+		claimsBefore[key] = memberClaimTokens(t, pool, key)
 	}
 
 	registerApprovedSpec(t, pool, admission, "root-gate")
+	applyFact(t, pool, admission, "tick-the-tree-runs", intake.ControllerTick{})
 	if holdsSlot(t, pool, rmRoot) {
 		t.Fatalf("the slots = %#v, want %s still on none: the registration promotes nothing", slots(t, pool), rmRoot)
 	}
+	for _, key := range rmMembers {
+		if starts := memberStarts(t, pool, key); len(starts) != 0 {
+			t.Fatalf("the starts of %s while its re-admitted root waits for its own admission = %+v, want none: a pass that finds the tree running brings no member back", key, starts)
+		}
+	}
+	if !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
+		t.Fatalf("the re-admitted %s stands outside the line (%v) once its gate opened, want it still waiting there: it would never be admitted",
+			rmRoot, waitingLine(t, pool, testProject, nil))
+	}
+
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
+	for _, key := range []string{rmImplementing, rmMerging, rmAccepting} {
+		if got := memberClaimTokens(t, pool, key); !slices.Equal(got, claimsBefore[key]) {
+			t.Fatalf("the claims of %s after the root's admission = %v, want the %v it held before the re-admission", key, got, claimsBefore[key])
+		}
+		for _, start := range memberStartClaims(t, pool, key) {
+			if !slices.Contains(claimsBefore[key], start[0]) || (start[1] != "" && start[1] != claim.IssueBranch(key)) {
+				t.Fatalf("a start of %s names the claim %q on the branch %q, want one of its own claims %v on its own working copy %s",
+					key, start[0], start[1], claimsBefore[key], claim.IssueBranch(key))
+			}
+		}
+	}
 
 	before := membersStarted(t, pool)
 	applyFact(t, pool, admission, "tick-1", intake.ControllerTick{})
 	applyFact(t, pool, admission, "tick-2", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after two more passes = %#v, want them as the registration left them, %#v: once in a generation", got, before)
+		t.Fatalf("the members after two more passes = %#v, want them as the root's admission left them, %#v: once in a generation", got, before)
 	}
 }
 
