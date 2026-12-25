@@ -5,9 +5,9 @@ The stand-in lives only in the case's rig, so its lowest test is the case itself
 TestMarksVProduction1 at its first turn-on's read, whose series check of the partition lag fails:
   packages/envoy/internal/fanout/markcheck/remote-case.sh Production1 scaled
 
---- a/packages/envoy/internal/fanout/markcheck/marks_vproduction_live_test.go
-+++ b/packages/envoy/internal/fanout/markcheck/marks_vproduction_live_test.go
-@@ -118,7 +118,7 @@
+--- a/packages/envoy/internal/fanout/markcheck/fanout_target.go
++++ b/packages/envoy/internal/fanout/markcheck/fanout_target.go
+@@ -78,7 +78,7 @@
  		}
  		fmt.Fprintf(&b, "%s %d\n%s %g\n", listenerwire.FanoutStandingMarksSeries, len(marks), listenerwire.FanoutStandingMarkOldestAgeSeries, oldest.Seconds())
  	}
