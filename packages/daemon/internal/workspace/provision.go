@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
@@ -510,12 +511,12 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 		return Workspace{}, err
 	}
 	if restore && exists {
-		pending, err := HasCheckoutMarker(task.Dir)
+		whole, err := CheckedOut(ctx, run, task)
 		if err != nil {
 			return Workspace{}, err
 		}
-		if !pending {
-			return task, nil
+		if whole {
+			return task, removeCheckoutMarker(task.Dir)
 		}
 	}
 	if err := clearStaleAside(task.Dir, nil); err != nil {
@@ -555,6 +556,11 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
 			return Workspace{}, err
+		}
+		if restore && unfinished {
+			if err := RecordCreated(task.Dir, time.Now()); err != nil {
+				return Workspace{}, err
+			}
 		}
 	} else {
 		if !restore {
