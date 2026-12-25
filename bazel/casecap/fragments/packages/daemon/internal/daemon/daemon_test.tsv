@@ -541,7 +541,6 @@
 ["TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound"]	120
 ["TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure"]	120
 ["TestARebuiltLaunchComposesItsRepositorysRoleFile"]	120
-["TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo"]	120
 ["TestARebuiltProjectsControllerIsToldItsWakesAndEscalations"]	120
 ["TestAReconcileCutBeforeItsCommitTakesNoSlotUntilItsRetry"]	120
 ["TestAReconcileWithNothingChangedAppliesNothing"]	120
@@ -850,7 +849,6 @@
 ["TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"]	120
 ["TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"]	120
 ["TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled"]	120
-["TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt"]	120
 ["TestAnAlertWithAnAlertTopicReachesNoController"]	120
 ["TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnswer"]	120
 ["TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds"]	120

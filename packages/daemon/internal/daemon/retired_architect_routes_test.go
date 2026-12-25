@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -58,6 +59,50 @@ func TestARetiredArchitectRouteQueuesNothing(t *testing.T) {
 				t.Errorf("the alert topic received %d messages, want none", len(messages))
 			}
 		})
+	}
+}
+
+// The migration that retires these two kinds runs once for a database, so a daemon of an earlier
+// release can queue a row of either kind after it.
+func TestTheSenderDropsAReleasedEscalationOrStallRowUnsent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var logged bytes.Buffer
+	runner, listener := routedOutbox(t, &logged, time.Now)
+	topic := &pubsubStandin{}
+	runner.alerts = alertRouteTo(t, &logged, topic)
+	for _, payload := range []string{
+		`{"kind":"architect-escalation","role":"architect","reason":"stop the implementer of LEGION-208: it rewrites the schema the spec keeps"}`,
+		`{"kind":"stall-stopped","role":"architect","reason":"the architect of LEGION-208 has a ` + "`bash`" + ` call call_abc that its stall watch cannot recover from on its own"}`,
+	} {
+		row := record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: "LEGION-208", Payload: []byte(payload), NextAt: time.Now()}
+		if _, err := record.DecodeOutboxPayload(row); err != nil {
+			t.Fatalf("the row legion-v34.1.0 writes, %s, does not decode: %v", payload, err)
+		}
+		enqueueOutbox(t, runner.pool, runner.records, row)
+	}
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, time.Now()))
+
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outbox: %v", err)
+	}
+	var kinds []string
+	for _, published := range listener.publishes() {
+		var payload map[string]any
+		if published.Payload == nil || json.Unmarshal([]byte(*published.Payload), &payload) != nil {
+			t.Fatalf("published %+v, want a notice payload", published)
+		}
+		kind, _ := payload["kind"].(string)
+		kinds = append(kinds, kind)
+	}
+	if want := []string{string(record.TickNotice)}; !slices.Equal(kinds, want) {
+		t.Errorf("the controller was sent %v, want only the ordinary %v", kinds, want)
+	}
+	if _, messages := topic.state(); len(messages) != 0 {
+		t.Errorf("the alert topic received %d messages, want none", len(messages))
+	}
+	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 0 {
+		t.Errorf("%d controller notice rows left, want none", rows)
 	}
 }
 

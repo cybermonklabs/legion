@@ -9,22 +9,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"google.golang.org/api/option"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type pubsubStandin struct {
 	mu       sync.Mutex
-	refusing bool
 	attempts int
 	messages []map[string]string
 }
@@ -33,11 +28,6 @@ func (a *pubsubStandin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.attempts++
-	if a.refusing {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":{"code":403,"message":"User not authorized to perform this action.","status":"PERMISSION_DENIED"}}`))
-		return
-	}
 	var request struct {
 		Messages []struct {
 			Data string `json:"data"`
@@ -76,60 +66,6 @@ func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *ale
 		t.Fatalf("NewRoute: %v", err)
 	}
 	return route
-}
-
-func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *testing.T) {
-	t.Parallel()
-	clock := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
-	var logged bytes.Buffer
-	runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
-	topic := &pubsubStandin{refusing: true}
-	runner.alerts = alertRouteTo(t, &logged, topic)
-	notice := record.ControllerNotice{Kind: "stall-stopped", Role: claim.RoleImplementer,
-		Reason: "the worker's stalled turn could not be stopped"}
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, clock))
-	id := noticeRowID(t, runner.pool)
-	createdAt := rowCreatedAt(t, runner.pool, id)
-
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	if attempts, _ := topic.state(); attempts != 1 {
-		t.Fatalf("the topic saw %d publishes, want the one the outbox tried", attempts)
-	}
-	if rows := outboxRows(t, runner.pool); rows != 1 {
-		t.Fatalf("%d outbox rows after a refused publish, want the alert's row kept for its retry", rows)
-	}
-
-	topic.mu.Lock()
-	topic.refusing = false
-	topic.mu.Unlock()
-	clock = clock.Add(2 * time.Hour)
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox again: %v", err)
-	}
-	_, messages := topic.state()
-	if len(messages) != 1 {
-		t.Fatalf("the topic took %v, want the alert once", messages)
-	}
-	want := map[string]string{"origin": "agent-infra", "program": "Legion daemon of LEGION",
-		"key":     "legion/LEGION/outbox/" + strconv.FormatInt(id, 10) + "/" + strconv.FormatInt(createdAt.UnixMicro(), 10),
-		"state":   "firing",
-		"summary": "stall-stopped on LEGION-208, role implementer"}
-	for key, value := range want {
-		if messages[0][key] != value {
-			t.Errorf("the published alert's %s is %q, want %q", key, messages[0][key], value)
-		}
-	}
-	if !strings.Contains(messages[0]["instructions"], notice.Reason) {
-		t.Errorf("the published alert's instructions are %q, want the reason %q whole", messages[0]["instructions"], notice.Reason)
-	}
-	if rows := outboxRows(t, runner.pool); rows != 0 {
-		t.Fatalf("%d outbox rows once the topic took the alert, want none", rows)
-	}
-	if got := listener.attemptedTopics(); len(got) != 0 {
-		t.Fatalf("published to %v, want an alert to reach no controller", got)
-	}
 }
 
 func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {
