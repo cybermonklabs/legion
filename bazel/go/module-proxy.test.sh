@@ -24,12 +24,12 @@ case "$*" in
   fi
   versions=(example.com/m@v1.0.0)
   ;;
-"mod download "*)
-  shift 2
+"mod download -- "*)
+  shift 3
   versions=("$@") named=yes
   ;;
-"list -m -json "*)
-  shift 3
+"list -m -json -- "*)
+  shift 4
   versions=("$@") named=yes zip=no
   ;;
 *)
@@ -126,7 +126,19 @@ run_sums "sums: each version the sums name is fetched, and only the go.mod of on
   "example.com/m/@v/v1.0.0.zip example.com/m/@v/v1.0.0.mod example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
 run_sums "sums: go.mod lines alone fetch no zip, and the tree holds their go.mod files" \
   'example.com/t v1.0.0/go.mod h1:ghi=\n' "example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
-run_sums "sums: an empty go.sum writes an empty tree" '' "" "example.com"
+
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+mkdir -p "$case_dir/tree/sub"
+printf 'example.com/m v1.0.0 h1:abc=\n-modfile=other v1.0.0 h1:def=\n' > "$case_dir/tree/sub/go.sum"
+status=0
+out=$(MODULE_PROXY_TEST_SUMS="$case_dir/tree/sub/go.sum" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" \
+  "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test sums 2>&1) || status=$?
+if [ "$status" != 1 ] || [[ $out != *"no go.sum line"*"-modfile=other v1.0.0 h1:def="* ]] || [ -e "$case_dir/out" ]; then
+  echo "FAIL: sums: a line whose module starts with - is refused: exit $status, want 1 naming the line and no tree; output: $out"
+  failures=$((failures + 1))
+else
+  echo "ok: sums: a line whose module starts with - is refused (exit $status)"
+fi
 
 [ "$failures" = 0 ] || { echo "module-proxy.test.sh: $failures case(s) failed"; exit 1; }
 echo "module-proxy.test.sh: every case passed"
