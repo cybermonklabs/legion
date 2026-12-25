@@ -167,7 +167,7 @@ test("documents a route's request schema without consuming its body", async () =
   });
 });
 
-test("a single deadline cancels the signal an asynchronous route passes to its source, and answers 503 with the service's reason", async () => {
+test("a single deadline cancels the signal an asynchronous route passes to its source, and answers 503 busy, never 504", async () => {
   let cancelled = false;
   const handle = createHandler(
     [
@@ -188,16 +188,16 @@ test("a single deadline cancels the signal an asynchronous route passes to its s
         },
       }),
     ],
-    { deadlineMs: 20, overdue: () => "warming" }
+    { deadlineMs: 20 }
   );
   const response = await handle(new Request(path, { headers: caller }));
   expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([
     503,
-    "5",
+    "2",
     {
       error: {
-        code: "warming",
-        message: "Activity is loading its data into memory. Try again in a few seconds.",
+        code: "busy",
+        message: "Activity took too long to answer this read. Try again in a few seconds.",
       },
     },
   ]);

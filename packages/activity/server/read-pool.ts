@@ -2,8 +2,6 @@ import {
   abortedResult,
   errorResult,
   type Health,
-  laneFailingResult,
-  type OverdueReason,
   type Route,
   type RouteOperation,
   type RouteResult,
@@ -57,22 +55,13 @@ export type ReadPoolOptions = {
 };
 export interface ReadPool extends RouteRunner {
   /**
-   * Unavailable while no worker has loaded the read model, or while a lane fails (no loaded
-   * worker, its last start failed, none of its workers starting); warming until every model-lane
-   * worker and one store-lane worker have loaded; then ready while every worker has, and degraded
-   * while some have not.
+   * Unavailable while no worker has loaded the read model; warming until every model-lane worker
+   * and one store-lane worker have loaded; then ready while every worker has, and degraded while
+   * some have not.
    */
   health(): Health;
   /** A worker serves the request's route and it reads the read model, not the transcript store. */
   readsModel(request: Request): boolean;
-  /**
-   * Why the request passed its deadline, if it waited in the queue the whole time: `warming`
-   * while a worker of its lane was starting that could take it once loaded, `unavailable` while
-   * its lane failed, else `busy`. Undefined when a worker ran it, so the caller decides (the read
-   * itself was slow). A request of a failing lane answers 503 `unavailable` at once instead of
-   * waiting.
-   */
-  overdue(request: Request): OverdueReason | undefined;
   close(): Promise<void>;
 }
 
@@ -142,34 +131,9 @@ export async function startReadPool({
   // Every model-lane worker and a store-lane worker have loaded at the same time once. Only a
   // worker's `ready` can make it true.
   let fullyStarted = false;
-  // The reason of each request that passed its deadline in the queue.
-  const waited = new WeakMap<Request, OverdueReason>();
 
   function loadedIn(lane: ReadLane) {
     return [...readers].filter((one) => one.lane === lane && one.ready && !one.stopping).length;
-  }
-
-  // A worker of the lane has started and not yet loaded the read model. A worker that waits for
-  // its delayed restart has not started.
-  function starting(lane: ReadLane) {
-    return [...readers].some((one) => one.lane === lane && !one.ready && !one.stopping);
-  }
-
-  // The lane has no loaded worker, its last start failed, and no worker of it is starting: its
-  // reads cannot be served soon. While a worker of the lane starts, its reads wait for it, as the
-  // start's failure report does.
-  function failing(lane: ReadLane) {
-    return loadedIn(lane) === 0 && failures[lane] > 0 && !starting(lane);
-  }
-
-  // Why a request of `lane` that is still in the queue at its deadline did not run: `warming`
-  // only while a worker of its lane starts that could take it once loaded (a model-lane worker
-  // adds room only while fewer than `size` are loaded, as at most `size` reads run at once; a
-  // store-lane worker always adds room), `unavailable` while the lane fails, else `busy`.
-  function queueReason(lane: ReadLane): OverdueReason {
-    if (failing(lane)) return "unavailable";
-    const addsRoom = lane === "store" || loadedIn(lane) < size;
-    return starting(lane) && addsRoom ? "warming" : "busy";
   }
 
   function launch(lane: ReadLane) {
@@ -286,12 +250,6 @@ export async function startReadPool({
           launch(reader.lane);
         }, restartInMs);
         respawns.add(respawn);
-        // The lane now fails: the requests waiting for it answer now, not at their deadline.
-        if (failing(reader.lane))
-          for (const job of queue.filter(({ lane }) => lane === reader.lane)) {
-            queue.splice(queue.indexOf(job), 1);
-            job.finish(laneFailingResult());
-          }
       }
     }
     dispatch();
@@ -307,13 +265,6 @@ export async function startReadPool({
         state: "unavailable",
         readWorkers,
         detail: "No read worker has loaded the read model. The service is starting them again.",
-      };
-    const down = (["model", "store"] as const).filter(failing);
-    if (down.length > 0)
-      return {
-        state: "unavailable",
-        readWorkers,
-        detail: `No ${down.join(" or ")}-lane read worker has loaded the read model, and the last start failed. The service is starting them again.`,
       };
     // Until the spare has loaded, a killed read would leave the next one waiting, so the pod is
     // not ready yet.
@@ -361,7 +312,6 @@ export async function startReadPool({
     operations,
     health,
     readsModel: (request) => modelRoutes.has(requestKey(request)),
-    overdue: (request) => waited.get(request),
     close,
     async run(request, caller, signal) {
       const deadline = requestDeadline(signal);
@@ -373,8 +323,6 @@ export async function startReadPool({
         outcome.resolve(abortedResult(signal));
         const queued = job ? queue.indexOf(job) : -1;
         if (queued >= 0) queue.splice(queued, 1);
-        // A request that never reached a worker passed its deadline in the queue: say why.
-        if (job && queued >= 0) waited.set(request, queueReason(job.lane));
         const reader = job?.reader;
         if (job && reader?.jobs.has(job) && !reader.stopping) {
           try {
@@ -391,9 +339,6 @@ export async function startReadPool({
           : null;
         if (signal.aborted) return await outcome.promise;
         const lane: ReadLane = storeRoutes.has(requestKey(request)) ? "store" : "model";
-        // A lane whose last start failed and that has no loaded worker will not serve this
-        // request before its deadline, so it answers now instead of after a full wait.
-        if (failing(lane)) return laneFailingResult();
         job = {
           message: {
             type: "request",

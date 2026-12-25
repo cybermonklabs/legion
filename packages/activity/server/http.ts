@@ -117,18 +117,6 @@ export function workerStoppedResult(): RouteResult {
   };
 }
 
-/** The answer to a request whose lane has no loaded read worker and whose last start failed. */
-export function laneFailingResult(): RouteResult {
-  return {
-    ...errorResult(
-      503,
-      "unavailable",
-      "No read worker for this request could load its data. Try again in a few seconds."
-    ),
-    headers: { "Retry-After": "1" },
-  };
-}
-
 function respond(
   { status, body, headers: own }: RouteResult,
   headers: Record<string, string> = {}
@@ -151,9 +139,7 @@ export type Health =
       state: "warming" | "degraded" | "unavailable";
       readWorkers: { loaded: number; expected: number };
       detail: string;
-    }
-  | { state: "degraded"; resident: number; detail: string }
-  | { state: "degraded"; rereading: number; detail: string };
+    };
 
 /** The readiness path. A probe sends no caller, so it answers before the caller check. */
 export const healthPath = "/healthz";
@@ -173,35 +159,17 @@ export function warmingResponse(progress: number): Response {
 }
 
 /**
- * Why a request passed its deadline, which a deadline answer names instead of a bare 504:
- * `warming`, some data is being read into memory or no worker for it has loaded yet;
- * `unavailable`, the pod's memory cannot keep the data in memory; `busy`, the data is in memory
- * and the read itself was slow.
+ * The answer to a request past its deadline: 503 `busy` with Retry-After, never 504. The worker
+ * that ran the read is killed, so the next try runs on a free worker.
  */
-export type OverdueReason = "warming" | "unavailable" | "busy";
-
-const overdue: Record<OverdueReason, { message: string; retryAfterSeconds: number }> = {
-  warming: {
-    message: "Activity is loading its data into memory. Try again in a few seconds.",
-    retryAfterSeconds: warmingRetrySeconds,
-  },
-  unavailable: {
-    message:
-      "Activity cannot keep all of its data in memory, so this read took too long. Try again in a few seconds.",
-    retryAfterSeconds: warmingRetrySeconds,
-  },
-  busy: {
-    message: "Activity took too long to answer this read. Try again in a few seconds.",
-    retryAfterSeconds: 2,
-  },
-};
-
-/** The answer to a request past its deadline: 503 with the reason and Retry-After, never 504. */
-export function overdueResult(reason: OverdueReason): RouteResult {
-  const { message, retryAfterSeconds } = overdue[reason];
+export function overdueResult(): RouteResult {
   return {
-    ...errorResult(503, reason, message),
-    headers: { "Retry-After": String(retryAfterSeconds) },
+    ...errorResult(
+      503,
+      "busy",
+      "Activity took too long to answer this read. Try again in a few seconds."
+    ),
+    headers: { "Retry-After": "2" },
   };
 }
 
@@ -264,7 +232,7 @@ const genericFailures = {
   500: { description: "Internal error", content: errorContent },
   503: {
     description:
-      "No usable data, or the request passed its deadline: the error code says why (warming, unavailable or busy) and Retry-After says when to try again",
+      "No usable data yet, or the request passed its deadline (code busy): Retry-After says when to try again",
     content: errorContent,
   },
 };
@@ -381,8 +349,6 @@ export type HandlerOptions = {
   revision?: string;
   /** The service's state; a service with no read pool is always ready. */
   health?: () => Health;
-  /** Why a request passed its deadline; `busy` when the service cannot say more (undefined). */
-  overdue?: (request: Request) => OverdueReason | undefined;
 };
 
 export function createHandler(
@@ -453,8 +419,8 @@ export function createHandler(
       request.signal
     );
     const result = await runner.run(request, caller, deadline.signal);
-    // A read past its deadline gets the reason and a time to try again, never a bare 504.
-    if (result.status === 504) return respond(overdueResult(options.overdue?.(request) ?? "busy"));
+    // A read past its deadline gets 503 `busy` and a time to try again, never a bare 504.
+    if (result.status === 504) return respond(overdueResult());
     return respond(result);
   };
 }

@@ -14,12 +14,11 @@ export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
 }
 
-// The service answers 503 "warming" while it reads its data into memory (after it starts, or after
-// the data left memory) or while a read worker loads; 503 "unavailable" when the read worker for a
-// request stopped, the transcript store refused a read, or the pod's memory cannot hold the data;
-// and 503 "busy" when the data is in memory and a read passed its deadline anyway. The read stays
-// pending, so the page keeps its loading state, and tries again after the time the server names:
-// while warming, until it ends; when unavailable or busy, at most `unavailableTries` times.
+// The service answers 503 "warming" while it reads its data into memory after it starts; 503
+// "unavailable" when the read worker for a request stopped, the transcript store refused a read, or
+// no read worker could load the data; and 503 "busy" when a read passed its deadline. The read
+// stays pending, so the page keeps its loading state, and tries again after the time the server
+// names: while warming, until it ends; when unavailable or busy, at most `unavailableTries` times.
 const unavailableTries = 3;
 const limitedTries = new Set(["unavailable", "busy"]);
 

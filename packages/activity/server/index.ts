@@ -6,7 +6,6 @@ import { serveAssets } from "./assets";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
-import { fileResidency, residencyWatch } from "./residency";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs } from "./sources/store";
@@ -30,7 +29,6 @@ const config = z.object({
   ACTIVITY_REFRESH_SECONDS: positiveInteger.default(300),
   ACTIVITY_REFRESH_TO: z.iso.datetime().optional(),
   ACTIVITY_READ_WORKERS: positiveInteger.default(2),
-  ACTIVITY_RESIDENCY_CHECK_SECONDS: positiveInteger.default(10),
 });
 
 /** The file that the service's child processes run, and the surfaces that every process serves. */
@@ -95,16 +93,10 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   });
   let reads: Awaited<ReturnType<typeof startReadPool>> | undefined;
   let writer: Promise<void> | undefined;
-  // Reads need the pages they touch in the page cache: a cold read of the all-projects day takes
-  // longer than the request deadline. When memory pressure evicts the file, the service reads it
-  // again in the background and keeps serving; a read past its deadline answers 503 with the
-  // reason and Retry-After, which the browser tries again, never 504.
-  const residency = residencyWatch({
-    residency: () => fileResidency(dbPath),
-    warm: (onProgress, signal) => warmFile(dbPath, onProgress, signal),
-    signal: lifetime.signal,
-  });
-  let residencyTimer: Timer | undefined;
+  // Reads need the pages they touch in memory: a read of the all-projects day from a cold disk
+  // takes longer than the request deadline, so the service reads the file in order before it
+  // starts read workers. A deployment keeps the read model on a memory-backed path, so its pages
+  // stay in memory after that.
   const ready = (async () => {
     const started = performance.now();
     // A stop during warm-up ends the read: the service is stopping, not failing to load.
@@ -142,42 +134,11 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     });
     if (reads === undefined || lifetime.signal.aborted) return;
     const pool = reads;
-    const serving = createHandler([main, pool], {
-      ...handlerOptions,
-      health: () => {
-        const workers = pool.health();
-        if (workers.state !== "ready") return workers;
-        const memory = residency.state();
-        if (memory.state === "rereading")
-          return {
-            state: "degraded",
-            rereading: memory.progress,
-            detail: `Reading the read model into memory again (${Math.floor(memory.progress * 100)}%); reads that need the rest of it wait.`,
-          };
-        if (memory.state === "short")
-          return {
-            state: "degraded",
-            resident: memory.resident,
-            detail: `${Math.floor(memory.resident * 100)}% of the read model is in memory; the memory limit is too small to hold it, so some reads can pass their deadline.`,
-          };
-        return workers;
-      },
-      overdue: (request) => {
-        // A request that waited in the queue the whole time: the pool says why.
-        const waited = pool.overdue(request);
-        if (waited !== undefined) return waited;
-        // A read of the read model that ran until its deadline can be the first sign that the
-        // file left the page cache. A store read's or a main-process route's says nothing about it.
-        return pool.readsModel(request) ? residency.overdue() : "busy";
-      },
+    server.reload({
+      fetch: createHandler([main, pool], { ...handlerOptions, health: pool.health }),
     });
-    server.reload({ fetch: serving });
-    residencyTimer = setInterval(
-      () => residency.check(),
-      settings.ACTIVITY_RESIDENCY_CHECK_SECONDS * 1000
-    );
     // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
-    // loop. The pages it writes go to the page cache; the residency watch covers the rest.
+    // loop.
     writer = superviseWriter(
       {
         database: dbPath,
@@ -197,10 +158,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   let closing: Promise<void> | undefined;
   async function close() {
     lifetime.abort();
-    clearInterval(residencyTimer);
     await server.stop(true);
     await ready.catch(() => undefined);
-    await residency.settled();
     await Promise.all(
       [...children].map((child) => {
         child.kill("SIGKILL");
