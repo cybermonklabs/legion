@@ -1,0 +1,120 @@
+name: INFRA-8350 shared reader configured graph analysis
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-shared-readers-analysis-*
+permissions:
+  contents: read
+jobs:
+  analysis:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        filter: blob:none
+    - uses: ./.github/actions/setup-bazel
+    - name: Compare configured graphs without running actions
+      run: |
+        set -euo pipefail
+        echo 'startup --host_jvm_args=-Xmx4g' >> "$HOME/.bazelrc"
+        out=$RUNNER_TEMP/shared-readers-analysis
+        mkdir -p "$out"
+        carrier=$(git rev-parse HEAD)
+        source_sha=$(git rev-parse HEAD^)
+        [ "$source_sha" = df8339739675d379496b656708d289db14df2844 ]
+        base_sha=384a787b77aa22c32061a83478634507fa23fa8a
+        printf '%s\n' "carrier=$carrier" "source=$source_sha" "base=$base_sha" | tee "$out/source.txt"
+        [ "$(git rev-list --parents -n 1 "$carrier" | wc -w)" = 2 ]
+        [ "$(git diff --name-only "$source_sha" "$carrier")" = .github/workflows/infra-8350-shared-readers-analysis.yaml ]
+        git merge-base --is-ancestor "$base_sha" "$source_sha"
+        git show "$source_sha":tools/moves/cmd/legion-carry/BUILD.bazel > "$out/source.BUILD.bazel"
+        git show "$source_sha":tools/moves/cmd/legion-carry/native_clock.bzl > "$out/source.native_clock.bzl"
+        cp .github/workflows/infra-8350-shared-readers-analysis.yaml "$out/workflow.yaml"
+        printf '%s\n' "$(nproc) CPUs" "$(free -m | awk '/^Mem:/{print $2}') MiB" | tee "$out/runner.txt"
+        base=//tools/moves/cmd/legion-carry:legion-carry_test
+        output=//tools/moves/cmd/legion-carry:output_base_test
+        native=//tools/moves/cmd/legion-carry:native_clock_test
+        build=//tools/moves/cmd/legion-carry:native_clock_build_test
+        union="deps($base) + deps($output) + deps($native) + deps($build)"
+        trap 'git checkout -q "$source_sha"; bazel shutdown' EXIT
+        for phase in before after; do
+          if [ "$phase" = before ]; then git checkout -q "$base_sha"; else git checkout -q "$source_sha"; fi
+          git rev-parse HEAD | tee "$out/$phase.source.txt"
+          bazel query --output=build //tools/moves/cmd/legion-carry:all > "$out/$phase.package.txt" 2> "$out/$phase.package.err"
+          bazel aquery --config=ci --jobs=4 --local_resources=cpu=4 --output=jsonproto --include_commandline=false "$union" > "$out/$phase.aquery.json" 2> "$out/$phase.aquery.err"
+        done
+        bazel aquery --config=ci --jobs=4 --local_resources=cpu=4 --output=jsonproto --include_commandline=false "deps($native) + deps($build)" > "$out/native.aquery.json" 2> "$out/native.aquery.err"
+        for target in "$native" "$build"; do
+          bazel query "kind(source, deps($target)) + buildfiles(deps($target))" > "$out/${target##*:}.deps.txt" 2> "$out/${target##*:}.deps.err"
+        done
+        cat > "$out/check.py" <<'CHECK_PY'
+        #!/usr/bin/env python3
+        import json
+        from pathlib import Path
+        import sys
+
+        root = Path(sys.argv[1])
+        package = "//tools/moves/cmd/legion-carry:"
+
+        def label(value):
+            return value[2:] if value.startswith("@@//") else value[1:] if value.startswith("@//") else value
+
+        def inspect(path):
+            data = json.loads(path.read_text())
+            labels = {str(target["id"]): label(target["label"]) for target in data["targets"]}
+            configs = {str(config["id"]): config for config in data["configuration"]}
+            links = []
+            forbidden = []
+            for action in data["actions"]:
+                owner = labels[str(action["targetId"]) ]
+                if action["mnemonic"] == "GoLink" and owner.startswith(package):
+                    config = configs[str(action["configurationId"])]
+                    links.append({"label": owner, "exec": config.get("isTool", False), "configuration": config["checksum"], "mnemonic": config["mnemonic"]})
+                keys = {entry["key"] for entry in action.get("executionInfo", [])} & {"requires-network", "no-sandbox", "local", "no-cache"}
+                if keys and owner.startswith(package + "native_clock"):
+                    forbidden.append({"label": owner, "mnemonic": action["mnemonic"], "keys": sorted(keys)})
+            return data, links, forbidden
+
+        before, before_links, _ = inspect(root / "before.aquery.json")
+        after, after_links, _ = inspect(root / "after.aquery.json")
+        native, native_links, native_forbidden = inspect(root / "native.aquery.json")
+
+        def signature(rows):
+            return sorted((row["label"], row["exec"]) for row in rows)
+
+        old = signature(before_links)
+        new = signature(after_links)
+        removed = [(package + name, False) for name in ["native_clock_test_inner", "output_base_test_inner"]]
+        assert all(old.count(item) == 1 for item in removed), ("missing baseline reader links", old)
+        expected = old.copy()
+        for item in removed:
+            expected.remove(item)
+        assert new == expected, ("unexpected link-set change", old, new, expected)
+        assert new.count((package + "legion-carry_test_inner", False)) == 1, new
+        assert any(name == package + "legion-carry_test_inner" and execution for name, execution in new), new
+        assert any(name == package + "legion-carry" and execution for name, execution in new), new
+        assert not native_forbidden, native_forbidden
+        for name in ["native_clock_test", "native_clock_build_test"]:
+            sources = (root / (name + ".deps.txt")).read_text().splitlines()
+            assert sources, name
+            forbidden = [source for source in sources if label(source).startswith(tuple("//tools/" + subtree + "/" for subtree in ["bazelci", "models", "quality"])) or label(source).startswith(tuple("//tools/" + subtree + ":" for subtree in ["bazelci", "models", "quality"]))]
+            assert not forbidden, forbidden
+        result = {"before_actions": len(before["actions"]), "after_actions": len(after["actions"]), "native_actions": len(native["actions"]), "before_links": before_links, "after_links": after_links, "native_links": native_links, "removed": removed, "native_forbidden": native_forbidden, "proof": "configured graph analysis only; no action or test execution", "wall_time_improvement": "unobserved"}
+        (root / "analysis-summary.json").write_text(json.dumps(result, indent=2) + "\n")
+        print(json.dumps(result, indent=2))
+        CHECK_PY
+        python3 -B "$out/check.py" "$out" | tee "$out/summary.txt"
+    - name: Retain complete analysis evidence
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: shared-readers-analysis-${{ github.run_id }}-${{ github.run_attempt
+          }}
+        path: ${{ runner.temp }}/shared-readers-analysis
+        include-hidden-files: true
+        if-no-files-found: error
+        retention-days: 14
