@@ -233,9 +233,14 @@ test("Notify me on this device, refused as off on this server after its write de
   }
 });
 
-test.each(turns)(
-  "Notify me on this device (on: $on)'s press ends once its change lands",
-  async ({ on }) => {
+test.each(
+  turns.flatMap(({ on }) => [
+    { on, outcome: "lands" },
+    { on, outcome: "fails" },
+  ])
+)(
+  "Notify me on this device (on: $on)'s press ends once its change $outcome",
+  async ({ on, outcome }) => {
     const user = userEvent.setup();
     const { answer, change, device, draw, restore } = heldChange(on);
     try {
@@ -246,9 +251,13 @@ test.each(turns)(
       expect(change).toHaveBeenCalledTimes(1);
       const press = pressOfWrite();
       expect(pressLive(press), "the press is live while its change runs").toBe(true);
-      await act(async () => answer.resolve({ ...device, on: !on }));
+      await act(async () =>
+        outcome === "lands"
+          ? answer.resolve({ ...device, on: !on })
+          : answer.reject(new Error("The change failed."))
+      );
       await afterFrameAndTasks();
-      expect(pressLive(press), "the press ends once its change lands").toBe(false);
+      expect(pressLive(press), `the press ends once its change ${outcome}`).toBe(false);
     } finally {
       restore();
     }
