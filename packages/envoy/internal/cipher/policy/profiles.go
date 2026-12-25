@@ -82,6 +82,8 @@ type Profile struct {
 	MaxGrant time.Duration `json:"maxGrant,omitempty"`
 	GitHub   *GitHubBlock  `json:"github,omitempty"`
 	Google   *GoogleBlock  `json:"google,omitempty"`
+	// SlackLoginAlias gives a direct Slack login a second name with the same policy and source.
+	SlackLoginAlias bool `json:"slackLoginAlias,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -169,15 +171,16 @@ type proxyEntry struct {
 // duration in the file and a time.Duration once read, and for proxy, whose two forms Profile reads
 // into Proxy and ProxyKind. The other fields' tags are Profile's.
 type profileEntry struct {
-	Name       string             `json:"name"`
-	Source     string             `json:"source"`
-	Tier       string             `json:"tier"`
-	Requesters []string           `json:"requesters"`
-	MaxGrant   string             `json:"maxGrant"`
-	GitHub     *GitHubBlock       `json:"github"`
-	Google     *GoogleBlock       `json:"google"`
-	Proxy      *proxyField        `json:"proxy"`
-	Allow      []proxyrules.Allow `json:"allow"`
+	Name            string             `json:"name"`
+	Source          string             `json:"source"`
+	Tier            string             `json:"tier"`
+	Requesters      []string           `json:"requesters"`
+	MaxGrant        string             `json:"maxGrant"`
+	GitHub          *GitHubBlock       `json:"github"`
+	Google          *GoogleBlock       `json:"google"`
+	Proxy           *proxyField        `json:"proxy"`
+	Allow           []proxyrules.Allow `json:"allow"`
+	SlackLoginAlias bool               `json:"slackLoginAlias"`
 }
 
 // ParseProfiles reads a profiles file and refuses one the broker would not serve. It decodes the
@@ -304,13 +307,14 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	declared, blocks := len(kinds), readsBlocks(kinds)
 	for i, e := range entries {
 		p := Profile{
-			Name:       e.Name,
-			Source:     cmp.Or(e.Source, e.Name),
-			Tier:       e.Tier,
-			Requesters: sortedOnce(e.Requesters),
-			GitHub:     e.GitHub.read(),
-			Google:     e.Google.read(),
-			Allow:      e.Allow,
+			Name:            e.Name,
+			Source:          cmp.Or(e.Source, e.Name),
+			Tier:            e.Tier,
+			Requesters:      sortedOnce(e.Requesters),
+			GitHub:          e.GitHub.read(),
+			Google:          e.Google.read(),
+			Allow:           e.Allow,
+			SlackLoginAlias: e.SlackLoginAlias,
 		}
 		switch {
 		case e.Proxy == nil:
@@ -479,6 +483,14 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if e.Source != "" {
 		if _, err := NameToSlug(e.Source); err != nil {
 			return refuse("source", fmt.Sprintf("%q is %v, so it names no stored secret", e.Source, err))
+		}
+	}
+	if e.SlackLoginAlias {
+		if e.Source == "" || e.Source == e.Name {
+			return refuse("slackLoginAlias", "requires a different explicit source name")
+		}
+		if e.Tier != "" || e.Requesters != nil || e.MaxGrant != "" || e.GitHub != nil || e.Google != nil || e.Proxy != nil || e.Allow != nil {
+			return refuse("slackLoginAlias", "inherits its source policy and accepts no profile overrides")
 		}
 	}
 	if e.Tier != "" && e.Tier != TierAgent && e.Tier != TierHuman {
@@ -938,10 +950,16 @@ func (p Profiles) SourceOf(name string) (string, bool) {
 // Of is the names of the profiles of other names made from source, in the file's order, whether
 // the broker serves or refuses them, and nil for a source no profile of another name uses: a
 // source only a profile of its own name uses, a profile's name, which is never a source, and a
-// name p holds nothing of. Such a source is served only through them (Set.ProfilesOf). The answer
-// is p's own and is never changed.
+// name p holds nothing of. The answer is p's own and is never changed.
 func (p Profiles) Of(source string) []string {
 	return p.of[source]
+}
+
+// ReplacesSource reports whether a profile of another name takes the place of the stored name.
+func (p Profiles) ReplacesSource(source string) bool {
+	return slices.ContainsFunc(p.Of(source), func(name string) bool {
+		return !p.Lookup(name).SlackLoginAlias
+	})
 }
 
 // Names is each profile's name in the file's order. It exists for `profiles check`, whose report

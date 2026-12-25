@@ -120,7 +120,7 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 		}
 	}
 	for source := range derived.of {
-		if derived.Lookup(source) == nil {
+		if derived.Lookup(source) == nil && derived.ReplacesSource(source) {
 			delete(served, source)
 			delete(versions, source)
 		}
@@ -297,7 +297,7 @@ func (p Profiles) narrowed(set *Set) (map[string]Refusal, map[string]Refusal) {
 func (p Profiles) NarrowedFaults(name string) (ProfileFault, map[string]ProfileFault) {
 	var naming []string
 	for i := range p.list {
-		if p.list[i].Source == name || p.list[i].Name == name {
+		if !p.list[i].SlackLoginAlias && (p.list[i].Source == name || p.list[i].Name == name) {
 			naming = append(naming, p.list[i].Name)
 		}
 	}
@@ -553,6 +553,14 @@ func ProfileKind(p *Profile, sourceTag string) string {
 func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	var faults []ProfileFault
 	fault := func(reason, detail string) { faults = append(faults, ProfileFault{reason, detail}) }
+	if profile.SlackLoginAlias {
+		if source != nil && (source.Type() != TypeSlackLogin || source.ownership != ownerPerson ||
+			source.Requesters != source.Owner || source.Proxy != "" || source.ProxyNarrowed ||
+			p.Lookup(profile.Source) != nil || p.ReplacesSource(profile.Source)) {
+			fault(ReasonProfileBlockMismatch, "a Slack login alias requires a direct Slack login whose only requester is its owner")
+		}
+		return faults
+	}
 	var tag, sourceType string
 	if source != nil {
 		tag = source.Proxy

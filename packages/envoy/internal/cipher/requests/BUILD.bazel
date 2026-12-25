@@ -199,6 +199,7 @@ go_test(
         "service_enrollers_test.go",
         "signin_off_test.go",
         "slack_channels_test.go",
+        "slack_login_alias_test.go",
         "source_rule_test.go",
         "successor_test.go",
         "sweeper_test.go",

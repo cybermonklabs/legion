@@ -199,6 +199,50 @@ func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 	}
 }
 
+func TestSlackLoginAliasCannotChangeTheSourcePolicy(t *testing.T) {
+	const alias = `{"name":"OWNER_SLACK_LOGIN","source":"SLACK_LOGIN","slackLoginAlias":true}`
+	for _, override := range []string{`"tier":"human"`, `"requesters":["other@example.com"]`, `"maxGrant":"1h"`, `"github":{}`, `"google":{}`, `"proxy":"example"`, `"allow":[]`} {
+		t.Run(override, func(t *testing.T) {
+			file := policytest.KindsFile(strings.TrimSuffix(alias, "}") + "," + override + "}")
+			if _, err := policy.ParseProfiles([]byte(file)); err == nil || !strings.Contains(err.Error(), "accepts no profile overrides") {
+				t.Fatalf("ParseProfiles returned %v for a Slack alias with an override", err)
+			}
+		})
+	}
+	t.Run("a raw non-Slack credential", func(t *testing.T) {
+		source := policytest.Secret("SLACK_LOGIN", appOwner, policy.TierAgent, "fixture-raw")
+		cur, _ := profiled(t, []memory.Secret{source}, alias)
+		refusedProfile(t, cur.Get(), "OWNER_SLACK_LOGIN", policy.ReasonProfileBlockMismatch)
+		if source, ok := cur.Get().Secrets["SLACK_LOGIN"]; !ok || source.Profile != nil {
+			t.Fatal("the raw stored credential lost its own name")
+		}
+	})
+	t.Run("a source that also lists a service", func(t *testing.T) {
+		source := policytest.TypeSecret("SLACK_LOGIN", appOwner, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin))
+		source.Tags[policy.TagRequesters] = listedRequesters
+		cur, _ := profiled(t, []memory.Secret{source}, alias)
+		refusedProfile(t, cur.Get(), "OWNER_SLACK_LOGIN", policy.ReasonProfileBlockMismatch)
+		if source, ok := cur.Get().Secrets["SLACK_LOGIN"]; !ok || source.Requesters != listedRequesters {
+			t.Fatal("the refused alias changed its source's access")
+		}
+	})
+	t.Run("a narrowed Slack source", func(t *testing.T) {
+		source := policytest.TypeSecret("SLACK_LOGIN", appOwner, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin))
+		source.Tags[policy.TagProxy] = "example"
+		source.Tags[policy.TagProxyNarrowed] = policy.ProxyNarrowedTrue
+		const restricted = `{"name":"SCOPED_SLACK_LOGIN","source":"SLACK_LOGIN","allow":[{"method":"POST","pathPrefix":"/mcp"}]}`
+		cur, _ := profiled(t, []memory.Secret{source}, restricted, alias)
+		set := cur.Get()
+		refusedProfile(t, set, "OWNER_SLACK_LOGIN", policy.ReasonProfileBlockMismatch)
+		if _, ok := set.Secrets["SLACK_LOGIN"]; ok {
+			t.Fatal("the narrowed source became directly reachable")
+		}
+		if got := servedProfile(t, set, "SCOPED_SLACK_LOGIN"); got.Proxy != "example" {
+			t.Fatalf("the regular profile uses proxy %q, want example", got.Proxy)
+		}
+	})
+}
+
 // TestAProfileWhoseSourceIsItsOwnNameAndAbsentIsRefusedAsAbsent: a profile that names no other
 // source is made from the stored secret of its own name, and with none in the store it is refused
 // profile-source-missing with the detail that its source is absent. Its own name is no other
