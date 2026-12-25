@@ -1,0 +1,285 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// fileTextState is a file's row of file_text as a test reads it: the version it is about, its
+// state, and its text in state text.
+type fileTextState struct {
+	number int
+	state  string
+	text   *string
+}
+
+// readFileTextState reads artifactID's row of file_text, and whether there is one.
+func readFileTextState(t *testing.T, database *store.Store, artifactID string) (fileTextState, bool) {
+	t.Helper()
+	var row fileTextState
+	err := database.Pool.QueryRow(context.Background(), `select number, state, text from file_text where artifact_id = $1`, artifactID).
+		Scan(&row.number, &row.state, &row.text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fileTextState{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the file_text row of %s: %v", artifactID, err)
+	}
+	return row, true
+}
+
+// requireFileTextState fails t unless artifactID's row of file_text is at version number in
+// state, holding text in state text and no text otherwise.
+func requireFileTextState(t *testing.T, database *store.Store, what, artifactID string, number int, state, text string) {
+	t.Helper()
+	row, ok := readFileTextState(t, database, artifactID)
+	switch {
+	case !ok:
+		t.Fatalf("%s has no file_text row, want version %d in state %s", what, number, state)
+	case row.number != number || row.state != state:
+		t.Fatalf("%s's file_text row is version %d in state %s, want version %d in state %s", what, row.number, row.state, number, state)
+	case state == "text" && (row.text == nil || *row.text != text):
+		t.Fatalf("%s's file_text row holds %d bytes of text, want the %d bytes of its file text", what, len(deref(row.text)), len(text))
+	case state != "text" && row.text != nil:
+		t.Fatalf("%s's file_text row in state %s holds %d bytes of text, want none", what, state, len(*row.text))
+	}
+}
+
+// uploadFileVersion uploads content as the next version of the file named name on issueKey,
+// declared as contentType, holds the upload to 201, and answers the artifact's id and the
+// version's number.
+func uploadFileVersion(t *testing.T, handler http.Handler, issueKey, name, contentType string, content []byte) (string, int) {
+	t.Helper()
+	response := multipartRequest(t, handler, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{"name": name}, name, contentType, content, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("upload %s: status=%d body=%s", name, response.Code, response.Body.String())
+	}
+	created := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+		Version  model.Version  `json:"version"`
+	}](t, response)
+	if created.Artifact.Kind != "file" {
+		t.Fatalf("upload %s stored a %s, want a file", name, created.Artifact.Kind)
+	}
+	return created.Artifact.ID, created.Version.Number
+}
+
+// insertFileVersionAsThePreviousBuild inserts version number of artifactID holding body as the
+// release before this one uploads it: the bytes in the file store where memory is one and in the
+// row otherwise, and no file text written (queueFileVersion's insert, and nothing after it).
+func insertFileVersionAsThePreviousBuild(t *testing.T, database *store.Store, memory *filestest.Memory, artifactID string, number int, body []byte) {
+	t.Helper()
+	ctx := context.Background()
+	sha := files.SHA256(body)
+	content := body
+	if memory != nil {
+		if err := memory.Put(ctx, sha, "text/plain", body); err != nil {
+			t.Fatalf("put version %d in the file store: %v", number, err)
+		}
+		content = nil
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		values ($1, $2, $3, 'text/plain', $4, $5, '[{"kind":"user","id":"alice"}]')
+	`, artifactID, number, content, len(body), sha); err != nil {
+		t.Fatalf("insert version %d of %s as the previous build: %v", number, artifactID, err)
+	}
+}
+
+// TestSearchSkipsFilesThatAreNotText (the storage half of INFRA-9261's check c-not-text): a file
+// with a phrase and then, after byte 512, a NUL byte, and one with a phrase and a Latin-1 byte,
+// are each stored, their downloads answer the bytes uploaded, and their file text is not_text. A
+// 2 MiB text file's file text is its first 1 MiB, and that of a file whose character crosses the
+// 1 MiB point stops before that character. With every upload's bytes in its row, and beside a
+// file store.
+func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
+	t.Parallel()
+	firstMiB := strings.Repeat("a first MiB phrase ", filetext.TextLimit/19+1)[:filetext.TextLimit]
+	uploads := []struct {
+		name, declared string
+		content        []byte
+		state, text    string
+	}{
+		{"nul.log", "text/plain", []byte("a phrase before the NUL byte " + strings.Repeat("x", 600) + "\x00 and after it"), "not_text", ""},
+		{"latin1.txt", "text/plain", []byte("caf\xe9 au lait, a phrase in Latin-1\n"), "not_text", ""},
+		{"large.txt", "text/plain", []byte(firstMiB + strings.Repeat("a phrase only after the first MiB ", filetext.TextLimit/34)), "text", firstMiB},
+		{"crossing.txt", "application/octet-stream", []byte(firstMiB[:filetext.TextLimit-1] + "é crosses the point"), "text", firstMiB[:filetext.TextLimit-1]},
+	}
+	forEachFileStore(t, func(t *testing.T, handler http.Handler, database *store.Store, issueKey string, _ *filestest.Memory) {
+		for _, file := range uploads {
+			t.Run(file.name, func(t *testing.T) {
+				artifactID, number := uploadFileVersion(t, handler, issueKey, file.name, file.declared, file.content)
+				downloaded := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/1", nil, "alice")
+				if downloaded.Code != http.StatusOK || !bytes.Equal(downloaded.Body.Bytes(), file.content) {
+					t.Fatalf("download: status=%d with %d bytes, want 200 with the %d bytes uploaded", downloaded.Code, downloaded.Body.Len(), len(file.content))
+				}
+				requireFileTextState(t, database, file.name, artifactID, number, file.state, file.text)
+			})
+		}
+	})
+}
+
+// gatedFileStore is a file store whose Get first says it was reached and then waits for release:
+// an extractor held between the claim of a version and its write.
+type gatedFileStore struct {
+	*filestest.Memory
+	once    sync.Once
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedFileStore) Get(ctx context.Context, sha string) (*files.Object, error) {
+	g.once.Do(func() { close(g.reached) })
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return g.Memory.Get(ctx, sha)
+}
+
+// TestSearchReadsTheLatestFileVersionOnly (the file_text half of INFRA-9261's check c-latest):
+// version 1 of data.txt holds phrase A and version 2 phrase B, and the file text follows each;
+// version 3 is binary, and the file text is not_text, holding neither phrase. An extractor that
+// claimed a version 2 the previous build inserted, and read its bytes, before an upload of a
+// binary version 3, then writes its result, and the file text is still version 3's not_text.
+func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
+	t.Parallel()
+	gated := &gatedFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{}), release: make(chan struct{})}
+	handler, database, _ := newTestServer(t, testServerOptions{files: gated})
+	issue := fileIssue(t, handler)
+	binary := []byte("\x00\x01\x02 a binary version")
+
+	data, _ := uploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte("phrase A of version one\n"))
+	requireFileTextState(t, database, "data.txt at version 1", data, 1, "text", "phrase A of version one\n")
+	uploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte("phrase B of version two\n"))
+	requireFileTextState(t, database, "data.txt at version 2", data, 2, "text", "phrase B of version two\n")
+	uploadFileVersion(t, handler, issue, "data.txt", "application/octet-stream", binary)
+	requireFileTextState(t, database, "data.txt at its binary version 3", data, 3, "not_text", "")
+
+	raced, _ := uploadFileVersion(t, handler, issue, "raced.txt", "text/plain", []byte("phrase A of version one\n"))
+	insertFileVersionAsThePreviousBuild(t, database, gated.Memory, raced, 2, []byte("phrase B the previous build stored\n"))
+	requireFileTextState(t, database, "raced.txt at the previous build's version 2", raced, 2, "pending", "")
+	type batch struct {
+		claimed int
+		err     error
+	}
+	done := make(chan batch, 1)
+	go func() {
+		claimed, err := database.ExtractFileTexts(testwait.Context(t), fileObjectOpener(gated))
+		done <- batch{claimed, err}
+	}()
+	testwait.Receive(t, "the extractor's read of version 2 from the file store", gated.reached)
+	uploadFileVersion(t, handler, issue, "raced.txt", "application/octet-stream", binary)
+	requireFileTextState(t, database, "raced.txt at its binary version 3", raced, 3, "not_text", "")
+	close(gated.release)
+	if result := testwait.Receive(t, "the extractor's batch", done); result.err != nil || result.claimed != 1 {
+		t.Fatalf("the extractor's batch = (%d, %v), want it to have claimed version 2", result.claimed, result.err)
+	}
+	requireFileTextState(t, database, "raced.txt after the extractor's late write of version 2", raced, 3, "not_text", "")
+}
+
+// TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted: the worker the server
+// runs (RunFileTextExtractor) writes the text of a version the release before this one inserted,
+// which writes none, from its row and from the file store, with no search or other read asking
+// for it.
+func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *testing.T) {
+	t.Parallel()
+	for _, withStore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "bytes in the row", true: "bytes in the file store"}[withStore], func(t *testing.T) {
+			t.Parallel()
+			options := testServerOptions{}
+			var memory *filestest.Memory
+			if withStore {
+				memory = filestest.NewMemory()
+				options.files = memory
+			}
+			handler, database, deps := newTestServer(t, options)
+			issue := fileIssue(t, handler)
+			file, _ := uploadFileVersion(t, handler, issue, "audit.sql", "application/x-sql", []byte("-- version one\n"))
+			ctx, cancel := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				RunFileTextExtractor(ctx, database, deps.Files)
+			}()
+			testcleanup.Add(t, func() {
+				cancel()
+				<-stopped
+			})
+			const phrase = "-- whose project label differs from its owner\n"
+			insertFileVersionAsThePreviousBuild(t, database, memory, file, 2, []byte(phrase))
+			testwait.Until(t, "the extractor's write of version 2's text", func() (fileTextState, bool) {
+				row, _ := readFileTextState(t, database, file)
+				return row, row.number == 2 && row.state == "text"
+			})
+			requireFileTextState(t, database, "the version the previous build inserted", file, 2, "text", phrase)
+		})
+	}
+}
+
+// TestAFileAnAgentsConversationOwnsHasNoFileText: search reads the files of issues and projects
+// alone (INFRA-9261's decision d-scope), so a text file uploaded to an agent's conversation is
+// stored and served as before and has no file_text row, while the same bytes uploaded to an issue
+// have their text.
+func TestAFileAnAgentsConversationOwnsHasNoFileText(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := fileIssue(t, handler)
+	content := []byte("a note a person put in front of an agent\n")
+	response := multipartRequest(t, handler, "/api/v1/agents/"+agentSession+"/artifacts", map[string]string{"name": "note.txt"}, "note.txt", "text/plain", content, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("upload to the conversation: status=%d body=%s", response.Code, response.Body.String())
+	}
+	conversation := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, response).Artifact
+	served := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+conversation.ID+"/versions/1", nil, "alice")
+	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), content) {
+		t.Fatalf("download from the conversation: status=%d with %d bytes, want 200 with the %d bytes uploaded", served.Code, served.Body.Len(), len(content))
+	}
+	if row, ok := readFileTextState(t, database, conversation.ID); ok {
+		t.Fatalf("the conversation's file has the file_text row %+v, want none", row)
+	}
+	onIssue, number := uploadFileVersion(t, handler, issue, "note.txt", "text/plain", content)
+	requireFileTextState(t, database, "the issue's file", onIssue, number, "text", string(content))
+}
+
+// TestAFileThatBecomesADocumentHasNoFileText: an issue's verification.md that a release before
+// the document roles stored as a text file has file text; the upload that makes it the issue's
+// Verification document deletes that row in the same write, so search reads the document's
+// Markdown alone and never the old file's text beside it (file_text holds the files alone).
+func TestAFileThatBecomesADocumentHasNoFileText(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := fileIssue(t, handler)
+	file := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue, "verification.md", "file", "text/plain", []byte("an old text file\n"))
+	if _, ok := readFileTextState(t, database, file); !ok {
+		t.Fatal("the seeded text file has no file_text row, so the test reads nothing")
+	}
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+		"name": "verification.md", "content": "# Verification\n\nThe document the file becomes.\n",
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("upload the Verification document onto the file: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if row, ok := readFileTextState(t, database, file); ok {
+		t.Fatalf("the file that became the Verification document keeps the file_text row %+v, want none", row)
+	}
+}

@@ -232,7 +232,11 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			}
 			taken = append(taken, w.prs[i].Number)
 			freed[i] = true
-			admissions = append(admissions, w.admission(i, h.head, kind,
+			admitKind := kind
+			if h.queued >= 0 && w.s.Bot != nil {
+				admitKind = h.judged[m].kind
+			}
+			admissions = append(admissions, w.admission(i, h.head, admitKind,
 				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
 		}
 	}
@@ -307,7 +311,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	admissions = append(admissions, waiting...)
 	for _, c := range unread {
 		var f facts
-		w.addUnreadRanks(&f, c.sources)
+		w.addUnreadRanks(&f, c.sources, false)
 		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
 		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f.names, "; ")+" not read")
 	}

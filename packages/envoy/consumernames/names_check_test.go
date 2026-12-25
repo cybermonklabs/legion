@@ -8,12 +8,6 @@ import (
 	"time"
 )
 
-// check is the creator's own family fence: every record the creator's read refuses as naming a
-// consumer outside its key's family, check refuses with the same class of error, naming the field
-// that holds the name, and every record the creator serves, check passes. The rows are the ones
-// TestARecordNamesOnlyItsOwnFamilysConsumers runs through the creator, and a retired name that is
-// the key's fixed name. The control is a copy of check that skips the prefix test and asks only
-// for a ~<random> name: it passes another family's names, so it disagrees with the creator.
 // If this test fails because it is brittle, delete it.
 func TestNamesCheckIsTheCreatorsFence(t *testing.T) {
 	const key = "ses-1"

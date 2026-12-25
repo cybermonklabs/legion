@@ -27,14 +27,14 @@ func firstJoinSentBack(aState TaskState, joined string) State {
 	}
 }
 
-func joinsOf(effects []Effect, task string) []Join {
-	var joins []Join
+func startsOf(effects []Effect, task string) []Effect {
+	var starts []Effect
 	for _, e := range effects {
-		if e.Kind == EffectJoin && e.Join.Task == task {
-			joins = append(joins, e.Join)
+		if e.Kind == EffectStartCarriedTask && e.CarriedTask == task {
+			starts = append(starts, e)
 		}
 	}
-	return joins
+	return starts
 }
 
 func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
@@ -43,13 +43,11 @@ func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
 		t.Parallel()
 		out, effects := Step(firstJoinSentBack(TaskPassed, ""), NewSettle(300))
 		x := out.Tasks[1]
-		if x.State != TaskRunning || x.At != 1 || x.Wait != WaitJoin || x.JoinAttempt != 2 || x.Pass != 1 {
-			t.Errorf("the settle left x %s at %d waiting %q, attempt %d, Pass %d; want it running at 1, waiting for its "+
-				"join at attempt 2, Pass 1", x.State, x.At, x.Wait, x.JoinAttempt, x.Pass)
+		if x.State != TaskRunning || x.At != 1 || x.Wait != "" || x.JoinAttempt != 2 || x.Pass != 1 {
+			t.Errorf("the settle left x %+v; want it running at step 1, no wait, attempt 2, pass 1", x)
 		}
-		want := []Join{{Task: "x", Attempt: 2, Role: Reviewer, Place: 1, Phase: Reviewing, Carried: true}}
-		if joins := joinsOf(effects, "x"); !reflect.DeepEqual(joins, want) {
-			t.Errorf("the settle asked x's joins %+v (%v); want %+v", joins, kindsOf(effects), want)
+		if starts := startsOf(effects, "x"); len(starts) != 1 || starts[0].RestartReason != "" || starts[0].RestartFrom != "" {
+			t.Errorf("the settle issued %+v; want one launch of x using its saved start", effects)
 		}
 		if row, _ := rowOf(out.Rows, "x", 1, Reviewer); !reflect.DeepEqual(row.Decision, ReviewDecision{}) {
 			t.Errorf("x's reviewer's row after the rejoin holds the decision %+v; want none", row.Decision)
@@ -58,7 +56,7 @@ func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
 	t.Run("a joined head keeps x waiting for its attestation", func(t *testing.T) {
 		t.Parallel()
 		out, effects := Step(firstJoinSentBack(TaskPassed, "x0"), NewSettle(300))
-		if x := out.Tasks[1]; x.Wait != WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 || len(joinsOf(effects, "x")) != 0 {
+		if x := out.Tasks[1]; x.Wait != WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 || len(startsOf(effects, "x")) != 0 {
 			t.Errorf("the settle left x waiting %q, attempt %d, Pass %d (%v); want it still waiting for its attestation "+
 				"at attempt 1, Pass 0, no join", x.Wait, x.JoinAttempt, x.Pass, kindsOf(effects))
 		}
@@ -68,7 +66,7 @@ func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
 		s := firstJoinSentBack(TaskPassed, "")
 		s.Runs = append(s.Runs, Run{Task: "x", Place: 1, Role: Reviewer, Claim: "v", Entry: 1, Given: true})
 		out, effects := Step(s, NewSettle(300))
-		if x := out.Tasks[1]; x.Wait != WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 || len(joinsOf(effects, "x")) != 0 {
+		if x := out.Tasks[1]; x.Wait != WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 || len(startsOf(effects, "x")) != 0 {
 			t.Errorf("the settle left x waiting %q, attempt %d, Pass %d (%v); want it still waiting for its attestation "+
 				"at attempt 1, Pass 0, no join", x.Wait, x.JoinAttempt, x.Pass, kindsOf(effects))
 		}
@@ -76,7 +74,7 @@ func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
 	t.Run("x waits while a is back at its implementation", func(t *testing.T) {
 		t.Parallel()
 		out, effects := Step(firstJoinSentBack(TaskRunning, ""), NewSettle(300))
-		if x := out.Tasks[1]; x.Wait != WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 || len(joinsOf(effects, "x")) != 0 {
+		if x := out.Tasks[1]; x.Wait != WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 || len(startsOf(effects, "x")) != 0 {
 			t.Errorf("the settle left x waiting %q, attempt %d, Pass %d (%v); want it still waiting for its attestation "+
 				"at attempt 1, Pass 0, no join", x.Wait, x.JoinAttempt, x.Pass, kindsOf(effects))
 		}
@@ -92,20 +90,18 @@ func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
 				"for the verifying at attempt 1, Pass 0", x.State, x.Wait, x.JoinAttempt, x.Pass)
 		}
 		for _, e := range effects {
-			if e.Kind == EffectJoin {
-				t.Errorf("while v verifies the settle asked a join of %s (%v); want none", e.Join.Task, kindsOf(effects))
+			if e.Kind == EffectStartCarriedTask {
+				t.Errorf("while v verifies the settle asked to start %s (%v); want none", e.CarriedTask, kindsOf(effects))
 			}
 		}
 		held.Tasks[2].State = TaskDone
 		out, effects := Step(held, NewSettle(400))
 		x := out.Tasks[1]
-		if x.State != TaskRunning || x.At != 1 || x.Wait != WaitJoin || x.JoinAttempt != 2 || x.Pass != 1 {
-			t.Errorf("once v is done the settle left x %s at %d waiting %q, attempt %d, Pass %d; want it running at 1, "+
-				"waiting for its join at attempt 2, Pass 1", x.State, x.At, x.Wait, x.JoinAttempt, x.Pass)
+		if x.State != TaskRunning || x.At != 1 || x.Wait != "" || x.JoinAttempt != 2 || x.Pass != 1 {
+			t.Errorf("once v is done the settle left x %+v; want it running at step 1, no wait, attempt 2, pass 1", x)
 		}
-		want := []Join{{Task: "x", Attempt: 2, Role: Reviewer, Place: 1, Phase: Reviewing, Carried: true}}
-		if joins := joinsOf(effects, "x"); !reflect.DeepEqual(joins, want) {
-			t.Errorf("once v is done the settle asked x's joins %+v (%v); want %+v", joins, kindsOf(effects), want)
+		if starts := startsOf(effects, "x"); len(starts) != 1 || starts[0].RestartReason != "" || starts[0].RestartFrom != "" {
+			t.Errorf("once v is done the settle issued %+v; want one launch of x using its saved start", effects)
 		}
 	})
 }

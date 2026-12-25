@@ -30,15 +30,15 @@ func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 	r := newConflictNoTakeoverLive(t)
 	r.step("step1-the-tester-works-the-assignment-its-phase-handed-it", r.testerWorksItsAssignment)
 	r.step("step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing", r.firstReadSendsNothing)
-	r.step("step3-the-second-read-tells-the-tester-once-and-asks-nobody-to-merge", r.secondReadTellsTheTesterOnce)
-	r.step("step4-the-tester-completes-at-the-head-it-tested-and-reviewing-asks-nothing", r.testerCompletesAtTheTestedHead)
+	r.step("step3-the-second-read-tells-the-tester-once", r.secondReadTellsTheTesterOnce)
+	r.step("step4-the-tester-completes-at-the-head-it-tested", r.testerCompletesAtTheTestedHead)
 }
 
 func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 	t.Helper()
 	r := &conflictNoTakeoverLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-no-takeover.sh",
 		conflictBase, "the issue whose head starts conflicting with its base")}}
-	r.serveGitHub(&liveGitHub{sha: conflictTestedHead, also: conflictRulesFor(conflictBase, true)})
+	r.serveGitHub(&liveGitHub{sha: conflictTestedHead})
 	r.seed()
 	r.bootLogged()
 	return r
@@ -48,8 +48,7 @@ func (r *conflictNoTakeoverLive) seed() {
 	r.t.Helper()
 	r.seedImplementing(conflictTestedHead)
 	r.notices.holds(string(r.token(claim.RoleArchitect)), "ses_architect")
-	r.note("seeded: %s implementing on pull request #%d at %s onto %s, which requires a current head and [%s], with no CI run",
-		r.key, r.number, conflictTestedHead, conflictBase, conflictRequiredCheck)
+	r.note("seeded %s implementing on pull request #%d at %s onto %s", r.key, r.number, conflictTestedHead, conflictBase)
 }
 
 func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
@@ -86,8 +85,7 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Suspend"))
 	r.github.conflicts(true)
 	r.publishBasePush()
-	r.note("drove a push onto %s while the tester's turn runs. GitHub answers %s conflicting with %s, which requires a current head",
-		conflictBase, conflictTestedHead, conflictBase)
+	r.note("drove a push onto %s while the tester's turn runs. GitHub answers %s CONFLICTING", conflictBase, conflictTestedHead)
 	first := r.awaitLogged(conflictFirstReadLine, r.key, testwait.Remaining(t))
 	r.note("read back: the daemon logged %q for %s, head %v against base %v", first.Message, r.key, first.Attrs["head"], first.Attrs["base"])
 	if rows := outboxRowsOfKind(t, r.st.Pool(), r.key, record.OutboxKindConflictConfirm); rows != 1 {
@@ -104,28 +102,21 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the role topics of %s refused %v publishes after the first read, want %v as before it: a first read sends nothing", r.key, refused, r.refused)
 	}
-	if rows := outboxRowsOfKind(t, r.st.Pool(), r.key, record.OutboxKindMergeForward); rows != 0 {
-		t.Fatalf("the outbox holds %d merge-forward messages of %s after the first read, want none", rows, r.key)
+	if pr := r.pullRequestOf(r.key); pr.ConflictingHead != "" {
+		t.Fatalf("the first read confirmed a conflict at %s, want no confirmed conflict yet", pr.ConflictingHead)
 	}
-	r.note("read back: no role topic of %s took a message or refused one, the architect's included, and the outbox holds no merge-forward message of it", r.key)
 	r.heldOn("the first read")
 }
 
 func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	t := r.t
+	r.bringConfirmationDue()
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
 	second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
-	first := r.loggedFor(conflictFirstReadLine, r.key)[0]
-	r.note("read back: the second read ran %s after the first was logged: the daemon logged %q for %s, GitHub answering %v for head %v",
-		second.at.Sub(first.at).Round(time.Second), second.Message, r.key, second.Attrs["mergeable"], second.Attrs["readHead"])
-	confirmed := r.awaitLogged(conflictNoMergeLine, r.key, bound)
-	if confirmed.Attrs["phase"] != string(phase.Testing) || confirmed.Attrs["head"] != conflictTestedHead ||
-		confirmed.Attrs["required"] != "["+conflictRequiredCheck+"]" || confirmed.Attrs["green"] != "[]" {
-		t.Fatalf("the daemon logged %q for %s with %v, want the confirmed conflict of %s in testing, [%s] required and nothing green",
-			confirmed.Message, r.key, confirmed.Attrs, conflictTestedHead, conflictRequiredCheck)
+	r.note("read back: the second read found %v at head %v", second.Attrs["mergeable"], second.Attrs["readHead"])
+	if second.Attrs["mergeable"] != string(record.MergeabilityConflicting) || second.Attrs["readHead"] != conflictTestedHead {
+		t.Fatalf("second read = %+v, want CONFLICTING at %s", second.Attrs, conflictTestedHead)
 	}
-	r.note("read back: the daemon logged %q for %s: head %v, phase %v, required %v, green %v",
-		confirmed.Message, r.key, confirmed.Attrs["head"], confirmed.Attrs["phase"], confirmed.Attrs["required"], confirmed.Attrs["green"])
 
 	notice := record.ConflictNotice(&record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: conflictTestedHead, Base: conflictBase})
 	if told := r.awaitHeard(claim.RoleTester, 1, bound); told[0].Message != notice {
@@ -145,7 +136,7 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 		t.Fatalf("the role topics of %s refused %v publishes, want %v as before the first read: the daemon sent nothing to a role nobody holds", r.key, refused, r.refused)
 	}
 	r.note("read back: no other role topic of %s took a message, the architect's included, and none refused a publish", r.key)
-	r.nothingAsked(r.key, conflictTestedHead)
+	r.conflictStillRecorded()
 	if got := r.issue(r.key); got.Phase != phase.Testing {
 		t.Fatalf("%s is in %s after the confirmed conflict, want testing: a conflict moves no issue", r.key, got.Phase)
 	}
@@ -166,8 +157,7 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	launch := r.awaitLaunch(r.token(claim.RoleReviewer))
 	r.note("read back: the move started the reviewer, launch %d", launch.Generation)
 
-	time.Sleep(liveSettle)
-	r.nothingAsked(r.key, conflictTestedHead)
+	r.conflictStillRecorded()
 	r.published(r.key)
 	var red []record.Notice
 	for _, notice := range r.architectNoticesSince() {
@@ -178,7 +168,7 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 		r.note("read back: the architect's role topic also took a %s notice of the %s's %s", notice.Kind, notice.Role, notice.Phase)
 	}
 	if len(red) != 0 {
-		t.Fatalf("the architect was told the checks-red notices %+v on the move into reviewing, want none: no merge forward is asked there", red)
+		t.Fatalf("the architect was told the checks-red notices %+v on the move into reviewing, want none", red)
 	}
 	heard := r.heardOn(r.key)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
@@ -190,28 +180,14 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the role topics of %s refused %v publishes on the move into reviewing, want %v as before it: nothing was sent to the reviewer", r.key, refused, r.refused)
 	}
-	r.note("read back over %s: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", liveSettle)
+	r.note("read back after the outbox messages finished: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice")
 }
 
-func (r *conflictNoTakeoverLive) nothingAsked(issue, head string) {
-	t := r.t
-	t.Helper()
-	if asked := r.loggedFor(conflictAskedLine, issue); len(asked) != 0 {
-		t.Fatalf("the daemon logged %q for %s with %v, want no merge forward asked", asked[0].Message, issue, asked[0].Attrs)
+func (r *conflictNoTakeoverLive) conflictStillRecorded() {
+	r.t.Helper()
+	if pr := r.pullRequestOf(r.key); pr.ConflictingHead != conflictTestedHead {
+		r.t.Fatalf("the record of #%d holds conflicting head %q, want %q", pr.Number, pr.ConflictingHead, conflictTestedHead)
 	}
-	if sent := r.mergeForwardsLogged(issue); len(sent) != 0 {
-		t.Fatalf("the daemon logged %q for %s naming the %v, want no merge-forward message to any role", sent[0].Message, issue, sent[0].Attrs["role"])
-	}
-	if rows := outboxRowsOfKind(t, r.st.Pool(), issue, record.OutboxKindMergeForward); rows != 0 {
-		t.Fatalf("the outbox holds %d merge-forward messages of %s, want none", rows, issue)
-	}
-	pr := r.pullRequestOf(issue)
-	if pr.ConflictingHead != head || pr.MergeForward != nil {
-		t.Fatalf("the record of #%d holds conflicting head %q and merge forward %+v, want the conflict of %s recorded and no merge forward",
-			pr.Number, pr.ConflictingHead, pr.MergeForward, head)
-	}
-	r.note("read back: the daemon logged no merge forward asked of %s and no merge-forward message, the outbox holds no merge-forward row of it, and its record holds %s conflicting with %s and no merge forward",
-		issue, pr.ConflictingHead, pr.Base)
 }
 
 func (r *conflictNoTakeoverLive) heldOn(what string) {

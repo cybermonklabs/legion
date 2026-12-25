@@ -521,7 +521,7 @@ func TestGoalAttributesOneJobFailedTargetWithoutInventingAnInputKey(t *testing.T
 	land := r.Landed[0]
 	land.Evidence = e
 	var out result
-	goalCheckEvidence(r, land, "staging run", &out)
+	goalCheckEvidence(r, land, "staging run", nil, &out)
 	if len(out.failures) != 1 || !strings.Contains(strings.Join(out.summary, "\n"), label) {
 		t.Fatalf("failures = %q, summary = %q; want red job and failed label %s without inferring input keys", out.failures, out.summary, label)
 	}

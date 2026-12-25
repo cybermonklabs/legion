@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -321,7 +321,7 @@ func newCounterTermRig(t *testing.T, owns bool) *termWeightRig {
 
 func ownTermWeightRig(t *testing.T, r *termWeightRig) {
 	t.Helper()
-	relays, err := startSessionRelays(r.deps.consumers, r.harness.config)
+	relays, err := startSessionRelays(r.deps.consumers, r.harness.config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

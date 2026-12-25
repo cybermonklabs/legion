@@ -214,30 +214,25 @@ func (r *ownerStepsRig) lastStartRows(key string, role claim.Role) map[string]in
 	return started
 }
 
-func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
+func TestABootResumesNoStoppedStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
 		t.Parallel()
-		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
-		r.on(r.issues[1].key)
-		parent := r.holdForChildren()
-		startedBefore := map[string]map[string]int64{stopped: r.lastStartRows(stopped, ""), parent: r.lastStartRows(parent, "")}
+		startedBefore := r.lastStartRows(stopped, "")
 		r.restartWith(func() {})
 		r.waitBootsRepaired(2)
-		for _, key := range []string{stopped, parent} {
-			if starts := r.startsQueued(key, ""); starts != 0 {
-				t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
-			}
-			if started := r.lastStartRows(key, ""); !maps.Equal(started, startedBefore[key]) {
-				t.Fatalf("the second boot ran a start on %s (newest start rows %v, before %v), want none: it is held", key, started, startedBefore[key])
-			}
-			if launches := r.issueLaunches(key); len(launches) != 0 {
-				t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
-			}
+		if starts := r.startsQueued(stopped, ""); starts != 0 {
+			t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, stopped)
+		}
+		if started := r.lastStartRows(stopped, ""); !maps.Equal(started, startedBefore) {
+			t.Fatalf("the second boot ran a start on %s (newest start rows %v, before %v), want none: it is held", stopped, started, startedBefore)
+		}
+		if launches := r.issueLaunches(stopped); len(launches) != 0 {
+			t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, stopped)
 		}
 		r.holds(stopped, record.HoldTaskStopped)
-		r.holds(parent, record.HoldForChildren)
 		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
 			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
 		}
@@ -286,17 +281,6 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	})
 	r.holds(r.key, record.HoldTaskStopped)
 	delete(r.claims, tester.token)
-	return r.key
-}
-
-func (r *ownerStepsRig) holdForChildren() string {
-	r.t.Helper()
-	r.givePlan("implementer", "reviewer")
-	r.openGate(phase.Implementing)
-	r.seedChildInReviewing()
-	r.runStep("implementer", answerPass, phase.Reviewing)
-	r.runStep("reviewer", answerPass, phase.Held)
-	r.holds(r.key, record.HoldForChildren)
 	return r.key
 }
 

@@ -127,11 +127,12 @@ func (w *rewriteWordingRead) treeField(text texttrees.AskText) *displaymodel.Dis
 }
 
 type askRewriteRead struct {
-	State    string             `json:"state"`
-	By       string             `json:"by"`
-	At       time.Time          `json:"at"`
-	Original rewriteWordingRead `json:"original"`
-	Reason   string             `json:"reason,omitempty"`
+	State        string             `json:"state"`
+	By           string             `json:"by"`
+	At           time.Time          `json:"at"`
+	Original     rewriteWordingRead `json:"original"`
+	Reason       string             `json:"reason,omitempty"`
+	Instructions string             `json:"instructions,omitempty"`
 }
 
 func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
@@ -142,6 +143,7 @@ func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
 			Title: original.Title, Body: original.Body,
 			Options: askOptionReads(original.Options), Multiple: original.Multiple,
 		},
+		Instructions: rewrite.Instructions,
 	}
 }
 

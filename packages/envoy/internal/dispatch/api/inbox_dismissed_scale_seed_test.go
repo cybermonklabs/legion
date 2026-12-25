@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismissedScaleShape {
@@ -37,7 +39,7 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 	readDismissedScaleAgentThreads(t, shape, dismissedScaleAgentInboxLabel, dismissedScaleReadAgents)
 	dismissedScaleCommentPairs(t, shape, dismissedScaleMarkLabel, dismissedScaleMarkAll, dismissedScaleMarkAge)
 
-	if _, err := database.Pool.Exec(context.Background(), "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze %s: %v", name, err)
 	}
 
