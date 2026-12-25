@@ -100,6 +100,12 @@ require_test_pg_dsn() {
     refuse "$db_host"
 }
 
+clear_driver_env() {
+  unset LEGION_TEST_NATS_URLS LEGION_TEST_NATS_MONITOR_URLS
+  unset OMP_SESSION_ID OMP_SESSION_STORAGE OMP_SESSION_SQL_DSN OMP_SESSION_SQL_DSN_FILE OMP_CONFIG_ROOT OMP_PROFILE \
+    PI_PROFILE PI_SESSION_FILE PI_SESSION_ID PI_CONFIG_FILES PI_CONFIG_DIR PI_CODING_AGENT_DIR PI_SHELL_PREFIX PI_TOOL_CALL_ID
+}
+
 start_nats_broker() {
   mkdir -p "$work/nats-store"
   : >"$evidence/nats.log"

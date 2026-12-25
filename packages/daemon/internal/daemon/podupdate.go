@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -1396,46 +1397,97 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 
 func (s *supervision) replacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
-		claims, err := s.supervisor.IssueClaims(ctx, issue)
+		current, err := s.readReplacementEligibility(ctx, issue, round, read)
 		if err != nil {
-			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
-		}
-		told, live := s.liveGroup(claimsOf(claims, issue))
-		clock, err := s.clockWithHoldsNow(ctx, issue, live)
-		if err != nil {
-			return fmt.Errorf("%w: the holds of a project's pause on the pod of %s cannot be read: %w", errReplacementNotDue, issue, err)
-		}
-		if held := heldClaims(live, round, clock); len(held) > 0 {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, strings.Join(holdNames(held), ", "))
-		}
-		if clock.held() {
-			return fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
-		}
-		if s.decidingWhilePaused(clock.deciding) {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, decidingWhilePausedKeeps(clock.deciding.role))
-		}
-		if err := allHeadsRefusal(issue, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock, read); err != nil {
 			return err
 		}
-		if turned := turnsSince(live, read.at); len(turned) > 0 {
-			return fmt.Errorf("%w: %s started a turn after the read of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
+		if confirmed := current.waived; len(confirmed) > 0 {
+			if err := s.confirmEndsWithoutReports(ctx, confirmed); err != nil {
+				return err
+			}
+			current, err = s.readReplacementEligibility(ctx, issue, round, read)
+			if err != nil {
+				return err
+			}
+			for _, c := range current.waived {
+				if !slices.ContainsFunc(confirmed, func(prior supervise.Claim) bool {
+					return prior.Token == c.Token && prior.Generation == c.Generation && prior.Locator.Incarnation == c.Locator.Incarnation
+				}) {
+					return fmt.Errorf("%w: the exit of %s has not been confirmed for its missing activity report", errReplacementNotDue, roundClaimName(c.Role, c.Token))
+				}
+			}
 		}
-		*ended = readRoundEnd(told, round, clock)
-		unanswered, working, background := readRoundEnd(live, round, clock).holding()
-		if len(unanswered) > 0 {
-			return fmt.Errorf("%w: %s has not answered it, or its machine was deciding something", errReplacementNotDue, strings.Join(namesOf(unanswered), ", "))
-		}
-		if len(working) > 0 {
-			return fmt.Errorf("%w: the turn of %s runs now", errReplacementNotDue, strings.Join(working, ", "))
-		}
-		if background.holds() {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
-		}
+		*ended = current.ended
 		if err := s.useRoundConfirmation(ctx, issue, round, read); err != nil {
 			return err
 		}
-		return s.holdRoundMembers(ctx, round, read.operation, told)
+		return s.holdRoundMembers(ctx, round, read.operation, current.members)
 	}
+}
+
+type replacementEligibility struct {
+	members, waived []supervise.Claim
+	ended           roundEnd
+}
+
+func (s *supervision) readReplacementEligibility(ctx context.Context, issue, round string, read workspaceRead) (replacementEligibility, error) {
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
+	if err != nil {
+		return replacementEligibility{}, fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
+	}
+	told, live := s.liveGroup(claimsOf(claims, issue))
+	clock, err := s.clockWithHoldsNow(ctx, issue, live)
+	if err != nil {
+		return replacementEligibility{}, fmt.Errorf("%w: the holds of a project's pause on the pod of %s cannot be read: %w", errReplacementNotDue, issue, err)
+	}
+	if held := heldClaims(live, round, clock); len(held) > 0 {
+		return replacementEligibility{}, fmt.Errorf("%w: %s", errReplacementNotDue, strings.Join(holdNames(held), ", "))
+	}
+	if clock.held() {
+		return replacementEligibility{}, fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
+	}
+	if s.decidingWhilePaused(clock.deciding) {
+		return replacementEligibility{}, fmt.Errorf("%w: %s", errReplacementNotDue, decidingWhilePausedKeeps(clock.deciding.role))
+	}
+	if err := allHeadsRefusal(issue, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock, read); err != nil {
+		return replacementEligibility{}, err
+	}
+	if turned := turnsSince(live, read.at); len(turned) > 0 {
+		return replacementEligibility{}, fmt.Errorf("%w: %s started a turn after the read of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
+	}
+	liveEnd := readRoundEnd(live, round, clock)
+	unanswered, working, background := liveEnd.holding()
+	if len(unanswered) > 0 {
+		return replacementEligibility{}, fmt.Errorf("%w: %s has not answered it, or its machine was deciding something", errReplacementNotDue, strings.Join(namesOf(unanswered), ", "))
+	}
+	if len(working) > 0 {
+		return replacementEligibility{}, fmt.Errorf("%w: the turn of %s runs now", errReplacementNotDue, strings.Join(working, ", "))
+	}
+	if background.holds() {
+		return replacementEligibility{}, fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
+	}
+	current := replacementEligibility{members: told, ended: readRoundEnd(told, round, clock)}
+	if !liveEnd.past {
+		for _, c := range live {
+			if inRoundPod(c, round) && reportWaivedByProcessEnd(c) {
+				current.waived = append(current.waived, c)
+			}
+		}
+	}
+	return current, nil
+}
+
+func (s *supervision) confirmEndsWithoutReports(ctx context.Context, waived []supervise.Claim) error {
+	for _, c := range waived {
+		observation, err := s.runtime.Probe(ctx, *c.Locator)
+		if err != nil {
+			return fmt.Errorf("%w: cannot confirm the exit of %s, whose activity report is missing: %w", errReplacementNotDue, roundClaimName(c.Role, c.Token), err)
+		}
+		if observation.Kind != runtime.Gone || observation.Locator.Claim != c.Token || observation.Locator.Incarnation != c.Locator.Incarnation {
+			return fmt.Errorf("%w: the runtime did not confirm the exit of %s, whose activity report is missing (read %q)", errReplacementNotDue, roundClaimName(c.Role, c.Token), observation.Kind)
+		}
+	}
+	return nil
 }
 
 func (s *supervision) holdRoundMembers(ctx context.Context, round, operation string, group []supervise.Claim) (result error) {
@@ -1932,6 +1984,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	plans := s.readPodPlanRoles(ctx, issue, waiting, roles)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
 	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, roles, plans)...)
+	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		return nil, err
@@ -2656,6 +2709,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	}
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
 	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, claimRoles, plans)...)
+	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -2730,6 +2784,28 @@ func reviewCommitsLack(rt runtime.Runtime, issue, pod string, role claim.Role, p
 		return runtime.DriftReason{}, false
 	}
 	live, reason, lacks := podReviews.PodLacksReviewCommits(issue, role)
+	return reason, lacks && live == pod
+}
+
+func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []supervise.Claim) runtime.DriftReasons {
+	var reasons runtime.DriftReasons
+	for _, c := range group {
+		if reason, waits := sha256ReviewHeadLack(rt, issue, pod, c); waits {
+			reasons = reasons.Union(reason)
+		}
+	}
+	return reasons
+}
+
+// sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
+// repository's 64-digit head and the pod's role-init cannot prepare one (the sandbox's
+// reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
+func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
+	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
+	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || len(c.ReviewLaunchHead) != 64 || !commitid.Valid(c.ReviewLaunchHead) {
+		return runtime.DriftReason{}, false
+	}
+	live, reason, lacks := heads.PodLacksSHA256ReviewHeads(issue)
 	return reason, lacks && live == pod
 }
 
@@ -2835,6 +2911,9 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, podPlanRoles{}).Any()
 		if !waits {
 			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
+		}
+		if !waits {
+			_, waits = sha256ReviewHeadLack(rt, issue, pod, c)
 		}
 		if waits {
 			older(c.AwaitsPodSince)
@@ -3279,11 +3358,18 @@ func (h backgroundHold) refusal() string {
 func backgroundClaims(group []supervise.Claim, round string) backgroundHold {
 	var hold backgroundHold
 	for _, c := range group {
-		if inRoundPod(c, round) {
-			hold.weigh(c)
+		if !inRoundPod(c, round) || reportWaivedByProcessEnd(c) {
+			continue
 		}
+		hold.weigh(c)
 	}
 	return hold
+}
+
+func reportWaivedByProcessEnd(c supervise.Claim) bool {
+	ended := c.ProcessEndedAt()
+	return !c.Gone() && !ended.IsZero() && !c.LastTurnStart.After(ended) &&
+		claim.ReadSessionWork(c.ActivityAt, c.LastTurnStart, c.ActivityBackground) == claim.WorkUnreported
 }
 
 func (h *backgroundHold) weigh(c supervise.Claim) {

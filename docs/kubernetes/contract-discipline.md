@@ -218,6 +218,8 @@ A pod recorded at the floor or above it gets no floor kind, and neither does a p
 A release raises the floor when a pod made by an older daemon can no longer run a role under it: for example a break in that pod's launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi loading the daemon's plugin pair.
 A release that breaks a pod with no record raises the floor above the first floor.
 A release that raises no floor reaches each running issue pod at its idle release, when the issue's next pod is made on the configured image ([Idle release](idle-release.md#idle-release)).
+An Oh My Pi Resume into a kept issue pod whose template records a contract other than this daemon's, or one that does not read as a number, installs the pair above, so the relaunched process registers on this daemon's contract even where the claim's own record names it already, as after a prompt-failure retire.
+A pod that records this daemon's contract installs nothing, whatever image it runs, and a pod with no record is judged by its image.
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
 
 The contract floor is the `one-call-completion` entry (id 20261218082828):
@@ -287,6 +289,10 @@ A task or message held for such a role whose process runs in the pod dates that 
 The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before a review role the issue's plan defines starts, because its role-init prepares no recorded review commits for that role`.
 This does not raise the project's general API floor, and it delays no reviewer, tester, implementer, architect or controller start.
+
+A review at a SHA-256 repository's 64-digit head needs a pod made at or above contract entry `20261224203006_sha256-review-heads`, whose role-init prepares such a head (`sandbox.Contracts.SHA256ReviewHeadsGap`); an older pod's role-init refuses any head but 40 digits, for every review role, the built-in reviewer included.
+The Sandbox runtime refuses a review launch at a 64-digit head into an older pod until the pod's update round replaces it (`reviewRoleAwaitsCommits`), and the daemon's pod-update sweep gives that missing capability as a reason for each claim whose launch waits on the pod at a 64-digit head (`sha256ReviewHeadsDrift`, `internal/daemon/podupdate.go`), so the normal update round opens over it and the launch starts in the replacement.
+A review at a 40-digit head still starts in an older pod.
 
 Pin the daemon and matching worker image together.
 A retained pod on another image whose maker is below the task-branch-adoption threshold resumes no Oh My Pi session (`resumeDirectoryUnknown`); the claim starts a fresh session instead ([Resume](session-store.md#resume)).
