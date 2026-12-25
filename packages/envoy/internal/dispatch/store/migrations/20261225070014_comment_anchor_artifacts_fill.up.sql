@@ -1,7 +1,7 @@
--- 20261223201214_comment_anchor_artifacts_fill.up.sql
+-- 20261225070014_comment_anchor_artifacts_fill.up.sql
 --
 -- The comment-anchor-artifacts-fill release pass's fill of comment_anchor_artifacts
--- (20261223201213), which envoy-dispatch migrate or a step-off boot runs, for the comments stored
+-- (20261225070013), which envoy-dispatch migrate or a step-off boot runs, for the comments stored
 -- before its triggers went live: its cursor row and the function one batch of it runs
 -- (store.FillCommentAnchorArtifacts). It touches no table but the one it creates.
 
@@ -9,7 +9,7 @@
 -- comments_pkey's order, null before its first batch. The fill is owed while the row is there,
 -- and its last batch, the one that finds no anchored comment of an issue above the cursor, deletes
 -- it, so a run of the pass after the fill has finished reads one empty table and stops. As
--- 20261223201201's cursor is, it is inserted here whatever comments holds: a database created empty
+-- 20261225070001's cursor is, it is inserted here whatever comments holds: a database created empty
 -- owes a fill of nothing, which the pass's first run finds and deletes in one batch.
 create table comment_anchor_artifacts_fill (
   singleton boolean primary key default true check (singleton),
@@ -74,3 +74,17 @@ begin
   return cardinality(batch);
 end;
 $$;
+
+-- The read role dispatch_reader reads a table a migration adds only once that migration grants it
+-- the table's columns by name, and never a credential (store's dispatch_reader_test.go); a
+-- deployment whose migration login cannot make roles makes the role first.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    create role dispatch_reader nologin;
+  end if;
+exception when duplicate_object or unique_violation then
+  null;
+end
+$$;
+grant select (singleton, id) on comment_anchor_artifacts_fill to dispatch_reader;
