@@ -16,8 +16,8 @@ import {
   readReceipt,
   record,
   requestFor,
+  requestIn,
   requireEvidence,
-  requireRequest,
   type Scenario,
   scenarioIn,
   schema,
@@ -342,8 +342,8 @@ async function waitRemote(config: Coordination, directory: string, request: Requ
 async function main() {
   const [command, arg, extra] = process.argv.slice(2);
   requireEvidence(
-    extra === undefined && (command === "request" || (command === "wait" && arg)),
-    "use production-read-request.sh [scenario.json] or production-read-wait.sh <output-slug>"
+    extra === undefined && (command === "request" || command === "wait"),
+    "use production-read-request.sh [scenario.json] or production-read-wait.sh [output-slug]"
   );
   const directory = await privateDirectory();
   requireEvidence(
@@ -357,29 +357,28 @@ async function main() {
     "the recorded scenario mode or origin differs from the read environment"
   );
   const config = scenario.mode === "deployment" ? coordination(scenario) : undefined;
-  const request = requestFor(scenario, scenarioSha256, config?.issue ?? null);
-  const { outputSlug } = namesFor(request, 1);
-  const sql = sqlFor(scenario);
-  const requestPath = join(directory, "read-request.json");
-  const sqlPath = join(directory, "doc-updates-read.sql");
   if (command === "request") {
-    await writeFile(sqlPath, sql, { flag: "wx", mode: 0o600 });
+    const request = requestFor(scenario, scenarioSha256, config?.issue ?? null);
+    const sql = sqlFor(scenario);
+    await writeFile(join(directory, "doc-updates-read.sql"), sql, { flag: "wx", mode: 0o600 });
     if (config !== undefined) await publish(config, directory, request, sql, 1);
-    await putJson(requestPath, { ...request, coordinationOrigin: config?.origin ?? null });
-    console.log(outputSlug);
+    await putJson(join(directory, "read-request.json"), {
+      ...request,
+      coordinationOrigin: config?.origin ?? null,
+    });
+    console.log(namesFor(request, 1).outputSlug);
     return;
   }
 
-  requireEvidence(arg === outputSlug, "the output slug does not belong to this scenario");
-  const held: unknown = JSON.parse((await readPrivateFile(requestPath)).toString("utf8"));
-  requireRequest(held, request);
-  requireEvidence(
-    record(held) && held.coordinationOrigin === (config?.origin ?? null),
-    "the coordination origin changed after the read request"
+  const { request, coordinationOrigin, outputSlug, sql } = await requestIn(
+    directory,
+    scenario,
+    scenarioSha256,
+    arg
   );
   requireEvidence(
-    (await readPrivateFile(sqlPath)).equals(Buffer.from(sql)),
-    "the SQL file differs from the approved query"
+    request.issue === (config?.issue ?? null) && coordinationOrigin === (config?.origin ?? null),
+    "the coordination issue or origin changed after the read request"
   );
   const { captured, attempt } =
     config === undefined

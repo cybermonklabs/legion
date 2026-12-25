@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,6 +133,8 @@ for (const compact of [false, true]) {
   );
 }
 
+const writableSend = { status: 101, scope: "read-write", sent: true } as const;
+
 for (const [control, marker, failingCheck] of [
   ["delete_count_fence_off", "B", "second page socket closes with 4410"],
   ["capability_check_off", "D", "raw socket gets 409 EARLIER_PAGE_REFUSED"],
@@ -143,7 +145,8 @@ for (const [control, marker, failingCheck] of [
     for (const doc of scenario.documents) {
       const check = doc.checks.find(({ name }) => name === failingCheck);
       if (check) check.passed = false;
-      if (marker === "D") doc.rawSocket = { status: 101, scope: "read-write", sent: true };
+      if (marker === "B") doc.bReplay = writableSend;
+      if (marker === "D") doc.rawSocket = writableSend;
     }
     const observed = verdict(
       scenario,
@@ -172,7 +175,8 @@ for (const [control, marker, failingCheck] of [
       if (!changed) throw new Error(`Missing test observation ${name}`);
       changed.passed = false;
       for (const doc of missedLifecycle.documents) {
-        if (marker === "D") doc.rawSocket = { status: 101, scope: "read-write", sent: true };
+        if (marker === "B") doc.bReplay = writableSend;
+        if (marker === "D") doc.rawSocket = writableSend;
       }
       const reading = verdict(
         missedLifecycle,
@@ -194,6 +198,28 @@ for (const missing of ["A", "C"] as const) {
     );
     expect(result.verdict).toBe("FAIL");
     expect(result.documents[1]?.texts?.[missing]).toBe(false);
+  });
+}
+
+for (const [name, replay] of [
+  ["missing", undefined],
+  ["refused", { status: 409, sent: false }],
+  ["read-only", { status: 101, scope: "readonly", sent: false }],
+  ["writable but unsent", { status: 101, scope: "read-write", sent: false }],
+] as const) {
+  test(`the B control is NORESULT when the CLI document replay is ${name}`, () => {
+    const scenario = run("delete_count_fence_off");
+    const [pageDoc, cliDoc] = scenario.documents;
+    pageDoc.bReplay = writableSend;
+    if (replay !== undefined) cliDoc.bReplay = replay;
+    cliDoc.rawSocket = writableSend;
+    const result = verdict(
+      scenario,
+      output(...scenario.documents.flatMap((doc) => rows(doc, ["A", "C", "B"])))
+    );
+    expect(result.documents.map(({ texts }) => texts?.B)).toEqual([true, true]);
+    expect(result.verdict).toBe("NORESULT");
+    expect(result.reasons).toEqual([expect.stringContaining("cli: saved B replay did not send B")]);
   });
 }
 
@@ -397,49 +423,119 @@ test("reads authentic stdout but refuses a different query, origin, output or ps
   expect(() => checkedOutput(complete, raw.subarray(0, raw.length - 1))).toThrow();
 });
 
-test("the local wait never executes a substituted SQL file or leaves the test database", () => {
+test("wait and decode use the saved request without a slug and refuse invalid handoffs", () => {
   const directory = mkdtempSync(join(tmpdir(), "safe-delete-read-"));
   const tripwire = join(directory, "psql-launched");
   const psql = join(directory, "psql");
+  const requestPath = join(directory, "read-request.json");
+  const sqlPath = join(directory, "doc-updates-read.sql");
+  const finalPath = join(directory, "final.json");
   const scenario = run();
-  const entry = fileURLToPath(new URL("./production-read.ts", import.meta.url));
+  const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
+  const slug = "safe-delete-2ec1e6fd-e4e7-49cf-acbd-46a33fcd3c2d-1-doc-updates-output-json";
   const env = {
     ...process.env,
     DISPATCH_CHECK_DIR: directory,
     DISPATCH_CHECK_MODE: "test",
     DISPATCH_CHECK_DATABASE_URL: "postgres://127.0.0.1:5432/test",
     DISPATCH_URL: scenario.origin,
+    DISPATCH_CHECK_BEARER: "check-bearer-sentinel",
+    DISPATCH_TOKEN: "dispatch-token-sentinel",
+    DISPATCH_TOKEN_FILE: "dispatch-token-file-sentinel",
+    DATABASE_URL: "database-url-sentinel",
     PATH: directory,
     TRIPWIRE: tripwire,
   };
-  try {
-    writeFileSync(psql, '#!/bin/sh\nprintf "launched\\n" > "$TRIPWIRE"\nexit 7\n', { mode: 0o700 });
-    expect(spawnSync(psql, [], { env }).status).toBe(7);
-    expect(existsSync(tripwire)).toBe(true);
-    rmSync(tripwire);
-    writeFileSync(join(directory, "scenario.json"), JSON.stringify(scenario), { mode: 0o600 });
-    const request = spawnSync(process.execPath, [entry, "request"], { env, encoding: "utf8" });
-    expect(request.status, request.stderr).toBe(0);
-    const slug = request.stdout.trim();
-    expect(slug).not.toBe("");
-    const wait = [entry, "wait", slug];
-    const wrongOrigin = spawnSync(process.execPath, wait, {
-      env: { ...env, DISPATCH_URL: "http://127.0.0.1:8778" },
+  const invoke = (path: string, args: string[], environment = env) =>
+    spawnSync(process.execPath, [fileURLToPath(new URL(path, import.meta.url)), ...args], {
+      env: environment,
+      encoding: "utf8",
     });
-    expect(wrongOrigin.status).toBe(3);
+  const wait = (args: string[] = [], environment = env) =>
+    invoke("./production-read.ts", ["wait", ...args], environment);
+  const decode = (...args: string[]) => invoke("./decode-updates.ts", ["--from-artifact", ...args]);
+  const refuseWait = (waiting: SpawnSyncReturns<string>, reason: string) => {
+    expect(waiting.status, waiting.stderr).toBe(3);
+    expect(waiting.stderr).toContain(reason);
     expect(existsSync(tripwire)).toBe(false);
-    const remoteDb = spawnSync(process.execPath, wait, {
-      env: {
+  };
+  const refuseDecode = (reason: string, ...args: string[]) => {
+    const decoded = decode(...args);
+    expect(decoded.status, decoded.stderr).toBe(3);
+    expect(decoded.stderr).toContain(reason);
+    expect(decoded.stdout.trim()).toBe("UNKNOWN");
+    rmSync(finalPath);
+  };
+  try {
+    writeFileSync(
+      psql,
+      [
+        "#!/bin/sh",
+        'while IFS= read -r line; do printf "%s\\n" "$line"; done > "$TRIPWIRE"',
+        `test -z "\${DISPATCH_CHECK_BEARER+set}\${DISPATCH_TOKEN+set}\${DISPATCH_TOKEN_FILE+set}\${DISPATCH_CHECK_DATABASE_URL+set}\${DATABASE_URL+set}" || exit 7`,
+        `printf '%s' '${raw}'`,
+        "",
+      ].join("\n"),
+      { mode: 0o700 }
+    );
+    writeFileSync(join(directory, "scenario.json"), JSON.stringify(scenario), { mode: 0o600 });
+    const requested = invoke("./production-read.ts", ["request"]);
+    expect(requested.status, requested.stderr).toBe(0);
+    expect(requested.stdout.trim()).toBe(slug);
+    const expectedSql = `select 'checkpoint' as kind, artifact_id, ceiling as version, null::bytea as bytes
+from doc_checkpoints where artifact_id in ('${page}'::uuid, '${cli}'::uuid)
+union all
+select 'update', artifact_id, version, update from doc_updates where artifact_id in ('${page}'::uuid, '${cli}'::uuid)
+order by artifact_id, kind, version;\n`;
+    expect(readFileSync(sqlPath, "utf8")).toBe(expectedSql);
+    refuseWait(wait([`${slug}-wrong`]), "the output slug does not belong");
+    refuseWait(
+      wait([], { ...env, DISPATCH_URL: "http://127.0.0.1:8778" }),
+      "the recorded scenario mode or origin differs"
+    );
+    refuseWait(
+      wait([], {
         ...env,
         DISPATCH_CHECK_DATABASE_URL: "postgres://127.0.0.1:5432/test?hostaddr=192.0.2.1",
-      },
+      }),
+      "the test database URL has an unsupported connection parameter"
+    );
+    writeFileSync(sqlPath, "select 9999;\n");
+    refuseWait(wait(), "the SQL");
+    writeFileSync(sqlPath, expectedSql);
+    const savedRequest = readFileSync(requestPath, "utf8");
+    const alteredRequest = JSON.stringify({
+      ...JSON.parse(savedRequest),
+      scenarioSha256: "0".repeat(64),
     });
-    expect(remoteDb.status).toBe(3);
-    expect(existsSync(tripwire)).toBe(false);
-    writeFileSync(join(directory, "doc-updates-read.sql"), "select 9999;\n");
-    const substituted = spawnSync(process.execPath, wait, { env });
-    expect(substituted.status).toBe(3);
-    expect(existsSync(tripwire)).toBe(false);
+    writeFileSync(requestPath, alteredRequest);
+    refuseWait(wait(), "the read request does not match this scenario");
+    writeFileSync(requestPath, savedRequest);
+
+    const waited = wait();
+    expect(waited.status, waited.stderr).toBe(0);
+    expect(readFileSync(tripwire, "utf8")).toBe(expectedSql);
+    const stdoutPath = join(directory, `${slug}.stdout`);
+    expect(readFileSync(stdoutPath, "utf8")).toBe(raw);
+    refuseDecode("the output slug does not belong", `${slug}-wrong`);
+    writeFileSync(requestPath, alteredRequest);
+    refuseDecode("the read request does not match this scenario");
+    writeFileSync(requestPath, savedRequest);
+    writeFileSync(stdoutPath, raw.replace("artifact_id", "artifact_ix"));
+    refuseDecode("the saved PostgreSQL stdout does not match its length and digest");
+    writeFileSync(stdoutPath, raw);
+
+    const decoded = decode();
+    expect(decoded.status, decoded.stderr).toBe(0);
+    expect(decoded.stdout.trim()).toBe("PASS");
+    expect(JSON.parse(readFileSync(finalPath, "utf8"))).toMatchObject({
+      verdict: "PASS",
+      evidence: { outputRef: slug, sqlSha256: digest(expectedSql) },
+      documents: [
+        { artifactId: page, texts: expected },
+        { artifactId: cli, texts: expected },
+      ],
+    });
   } finally {
     rmSync(directory, { recursive: true });
   }

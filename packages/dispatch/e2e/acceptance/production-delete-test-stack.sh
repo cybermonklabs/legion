@@ -18,7 +18,6 @@ if [[ ${DISPATCH_E2E_REUSE_SERVERS:-} != 1 ]]; then
   unset DATABASE_URL DISPATCH_E2E_PORT DISPATCH_E2E_NATS_URLS
   exec env DISPATCH_E2E_REAL_BROKER=0 DISPATCH_E2E_PROCESSES=1 DISPATCH_E2E_SIGNIN= \
     DISPATCH_E2E_IDENTITY=cookie \
-    DISPATCH_TEST_SETTLE_DELAY=5s \
     DISPATCH_E2E_PG_BIN="${PGBIN:-${DISPATCH_E2E_PG_BIN:-}}" \
     DISPATCH_E2E_DOCUMENT_DELETE_MODE="project:SDCHECK" \
     bash "$acceptance/with-harness.sh" bash "$acceptance/production-delete-test-stack.sh" "$case_name"
@@ -85,14 +84,14 @@ case "$case_name" in
     ;;
 esac
 
-slug=$(bash "$acceptance/production-read-request.sh" "$scenario")
+slug=$(bash "$acceptance/production-read-request.sh")
 if [[ -z $slug ]]; then
   printf 'NORESULT: Command 2 did not produce an output slug.\n' >&2
   exit 1
 fi
-bash "$acceptance/production-read-wait.sh" "$slug"
+bash "$acceptance/production-read-wait.sh"
 step4=0
-bun "$acceptance/decode-updates.ts" --from-artifact "$slug" || step4=$?
+bun "$acceptance/decode-updates.ts" --from-artifact || step4=$?
 final=$DISPATCH_CHECK_DIR/final.json
 for file in "$scenario" "$final"; do
   [[ -r $file ]] || continue

@@ -31,9 +31,9 @@ From `packages/dispatch`, run the following four commands in order:
 
 ```bash
 status=0; bash e2e/acceptance/production-delete-check.sh || status=$?
-test "$status" -eq 4 && slug=$(bash e2e/acceptance/production-read-request.sh "$DISPATCH_CHECK_DIR/scenario.json") &&
-  bash e2e/acceptance/production-read-wait.sh "$slug" &&
-  bun e2e/acceptance/decode-updates.ts --from-artifact "$slug"
+test "$status" -eq 4 && bash e2e/acceptance/production-read-request.sh &&
+  bash e2e/acceptance/production-read-wait.sh &&
+  bun e2e/acceptance/decode-updates.ts --from-artifact
 ```
 
 Exit 4 means the scenario is recorded but the database read is pending.

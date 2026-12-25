@@ -3,25 +3,20 @@ import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/sync-wire";
 import {
   checkedOutput,
-  digest,
   lifecycleChecks,
   type Marker,
   markerNames,
-  namesFor,
   privateDirectory,
   putJson,
   type Receipt,
-  readOrigin,
   readPrivateFile,
   readReceipt,
   record,
-  requestFor,
+  requestIn,
   requireEvidence,
-  requireRequest,
   type Scenario,
   type ScenarioDocument,
   scenarioIn,
-  sqlFor,
   UnknownEvidence,
 } from "./production-read-evidence";
 
@@ -181,7 +176,7 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
 
   if (scenario.control !== "none") {
     const marker = mutations[scenario.control];
-    for (const { path, checks } of scenario.documents) {
+    for (const { path, checks, bReplay } of scenario.documents) {
       for (const name of lifecycleChecks) {
         const check = checks.find((entry) => entry.name === name);
         if (!check?.passed) {
@@ -189,6 +184,14 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
             `${path}: ${name} was not confirmed (${check?.observed ?? "no observation"})`
           );
         }
+      }
+      if (
+        marker === "B" &&
+        (bReplay?.status !== 101 || bReplay.scope !== "read-write" || bReplay.sent !== true)
+      ) {
+        reasons.push(
+          `${path}: saved B replay did not send B (HTTP ${bReplay?.status ?? "unknown"}, scope ${bReplay?.scope ?? "none"}, sent ${bReplay?.sent ?? "unknown"})`
+        );
       }
     }
     if (marker === "D") {
@@ -235,41 +238,19 @@ async function main() {
     | undefined;
   let result: Reading;
   try {
-    const [flag, slug, extra] = process.argv.slice(2);
+    const [flag, requestedSlug, extra] = process.argv.slice(2);
     requireEvidence(
-      flag === "--from-artifact" && slug && extra === undefined,
-      "use --from-artifact <output-slug>"
+      flag === "--from-artifact" && extra === undefined,
+      "use --from-artifact [output-slug]"
     );
     directory = await privateDirectory();
     const held = await scenarioIn(directory);
     scenario = held.scenario;
-    const requestValue: unknown = JSON.parse(
-      (await readPrivateFile(join(directory, "read-request.json"))).toString("utf8")
-    );
-    requireEvidence(
-      record(requestValue) &&
-        (requestValue.issue === null || typeof requestValue.issue === "string"),
-      "the read request has no coordination issue metadata"
-    );
-    const request = requestFor(scenario, held.scenarioSha256, requestValue.issue);
-    requireRequest(requestValue, request);
-    const coordinationOrigin =
-      scenario.mode === "deployment"
-        ? readOrigin(requestValue.coordinationOrigin, "deployment")
-        : null;
-    requireEvidence(
-      requestValue.coordinationOrigin === coordinationOrigin,
-      "the coordination origin was not recorded"
-    );
-    requireEvidence(
-      slug === namesFor(request, 1).outputSlug,
-      "the output slug does not belong to the scenario"
-    );
-    requireEvidence(
-      digest(await readPrivateFile(join(directory, "doc-updates-read.sql"))) ===
-        digest(sqlFor(scenario)),
-      "the saved SQL does not match the requested query"
-    );
+    const {
+      request,
+      coordinationOrigin,
+      outputSlug: slug,
+    } = await requestIn(directory, scenario, held.scenarioSha256, requestedSlug);
     const output: unknown = JSON.parse(
       (await readPrivateFile(join(directory, `${slug}.receipt.json`))).toString("utf8")
     );
