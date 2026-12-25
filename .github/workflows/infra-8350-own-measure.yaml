@@ -1,0 +1,209 @@
+name: INFRA-8350 own targets build measure
+# Scratch branch only: one commit on the head H adds this workflow. It measures what main's CI job
+# (.github/workflows/ci.yaml, ubuntu-24.04, "Build and test") pays for H. First the selection
+# ci.yaml makes for H, built and tested with ci.yaml's flags against main's R2 cache read-only
+# (--noremote_upload_local_results: this job writes nothing to R2). Then, with no remote cache, the
+# targets bazel-diff finds affected: a local disk cache warmed by their build at H's merge base,
+# and their build and test at H. Each run records each action.
+on:
+  push:
+    branches:
+      - "scratch/INFRA-8350-own-*"
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Name the head and the base
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          head=$(git rev-parse HEAD^)
+          git fetch -q --filter=blob:none origin main
+          base=$(git merge-base "$head" FETCH_HEAD)
+          {
+            printf 'OUT=%s\n' "$out"
+            printf 'TESTED_SHA=%s\n' "$head"
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_BASE_KIND=pull-request\n'
+            printf 'REGISTRY_MODE=head\n'
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+            printf 'DISK_CACHE=%s/disk-cache\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+          echo "measured head $head (this commit's parent), base $base (its merge base with main $(git rev-parse FETCH_HEAD)); $(nproc) CPUs; $(free -m | awk '/^Mem:/{print $2}') MiB" | tee "$out/summary.txt"
+          git checkout -q --detach "$head"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          set -euo pipefail
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+
+      - name: Select affected targets as ci.yaml does, and with bazel-diff alone
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
+          shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+          if [[ -n "$shared" ]]; then
+            echo "ci.yaml selects every target (//...): a shared input changed: $(paste -sd ' ' <<< "$shared")" | tee -a "$OUT/summary.txt"
+            printf '//...\n' > "$OUT/selected.txt"
+          else
+            echo "ci.yaml selects bazel-diff's impacted targets: no shared input changed" | tee -a "$OUT/summary.txt"
+          fi
+          git worktree add --quiet --detach "$scratch/base" "$LEGION_BASE_SHA"
+          bazel_bin=$(command -v bazel)
+          bazel-diff generate-hashes --workspacePath "$scratch/base" --bazelPath "$bazel_bin" \
+            --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+            --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+          bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+            --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
+            --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
+          bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
+            --finalHashes "$scratch/head.json" --targetType Rule --output "$OUT/affected.txt"
+          git worktree remove --force "$scratch/base"
+          echo "bazel-diff: $(wc -l < "$OUT/affected.txt") impacted rule targets" | tee -a "$OUT/summary.txt"
+          [[ -f "$OUT/selected.txt" ]] || cp "$OUT/affected.txt" "$OUT/selected.txt"
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+
+      - name: Write the measuring helpers
+        run: |
+          set -euo pipefail
+          cat > "$OUT/measure.sh" <<'SH'
+          # measure NAME SELECTION OUTPUT_BASE_FLAG... -- EXTRA_FLAGS...: ci.yaml's build, then its small tests.
+          measure() {
+            local name=$1 selection=$2; shift 2
+            local startup=()
+            while [[ $1 != -- ]]; do startup+=("$1"); shift; done
+            shift
+            local flags=(--config=ci --remote_download_minimal --skip_incompatible_explicit_targets
+              "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+              "--repo_env=REGISTRY_MODE=$REGISTRY_MODE" "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+              "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA" "--build_metadata=COMMIT_SHA=$TESTED_SHA" --jobs=64 "$@")
+            local start rc=0 trc=0 build_s test_s
+            start=$(date +%s)
+            bazel "${startup[@]}" build "${flags[@]}" --target_pattern_file="$selection" --build_tag_filters=-manual \
+              --build_event_json_file="$OUT/$name-build.bep.json" \
+              --execution_log_json_file="$OUT/$name-build.exec.json" --noexecution_log_sort > "$OUT/$name-build.log" 2>&1 || rc=$?
+            build_s=$(( $(date +%s) - start ))
+            start=$(date +%s)
+            bazel "${startup[@]}" test "${flags[@]}" --target_pattern_file="$selection" --build_tests_only \
+              --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+              --build_event_json_file="$OUT/$name-test.bep.json" \
+              --execution_log_json_file="$OUT/$name-test.exec.json" --noexecution_log_sort > "$OUT/$name-test.log" 2>&1 || trc=$?
+            test_s=$(( $(date +%s) - start ))
+            echo "$name: build exit $rc in $build_s s, test exit $trc in $test_s s; together $(( build_s + test_s )) s against the step's 1200 s and the plan's 780 s" | tee -a "$OUT/summary.txt"
+            grep -hE 'Elapsed time|processes:|Executed' "$OUT/$name-build.log" "$OUT/$name-test.log" | tee -a "$OUT/summary.txt"
+            python3 "$OUT/spawns.py" "$OUT/$name-build.exec.json" "$OUT/$name-test.exec.json" | tee -a "$OUT/summary.txt"
+          }
+          SH
+          cat > "$OUT/spawns.py" <<'PY'
+          import collections, json, sys
+          OWN = ("native_clock", "registry_format", "registry_fold", "registry_test", "gazelle_cache", "registry_head_bazel", "output_base_test")
+          def entries(path):
+              try:
+                  raw = open(path).read()
+              except OSError:
+                  return
+              dec, i = json.JSONDecoder(), 0
+              while i < len(raw):
+                  while i < len(raw) and raw[i].isspace():
+                      i += 1
+                  if i >= len(raw):
+                      break
+                  e, i = dec.raw_decode(raw, i)
+                  yield e
+          def secs(v):
+              return float(v.rstrip("s")) if v else 0.0
+          for path in sys.argv[1:]:
+              by_mnemonic, by_target, own, executed, hits = collections.Counter(), collections.Counter(), collections.Counter(), 0, 0
+              longest = []
+              for e in entries(path):
+                  if e.get("cacheHit") or e.get("remoteCacheHit"):
+                      hits += 1
+                      continue
+                  executed += 1
+                  t = secs(e.get("metrics", {}).get("totalTime"))
+                  label = e.get("targetLabel", "")
+                  key = "@native_clock_carried" if "native_clock_carried//" in label else label
+                  by_mnemonic[e.get("mnemonic")] += t
+                  by_target[key] += t
+                  if "native_clock_carried//" in label or any(o in label for o in OWN):
+                      own[(key, e.get("mnemonic"))] += t
+                  longest.append((t, e.get("mnemonic"), label))
+              print("%s: %d spawns executed (%.0f s of action time), %d from a cache" % (path.rsplit("/", 1)[-1], executed, sum(by_mnemonic.values()), hits))
+              print("  by mnemonic (s): " + ", ".join("%s %.0f" % kv for kv in by_mnemonic.most_common(12)))
+              print("  by target (s): " + ", ".join("%s %.0f" % kv for kv in by_target.most_common(12)))
+              print("  native-clock and registry targets (s): " + ", ".join("%s %s %.0f" % (k[0], k[1], v) for k, v in own.most_common(20)))
+              for t, m, label in sorted(longest, reverse=True)[:12]:
+                  print("  %.1f s %s %s" % (t, m, label))
+          PY
+
+      - name: Build and test this change's own targets as ci.yaml does, against main's R2 cache read-only
+        timeout-minutes: 150
+        run: |
+          set -uo pipefail
+          . "$OUT/measure.sh"
+          printf '//tools/moves/...\n//bazel/go/...\n' > "$OUT/own.txt"
+          measure own "$OUT/own.txt" -- --noremote_upload_local_results
+
+      - name: Count what bazel-remote wrote
+        if: always()
+        run: |
+          set -uo pipefail
+          # Never print the log's lines: they name the bucket. Counts only.
+          log=$RUNNER_TEMP/bazel-remote.log
+          if [[ -r "$log" ]]; then
+            echo "bazel-remote log: $(wc -l < "$log") lines; CAS PUT $(grep -c 'CAS PUT ' "$log"), AC PUT $(grep -c 'AC PUT ' "$log"), lines naming an upload $(grep -ci 'upload' "$log"), CAS GET $(grep -c 'CAS GET ' "$log"), AC GET $(grep -c 'AC GET ' "$log")" | tee -a "$OUT/summary.txt"
+          else
+            echo "no bazel-remote log at $log: the job used no remote cache" | tee -a "$OUT/summary.txt"
+          fi
+
+      - name: Stop isolated test Docker
+        if: always() && steps.test-docker.outcome != 'skipped'
+        run: bash bazel/tools/test-docker.sh stop
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ci-measure
+          path: ${{ runner.temp }}/measure/
+          retention-days: 14
+          if-no-files-found: warn
