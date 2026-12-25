@@ -1,6 +1,7 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -225,7 +226,7 @@ class CaseGraphTests(unittest.TestCase):
                 ),
                 mock.patch.object(stale.subprocess, "check_output", census),
             ):
-                errors = []
+                errors, warnings = [], []
                 stale.check_go(
                     RuleGraph([test_rule(A), test_rule(shard)]),
                     Path("."),
@@ -234,8 +235,81 @@ class CaseGraphTests(unittest.TestCase):
                     changed,
                     owners,
                     errors,
+                    warnings,
                 )
-                self.assertEqual(errors, want)
+                self.assertEqual(errors, [])
+                self.assertEqual(warnings, want)
+
+    def test_go_deletions_warn_and_a_reused_stale_case_cannot_keep_its_cap(self):
+        removed = [f"TestRemoved{i:02}" for i in range(18)]
+        retained = rows(*(row(case=json.dumps([case])) for case in [*removed, "TestKept", "TestReused"]))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "a"
+            package.mkdir()
+            source = package / "a_test.go"
+            source.write_text("package a\n" + "".join(
+                f"func {name}(t *testing.T) {{}}\n" for name in [*removed, "TestKept"]
+            ))
+            subprocess.run(["git", "init", "-q", root], check=True)
+            subprocess.run(["git", "-C", root, "add", "a/a_test.go"], check=True)
+            subprocess.run(
+                ["git", "-C", root, "-c", "user.name=Fixture", "-c",
+                 "user.email=fixture@example.invalid", "commit", "-qm", "base"],
+                check=True,
+            )
+            base = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+            for names, reuse, expected_warnings in (
+                (["TestKept"], False, 18),
+                (["TestKept", "TestReused"], True, 18),
+                ([*removed, "TestKept"], False, 0),
+            ):
+                head = retained if reuse else {
+                    key: entry for key, entry in retained.items()
+                    if key[2] != '["TestReused"]'
+                }
+                with (
+                    self.subTest(names=names),
+                    mock.patch.object(stale, "go_census_request", return_value={"Label": A}),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps(names) + "\n") * 2),
+                ):
+                    problems, warnings = [], []
+                    stale.check_go(
+                        RuleGraph([test_rule(A)]), root, head,
+                        {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                        base=base, before=retained,
+                    )
+                    self.assertEqual(len(warnings), expected_warnings, warnings)
+                    self.assertEqual(len(problems), int(reuse), problems)
+                    if problems:
+                        self.assertIn("TestReused", problems[0])
+
+    def test_bun_row_for_deleted_target_warns_but_cannot_grant_a_new_target_a_cap(self):
+        case = '["a/test.test.ts","example"]'
+        retained = rows(row(case=case, runner="bun"))
+        fragment = "//bazel/casecap/fragments:a/test.tsv"
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            file = root / "bazel/casecap/fragments/a/test.tsv"
+            file.parent.mkdir(parents=True)
+            file.write_text(f"{case}\t122\n")
+            action = test_rule(
+                A, source="//a:test.test.ts", runner="bun",
+                cap=f"$(rlocationpath {fragment})", fragment=fragment,
+            )
+            for rules, ceilings, base_tests, counts in (
+                ([], {}, {A}, (0, 1)),
+                ([action], {A: 122}, set(), (1, 0)),
+                ([action], {A: 122}, {A}, (0, 0)),
+                ([test_rule(A, cap="default")], {A: 122}, {A}, (1, 0)),
+            ):
+                with self.subTest(rules=rules, base_tests=base_tests):
+                    problems, warnings = [], []
+                    defaults = declarations(
+                        RuleGraph(rules), ceilings, retained, root, problems, warnings,
+                    )
+                    compare(retained, retained, defaults, problems, base_tests=base_tests)
+                    self.assertEqual((len(problems), len(warnings)), counts, (problems, warnings))
 
     def test_case_scan_scope_keeps_launch_changes_full(self):
         self.assertEqual(scan_scope({"a/test.ts": "M"}, True), set())

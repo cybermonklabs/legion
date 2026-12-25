@@ -153,13 +153,14 @@ func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, log
 }
 
 func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger *slog.Logger) *SessionConsumers {
+	pullExpires := cmp.Or(max(client.pullExpires, 0), sessionPullExpires)
 	s := &SessionConsumers{
 		client:            client,
 		ackWait:           SessionConsumerAckWait,
 		maxAckPending:     SessionConsumerMaxAckPending,
 		inactiveThreshold: cmp.Or(max(inactiveThreshold, 0), SessionConsumerInactiveThreshold),
-		pullExpires:       sessionPullExpires,
-		pullHeartbeat:     sessionPullHeartbeat,
+		pullExpires:       pullExpires,
+		pullHeartbeat:     min(sessionPullHeartbeat, pullExpires/2),
 		pullClock:         client.pullClock,
 		logger:            cmp.Or(logger, client.log()),
 	}

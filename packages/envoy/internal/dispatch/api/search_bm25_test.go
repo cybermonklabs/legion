@@ -151,7 +151,7 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	for _, spelling := range spellings {
 		accepted, refused := 0, 0
 		for n := 28; n <= 34; n++ {
-			q := spelling(strings.Repeat("-", n))
+			q := spelling(strings.Repeat("- ", n))
 			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', "+searchWebsearchText+")", q)
 			if parseErr == nil {
 				accepted++
@@ -170,7 +170,7 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 			}
 		}
 		if accepted == 0 || refused == 0 {
-			t.Errorf("spelling %q: Postgres accepted %d and refused %d of the counts, so the case tests one side only", spelling("---"), accepted, refused)
+			t.Errorf("spelling %q: Postgres accepted %d and refused %d of the counts, so the case tests one side only", spelling("- - - "), accepted, refused)
 		}
 	}
 }
