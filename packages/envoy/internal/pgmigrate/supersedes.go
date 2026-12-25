@@ -51,7 +51,7 @@ func readSupersedes(name, sql string) (*Identity, error) {
 			problems = append(problems, fmt.Errorf("migration %s line %d: a migration may declare only one supersedes line", name, line))
 			return
 		}
-		identity = &Identity{Name: match[1], Checksum: match[2]}
+		identity = nil
 	}
 	_ = scanSQL(sql, func(token sqlToken) error {
 		switch token.kind {
