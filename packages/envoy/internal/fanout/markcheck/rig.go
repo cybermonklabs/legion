@@ -116,9 +116,10 @@ type Rig struct {
 }
 
 // StartRig starts the joined rig of o, with the checks' settings at the build's scale, fan-out's
-// stores and catch-up's made, each partition's durable on ENVOY_NOTIFICATIONS made as provisioning
-// makes it, and the owner stand-in reading its lane; neither fan-out nor catch-up runs until the
-// case starts it (StartFanout, StartCatchup).
+// stores and catch-up's made, envoy_session_positions keeping a position for the checks'
+// PositionKeep, each partition's durable on ENVOY_NOTIFICATIONS made as provisioning makes it, and
+// the owner stand-in reading its lane; neither fan-out nor catch-up runs until the case starts it
+// (StartFanout, StartCatchup).
 func StartRig(t *testing.T, o RigOptions) *Rig {
 	t.Helper()
 	settings := fanouttest.Settings(t, scaleAllowed, scale)
@@ -136,6 +137,7 @@ func StartRig(t *testing.T, o RigOptions) *Rig {
 		NotificationsAge: settings.NotificationsAge, Partitions: partitions, Marks: true, PresenceAge: settings.PresenceAge, Owners: o.Owners,
 		MarksMaxBytes: o.MarksMaxBytes, EndsMaxBytes: o.EndsMaxBytes,
 	})
+	keepPositions(t, ops, settings.PositionKeep)
 	for p := range partitions {
 		if _, err := ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {
 			t.Fatalf("create partition %d's durable: %v", p, err)
@@ -160,6 +162,23 @@ func StartRig(t *testing.T, o RigOptions) *Rig {
 	}
 	r.makeCatchupStores(t)
 	return r
+}
+
+// keepPositions gives envoy_session_positions keep, its age: production keeps a position for
+// ENVOY_NOTIFICATIONS' age, and the checks shorten both alike.
+func keepPositions(t *testing.T, ops fanouttest.Operators, keep time.Duration) {
+	t.Helper()
+	stream := "KV_" + native.PositionsBucket
+	js := ops.JetStream(stream)
+	s, err := js.Stream(testnats.Context(t), stream)
+	if err != nil {
+		t.Fatalf("read %s's settings: %v", stream, err)
+	}
+	cfg := s.CachedInfo().Config
+	cfg.MaxAge, cfg.Duplicates = keep, min(cfg.Duplicates, keep)
+	if _, err := js.UpdateStream(testnats.Context(t), cfg); err != nil {
+		t.Fatalf("give %s the age %s: %v", stream, keep, err)
+	}
 }
 
 // startCipher starts the stand-in of Cipher, which answers each project of
@@ -587,6 +606,38 @@ type handledAt struct {
 	at  time.Time
 }
 
+// positionOf is c's position as the stand-in of its session's library writes it, made at its first
+// write.
+func (r *Rig) positionOf(t *testing.T, c *fanouttest.HeadContext) *position {
+	t.Helper()
+	key := c.SID + "/" + c.Ctx
+	r.mu.Lock()
+	p := r.positions[key]
+	r.mu.Unlock()
+	if p != nil {
+		return p
+	}
+	mailbox, err := native.SessionMailboxSubject(c.SID, c.Ctx)
+	if err != nil {
+		t.Fatalf("the mailbox subject of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	writer := fanouttest.NewPositionWriter(t, r.Ops, c.SID, c.Ctx, mailbox, r.StreamIdentity(t, native.MailboxStream), r.StreamIdentity(t, bus.Stream))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p = r.positions[key]; p == nil {
+		p = &position{writer: writer}
+		r.positions[key] = p
+	}
+	return p
+}
+
+// Registered writes c's position in envoy_session_positions as registered, as the session's library
+// writes it once its registration took effect, and returns the write's sequence.
+func (r *Rig) Registered(t *testing.T, c *fanouttest.HeadContext) uint64 {
+	t.Helper()
+	return r.positionOf(t, c).writer.Write(t, func(*native.NativePosition) {})
+}
+
 // Handle writes c's position in envoy_session_positions as handled through msg, a copy in c's
 // mailbox, as the session's library writes it once its agent handled the copy.
 func (r *Rig) Handle(t *testing.T, c *fanouttest.HeadContext, msg bus.SubjectMessage) {
@@ -596,22 +647,32 @@ func (r *Rig) Handle(t *testing.T, c *fanouttest.HeadContext, msg bus.SubjectMes
 		t.Fatalf("the message at %d in %s/%s's mailbox names no source: %v", msg.Sequence, c.SID, c.Ctx, err)
 	}
 	notifications := r.StreamIdentity(t, bus.Stream)
+	p := r.positionOf(t, c)
 	r.mu.Lock()
-	p := r.positions[c.SID+"/"+c.Ctx]
-	if p == nil {
-		mailbox, err := native.SessionMailboxSubject(c.SID, c.Ctx)
-		if err != nil {
-			r.mu.Unlock()
-			t.Fatalf("the mailbox subject of %s/%s: %v", c.SID, c.Ctx, err)
-		}
-		p = &position{writer: fanouttest.NewPositionWriter(t, r.Ops, c.SID, c.Ctx, mailbox, r.StreamIdentity(t, native.MailboxStream), notifications)}
-		r.positions[c.SID+"/"+c.Ctx] = p
-	}
 	p.handled = append(p.handled, handledAt{seq: msg.Sequence, at: time.Now()})
 	r.mu.Unlock()
 	p.writer.Write(t, func(np *native.NativePosition) {
 		np.Outcome, np.ReadSeq, np.MailboxSeq, np.SourceStreamID, np.SourceSeq = native.OutcomeHandled, msg.Sequence, msg.Sequence, notifications, source
 	})
+}
+
+// PositionKey is c's position key in envoy_session_positions, read at its leader: its last message,
+// false where the bucket holds none, or its last message removes it.
+func (r *Rig) PositionKey(t *testing.T, c *fanouttest.HeadContext) (bus.SubjectMessage, bool) {
+	t.Helper()
+	key, err := native.NativePositionKey(c.SID, c.Ctx)
+	if err != nil {
+		t.Fatalf("the position key of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	stream := "KV_" + native.PositionsBucket
+	msg, err := r.Ops.Leader(stream).LastBySubject(testnats.Context(t), stream, "$KV."+native.PositionsBucket+"."+key)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return bus.SubjectMessage{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the position key of %s/%s at the leader: %v", c.SID, c.Ctx, err)
+	}
+	return msg, natsgo.Header(msg.Header).Get("KV-Operation") == ""
 }
 
 // HandledBy is the highest mailbox sequence whose write as c's handled position (Handle) began at
