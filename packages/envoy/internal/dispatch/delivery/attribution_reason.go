@@ -9,13 +9,16 @@ import (
 const noAttributionReason = "no source names an issue of the pull request's repository"
 
 func attributedTo(repo, headRepo string, picked *attributionCandidate) (*string, attributionSource) {
-	if picked == nil || !headInOwnRepository(repo, headRepo) {
+	if picked == nil || picked.source != sourceTaskBinding && !headInOwnRepository(repo, headRepo) {
 		return nil, sourceNone
 	}
 	return &picked.key, picked.source
 }
 
 func attributionReasonOf(repo, headRepo string, picked, passed *attributionCandidate, describe func(attributionCandidate) string) string {
+	if picked != nil && picked.source == sourceTaskBinding {
+		return describe(*picked)
+	}
 	if !headInOwnRepository(repo, headRepo) {
 		if headRepo == "" {
 			return "the head branch names no repository"
@@ -34,6 +37,8 @@ func attributionReasonOf(repo, headRepo string, picked, passed *attributionCandi
 func (candidate attributionCandidate) decidingInput(url, headRef string, cited []string, texts *attributionFacts) string {
 	key := candidate.key
 	switch candidate.rank {
+	case rankTaskBinding:
+		return taskPullAttributionReason
 	case rankExternalLink:
 		return "the external link " + url + " on " + key
 	case rankCitedIssue:

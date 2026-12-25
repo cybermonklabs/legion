@@ -24,6 +24,15 @@
       "format": "date-time",
       "type": "string"
     },
+    "delegated_result": {
+      "$ref": "#/components/schemas/TaskDependencyResult"
+    },
+    "dependency_inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDependencyResult"
+      },
+      "type": "array"
+    },
     "id": {
       "type": "string"
     },

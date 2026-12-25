@@ -302,20 +302,23 @@ type StepRead struct {
 
 // PlanTask stores the task's definition in the issue's selected plan.
 type PlanTask struct {
-	ID          string          `json:"id"`
-	BlockID     string          `json:"block_id,omitempty"`
-	Steps       []string        `json:"steps,omitempty"`
-	Needs       *[]string       `json:"needs,omitempty"`
-	Attesters   *[]PlanAttester `json:"attesters,omitempty"`
-	Role        string          `json:"role,omitempty"`
-	Type        string          `json:"type,omitempty"`
-	Agent       string          `json:"agent,omitempty"`
-	Model       string          `json:"model,omitempty"`
-	Attests     []string        `json:"attests,omitempty"`
-	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
-	Merges      *bool           `json:"merges,omitempty"`
-	Repository  string          `json:"repository,omitempty"`
-	PullRequest int             `json:"pull_request,omitempty"`
+	ID               string                 `json:"id"`
+	BlockID          string                 `json:"block_id,omitempty"`
+	Steps            []string               `json:"steps,omitempty"`
+	Needs            *[]string              `json:"needs,omitempty"`
+	Attesters        *[]PlanAttester        `json:"attesters,omitempty"`
+	Role             string                 `json:"role,omitempty"`
+	Type             string                 `json:"type,omitempty"`
+	Agent            string                 `json:"agent,omitempty"`
+	Model            string                 `json:"model,omitempty"`
+	Attests          []string               `json:"attests,omitempty"`
+	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges           *bool                  `json:"merges,omitempty"`
+	Repository       string                 `json:"repository,omitempty"`
+	PullRequest      int                    `json:"pull_request,omitempty"`
+	ChildIssue       string                 `json:"child_issue,omitempty"`
+	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
+	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
 
 	Text       string                 `json:"text,omitempty"`
 	Guidance   model.PlanTaskGuidance `json:"guidance"`

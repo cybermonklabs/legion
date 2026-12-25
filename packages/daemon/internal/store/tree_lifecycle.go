@@ -308,7 +308,11 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			select s.role, s.role from role_steps s
 			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
 				pods.AgentRoleJoinSQL("s")+
-				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)
+			union
+			select c.role, substr(c.token, length('legion-' || c.project || '-' || lower(c.issue) || '-') + 1)
+			from claims c where c.project = $1 and c.issue = $2 and not c.retired
+			and exists (select 1 from task_agent_launches l where l.claim_token = c.token and l.ended_at is null)`),
 			project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)

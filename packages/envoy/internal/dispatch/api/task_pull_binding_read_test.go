@@ -1,0 +1,452 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		github     int
+		headRepo   string
+		wantStatus int
+		wantReason string
+	}{
+		{name: "unprojected source branch", github: http.StatusOK, headRepo: "acme/widgets", wantStatus: http.StatusOK},
+		{name: "unreadable", github: http.StatusNotFound, wantStatus: http.StatusBadRequest, wantReason: "needs the head repository"},
+		{name: "timed out", github: http.StatusGatewayTimeout, wantStatus: http.StatusBadRequest, wantReason: "needs the head repository"},
+		{name: "fork with the same branch", github: http.StatusOK, headRepo: "alice/widgets", wantStatus: http.StatusBadRequest, wantReason: "outside the source repository"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			const repo = "acme/widgets"
+			const other = 84
+			project := legionProjectOf(rig.issue.Key)
+			setDefaultRepository(t, rig.handler, project, repo)
+			wantStatus(t, "link an unrelated pull request", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{
+				"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/84"}},
+			}), http.StatusOK)
+			writeHead(t, rig.database, repo, other, taskWorkflowHead, "open", rig.issue.Key)
+			rig.setPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
+			before := readOriginalPullWorkflow(t, rig)
+			calls := serveOriginalPull(t, rig, test.github, test.headRepo)
+			id := uuid.NewString()
+			response := rig.call(t, http.MethodPut, "/plans/"+id, rig.daemon, map[string]any{
+				"source": "default", "generation": 2,
+				"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+			})
+			wantStatus(t, "select the plan for the explicitly named original pull request", response, test.wantStatus)
+			if calls.Load() == 0 {
+				t.Fatal("the plan route never read the named pull request from GitHub")
+			}
+			after := readOriginalPullWorkflow(t, rig)
+			if test.wantStatus != http.StatusOK {
+				if !strings.Contains(response.Body.String(), test.wantReason) {
+					t.Fatalf("binding refusal = %s, want %q", response.Body.String(), test.wantReason)
+				}
+				if after.Plan.ID != before.Plan.ID || len(after.PullRequests) != 0 {
+					t.Fatalf("refused binding changed the plan or assigned work: %+v", after)
+				}
+				return
+			}
+			if after.Plan.ID != id || len(after.Plan.Tasks) != 1 || after.Plan.Tasks[0].PullRequest != 73 {
+				t.Fatalf("selected plan = %+v, want the check on original pull request 73", after.Plan)
+			}
+			want := originalPullSnapshot{Repository: repo, Number: 73, Head: taskWorkflowHead,
+				HeadRepository: repo, OriginalAuthor: "renovate[bot]", OriginalBranch: "deps/x"}
+			if len(after.PullRequests) != 1 || after.PullRequests[0] != want {
+				t.Fatalf("assigned pull requests = %+v, want %+v only", after.PullRequests, want)
+			}
+		})
+	}
+}
+
+type originalPullSnapshot struct {
+	Repository     string `json:"repository"`
+	Number         int    `json:"number"`
+	Head           string `json:"head"`
+	Merge          string `json:"merge"`
+	HeadRepository string `json:"head_repository"`
+	OriginalAuthor string `json:"original_author"`
+	OriginalBranch string `json:"original_branch"`
+	Protected      bool   `json:"protected"`
+}
+
+type originalPullWorkflow struct {
+	Plan                   *model.PlanRecord         `json:"plan"`
+	PullRequests           []originalPullSnapshot    `json:"pull_requests"`
+	OpeningPullRequest     *report.ResultPullRequest `json:"opening_pull_request"`
+	OpeningGitHubReference *struct {
+		Repository string `json:"repository"`
+		Number     int    `json:"number"`
+		Kind       string `json:"kind"`
+	} `json:"opening_github_reference"`
+}
+
+func readOriginalPullWorkflow(t *testing.T, rig taskWorkflowRig) originalPullWorkflow {
+	t.Helper()
+	return decodeBody[originalPullWorkflow](t, wantStatus(t, "read workflow pull request evidence",
+		rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+}
+
+func serveOriginalPull(t *testing.T, rig taskWorkflowRig, status int, headRepo string) *atomic.Int64 {
+	t.Helper()
+	return serveOriginalPullWithBody(t, rig, status, headRepo, "")
+}
+
+func serveOriginalPullWithBody(t *testing.T, rig taskWorkflowRig, status int, headRepo, body string) *atomic.Int64 {
+	t.Helper()
+	rig.github.answer(http.MethodGet, "/repos/acme/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-tour","permissions":{"contents":"read","issues":"read","pull_requests":"read"}}`)
+	})
+	rig.github.answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_tour","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	calls := new(atomic.Int64)
+	rig.github.answer(http.MethodGet, "/repos/acme/widgets/pulls/73", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer ghs_tour" {
+			t.Errorf("pull request read used Authorization %q, want the fixture installation token", r.Header.Get("Authorization"))
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		tx, err := rig.database.Pool.Begin(r.Context())
+		if err != nil {
+			t.Errorf("open a transaction to check whether GitHub was called under the issue lock: %v", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		locked, err := store.TryLockOwners(r.Context(), tx, store.IssueOwner(rig.issue.Key))
+		rollbackErr := tx.Rollback(r.Context())
+		if err != nil || rollbackErr != nil || len(locked) != 1 {
+			t.Errorf("the GitHub request could not acquire the issue lock: locks=%v, probe=%v, rollback=%v", locked, err, rollbackErr)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(status)
+		if status != http.StatusOK {
+			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+			return
+		}
+		fmt.Fprintf(w, `{"number":73,"title":"Bump dependencies","body":%q,"html_url":"https://github.com/acme/widgets/pull/73","user":{"login":"renovate[bot]"},"state":"open","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T01:00:00Z","head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}`, body, taskWorkflowHead, headRepo)
+	})
+	return calls
+}
+
+func TestUnplannedWorkflowReportsOnlyTheOpeningGitHubReference(t *testing.T) {
+	t.Parallel()
+	for _, imported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native import=%t", imported), func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			project := legionProjectOf(rig.issue.Key)
+			setDefaultRepository(t, rig.handler, project, "acme/widgets")
+			if imported {
+				created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": project, "external": "acme/widgets#73",
+				}, "alice")
+				rig.issue.Key = decodeBody[model.Issue](t, wantStatus(t, "import the native external reference", created, http.StatusCreated)).Key
+			} else {
+				wantStatus(t, "add a link indistinguishable from a native import in the current issue", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{
+					"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/issues/73", "kind": "github_issue"}},
+				}), http.StatusOK)
+			}
+			got := readOriginalPullWorkflow(t, rig)
+			if got.Plan != nil || len(got.PullRequests) != 0 {
+				t.Fatalf("reading an unplanned issue selected a plan or assigned work: %+v", got)
+			}
+			ref := got.OpeningGitHubReference
+			if imported {
+				if ref == nil || ref.Repository != "acme/widgets" || ref.Number != 73 {
+					t.Fatalf("default planner input = %+v, want original GitHub import acme/widgets#73", ref)
+				}
+				seedExec(t, rig.database, "reproduce a native import from before the typed creation fact", `
+					update events set payload = payload - 'opening_github_reference' where issue_key = $1 and type = 'issue.created'`,
+					rig.issue.Key)
+				writeHead(t, rig.database, "acme/widgets", 73, taskWorkflowHead, "open", rig.issue.Key)
+				seedExec(t, rig.database, "store the exact pull request's existing repository proof", `
+					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+					select repo, number, head_sha, event_at, $1, true from pull_request_heads
+					where repo = 'acme/widgets' and number = 73`, rig.issue.Key)
+				legacy := readOriginalPullWorkflow(t, rig)
+				if p := legacy.OpeningPullRequest; p == nil || p.Repository != "acme/widgets" || p.Number != 73 {
+					t.Fatalf("older import with stored pull evidence = %+v, want original acme/widgets#73", legacy)
+				}
+			} else if ref != nil {
+				t.Fatalf("linking an existing issue created default planner input %+v", ref)
+			}
+		})
+	}
+}
+
+func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+	seedExec(t, rig.database, "record the repository's protected default branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, repo, taskWorkflowHead)
+	other := rig.routeTour.issue(t)
+	recordMerge(t, rig.database, repo, 73, rig.issue.Key, "main")
+	recordMerge(t, rig.database, repo, 74, other.Key, "main")
+	current := readOriginalPullWorkflow(t, rig)
+	if current.Plan != nil || len(current.PullRequests) != 1 {
+		t.Fatalf("unplanned workflow should have one original delivery: %+v", current)
+	}
+	pull := current.PullRequests[0]
+	if pull.Repository != repo || pull.Number != 73 || !pull.Protected || pull.Merge == "" {
+		t.Fatalf("expected protected delivery of the original pull request %s#73, got %+v", repo, pull)
+	}
+}
+
+func TestOpeningPullDefaultChecksUseTheSingleBoundSubject(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	project := legionProjectOf(rig.issue.Key)
+	setDefaultRepository(t, rig.handler, project, repo)
+	var issueReads atomic.Int64
+	rig.github.answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
+		issueReads.Add(1)
+		fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
+	})
+	unread := serveOriginalPull(t, rig, http.StatusNotFound, "")
+	importBody := map[string]any{"project": project, "external": "acme/widgets#73"}
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", importBody, "alice")
+	rig.issue.Key = decodeBody[model.Issue](t, wantStatus(t, "import the pull request while its head is unreadable", created, http.StatusCreated)).Key
+	if issueReads.Load() != 1 || unread.Load() != 1 {
+		t.Fatalf("the import issued %d GitHub issue reads and %d pull request reads, want one of each", issueReads.Load(), unread.Load())
+	}
+	waiting := readOriginalPullWorkflow(t, rig)
+	if waiting.OpeningGitHubReference == nil || waiting.OpeningGitHubReference.Kind != "" || waiting.OpeningPullRequest != nil || waiting.Plan != nil {
+		t.Fatalf("unread opening pull request yielded an ordinary default or selected work: %+v", waiting)
+	}
+	seedExec(t, rig.database, "reproduce an import from before the typed creation fact", `
+		update events set payload = payload - 'opening_github_reference' where issue_key = $1 and type = 'issue.created'`,
+		rig.issue.Key)
+	calls := serveOriginalPull(t, rig, http.StatusOK, repo)
+	stored := readOriginalPullWorkflow(t, rig)
+	if stored.OpeningPullRequest != nil || calls.Load() != 0 || issueReads.Load() != 1 || unread.Load() != 1 {
+		t.Fatalf("a workflow read retried the provider or returned unrecorded evidence: %+v, issue reads=%d, pull reads=%d",
+			stored, issueReads.Load(), calls.Load())
+	}
+	retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", importBody, "alice")
+	reopened := decodeBody[model.Issue](t, wantStatus(t, "resolve the original issue by retrying the authorized import", retried, http.StatusOK))
+	if reopened.Key != rig.issue.Key || calls.Load() != 1 || issueReads.Load() != 2 {
+		t.Fatalf("retry returned %s with %d issue reads and %d pull requests, want %s with one new read of each",
+			reopened.Key, issueReads.Load(), calls.Load(), rig.issue.Key)
+	}
+	var typedCreation bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select payload ? 'opening_github_reference' from events
+		where issue_key = $1 and type = 'issue.created'`, rig.issue.Key).Scan(&typedCreation); err != nil || typedCreation {
+		t.Fatalf("retry rewrote issue.created: typed=%t, err=%v", typedCreation, err)
+	}
+	ready := readOriginalPullWorkflow(t, rig)
+	if p := ready.OpeningPullRequest; p == nil || p.Repository != repo || p.Number != 73 || ready.Plan != nil || len(ready.PullRequests) != 0 {
+		t.Fatalf("unplanned workflow = %+v, want the verified opening pull request as input to the plan holder", ready)
+	}
+	id := uuid.NewString()
+	wantStatus(t, "select the check-only default", rig.call(t, http.MethodPut, "/plans/"+id, rig.daemon, map[string]any{
+		"source": "default", "generation": 1,
+		"tasks": []map[string]any{
+			{"id": "test", "role": "tester"},
+			{"id": "review", "role": "reviewer"},
+			{"id": "acceptance", "role": "acceptance", "needs": []string{"test", "review"}, "repository": repo, "pull_request": 73, "merges": true},
+		},
+	}), http.StatusOK)
+	readCount, issueCount := calls.Load(), issueReads.Load()
+	selected := readOriginalPullWorkflow(t, rig)
+	if selected.Plan == nil || selected.Plan.ID != id || len(selected.PullRequests) != 1 || selected.OpeningPullRequest == nil {
+		t.Fatalf("selected default = %+v, want one bound pull request shared by its checks", selected)
+	}
+	for _, role := range []string{"test", "review"} {
+		team := uuid.NewString()
+		attempt := rig.take(t, role, team)
+		body := map[string]any{
+			"team_run": team, "session": rig.worker(t, "session-"+role).Token,
+			"binding_id": uuid.NewString(), "readiness_revision": rig.launchRevision(t, attempt),
+			"repository": "acme/unrelated", "pull_request": 73,
+		}
+		path := "/runs/" + attempt + "/launches/1"
+		wantStatus(t, "refuse checkout of a similarly numbered pull request in another repository",
+			rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+		delete(body, "repository")
+		delete(body, "pull_request")
+		result := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the default check at the bound pull request",
+			rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK))
+		if p := result.Placement; p == nil || p.Repository != repo || p.PullRequest != 73 || p.Revision != taskWorkflowHead {
+			t.Fatalf("%s placement = %+v, want %s#73 at %s", role, p, repo, taskWorkflowHead)
+		}
+	}
+	if calls.Load() != readCount || issueReads.Load() != issueCount {
+		t.Fatalf("selected workflow, take or confirmation called GitHub: issue reads %d -> %d, pull reads %d -> %d",
+			issueCount, issueReads.Load(), readCount, calls.Load())
+	}
+}
+
+func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	const originalRepo = "acme/widgets"
+	const reportRepo = "acme/build"
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), originalRepo)
+	wantStatus(t, "link both pull requests to the issue", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{
+		"external_links": []map[string]string{
+			{"url": "https://github.com/acme/widgets/pull/73"},
+			{"url": "https://github.com/acme/build/pull/73"},
+		},
+	}), http.StatusOK)
+	writeHead(t, rig.database, originalRepo, 73, taskWorkflowHead, "open", rig.issue.Key)
+	writeHead(t, rig.database, reportRepo, 73, taskWorkflowHead, "open", rig.issue.Key)
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer", "repository": reportRepo})
+	if got := readOriginalPullWorkflow(t, rig).PullRequests; len(got) != 0 {
+		t.Fatalf("the links alone assigned pull requests: %+v", got)
+	}
+	team := uuid.NewString()
+	attempt := rig.take(t, "work", team)
+	worker := rig.worker(t, "session-implementer")
+	binding := rig.confirm(t, attempt, team, worker)
+	wantStatus(t, "report the task's pull request in the second repository", rig.submit(t, attempt, binding, worker, report.Facts{
+		Summary: "Prepared the change", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: reportRepo, Number: 73},
+	}), http.StatusOK)
+	got := readOriginalPullWorkflow(t, rig).PullRequests
+	if len(got) != 1 || got[0].Repository != reportRepo || got[0].Number != 73 || got[0].Head != taskWorkflowHead {
+		t.Fatalf("task workflow exposes %+v, want only the reported pull request in %s", got, reportRepo)
+	}
+	seedExec(t, rig.database, "record the second repository's protected base",
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+		reportRepo, strings.Repeat("c", 40))
+	seedExec(t, rig.database, "record the reported pull request merged from a fork", `
+		update pull_request_heads set state = 'merged', merge_commit_sha = $2,
+			verified_head_repository = 'a-fork/build', verified_repository_head_sha = head_sha,
+			verified_repository_event_at = event_at
+		where repo = $1 and number = 73`, reportRepo, strings.Repeat("c", 40))
+	got = readOriginalPullWorkflow(t, rig).PullRequests
+	if len(got) != 1 || got[0].Protected {
+		t.Fatalf("reported fork-head pull request counted as protected delivery: %+v", got)
+	}
+	seedExec(t, rig.database, "record exact evidence of the head being in the source repository",
+		`update pull_request_heads set verified_head_repository = repo where repo = $1 and number = 73`, reportRepo)
+	got = readOriginalPullWorkflow(t, rig).PullRequests
+	if len(got) != 1 || !got[0].Protected {
+		t.Fatalf("same-repository protected merge was lost: %+v", got)
+	}
+}
+
+func TestBoundOriginalPullKeepsItsCanonicalIssueOnAttributionRefresh(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+	writeHead(t, rig.database, repo, 73, taskWorkflowHead, "open", "")
+	seedExec(t, rig.database, "seed exact repository evidence without any issue attribution", `
+		with original as (
+			update pull_request_heads set event_at = to_timestamp(1)
+			where repo = $1 and number = 73 returning repo, number, head_sha, event_at
+		)
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, '', true from original`,
+		repo)
+	readIssue := func() string {
+		t.Helper()
+		var key string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(issue_key, '') from pull_request_heads
+			where repo = $1 and number = 73`, repo).Scan(&key); err != nil {
+			t.Fatalf("read the canonical issue of %s#73: %v", repo, err)
+		}
+		return key
+	}
+	if got := readIssue(); got != "" {
+		t.Fatalf("the fixture already attributes the pull to %s", got)
+	}
+	rig.setPlan(t, map[string]any{"id": "review", "role": "reviewer", "repository": repo, "pull_request": 73})
+	if got := readIssue(); got != rig.issue.Key {
+		t.Fatalf("binding left the canonical pull attributed to %q, want %s", got, rig.issue.Key)
+	}
+
+	other := rig.routeTour.issue(t)
+	setDefaultRepository(t, rig.handler, legionProjectOf(other.Key), repo)
+	wantStatus(t, "link the bound pull from another issue", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+other.Key,
+		map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/73"}}}, "alice"), http.StatusOK)
+	calls := serveOriginalPull(t, rig, http.StatusOK, repo)
+	if err := rig.served.deps.Attributor.RefreshPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.GitHub,
+		rig.served.deps.Events, nil, repo, 73, time.Now()); err != nil {
+		t.Fatalf("refresh the original pull through delivery: %v", err)
+	}
+	if got := readIssue(); calls.Load() != 1 || got != rig.issue.Key {
+		t.Fatalf("the refreshed pull has issue %q after %d reads, want original issue %s after one read", got, calls.Load(), rig.issue.Key)
+	}
+}
+
+func TestRejectedTaskPlanDoesNotAttributeTheObservedOriginalPull(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+	rig.setPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
+	prior := readOriginalPullWorkflow(t, rig)
+	calls := serveOriginalPullWithBody(t, rig, http.StatusOK, repo, "Dispatch: "+rig.issue.Key)
+	response := wantStatus(t, "refuse a change to the fixed plan group", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon,
+		map[string]any{
+			"source": "default", "generation": 2, "plan_group": "default",
+			"tasks": []map[string]any{{"id": "review", "role": "reviewer", "repository": repo, "pull_request": 73}},
+		}), http.StatusBadRequest)
+	if calls.Load() != 1 {
+		t.Fatalf("refusal did not follow one observed GitHub read: reads=%d, body=%s", calls.Load(), response.Body)
+	}
+	var stored, bound, moved bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select exists(select from pull_request_heads where repo = $1 and number = 73),
+		       exists(select from workflow_task_pull_requests where repo = $1 and number = 73),
+		       exists(select from events where issue_key = $2 and type = 'issue.pull_request_attribution_changed')`,
+		repo, rig.issue.Key).Scan(&stored, &bound, &moved); err != nil || stored || bound || moved {
+		t.Fatalf("refused plan left a stored head=%t binding=%t attribution event=%t err=%v", stored, bound, moved, err)
+	}
+	if selected := readOriginalPullWorkflow(t, rig); selected.Plan.ID != prior.Plan.ID {
+		t.Fatalf("refused plan changed the selected version from %s to %s", prior.Plan.ID, selected.Plan.ID)
+	}
+}
+
+func TestDuplicateTaskPullRefusalNamesOnlyAVisibleBoundTask(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	project := legionProjectOf(rig.issue.Key)
+	setDefaultRepository(t, rig.handler, project, repo)
+	serveOriginalPull(t, rig, http.StatusOK, repo)
+	rig.setPlan(t, map[string]any{"id": "original-review", "role": "reviewer", "repository": repo, "pull_request": 73})
+	duplicate := func(owner taskWorkflowRig) string {
+		t.Helper()
+		return wantStatus(t, "refuse a second binding", owner.call(t, http.MethodPut, "/plans/"+uuid.NewString(), owner.daemon,
+			map[string]any{
+				"source": "default", "generation": 2,
+				"tasks": []map[string]any{{"id": "replacement-review", "role": "reviewer", "repository": repo, "pull_request": 73}},
+			}), http.StatusBadRequest).Body.String()
+	}
+	if body := duplicate(rig); !strings.Contains(body, "original-review") || !strings.Contains(body, rig.issue.Key) {
+		t.Fatalf("duplicate refusal must name the visible bound task: %s", body)
+	}
+	other := rig.routeTour.issue(t)
+	otherDaemon := outageByItsDaemon(t, rig.routeTour, legionProjectOf(other.Key), nil).As
+	otherRig := taskWorkflowRig{routeTour: rig.routeTour, issue: other, daemon: otherDaemon}
+	seedExec(t, rig.database, "make the original task's project private",
+		`update projects set visibility = 'private' where key = $1`, project)
+	if body := duplicate(otherRig); strings.Contains(body, "original-review") || strings.Contains(body, rig.issue.Key) {
+		t.Fatalf("duplicate refusal exposed the private task or issue: %s", body)
+	}
+}

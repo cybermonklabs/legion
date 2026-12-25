@@ -1,0 +1,229 @@
+package workflowstore
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const taskPullRepositoryProof = `case
+	when h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
+		then lower(h.verified_head_repository) = lower(h.repo)
+	when h.checked_at is not null then coalesce(c.head_in_repo, not f.cross_repository)
+	end`
+
+const taskPullRepositoryJoins = `
+	left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
+		and c.head_sha = h.head_sha and c.updated_at is not distinct from h.event_at
+	left join lateral (
+		select w.cross_repository from pull_request_window_facts w
+		where lower(w.repo) = lower(h.repo) and w.number = h.number
+			and w.head_sha = h.head_sha and w.event_at is not distinct from h.event_at
+		order by (w.repo = h.repo) desc, w.repo collate "C" limit 1
+	) f on true`
+
+// TaskPullHead holds the current recorded head and whether its repository was verified at that revision.
+type TaskPullHead struct {
+	Repository, Head, Branch, Issue, Author string
+	EventAt, FactsAt                        *time.Time
+	InRepository                            *bool
+}
+
+// ReadTaskPullHead reads the original pull's current head and its repository evidence together.
+func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, number int) (TaskPullHead, error) {
+	var current TaskPullHead
+	err := q.QueryRow(ctx, `
+		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
+		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
+		         where lower(d.repo) = lower(h.repo) and d.number = h.number
+		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), '')
+		from pull_request_heads h`+taskPullRepositoryJoins+`
+		where lower(h.repo) = $1 and h.number = $2
+		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
+		repository, number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue, &current.EventAt, &current.FactsAt, &current.InRepository, &current.Author)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return current, err
+}
+
+// ReadOpeningGitHubReference reads the immutable opening subject and any later verification of that subject.
+func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue string, repository *string) (*model.OpeningGitHubReference, error) {
+	var opened struct {
+		ExternalLinks          []model.ExternalLink          `json:"external_links"`
+		OpeningGitHubReference *model.OpeningGitHubReference `json:"opening_github_reference"`
+	}
+	var createdAt time.Time
+	err := q.QueryRow(ctx, `select payload, created_at from events where issue_key = $1 and type = 'issue.created' order by seq limit 1`, issue).Scan(&opened, &createdAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	reference := opened.OpeningGitHubReference
+	if reference == nil {
+		reference = nativeGitHubOpening(opened.ExternalLinks)
+	}
+	if reference == nil || reference.Kind != "" || repository == nil || !strings.EqualFold(*repository, reference.Repository) {
+		return reference, nil
+	}
+	err = q.QueryRow(ctx, `
+		select payload->'opening_github_reference'->>'kind'
+		from events where issue_key = $1 and type = 'issue.updated'
+		  and payload->'opening_github_reference'->>'repository' = $2
+		  and payload->'opening_github_reference'->>'number' = $3
+		  and payload->'opening_github_reference'->>'kind' in ('issue', 'pull_request')
+		order by seq desc limit 1`, issue, reference.Repository, strconv.Itoa(reference.Number)).Scan(&reference.Kind)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return reference, err
+	}
+	head, err := ReadTaskPullHead(ctx, q, reference.Repository, reference.Number)
+	if err != nil {
+		return nil, err
+	}
+	if head.InRepository != nil && *head.InRepository && commitid.Valid(head.Head) && head.Branch != "" &&
+		(head.Issue == "" || head.Issue == issue) &&
+		(opened.OpeningGitHubReference == nil || head.FactsAt != nil && head.FactsAt.After(createdAt)) {
+		reference.Kind = "pull_request"
+	}
+	return reference, nil
+}
+
+func nativeGitHubOpening(links []model.ExternalLink) *model.OpeningGitHubReference {
+	if len(links) != 1 || (links[0].Kind != "github_issue" && links[0].Kind != "github_pr") {
+		return nil
+	}
+	kind, separator := "", "/issues/"
+	if links[0].Kind == "github_pr" {
+		kind, separator = "pull_request", "/pull/"
+	}
+	path, github := strings.CutPrefix(links[0].URL, "https://github.com/")
+	repository, numberText, nativePath := strings.Cut(path, separator)
+	if !github || !nativePath {
+		return nil
+	}
+	owner, name, err := refs.SplitGitHubRepo(repository)
+	number, numberErr := strconv.ParseUint(numberText, 10, 31)
+	if err != nil || numberErr != nil || number == 0 {
+		return nil
+	}
+	return &model.OpeningGitHubReference{Repository: refs.ExternalRepo(owner, name), Number: int(number), Kind: kind}
+}
+
+// OpeningTaskPull is the single assigned subject of a selected check-only opening-pull default.
+func (w *TaskWorkflow) OpeningTaskPull() *TaskPull {
+	opening := w.OpeningGitHubReference
+	if opening == nil || w.Plan == nil || w.Plan.Source != "default" || slices.ContainsFunc(w.Plan.Tasks, PlanTask.ProducesWork) {
+		return nil
+	}
+	for _, task := range w.Plan.Tasks {
+		repository := task.Repository
+		if repository == "" && w.Repository != nil {
+			repository = *w.Repository
+		}
+		if task.Checking() && task.PullRequest == opening.Number && strings.EqualFold(repository, opening.Repository) {
+			return w.Pull(repository, task.PullRequest)
+		}
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error {
+	if !w.Plan.TaskForm() {
+		return w.readLegacyTaskPulls(ctx, q)
+	}
+	var repositories []string
+	var numbers []int
+	opening := w.OpeningGitHubReference
+	if opening != nil && opening.Kind == "pull_request" && w.Plan.Source == "default" &&
+		w.Repository != nil && strings.EqualFold(*w.Repository, opening.Repository) &&
+		!slices.ContainsFunc(w.Plan.Tasks, PlanTask.ProducesWork) {
+		repositories = append(repositories, strings.ToLower(opening.Repository))
+		numbers = append(numbers, opening.Number)
+	}
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		if attempt.Definition.ProducesWork() {
+			if pull := attempt.ResultPullRequest(); pull != nil {
+				repositories = append(repositories, strings.ToLower(pull.Repository))
+				numbers = append(numbers, pull.Number)
+				continue
+			}
+		}
+		launch := attempt.LatestLaunch()
+		if launch != nil && launch.Placement != nil && launch.Placement.PullRequest > 0 {
+			repositories = append(repositories, strings.ToLower(launch.Placement.Repository))
+			numbers = append(numbers, launch.Placement.PullRequest)
+		}
+	}
+	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p TaskPull
+		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.earlierHeads); err != nil {
+			return err
+		}
+		w.PullRequests = append(w.PullRequests, p)
+	}
+	return rows.Err()
+}
+
+const taskPullEvidenceQuery = `
+	with subjects as (
+		select b.repo, b.number, b.original_author, b.original_branch, true as bound
+		from workflow_task_pull_requests b where b.issue_key = $1
+		union all
+		select distinct r.repo, r.number, null::text, null::text, false
+		from unnest($2::text[], $3::integer[]) r(repo, number)
+		where not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
+	)
+	select h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
+	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
+	       proof.own and coalesce(r.default_branch = h.base_ref, false)
+	         and h.state = 'merged' and coalesce(h.merge_commit_sha, '') <> '',
+	       case when proof.own then h.repo else '' end,
+	       coalesce(s.original_author, ''), coalesce(s.original_branch, ''),
+	       array(select f.earlier_sha from workflow_task_forward_merges f
+	             where f.issue_key = $1 and f.repo = lower(h.repo) and f.number = h.number
+	               and f.head_sha = h.head_sha and f.base_sha = r.base_sha)
+	from subjects s cross join lateral (
+		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
+		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
+	) h` + taskPullRepositoryJoins + `
+	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
+	left join merge_window_repositories r on r.repo = lower(h.repo)
+	where s.bound or h.attribution_complete and (h.issue_key = $1 or h.issue_key is null)
+	order by h.repo, h.number`
+
+func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {
+	return readTaskRows(ctx, q, w.Issue, `
+		select p.repo, p.number, p.head_sha, coalesce(p.merge_commit_sha, ''), p.state, p.base_ref,
+		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> '',
+		       array(select f.earlier_sha from workflow_task_forward_merges f
+		             where f.issue_key = p.issue_key and f.repo = lower(p.repo) and f.number = p.number
+		               and f.head_sha = p.head_sha and f.base_sha = r.base_sha)
+		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
+		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
+		var p TaskPull
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &p.earlierHeads); err != nil {
+			return err
+		}
+		w.PullRequests = append(w.PullRequests, p)
+		return nil
+	})
+}

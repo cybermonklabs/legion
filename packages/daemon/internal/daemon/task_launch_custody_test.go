@@ -171,7 +171,7 @@ func TestTaskReleaseClosesBeforeStopAndOpensAfterDurableEnd(t *testing.T) {
 	}
 	client := &taskReleaseTestClient{
 		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
-		store: st, runtime: r.rt,
+		store:                      st, runtime: r.rt,
 	}
 	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,

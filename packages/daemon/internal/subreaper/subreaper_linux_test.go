@@ -2,6 +2,7 @@ package subreaper
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -64,6 +65,8 @@ func runHelper(helper string) int {
 		err = h.noSpin()
 	case "retry":
 		err = h.retry()
+	case "scope-control", "scope-end":
+		err = h.taskScope(helper == "scope-end")
 	default:
 		err = fmt.Errorf("no helper case %q", helper)
 	}
@@ -223,6 +226,47 @@ func (h *helperRun) orphan() error {
 	fmt.Printf("orphan=%s\n", awaitGone(orphan, h.share()))
 	reaps := h.awaitReaps(orphan, 1)
 	fmt.Printf("orphan-reaps=%d\n", reaps)
+	return nil
+}
+
+func (h *helperRun) taskScope(prove bool) error {
+	stop, err := h.guard.Serve(func(string, ...any) {})
+	if err != nil {
+		return err
+	}
+	defer stop()
+	line, _, err := h.guarded(`/usr/bin/setsid /bin/sh -c 'echo "$$"; exec /usr/bin/env -i /bin/sleep 600 >/dev/null' </dev/null &`)
+	if err != nil {
+		return err
+	}
+	pid, err := strconv.Atoi(line)
+	if err != nil || pid <= 1 {
+		return fmt.Errorf("the writer did not report its pid: %q", line)
+	}
+	writer, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer writer.Release()
+	defer writer.Kill()
+	parent, group, _, err := statOf(pid)
+	if err != nil || parent != os.Getpid() || group != pid {
+		return fmt.Errorf("process %d did not join the guarded scope in its own group: parent=%d, group=%d, %v", pid, parent, group, err)
+	}
+	fmt.Println("writer-was-detached=true")
+	if prove {
+		stop()
+		ctx, cancel := context.WithDeadline(context.Background(), h.deadline)
+		defer cancel()
+		if err := h.guard.EndScope(ctx); err != nil {
+			return err
+		}
+	}
+	_, _, _, err = statOf(pid)
+	fmt.Printf("writer-ended=%t\n", errors.Is(err, os.ErrNotExist))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 
@@ -486,6 +530,31 @@ func TestAnOrphanComesToTheGuardsProcessAndIsReapedThere(t *testing.T) {
 	}
 	if report["orphan"] != "reaped" || report["orphan-reaps"] != "1" {
 		t.Errorf("the orphan is %q and was reaped by %q passes, want reaped by one\n%s", report["orphan"], report["orphan-reaps"], out)
+	}
+}
+
+func TestTaskScopeEndsDetachedChildAndLeavesUnrelatedProcess(t *testing.T) {
+	helper := exec.CommandContext(testwait.Context(t), "/bin/sleep", "600")
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = helper.Process.Kill()
+		_ = helper.Wait()
+	})
+	for _, tc := range []struct {
+		name, ended string
+	}{
+		{"scope-control", "false"},
+		{"scope-end", "true"},
+	} {
+		report, out := runCase(t, tc.name)
+		if report["writer-was-detached"] != "true" || report["writer-ended"] != tc.ended {
+			t.Fatalf("%s did not observe the expected detached writer state:\n%s", tc.name, out)
+		}
+		if err := helper.Process.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("%s stopped an unrelated process: %v", tc.name, err)
+		}
 	}
 }
 

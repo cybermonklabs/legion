@@ -1677,6 +1677,53 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
   expect(registrations(settled.calls)).toHaveLength(1);
 });
 
+test("take_task sends the source task with a grant for the architect's current issue", async () => {
+  const taken = { issue: "SOURCE-12", task: "@plan", attempt: "source-plan-attempt" };
+  const { daemon, posted } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/tasks/take": { status: 200, body: taken },
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect", "LEGION-209"),
+  });
+  await expect(
+    tool.execute(
+      "",
+      { op: "take_task", issue: "SOURCE-12", task: "@plan" },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ details: taken });
+  expect(posted).toEqual([
+    [
+      "/legion/v1/grants",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-209" },
+    ],
+    [
+      "/legion/v1/tasks/take",
+      { grantId: daemonFixture("grant.json").grantId, issue: "SOURCE-12", task: "@plan" },
+    ],
+  ]);
+  await expect(
+    tool.execute(
+      "",
+      { op: "take_task", issue: "SOURCE-12", task: " " },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ content: [{ type: "text", text: "take_task requires task" }] });
+  expect(posted).toHaveLength(2);
+});
+
 test("register_plan takes the document reference the Dispatch tools take and answers the plan Legion took", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   const taken = {
@@ -3770,6 +3817,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     expect(available).toEqual([
       "register_gate",
       "register_plan",
+      "take_task",
       "stop_task",
       "release_children",
       "request_backward_move",

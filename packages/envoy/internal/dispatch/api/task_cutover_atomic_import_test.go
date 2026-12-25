@@ -93,6 +93,13 @@ func TestTaskCutoverImportRecoversAnExactReplayAndRefusesChangedEvidence(t *test
 		},
 		"attempts": []map[string]any{{"id": attemptID, "task": "check", "team_run": teamID, "current": true}},
 	}
+	before := rig.snapshot(t)
+	foreign := outageByItsDaemon(t, rig.routeTour, rig.project(t), nil).As
+	wantStatus(t, "another project's daemon cannot import this public issue's workflow",
+		rig.call(t, http.MethodPut, "/workflow/import", foreign, body), http.StatusForbidden)
+	if rejected := rig.snapshot(t); rejected.Revision != before.Revision || len(rejected.Attempts) != len(before.Attempts) || len(rejected.Plan.Tasks) != len(before.Plan.Tasks) {
+		t.Fatalf("the refused import changed the source workflow: before %+v, after %+v", before, rejected)
+	}
 	first := rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body)
 	checkImportReceipt(t, first, importID, planID, 1)
 	revision := rig.snapshot(t).Revision

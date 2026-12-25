@@ -10,6 +10,9 @@
         }
       ]
     },
+    "architect_session": {
+      "type": "string"
+    },
     "archives": {
       "items": {
         "$ref": "#/components/schemas/TaskArchive"
@@ -28,12 +31,18 @@
         "integer"
       ]
     },
+    "plan_attempt": {
+      "type": "string"
+    },
     "plan_group": {
       "enum": [
         "owner",
         "default",
         "owner-alone"
       ],
+      "type": "string"
+    },
+    "production_check_role": {
       "type": "string"
     },
     "source": {

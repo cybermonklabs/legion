@@ -305,6 +305,7 @@ type LauncherExit struct {
 	Generation uint64 `json:"generation"`
 	Code       int    `json:"code"`
 	Signal     string `json:"signal,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
 }
 
 const LauncherExitSetupFailed = -2
@@ -318,6 +319,7 @@ type LauncherState struct {
 type LauncherStart struct {
 	ID               string                    `json:"id"`
 	Generation       uint64                    `json:"generation"`
+	TaskScope        bool                      `json:"taskScope,omitempty"`
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
@@ -363,15 +365,17 @@ type LauncherStartResult struct {
 }
 
 type LauncherStop struct {
+	ProveScope bool   `json:"proveScope,omitempty"`
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
 	GraceMs    int    `json:"graceMs"`
 }
 
 type LauncherStopResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
 }
 
 type HelloAck struct{}

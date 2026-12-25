@@ -68,6 +68,8 @@ import {
   type LegionState,
   LegionStateResponse,
   LegionTaskStopRequest,
+  LegionTaskTakeRequest,
+  LegionTaskTakeResponse,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsRequest,
@@ -260,6 +262,9 @@ export interface LegionDaemonClient {
   readonly taskStop: (
     input: z.input<typeof LegionTaskStopRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  readonly taskTake: (
+    input: z.input<typeof LegionTaskTakeRequest>
+  ) => Promise<z.output<typeof LegionTaskTakeResponse>>;
 }
 
 export class LegionDaemonApiError extends Error {
@@ -948,5 +953,7 @@ export function createLegionDaemonClient(
       ),
     taskStop: (input) =>
       post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
+    taskTake: (input) =>
+      post("/legion/v1/tasks/take", LegionTaskTakeRequest, LegionTaskTakeResponse, input),
   };
 }

@@ -212,7 +212,8 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 			repository: burstableLiveRepository.String(), branch: firstMessagePodRepository.branch})
 		architect = r.token(issue, claim.RoleArchitect)
 	case issue != "":
-		seedFirstMessagePod(t, r, issue)
+		r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue.",
+			repository: burstableLiveRepository.String(), branch: firstMessagePodRepository.branch})
 		implementer, architect = r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleArchitect)
 		seedFirstMessagePlan(t, r, issue, implementer)
 		seedIssueCreateArchitect(t, r, issue, architect)

@@ -71,6 +71,7 @@ type outbox struct {
 	dispatch                dispatch.Client
 	readRunReport           func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue       func(context.Context, string) error
+	releaseOutsideForTeam   func(context.Context, string) error
 	prepareReport           func(supervise.Claim)
 	notices                 outboxNotices
 	reportSender            func(context.Context, notify.Message) error
@@ -3423,6 +3424,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "start-row", last)
 			return nil
 		}
+		if r.releaseOutsideForTeam != nil {
+			if err := r.releaseOutsideForTeam(ctx, row.Issue); err != nil {
+				return err
+			}
+		}
 		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token, WriteMark: row.WriteMark}); err != nil {
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
 		}
@@ -3440,6 +3446,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox tree close of a linger that has ended; finished without acting", "row", row.ID, "issue", issue.Key,
 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
 			return nil
+		}
+		if r.releaseOutsideForTeam != nil {
+			if err := r.releaseOutsideForTeam(ctx, row.Issue); err != nil {
+				return err
+			}
 		}
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, WriteMark: row.WriteMark}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
@@ -3773,6 +3784,11 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
 		ended = act
 		authorized = act && err == nil
+		if authorized && r.releaseOutsideForTeam != nil {
+			if err := r.releaseOutsideForTeam(ctx, row.Issue); err != nil {
+				return false, err
+			}
+		}
 		return act, err
 	}); err != nil {
 		return err

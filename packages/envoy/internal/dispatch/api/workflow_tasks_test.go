@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -769,9 +770,22 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 	for _, kind := range []string{"assigned", "opening"} {
 		t.Run(kind, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+			writeAssignedHead := func(head string) {
+				t.Helper()
+				now := time.Now().UTC()
+				if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+					Repo: repo, Number: pull, HeadSHA: head, HeadRef: "work/check", BaseRef: "main",
+					State: "open", IssueKey: &rig.issue.Key, AttributionComplete: true, AttributionSource: "title",
+					VerifiedHeadRepository: repo, EventAt: &now, CheckedAt: &now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			task := map[string]any{"id": "review", "role": "reviewer"}
 			if kind == "assigned" {
 				task["repository"], task["pull_request"] = repo, pull
+				writeAssignedHead(taskWorkflowHead)
 			} else {
 				created := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/issues", map[string]any{
 					"project": legionProjectOf(rig.issue.Key), "title": "Review the opening pull request",
@@ -780,6 +794,10 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 				rig.issue.Key = decodeBody[model.Issue](t, wantStatus(t, "create from the opening pull request", created, http.StatusCreated)).Key
 			}
 			rig.setPlan(t, task)
+			if kind == "assigned" {
+				seedExec(t, rig.database, "remove only the selected pull's stored checkout evidence",
+					`delete from pull_request_heads where repo = $1 and number = $2`, repo, pull)
+			}
 			team := uuid.NewString()
 			attempt := rig.take(t, "review", team)
 			path := "/runs/" + attempt + "/launches/1"
@@ -788,20 +806,20 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 			writeHead(t, rig.database, repo, pull+1, taskWorkflowHead, "open", rig.issue.Key)
 			writeHead(t, rig.database, "acme/unrelated", pull, taskWorkflowHead, "open", rig.issue.Key)
 			wantStatus(t, "refuse checkout without the exact assigned pull row", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
-			writeHead(t, rig.database, repo, pull, taskWorkflowHead, "open", rig.issue.Key)
+			writeAssignedHead(taskWorkflowHead)
 			body.ReadinessRevision = rig.launchRevision(t, attempt)
 			confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the exact current pull", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK))
 			if got := confirmation.Placement; got == nil || got.Repository != repo || got.PullRequest != pull || got.Revision != taskWorkflowHead {
 				t.Fatalf("confirmation = %+v, want %s#%d at %s", got, repo, pull, taskWorkflowHead)
 			}
-			writeHead(t, rig.database, repo, pull, next, "open", rig.issue.Key)
+			writeAssignedHead(next)
 			body.ReadinessRevision = rig.launchRevision(t, attempt)
 			wantStatus(t, "refuse replay of the placed launch after its assigned pull moves", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
-			writeHead(t, rig.database, repo, pull, taskWorkflowHead, "open", rig.issue.Key)
+			writeAssignedHead(taskWorkflowHead)
 			body.Session = rig.worker(t, "session-task-review").Token
 			body.ReadinessRevision = rig.launchRevision(t, attempt)
 			wantStatus(t, "attach the worker while the placed head is current", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK)
-			writeHead(t, rig.database, repo, pull, next, "open", rig.issue.Key)
+			writeAssignedHead(next)
 			body.ReadinessRevision = rig.launchRevision(t, attempt)
 			repeated := decodeBody[report.Confirmation](t, wantStatus(t, "replay the active worker's exact binding",
 				rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK))

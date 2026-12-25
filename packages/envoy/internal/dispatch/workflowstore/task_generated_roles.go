@@ -74,7 +74,7 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
 	if slot == nil {
 		return nil, nil
 	}
-	attempt := w.Attempt(slot.Attempt)
+	attempt := w.TaskResultAttempt(slot)
 	if duty.role != generatedMerger && attempt != nil && attempt.Delivered {
 		return &attempt.Definition, attempt
 	}
@@ -225,7 +225,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		if slot == nil || slot.Cancelled {
 			continue
 		}
-		a := w.Attempt(slot.Attempt)
+		a := w.TaskResultAttempt(slot)
 		if a == nil || !a.PassStands {
 			return nil, false
 		}
@@ -255,11 +255,7 @@ func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
 		if !w.SeparatelyMerges(source) {
 			continue
 		}
-		slot := w.Slot(source.TaskKey())
-		if slot == nil || slot.Cancelled {
-			continue
-		}
-		work := w.Attempt(slot.Attempt)
+		work := w.TaskResultAttempt(w.Slot(source.TaskKey()))
 		if work == nil {
 			continue
 		}

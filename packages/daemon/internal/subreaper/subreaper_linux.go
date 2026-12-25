@@ -1,6 +1,8 @@
 package subreaper
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -67,6 +69,61 @@ func (g *Guard) Serve(logf func(format string, args ...any)) (stop func(), err e
 		once.Do(func() { close(ended) })
 		<-finished
 	}, nil
+}
+
+// EndScope runs after the shim stopped creating children. A subreaper adopts
+// descendants that detached, including ones with a new session or environment.
+func (g *Guard) EndScope(ctx context.Context) error {
+	exits := make(chan os.Signal, 1)
+	signal.Notify(exits, syscall.SIGCHLD)
+	defer signal.Stop(exits)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var status syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
+		if errors.Is(err, syscall.ECHILD) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+		if pid > 0 || errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		entries, err := os.ReadDir(g.proc)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			child, err := strconv.Atoi(entry.Name())
+			if err != nil || child <= 1 || child == os.Getpid() {
+				continue
+			}
+			fd, openErr := unix.PidfdOpen(child, 0)
+			result, err := syscall.Wait4(child, nil, syscall.WNOHANG, nil)
+			if err == nil && result == 0 {
+				if openErr != nil && !errors.Is(openErr, syscall.ESRCH) {
+					return openErr
+				}
+				if openErr == nil {
+					err = unix.PidfdSendSignal(fd, syscall.SIGKILL, nil, 0)
+				}
+			}
+			if openErr == nil {
+				_ = unix.Close(fd)
+			}
+			if err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.EINTR) && !errors.Is(err, syscall.ESRCH) {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-exits:
+		}
+	}
 }
 
 func (g *Guard) pass() ([]int, error) {

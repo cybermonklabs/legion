@@ -157,7 +157,7 @@ function runtime(
   return { ops, routes, bytes, posted, lookups, claims };
 }
 
-test("a reused session reports each bound run to Dispatch while its daemon is unavailable", async () => {
+test("a reused session reports local and outside runs to their original issues while its daemon is unavailable", async () => {
   const claim = { ...implementer, role: "tester" as const, sessionID: "ses_reused" };
   const { ops } = runtime(claim);
   const daemonCalls: string[] = [];
@@ -179,7 +179,7 @@ test("a reused session reports each bound run to Dispatch while its daemon is un
     },
     {
       id: "00000000-0000-4000-8000-000000000006",
-      issue: "LEGION-208",
+      issue: "CORE-311",
       run: secondRun,
       launch: 5,
       session: "ses_reused",
@@ -237,7 +237,13 @@ test("a reused session reports each bound run to Dispatch while its daemon is un
       report: IMPLEMENTED,
       return_to: 1,
       failed_tasks: ["input-a"],
-      task_report: { run: secondRun, launch: 5, binding_id: secondBinding, phase: "testing" },
+      task_report: {
+        issue: "CORE-311",
+        run: secondRun,
+        launch: 5,
+        binding_id: secondBinding,
+        phase: "testing",
+      },
     },
   ];
   const results = await Promise.allSettled(inputs.map((input) => executePhaseOp(bound, input)));
@@ -259,7 +265,7 @@ test("a reused session reports each bound run to Dispatch while its daemon is un
     },
     {
       method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${secondRun}/report`,
+      path: `/api/v2/issues/CORE-311/runs/${secondRun}/report`,
       authorization: "Bearer session-token",
       body: {
         launch: 5,

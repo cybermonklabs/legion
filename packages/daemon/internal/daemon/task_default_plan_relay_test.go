@@ -1,0 +1,94 @@
+package daemon
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
+	t.Parallel()
+	const session = "ses-exact-default-plan-architect"
+	const attempt = "ef0dc882-ebd1-48c4-8905-adc0abc7a651"
+	const issue = custodyTestIssue
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue); err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveTaskTake(ctx, issue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Issue: issue, Tree: issue,
+		Role: claim.RoleArchitect, Session: session, Generation: 1, State: supervise.StateReady}); err != nil {
+		t.Fatal(err)
+	}
+	type relay struct {
+		PlanAttempt      string              `json:"plan_attempt"`
+		ArchitectSession string              `json:"architect_session"`
+		Actor            struct{ ID string } `json:"actor"`
+	}
+	writes := make(chan relay, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			t.Errorf("default selection made %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var got relay
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode the default plan relay: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writes <- got
+		_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{Source: "owner", Generation: 1})
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+		PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", TeamRun: take.TeamRun, Attempt: attempt},
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamRun: take.TeamRun, TeamProject: "LEGION"}},
+	}
+	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+	_ = work.applyTaskSnapshot(ctx, snapshot, client, defaults)
+	select {
+	case got := <-writes:
+		t.Fatalf("default selection wrote before the architect's session was proven: %+v", got)
+	default:
+	}
+	if _, err := st.HoldSessions(ctx, "legion", token, supervise.RecordedHolds(session, "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.applyTaskSnapshot(ctx, snapshot, client, defaults); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-writes:
+		if got.ArchitectSession != session || got.PlanAttempt != attempt || got.Actor.ID != dispatch.DaemonSession(issue) {
+			t.Fatalf("default plan relayed %+v, want exact plan attempt %s and architect %s with the daemon actor", got, attempt, session)
+		}
+	default:
+		t.Fatal("the default plan never reached Dispatch after its architect's session was proven")
+	}
+}

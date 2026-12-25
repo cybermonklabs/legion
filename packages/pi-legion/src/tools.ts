@@ -87,6 +87,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
     "register_plan",
+    "take_task",
     "stop_task",
     "release_children",
     "request_backward_move",
@@ -135,6 +136,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
   register_plan: ["issue", "artifactId", "version"],
+  take_task: ["issue", "task"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   escalate: ["reason"],
@@ -508,7 +510,7 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off and request_backward_move take it too, naming the task of the plan the call is of: sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
+        "take_task's original task key or slug, or @plan for the issue's plan. stop_task takes the id of the plan_task block, or default for the project's default steps. sign_off and request_backward_move take it too, naming the task of the plan the call is of: sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
       )
       .optional(),
     to: phaseOp.to,
@@ -882,6 +884,8 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
+        "take_task (issue, task) asks your team to take one ready task on another issue. Give its source issue key and task key or slug, or @plan for the plan. " +
+        "A successful take returns the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue. " +
         "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
         "held until a later version of the plan, given with register_plan, changes it, or replaces it where it has no implementation work, " +
         "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
@@ -1466,6 +1470,18 @@ export function createLegionTool(deps: {
               restart
             );
             return jsonSuccess(taken);
+          }
+          case "take_task": {
+            const issue = requiredString(parameters, operation, "issue");
+            const task = requiredString(parameters, operation, "task");
+            return jsonSuccess(
+              await retryWhileDaemonRestarts(
+                "take_task",
+                async () =>
+                  client.taskTake({ grantId: await mintClaimGrant(client, active), issue, task }),
+                restart
+              )
+            );
           }
           case "stop_task": {
             const issue = requiredString(parameters, operation, "issue");

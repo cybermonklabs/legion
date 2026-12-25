@@ -21,7 +21,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
-		if !a.Current || slot == nil || slot.Serves != nil || a.Definition.Checking() && a.Definition.Merges == nil {
+		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a || a.Definition.Checking() && a.Definition.Merges == nil {
 			continue
 		}
 		if pull := a.ResultPullRequest(); pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repo) {
@@ -83,7 +83,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 		if slot == nil || slot.Cancelled {
 			continue
 		}
-		a := w.Attempt(slot.Attempt)
+		a := w.TaskResultAttempt(slot)
 		if task.Role == "acceptance" {
 			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
 				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&

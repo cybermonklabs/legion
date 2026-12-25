@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -34,7 +36,7 @@ type pendingTaskIssue struct {
 type taskIssueQueue struct {
 	engine      *engine.Engine
 	work        *workflowRuntime
-	client      dispatch.TaskWorkflowClient
+	client      dispatch.TaskIssueClient
 	apply       func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error
 	prepare     func(context.Context, string) error
 	ready       <-chan struct{}
@@ -42,19 +44,21 @@ type taskIssueQueue struct {
 	retained    func(context.Context, string) ([]string, error)
 	mu          sync.Mutex
 	issues      map[string]*pendingTaskIssue
+	outside     taskIssueLinks
+	teamSources taskIssueLinks
 	room        chan struct{}
 	roster      chan struct{}
 	retryRoster bool
 	retryReads  map[string]int64
 }
 
-func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskWorkflowClient, apply func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error) (*taskIssueQueue, error) {
+func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, apply func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error) (*taskIssueQueue, error) {
 	workers, err := engine.New(engine.Config{Pool: w.pool.PG(), Project: w.dispatchProject, Log: w.log, Now: w.clockNow})
 	if err != nil {
 		return nil, err
 	}
 	return &taskIssueQueue{engine: workers, work: w, client: client, apply: apply, issues: make(map[string]*pendingTaskIssue),
-		room: make(chan struct{}), roster: make(chan struct{}, 1)}, nil
+		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1)}, nil
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
@@ -135,7 +139,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		case <-q.ready:
 		}
 	}
-	if q.prepare != nil {
+	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
 		}
@@ -147,18 +151,195 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 		return err
 	}
-	if snapshot.Issue != hint.Issue || snapshot.Project != q.work.dispatchProject {
+	if snapshot.Issue != hint.Issue {
 		return fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, hint.Issue)
 	}
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
-	if hint.Lifecycle {
+	if snapshot.Project == q.work.dispatchProject && hint.Lifecycle {
 		if err := q.applyLifecycle(ctx, snapshot, hint); err != nil {
 			return err
 		}
 	}
+	outside, err := q.rememberOutsideTeams(ctx, snapshot)
+	if err != nil {
+		return err
+	}
+	if snapshot.Project != q.work.dispatchProject {
+		if !outside {
+			return nil
+		}
+		snapshot = outsideSourceSnapshot(q.work.dispatchProject, snapshot)
+		if snapshot.PlanTask == nil && len(snapshot.Tasks) == 0 {
+			return nil
+		}
+	}
+	if snapshot.Project == q.work.dispatchProject && !hint.Reload {
+		for _, source := range q.outsideOfTeam(snapshot.Issue) {
+			q.wakeOutsideIssue(source)
+		}
+	}
 	return q.apply(ctx, snapshot, hint)
+}
+
+func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
+	spec.OutsideIssue = q.tracksOutsideIssue
+	spec.HandoffIssue = q.offer
+	spec.DispatchGap = q.requestRoster
+}
+
+func (q *taskIssueQueue) wakeOutsideIssue(issue string) {
+	hint := intake.IssueHint{Issue: issue, Reload: true}
+	ctx := q.work.life
+	if ctx != nil && ctx.Err() == nil && !q.offer(ctx, hint, q.retryAfter(ctx, hint)) {
+		q.deferRead(hint)
+	}
+}
+
+func (q *taskIssueQueue) rememberOutsideTeams(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+	teams := make(map[string]struct{})
+	for _, slot := range taskSlots(snapshot) {
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if found && outsideAttemptMatches(q.work.dispatchProject, snapshot.Issue, slot, attempt) {
+			teams[attempt.TeamIssue] = struct{}{}
+		}
+	}
+	if q.work.bootStore != nil && (len(teams) != 0 || q.tracksOutsideIssue(snapshot.Issue)) {
+		pending, err := store.OutstandingOutsideTasks(ctx, q.work.pool, q.work.dispatchProject, snapshot.Issue)
+		if err != nil {
+			return false, err
+		}
+		for _, take := range pending {
+			teams[take.Team] = struct{}{}
+		}
+	}
+	q.mu.Lock()
+	replaceTaskIssueLinks(q.outside, q.teamSources, snapshot.Issue, teams)
+	q.mu.Unlock()
+	return len(teams) != 0, nil
+}
+
+func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
+	filtered := source
+	filtered.PlanTask, filtered.Tasks, filtered.Attempts = nil, nil, nil
+	needed := make(map[string]bool)
+	var keepAttempt func(string)
+	keepAttempt = func(id string) {
+		if id == "" || needed[id] {
+			return
+		}
+		needed[id] = true
+		if attempt, found := taskAttemptOf(source, id); found {
+			keepAttempt(attempt.Previous)
+			for _, input := range attempt.Inputs {
+				keepAttempt(input.Attempt)
+			}
+		}
+	}
+	for _, slot := range taskSlots(source) {
+		attempt, found := taskAttemptOf(source, slot.Attempt)
+		if !found || !outsideAttemptMatches(project, source.Issue, slot, attempt) {
+			continue
+		}
+		keepAttempt(attempt.ID)
+		if slot.Key == "@plan" {
+			filtered.PlanTask = &slot
+		} else {
+			filtered.Tasks = append(filtered.Tasks, slot)
+		}
+	}
+	for _, attempt := range source.Attempts {
+		if needed[attempt.ID] {
+			filtered.Attempts = append(filtered.Attempts, attempt)
+		}
+	}
+	return filtered
+}
+
+func taskSlots(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSlot {
+	if snapshot.PlanTask == nil {
+		return snapshot.Tasks
+	}
+	return append(slices.Clone(snapshot.Tasks), *snapshot.PlanTask)
+}
+
+func outsideAttemptMatches(project, source string, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
+	return attempt.TeamProject == project && attempt.TeamIssue != source && claim.IsIssueKey(attempt.TeamIssue) &&
+		claim.KeyOfProject(project, attempt.TeamIssue) && attempt.TeamRun != "" && attempt.TeamRun == slot.TeamRun &&
+		attempt.TaskKey == slot.Key && attempt.Task == slot.ID &&
+		(attempt.Current || slot.Cancelled || slot.ClosedAt != nil && slot.ReleaseID != "")
+}
+
+func holdsOwnPlan(team dispatch.WorkflowSnapshot, project, run string) bool {
+	plan := team.PlanTask
+	if team.Project != project || !team.Open || plan == nil || plan.Key != "@plan" ||
+		plan.Attempt == "" || plan.TeamRun != run || plan.ClosedAt != nil || plan.Cancelled {
+		return false
+	}
+	for _, attempt := range team.Attempts {
+		if attempt.ID == plan.Attempt && attempt.Current && attempt.TaskKey == plan.Key &&
+			attempt.TeamProject == project && attempt.TeamRun == run &&
+			(attempt.TeamIssue == "" || attempt.TeamIssue == team.Issue) {
+			return true
+		}
+	}
+	return false
+}
+
+type taskIssueLinks map[string]map[string]struct{}
+
+func addTaskIssueLink(links taskIssueLinks, issue, related string) {
+	if links[issue] == nil {
+		links[issue] = make(map[string]struct{})
+	}
+	links[issue][related] = struct{}{}
+}
+
+func replaceTaskIssueLinks(forward, reverse taskIssueLinks, issue string, related map[string]struct{}) {
+	old := forward[issue]
+	for previous := range old {
+		if _, kept := related[previous]; kept {
+			continue
+		}
+		delete(reverse[previous], issue)
+		if len(reverse[previous]) == 0 {
+			delete(reverse, previous)
+		}
+	}
+	for current := range related {
+		if _, kept := old[current]; !kept {
+			addTaskIssueLink(reverse, current, issue)
+		}
+	}
+	if len(related) == 0 {
+		delete(forward, issue)
+	} else {
+		forward[issue] = related
+	}
+}
+
+func (q *taskIssueQueue) tracksOutsideIssue(issue string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.outside[issue]) != 0
+}
+
+func (q *taskIssueQueue) trackOutsideIssue(issue, team string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	addTaskIssueLink(q.outside, issue, team)
+	addTaskIssueLink(q.teamSources, team, issue)
+}
+
+func (q *taskIssueQueue) outsideOfTeam(team string) []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	sources := make([]string, 0, len(q.teamSources[team]))
+	for source := range q.teamSources[team] {
+		sources = append(sources, source)
+	}
+	return sources
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
@@ -193,6 +374,9 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 		return err
 	}
 	for _, key := range changed {
+		for _, source := range q.outsideOfTeam(key) {
+			q.wakeOutsideIssue(source)
+		}
 		if key == hint.Issue {
 			continue
 		}
@@ -318,6 +502,26 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 			}
 		}
 	}
+	if q.work.bootStore != nil {
+		pending, err := store.OutstandingOutsideTasks(ctx, q.work.pool, q.work.dispatchProject, "")
+		if err != nil {
+			return err
+		}
+		for _, take := range pending {
+			q.trackOutsideIssue(take.Source, take.Team)
+		}
+	}
+	var grants []dispatch.OutsideTaskGrant
+	if q.work.bootStore != nil {
+		grants, err = q.client.OutsideTaskGrants(ctx, q.work.dispatchProject)
+	}
+	for _, grant := range grants {
+		q.trackOutsideIssue(grant.Issue, grant.TeamIssue)
+		if _, exists := kept[grant.Issue]; !exists {
+			listed = append(listed, dispatch.IssueSummary{Key: grant.Issue})
+		}
+		kept[grant.Issue] = max(kept[grant.Issue], grant.Revision)
+	}
 	for _, issue := range listed {
 		revision, found := kept[issue.Key]
 		if !found {
@@ -329,11 +533,15 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 			q.deferRead(hint)
 		}
 	}
-	return ctx.Err()
+	var refusal *dispatch.Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound {
+		return ctx.Err()
+	}
+	return errors.Join(ctx.Err(), err)
 }
 
 func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, complete func(error)) error {
-	if !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+	if !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) && !q.tracksOutsideIssue(hint.Issue) {
 		return fmt.Errorf("cannot reconcile issue %q for project %s", hint.Issue, q.work.dispatchProject)
 	}
 	var stopped <-chan struct{}
@@ -387,6 +595,10 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
+	outsideErr := w.applyOutsideTasks(ctx, snapshot, plans)
+	if snapshot.Project != w.dispatchProject {
+		return outsideErr
+	}
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil {
 		return err
@@ -416,7 +628,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		Closed:         closed,
 		Admitted:       local.admitted,
 		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
-		Selected:       snapshot.Plan != nil,
+		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
 		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil,
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
@@ -429,6 +641,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	}
 	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
 	for _, slot := range snapshot.Tasks {
+		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+			continue
+		}
 		task := definitions[slot.ID]
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role), Type: task.Type,
@@ -451,19 +666,51 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
-	return errors.Join(failures...)
+	return errors.Join(outsideErr, errors.Join(failures...))
+}
+
+func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {
+	if snapshot.PlanTask == nil {
+		return ""
+	}
+	return snapshot.PlanTask.Attempt
 }
 
 func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispatch.TaskPlanClient, snapshot dispatch.WorkflowSnapshot, generation uint64, defaults []taskgraph.Role) error {
 	issue := snapshot.Issue
-	group, err := store.ReadOnly(ctx, w.pool, "read the issue's assigned plan group", func(ctx context.Context, tx pgx.Tx) (string, error) {
+	attempt := taskPlanAttempt(snapshot)
+	type basis struct {
+		group, architectSession string
+	}
+	selected, err := store.ReadOnly(ctx, w.pool, "read the default plan's group and authority", func(ctx context.Context, tx pgx.Tx) (basis, error) {
 		rows, err := w.records.AssignmentsFor(ctx, tx, []string{issue})
-		return experiment.GroupOf(rows[issue]).Plan, err
+		if err != nil {
+			return basis{}, err
+		}
+		read := basis{group: experiment.GroupOf(rows[issue]).Plan}
+		if attempt == "" {
+			return read, nil
+		}
+		token, err := claim.NewToken(w.projectID, issue, claim.RoleArchitect)
+		if err != nil {
+			return basis{}, err
+		}
+		holders, err := w.records.RoleHolders(ctx, tx, issue)
+		if err != nil {
+			return basis{}, err
+		}
+		for _, holder := range holders {
+			if holder.Claim == token && holder.Role == claim.RoleArchitect {
+				read.architectSession = holder.Session
+				return read, nil
+			}
+		}
+		return basis{}, fmt.Errorf("the architect of %s has no proven session for plan attempt %s", issue, attempt)
 	})
 	if err != nil {
 		return err
 	}
-	group = cmp.Or(group, string(config.PlanGroupOwner))
+	group := cmp.Or(selected.group, string(config.PlanGroupOwner))
 	graph := taskgraph.DefaultGraph(defaults, group == string(config.PlanGroupOwnerAlone), snapshot.OpeningPullRequest != nil)
 	tasks := make([]dispatch.WorkflowTask, 0, len(graph))
 	for _, task := range graph {
@@ -480,6 +727,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	}
 	_, err = plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
 		Generation: generation, Source: "default", Group: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
+		PlanAttempt: attempt, ArchitectSession: selected.architectSession,
 	})
 	return err
 }

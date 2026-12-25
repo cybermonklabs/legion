@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "grants": {
+      "items": {
+        "$ref": "#/components/schemas/OutsideTaskGrant"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "grants"
+  ],
+  "type": "object"
+}

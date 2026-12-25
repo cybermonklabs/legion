@@ -518,7 +518,8 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	readHead := func(head string) {
 		t.Helper()
 		writeHead(t, f.database, repo, settlementPull, head, "open", f.issue.Key)
-		h.Exec(`update pull_request_heads set attribution_complete = true
+		h.Exec(`update pull_request_heads set attribution_complete = true,
+			verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at
 			where repo = $1 and number = $2 and issue_key = $3`, repo, settlementPull, f.issue.Key)
 	}
 	f.setPlan(t, joinedTask(), reviewOfJoin("review"))

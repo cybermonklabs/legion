@@ -73,8 +73,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
 	}
 	if w.taskIssues != nil {
-		spec.HandoffIssue = w.taskIssues.offer
-		spec.DispatchGap = w.taskIssues.requestRoster
+		w.taskIssues.configureIntake(&spec)
 	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {

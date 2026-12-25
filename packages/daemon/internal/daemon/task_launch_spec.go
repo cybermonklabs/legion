@@ -18,9 +18,11 @@ import (
 type taskLaunchSpecKey struct{}
 
 type taskLaunchSpec struct {
-	Definition dispatch.WorkflowTask
-	Placement  report.Placement
-	Snapshot   dispatch.WorkflowSnapshot
+	Definition    dispatch.WorkflowTask
+	Placement     report.Placement
+	Snapshot      dispatch.WorkflowSnapshot
+	Outside       bool
+	DefaultBranch string
 }
 
 func withTaskLaunch(ctx context.Context, launch taskLaunchSpec) context.Context {

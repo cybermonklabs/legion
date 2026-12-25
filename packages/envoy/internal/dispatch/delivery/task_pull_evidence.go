@@ -1,0 +1,130 @@
+package delivery
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// ReadOriginalTaskPull reads an explicitly named pull through the installation for its own repository.
+func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool, client *githubapp.Client, repository string, number int, now time.Time) (PullRequestHead, error) {
+	owner, repo, err := refs.SplitGitHubRepo(repository)
+	if err != nil {
+		return PullRequestHead{}, err
+	}
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return PullRequestHead{}, err
+	}
+	payload, err := fetchPullRequestPayload(ctx, a.waits, client, token, owner, repo, number)
+	if err != nil {
+		return PullRequestHead{}, err
+	}
+	if payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repository) ||
+		payload.UpdatedAt == nil || payload.Head.Ref == "" || !commitid.Valid(payload.Head.SHA) ||
+		payload.User.Login == "" || payload.Base.Ref == "" || (payload.State != "open" && payload.State != "closed") {
+		return PullRequestHead{}, fmt.Errorf("GitHub did not return exact pull request evidence for %s#%d", repository, number)
+	}
+	headRepo := headRepositoryOf(payload, repository)
+	facts := payloadFacts(repository, payload)
+	attributed, err := a.attributeHead(ctx, a.waits, slog.Default(), pool, client,
+		func() (string, error) { return token, nil }, nil, facts, headRepo, repository, number)
+	if err != nil {
+		return PullRequestHead{}, err
+	}
+	head := headRow(repository, "", payload, attributed, &now)
+	if attributed.commitReadUnanswered {
+		head.CheckedAt = nil
+	}
+	if attributed.complete {
+		facts.CommitMessages = attributed.messages
+		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
+	}
+	return head, nil
+}
+
+// RecordObservedTaskPullHead stores provider facts within the plan selection transaction.
+func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	head.IssueKey = nil
+	head.AttributionSource = string(sourceNone)
+	head.AttributionReason = ""
+	head.AttributionComplete = false
+	head.CheckedAt = nil
+	head.attributionCheck = nil
+	_, err := upsertPullRequestHeadInTx(ctx, tx, nil, head)
+	return err
+}
+
+// ReadOpeningGitHubKind distinguishes a GitHub issue from a pull at a native import's repository and number.
+func (a *Attributor) ReadOpeningGitHubKind(ctx context.Context, client *githubapp.Client, repository string, number int) (string, error) {
+	owner, repo, err := refs.SplitGitHubRepo(repository)
+	if err != nil {
+		return "", err
+	}
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return "", err
+	}
+	path := fmt.Sprintf("/repos/%s/%s/issues/%d", url.PathEscape(owner), url.PathEscape(repo), number)
+	body, status, header, err := readGitHubPage(ctx, a.waits, client, token, path)
+	if err != nil {
+		return "", err
+	}
+	if err := githubapp.CheckRepositoryResponse(status, header, body, repository, path); err != nil {
+		return "", err
+	}
+	var issue struct {
+		Number        int       `json:"number"`
+		RepositoryURL string    `json:"repository_url"`
+		PullRequest   *struct{} `json:"pull_request"`
+	}
+	if err := json.Unmarshal(body, &issue); err != nil {
+		return "", err
+	}
+	repositoryURL, err := url.Parse(issue.RepositoryURL)
+	if err != nil || issue.Number != number || !strings.EqualFold(repositoryURL.Path, "/repos/"+repository) {
+		return "", fmt.Errorf("GitHub did not return the opening reference %s#%d", repository, number)
+	}
+	if issue.PullRequest != nil {
+		return "pull_request", nil
+	}
+	return "issue", nil
+}
+
+const taskPullAttributionReason = "the selected plan binds this pull request to its original task"
+
+// RecordTaskPullAttribution records the binding's source while the selecting transaction holds the pull and issue locks.
+func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string) error {
+	left, found, err := headIssueBefore(ctx, tx, repo, number)
+	if err != nil {
+		return err
+	}
+	if !found || left != nil && *left != issue {
+		return fmt.Errorf("the head of %s#%d cannot be attributed to %s", repo, number, issue)
+	}
+	head := PullRequestHead{Repo: repo, Number: number, IssueKey: &issue,
+		AttributionSource: string(sourceTaskBinding), AttributionReason: taskPullAttributionReason}
+	if err := tx.QueryRow(ctx, `
+		update pull_request_heads set issue_key = $3, attribution_source = $4, attribution_complete = true
+		where repo = $1 and number = $2 returning url`,
+		repo, number, issue, head.AttributionSource).Scan(&head.URL); err != nil {
+		return err
+	}
+	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, broker != nil && left == nil); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)
+	return err
+}

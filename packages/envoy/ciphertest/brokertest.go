@@ -29,6 +29,21 @@ const (
 
 const ExchangeProject = internal.ExchangeProject
 
+const (
+	DelegationProject            = internal.DelegationProject
+	DelegationAccount            = internal.DelegationAccount
+	DelegationDaemonPerson       = internal.DelegationDaemonPerson
+	DelegationDaemonAccount      = internal.DelegationDaemonAccount
+	DelegationOtherAccount       = internal.DelegationOtherAccount
+	DelegationOtherDaemonAccount = internal.DelegationOtherDaemonAccount
+)
+
+type DelegationSubject = internal.DelegationSubject
+
+func WithDelegationAccounts() Option {
+	return internal.WithDelegationAccounts()
+}
+
 func NewRig(t *testing.T, opts ...Option) *Rig {
 	return internal.NewRig(t, opts...)
 }

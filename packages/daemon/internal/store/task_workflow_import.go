@@ -172,11 +172,11 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, p := range processes {
 			if _, err := tx.Exec(ctx, `insert into task_agent_launches
-				(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, process_locator)
-				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8,
+				(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
+				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::uuid,
 					(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
 				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
-				p.Claim, p.Session, int64(p.Generation)); err != nil {
+				p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
 				return err
 			}
 			if p.DeliveryID != "" {

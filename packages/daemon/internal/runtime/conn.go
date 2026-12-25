@@ -68,6 +68,11 @@ type Conn interface {
 	Sequence() uint64
 }
 
+type TaskScopeConn interface {
+	TaskScopePeer() (pid int, generation uint64, err error)
+	TaskScopeEnded(context.Context) bool
+}
+
 type Conns interface {
 	Conn(claim claim.Token) (Conn, bool)
 }

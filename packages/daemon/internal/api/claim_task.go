@@ -292,7 +292,7 @@ func (s *server) authorizeTaskDelivery(w http.ResponseWriter, r *http.Request, r
 }
 
 func matchesTaskDelivery(c supervise.Claim, generation uint64, delivery string, launch claim.TaskLaunch) bool {
-	return c.Generation == generation && c.Issue == launch.Issue && c.Session != "" && c.State != supervise.StateRetired &&
+	return c.Generation == generation && c.Session != "" && c.State != supervise.StateRetired &&
 		c.Pending != nil && c.Pending.ID == delivery && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch
 }
 
@@ -325,7 +325,7 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
 	if _, paused, err := s.pause.OpenPause(ctx); paused || err != nil {
 		return errors.New("the project's pause does not permit task delivery")
 	}
-	stoppedBy, err := store.ReadIssueStopSource(ctx, s.pool, launch.Issue)
+	stoppedBy, err := store.ReadIssueStopSource(ctx, s.pool, c.Issue)
 	if err != nil {
 		return errors.New("the daemon cannot read the task issue's stop")
 	}

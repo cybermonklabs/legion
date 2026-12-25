@@ -64,6 +64,7 @@ go_library(
         "store.go",
         "stored_attribution.go",
         "takeover_start.go",
+        "task_pull_evidence.go",
         "unowned.go",
         "window_apply.go",
         "window_checks.go",
@@ -420,6 +421,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@testing_synctest//:synctest",
     ],
 )
 

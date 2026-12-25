@@ -26,7 +26,10 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+	s.mutateTask(w, r, "", false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+		if !writer.provesProjectDaemon(workflow.Project) {
+			return nil, false, errReportDaemon
+		}
 		input := v2Body[workflowstore.TaskWorkflowImport](r)
 		var err error
 		if input.ID, err = runReportUUID("import_id", input.ID); err != nil {
