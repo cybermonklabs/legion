@@ -121,6 +121,8 @@ export interface Generation {
 export interface RefreshOptions {
   /** The time a surface's preparation and write may take together (`surfaceStepBudgetMs`). */
   surfaceBudgetMs?: number;
+  /** The most sessions one refresh adds that were no members before (`newMemberRefreshLimit`). */
+  newMemberLimit?: number;
   /** Called with each stage's name as the refresh starts it. Each name is in
    * `refreshOperations`; a refresh can skip a stage, read coverage early or late, and read
    * recovery proofs twice, so the calls do not always follow the list's order. */
@@ -341,6 +343,21 @@ export function heldSessionsDetail(host: string, sessions: number, dataAt: numbe
   return `${count} on ${host} ${were} loading; the page shows ${their} data of ${heldTime.format(dataAt)} UTC.`;
 }
 
+/**
+ * The most sessions that one refresh adds as members that were no members of the last generation.
+ * A refresh reads each new member's whole window (its activity, compactions and intervals), so a
+ * jump of many new issue links would make one refresh, and the Timeline step after it, too long.
+ * The others wait for the next refreshes, the newest work first.
+ */
+export const newMemberRefreshLimit = 3_000;
+
+/** The coverage line for the sessions that got an issue and that a later refresh adds. */
+export function waitingMembersDetail(sessions: number, limit: number) {
+  const count = sessions === 1 ? "1 session" : `${sessions.toLocaleString("en-US")} sessions`;
+  const them = sessions === 1 ? "it" : "them";
+  return `${count} that got an issue ${sessions === 1 ? "is" : "are"} being added, ${limit.toLocaleString("en-US")} in each refresh; the page counts ${sessions === 1 ? "its" : "their"} work from the refresh that adds ${them}.`;
+}
+
 /** Whether the session spans describe `generation`: the checked reader refuses them otherwise. */
 function spansDescribe(db: Database, generation: string) {
   try {
@@ -373,6 +390,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`CREATE TEMP TABLE stage_held_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, first_held_at INTEGER NOT NULL,
       refreshes INTEGER NOT NULL, data_at INTEGER NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
+    // Sessions that are members in this refresh's reads and wait for a later refresh to be added.
+    db.run(`CREATE TEMP TABLE stage_waiting_members (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
     db.run(`CREATE TEMP TABLE stage_changed_work (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
@@ -476,6 +497,26 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   };
   const heldByHost = db.query<{ host: string; sessions: number; dataAt: number }, []>(
     "SELECT host, count(*) AS sessions, min(data_at) AS dataAt FROM stage_held_sessions GROUP BY host ORDER BY host"
+  );
+  // The sessions that are members in this refresh's reads and were no members of the last
+  // generation, after the first `?2` of them by their newest work: an open link counts as working
+  // at the observation `?1`, then the latest end, then the latest start.
+  const waitNewMembers = db.query(`INSERT INTO stage_waiting_members
+    SELECT host, session_id FROM (
+      SELECT host, session_id, max(coalesce(ended_at, ?1)) AS end_at, max(started_at) AS start_at
+      FROM (
+        SELECT host, session_id, started_at, ended_at FROM stage_memberships
+        UNION ALL SELECT host, session_id, started_at, ended_at FROM stage_experiment_memberships
+      )
+      WHERE (host, session_id) NOT IN (
+        SELECT host, session_id FROM memberships
+        UNION SELECT host, session_id FROM experiment_memberships
+      )
+      GROUP BY host, session_id
+    ) ORDER BY end_at DESC, start_at DESC, host, session_id LIMIT -1 OFFSET ?2`);
+  const waitingKeys = "SELECT host, session_id FROM stage_waiting_members";
+  const waitingCount = db.query<{ n: number }, []>(
+    "SELECT count(*) AS n FROM stage_waiting_members"
   );
   const experimentKeys = db.query<{ host: string; sessionId: string }, []>(
     "SELECT DISTINCT host, session_id AS sessionId FROM stage_experiment_memberships"
@@ -856,7 +897,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       { from, to, observedAt = Date.now() },
       signal,
       steps = [],
-      { surfaceBudgetMs = surfaceStepBudgetMs, onOperation } = {}
+      {
+        surfaceBudgetMs = surfaceStepBudgetMs,
+        newMemberLimit = newMemberRefreshLimit,
+        onOperation,
+      } = {}
     ) {
       // A progress report only informs the service; a report that fails must not stop the refresh.
       let reportFailed = false;
@@ -967,6 +1012,28 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           to >= previous.to
             ? { ...cut, previousTo: previous.to }
             : null;
+        // A refresh reads each new member's whole window, so one that reads only what changed adds
+        // at most `newMemberLimit` sessions that were no members of the last generation, the
+        // newest work first. The others are no members of this generation: nothing of them is
+        // read or kept, and a later refresh adds them. They are new, not held: a held session
+        // was a member of the last generation.
+        db.run("DELETE FROM stage_waiting_members");
+        if (delta) {
+          waitNewMembers.run(observedAt, Math.max(0, newMemberLimit));
+          const waiting = waitingCount.get()?.n ?? 0;
+          if (waiting > 0) {
+            for (const table of ["memberships", "membership_claims", "experiment_memberships"])
+              db.run(`DELETE FROM stage_${table} WHERE (host, session_id) IN (${waitingKeys})`);
+            coverage.run(
+              "sessions being added",
+              null,
+              null,
+              "partial",
+              waitingMembersDetail(waiting, newMemberLimit),
+              null
+            );
+          }
+        }
         // The store keeps one row per session, so a session whose newest batch is still loading
         // has no visible row at the cut, and the membership reads miss it. Its absence is no end:
         // the session keeps its last data (memberships, claims, activity, markers, spans, work),
@@ -1055,6 +1122,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               `Activity could not read the classifier revisions of ${unread.length} sessions (ClickHouse ${unreadCode}); they keep their last certified work.`
             );
           }
+          // The read of every member's revisions reads the store's members, which include the
+          // sessions that wait to be added; their revisions are read again when they are added.
+          db.run(
+            `DELETE FROM stage_interval_revisions WHERE (host, session_id) IN (${waitingKeys})`
+          );
         }
         if (delta && sources.changedSessions) {
           operation = stage("reading session changes");

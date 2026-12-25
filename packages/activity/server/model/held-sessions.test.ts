@@ -272,9 +272,9 @@ test("a full refresh reads a held session's data again, so the line names this c
     expect(rows(model, "trial-a")).toMatchObject({ experiments: 1 });
     expect(notes(model)).toEqual([heldSessionsDetail("trials", 2, c1.observedAt)]);
     // The sentence rounds to the minute, so the test reads the time it keeps.
-    expect(
-      model.db.query("SELECT DISTINCT data_at FROM held_sessions").all()
-    ).toEqual([{ data_at: c1.observedAt }]);
+    expect(model.db.query("SELECT DISTINCT data_at FROM held_sessions").all()).toEqual([
+      { data_at: c1.observedAt },
+    ]);
   } finally {
     model.close();
   }
