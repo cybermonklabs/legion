@@ -823,6 +823,11 @@ type AgentStreamTurn = {
   };
 };
 
+async function turnOffNativeAsk(pi: PiApi): Promise<void> {
+  const active = pi.getActiveTools();
+  if (active.includes("ask")) await pi.setActiveTools(active.filter((name) => name !== "ask"));
+}
+
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const pi = scrubbedHost(hostApi);
   let shuttingDown = false;
@@ -6175,6 +6180,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   pi.on("session_start", async (_event, context) => {
+    await turnOffNativeAsk(pi);
     if (await isSubagent(context)) {
       subagentID = context.sessionManager.getSessionId();
       const sessionFile = context.sessionManager.getSessionFile();
@@ -6300,7 +6306,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     await rebind(reason, context, subagent);
   };
-  pi.on("session_switch", (event, context) => {
+  pi.on("session_switch", async (event, context) => {
+    await turnOffNativeAsk(pi);
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });

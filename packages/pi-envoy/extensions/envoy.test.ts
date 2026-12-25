@@ -8211,6 +8211,28 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
+  test("a session starts without Oh My Pi's own ask tool and keeps every other tool", async () => {
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?native-ask-off");
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write", "ask"]);
+
+    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_native_ask_off"));
+
+    expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write"]);
+
+    fixture.activeTools.names = ["read", "bash", "edit", "write", "ask"];
+    await fixture.handlers.get("session_switch")?.(
+      { reason: "new" },
+      sessionContext("ses_native_ask_off_next")
+    );
+
+    expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write"]);
+  });
+
   describe("the session's envoy.json", () => {
     const notifying = (sessionID: string, notifications: string[]): SessionContext => ({
       ...sessionContext(sessionID),
