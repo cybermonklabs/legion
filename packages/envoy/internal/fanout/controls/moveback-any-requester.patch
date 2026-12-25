@@ -1,0 +1,16 @@
+Control moveback-any-requester: the endpoint hands the handler a request whatever its Nats-Request-Info names, so a session client's retire through CLIENTS is acted on.
+It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/moveback.go
++++ b/packages/envoy/internal/fanout/service/moveback.go
+@@ -33,7 +33,8 @@
+ 
+ func (s *Service) moveBack(ctx context.Context, handle func(context.Context, []byte, MoveOps) ([]byte, error), msg *nats.Msg) {
+ 	var answer []byte
+-	if err := listenerwire.CheckMoveBackSender(msg.Header, msg.Size()-len(msg.Subject)-len(msg.Reply)-len(msg.Data)); err != nil {
++	// Control moveback-any-requester: a request is handled whatever its Nats-Request-Info names.
++	if err := listenerwire.CheckMoveBackSender(msg.Header, msg.Size()-len(msg.Subject)-len(msg.Reply)-len(msg.Data)); err != nil && false {
+ 		s.log.Info("fan-out refused a move-back request, and answers it with nothing done", "error", err)
+ 	} else {
+ 		handling, cancel := context.WithTimeout(ctx, moveBackWait)

@@ -16,5 +16,5 @@ It must fail TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover:
 +		return "", fmt.Errorf("store: partition %d's checkpoint holds 256 nonces, as many as it takes", o.cfg.Partition)
 +	}
  	key := NonceKey(o.cfg.Partition, id)
- 	record := recordedNonce{nonce: nonce, settleSeq: max(source, o.settleFloorLocked())}
- 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutNonce{Nonce: record.nonce, SettleSeq: record.settleSeq})
+ 	record := recordedNonce{nonce: nonce, owning: owning}
+ 	if owning == 0 {

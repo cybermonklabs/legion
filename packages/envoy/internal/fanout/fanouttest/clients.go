@@ -21,6 +21,14 @@ const ClientsUser = "service"
 // member's requests are answered once.
 const clientsCalloutQueue = "clients-callout"
 
+// OperatorEntry is the name under which a rig's callout admits the operator entry of
+// BROKER_NATS_SERVICES, the name the broker's callout gives that entry.
+const OperatorEntry = "operator/system:serviceaccount:envoy-operator:envoy-operator"
+
+// SessionClientName is the name under which a rig's callout admits a client of session sid, the
+// name the broker's callout gives a session's connection.
+func SessionClientName(sid string) string { return "session/" + sid }
+
 // ConnectClients is a connection to member's client URL as the entry of BROKER_NATS_SERVICES that
 // entry names, with opts after the entry's own, closed when the test ends: user ClientsUser and the
 // entry as its password, which the rig's auth callout admits into nativeaccounts.ClientsAccount

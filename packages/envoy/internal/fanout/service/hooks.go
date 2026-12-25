@@ -128,6 +128,12 @@ func (h *hooks) freeze() error {
 	return h.failed
 }
 
+func (h *hooks) moveBackHandler() func(ctx context.Context, req []byte, ops MoveOps) ([]byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.moveBack
+}
+
 func (h *hooks) retire(ctx context.Context, sid string) (bool, error) {
 	h.mu.Lock()
 	end := h.retireEnd

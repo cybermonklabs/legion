@@ -9,6 +9,18 @@
 // runs, so no partition runs on a built-in answer the registration replaces: a second
 // registration, or one after that, fails the service's start or stops it, and never replaces a
 // hook a partition runs with.
+//
+// The move-back endpoint is the handler registered on RegisterMoveBack, served on
+// listenerwire.MoveBackSubject in listenerwire.MoveBackQueue; with none registered, the replica
+// subscribes no such subject. A replica subscribes it once it has read its stores and frozen its
+// hooks, the hub check running before this subscription, and before it reports healthy, and drops
+// the subscription when its run ends, at Drain or where the arm stopped on its own, so a replica
+// that does not serve answers nothing. It passes the handler, with the arm as its MoveOps
+// (scan.Arm.Retire), only a request whose raw header block listenerwire.CheckMoveBackSender
+// accepts, that block's length being Msg.Size() less the subject, the reply and the payload, since
+// nats.go keeps no raw block on a core subscription; it answers any other request empty, with
+// nothing done, since a CLIENTS client's answer aimed at the subject also reaches it as a request.
+// A handler that fails, and a request handled once the run has ended, get no answer.
 package service
 
 import (
@@ -227,14 +239,7 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 
 // run reads the stores, then runs the arm until ctx ends, reporting each step in health.
 func (s *Service) run(ctx context.Context) {
-	err := s.awaitStores(ctx)
-	if err == nil {
-		if err = s.hooks.freeze(); err == nil {
-			s.report(listenerwire.HealthHealthy, "")
-			s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
-			err = s.arm.Run(ctx)
-		}
-	}
+	err := s.serve(ctx)
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		err = cause
 	} else if ctx.Err() != nil {
@@ -248,6 +253,25 @@ func (s *Service) run(ctx context.Context) {
 	s.health = listenerwire.Health{Status: listenerwire.HealthUnhealthy, Error: err.Error()}
 	s.mu.Unlock()
 	s.log.Error("fan-out's arm stopped", "error", err)
+}
+
+func (s *Service) serve(ctx context.Context) error {
+	if err := s.awaitStores(ctx); err != nil {
+		return err
+	}
+	if err := s.hooks.freeze(); err != nil {
+		return err
+	}
+	moveBack, err := s.subscribeMoveBack(ctx)
+	if err != nil {
+		return err
+	}
+	if moveBack != nil {
+		defer func() { _ = moveBack.Unsubscribe() }()
+	}
+	s.report(listenerwire.HealthHealthy, "")
+	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
+	return s.arm.Run(ctx)
 }
 
 // storeRead is one store the service reads before it runs the arm: how Health names it, and its

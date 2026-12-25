@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -32,15 +33,15 @@ func TestTheMoveToolStandInSendsAsTheOperatorEntry(t *testing.T) {
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
 	conn, _ := rig.ConnectFanout(t, 1)
 	requests := make(chan *natsgo.Msg, 8)
-	sub, err := conn.ChanSubscribe(nativeaccounts.MoveBackSubject, requests)
+	sub, err := conn.ChanQueueSubscribe(listenerwire.MoveBackSubject, listenerwire.MoveBackQueue, requests)
 	if err != nil {
-		t.Fatalf("subscribe to %s as fan-out's storage user: %v", nativeaccounts.MoveBackSubject, err)
+		t.Fatalf("subscribe to %s in %s as fan-out's storage user: %v", listenerwire.MoveBackSubject, listenerwire.MoveBackQueue, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush fan-out's subscription: %v", err)
 	}
-	rig.AwaitAccountInterest(t, nativeaccounts.FanoutAccount, nativeaccounts.MoveBackSubject)
+	rig.AwaitAccountInterest(t, nativeaccounts.FanoutAccount, listenerwire.MoveBackSubject)
 
 	tool := rig.MoveTool(t, 0)
 	type retired struct {
@@ -90,7 +91,7 @@ func TestTheMoveToolStandInSendsAsTheOperatorEntry(t *testing.T) {
 
 	const other = "dispatch/forged"
 	forger := rig.ConnectClients(t, 2, other)
-	if err := forger.PublishRequest(nativeaccounts.MoveBackSubject, forger.NewRespInbox(), []byte("{}")); err != nil {
+	if err := forger.PublishRequest(listenerwire.MoveBackSubject, forger.NewRespInbox(), []byte("{}")); err != nil {
 		t.Fatalf("send a request as %s: %v", other, err)
 	}
 	if err := forger.FlushWithContext(testnats.Context(t)); err != nil {

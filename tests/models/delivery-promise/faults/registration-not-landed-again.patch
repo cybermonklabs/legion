@@ -1,7 +1,7 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -817,8 +817,7 @@
+@@ -823,8 +823,7 @@
      val copyFences = fanout.copyFences.select(f => f.at <= j)
      val barredFrom = if (fanout.activation.at > j) items.length() else fanout.barredFrom
      val out = appendItems(replacedMarkers(t, p.applied, boundary(p), items, (j + 1).to(stream.length()), stream.length()))
@@ -9,5 +9,5 @@ diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/d
 -      if (isContextRecord(e) and not(replace and e.ctx == "N")) acc.append(e) else acc)
 +    val relanded = restoredStream(j)
      val g = relanded.length() + 1
-     all {
-       restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
+     val landed = if (replace) relanded.append({ ...NO_SRC, kind: "register", ctx: "N", topics: topicsOf(everything, "N", stream.length() + 1), rev: g })
+       else relanded

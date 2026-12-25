@@ -112,7 +112,12 @@ func lowestRestoredThrough(links []listenerwire.RecoveryLink) uint64 {
 // Config.Recovery, and has the writer rebuild from it (CopyWriter.Rebuild) before it processes any
 // later source. Its next checkpoint names the identities the writer reads now only once Rebuild has
 // returned, and it advances to the recovered checkpoint no earlier, so an activation that stops
-// before the rebuild passes Through recovers again.
+// before the rebuild passes Through recovers again. Every write of the rebuild, its gap and
+// rebuild_complete markers among them, is owned by the first source past its end, past Through
+// and past the checkpoint it recovers from or the source a live owner had reached
+// (RecoverInPlace): a nonce key a rebuild's write needs settles with no checkpoint a commit during
+// the rebuild names, and an owner that recovers the partition before the rebuild ends stores that
+// write again under the same nonce.
 type Recovery struct {
 	// Chain is ENVOY_NOTIFICATIONS' chain of recovery records, as the writer read it before writers
 	// resumed: the core maps the agent-input cut through it, as the writer maps each position
@@ -147,6 +152,8 @@ type Recovery struct {
 	// partition names, which that stream holds at or below its restored tail, each sequence by copy
 	// id: the rebuild decides that source again, and takes each of these as stored.
 	held map[string]uint64
+	// owning is the first source past the rebuild's end, which owns every write of the rebuild.
+	owning uint64
 }
 
 // Recover is the partition's recovery at its owner's activation, read before the writer stores
@@ -283,6 +290,10 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 	if restored && boundary != nil {
 		rec.Through = max(mapBoundary(source, *boundary), rec.After.Seq)
 	}
+	rec.owning = rec.Through + 1
+	if boundary != nil {
+		rec.owning = max(rec.Through, boundary.Seq) + 1
+	}
 	return rec, nil
 }
 
@@ -404,7 +415,7 @@ func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm)
 	for {
 		done, err := r.Step(ctx)
 		if err != nil {
-			w.setHeld(nil)
+			w.setHeld(nil, 0)
 			return err
 		}
 		if done {
@@ -431,10 +442,12 @@ type Rebuilding struct {
 // taken as stored there, since a restored stream's duplicate window need not hold its id; and any
 // other copy is stored under its copy id.
 func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm RebuildArm) (*Rebuilding, error) {
+	w.setHeld(nil, rec.owning)
 	if err := w.storeInRegistered(ctx, arm, rec.Gaps); err != nil {
+		w.setHeld(nil, 0)
 		return nil, err
 	}
-	w.setHeld(rec.held)
+	w.setHeld(rec.held, rec.owning)
 	return &Rebuilding{w: w, rec: rec, arm: arm, next: rec.After.Seq + 1}, nil
 }
 
@@ -483,16 +496,17 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	if err := r.w.storeInRegistered(ctx, r.arm, completes); err != nil {
 		return false, err
 	}
-	r.w.setHeld(nil)
+	r.w.setHeld(nil, 0)
 	r.done = true
 	return true, nil
 }
 
-// setHeld sets the copies the rebuild under way takes as stored (Recovery.held); nil outside one.
-func (w *CopyWriter) setHeld(held map[string]uint64) {
+// setHeld sets the copies the rebuild under way takes as stored (Recovery.held) and the source that
+// owns its writes (Recovery.owning); nil and 0 outside a rebuild.
+func (w *CopyWriter) setHeld(held map[string]uint64, owning uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.held = held
+	w.held, w.rebuildOwning = held, owning
 }
 
 // storeInRegistered stores each of markers in each registered mailbox of the partition, as arm's

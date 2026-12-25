@@ -1,7 +1,7 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -580,7 +580,7 @@
+@@ -586,7 +586,7 @@
  
    def heartbeatEnabled(c: str): bool =
      client(c).st == "up" and not(client(c).reading) and (

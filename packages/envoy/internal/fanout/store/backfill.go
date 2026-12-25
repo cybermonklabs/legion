@@ -93,9 +93,10 @@ func (b *Backfill) Resume(ctx context.Context) (protocol.Result, error) {
 
 // Store stores the copies and markers the backfill owes into the registering context's mailbox
 // through w, in the order owed, from the first not yet stored, and answers each one's sequence of
-// ENVOY_MAILBOXES. A store that fails is its error, and the next Store begins with it; the owner's
-// arm stores no later copy meanwhile. A wake the result owes is the arm's to send, and Store passes
-// over it.
+// ENVOY_MAILBOXES. The registration owns each of them, whatever older source it names: a nonce key
+// one needs settles with the registration. A store that fails is its error, and the next Store
+// begins with it; the owner's arm stores no later copy meanwhile. A wake the result owes is the
+// arm's to send, and Store passes over it.
 func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
 	if b.result == nil {
 		return nil, errors.New("store: the backfill has not been resumed to the writes it owes")
@@ -110,7 +111,7 @@ func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
 		if write.Kind == protocol.WriteCopy && src.Seq == 0 {
 			return seqs, fmt.Errorf("store: the backfill owes a copy of the source at %d, which it did not read", write.Source.Seq)
 		}
-		seq, err := w.Store(ctx, write, src)
+		seq, err := w.storeOwned(ctx, write, src, b.result.Source.Seq)
 		if err != nil {
 			return seqs, err
 		}

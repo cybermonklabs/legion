@@ -14,6 +14,7 @@ go_library(
         "marks_owner.go",
         "owed.go",
         "partition.go",
+        "retire.go",
         "routed.go",
         "scan.go",
         "state.go",

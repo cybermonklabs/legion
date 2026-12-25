@@ -13,12 +13,12 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 +var keptPending = map[string]*pendingView{}
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -273,7 +273,7 @@
+@@ -276,7 +276,7 @@
  	p := &Partition{
  		cfg: cfg, partition: partition, log: cfg.logger().With("partition", partition, "holder", cfg.Holder),
  		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
 -		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: map[string]*pendingView{},
 +		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: keptPending,
+ 		retires: make(chan retireCall),
  	}
  	p.marks = newMarksLoop(p, cfg.Marks)
- 	go func() {

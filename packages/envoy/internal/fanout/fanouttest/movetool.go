@@ -11,7 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/nativeaccounts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -27,7 +27,7 @@ const moveToolPause = 200 * time.Millisecond
 const moveToolWait = 5 * time.Second
 
 // MoveTool stands in for the cohort move tool (INFRA-7053): it sends the move back's retire on
-// nativeaccounts.MoveBackSubject from a connection of the operator entry of BROKER_NATS_SERVICES,
+// listenerwire.MoveBackSubject from a connection of the operator entry of BROKER_NATS_SERVICES,
 // MoveToolEntry in nativeaccounts.ClientsAccount, through the rig's auth callout.
 type MoveTool struct {
 	conn *natsgo.Conn
@@ -52,7 +52,7 @@ func (m *MoveTool) Retire(ctx context.Context, sid, runID string) ([]native.Move
 	var replies []native.MoveBackReply
 	for {
 		wait, cancel := context.WithTimeout(ctx, moveToolWait)
-		answer, err := m.conn.RequestWithContext(wait, nativeaccounts.MoveBackSubject, body)
+		answer, err := m.conn.RequestWithContext(wait, listenerwire.MoveBackSubject, body)
 		cancel()
 		switch {
 		case err == nil:

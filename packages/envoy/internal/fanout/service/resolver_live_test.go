@@ -867,6 +867,9 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	w.awaitItems(t, "the registration", sid, ctxN(1), registration)
 	requests := func() int { return len(w.requestsOf(t, sid)) }
 
+	// The batch bound counts every source above the checkpoint, so the sources before the mark are
+	// committed first, or a lagging checkpoint lets the bound pass the mark.
+	w.awaitCheckpoint(t, 0, w.lastSeq(t))
 	mark := w.lastSeq(t) + 1
 	caller.call(t, func(_ context.Context, p *scan.Partition) {
 		p.SetPending(sid, protocol.Position{StreamID: w.notifications, Seq: mark})
@@ -1218,7 +1221,12 @@ type holdWorld struct {
 
 func startHoldWorld(t *testing.T, partitions uint32, options fanouttest.Options) *holdWorld {
 	t.Helper()
-	w := &holdWorld{world: startWorld(t, partitions, options)}
+	return startHoldWorldOf(t, fanouttest.RigConfig{}, partitions, options)
+}
+
+func startHoldWorldOf(t *testing.T, config fanouttest.RigConfig, partitions uint32, options fanouttest.Options) *holdWorld {
+	t.Helper()
+	w := &holdWorld{world: startWorldOf(t, config, partitions, options)}
 	conn := w.rig.Connect(t, 2, w.rig.Writer)
 	js, err := jetstream.New(conn)
 	if err != nil {

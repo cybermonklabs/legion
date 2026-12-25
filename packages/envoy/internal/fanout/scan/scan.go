@@ -115,6 +115,16 @@
 // window holds Config.Batch sources above the checkpoint, where it passes it, calls
 // Config.BatchBoundReached with the session, and the session stays pending; a mark's source the
 // checkpoint has passed already holds nothing. The view is not stored.
+//
+// # The retire route
+//
+// Each owner, in either arm, subscribes its partition's retire route (RetireSubject) at the end of
+// Start and drains it at Close, so a partition no owner runs has no responder there. A retire that
+// reaches the owner, on the route or from its own arm (Arm.Retire), waits for the owner's next turn
+// (Run, Turn) and takes the retire step on the owner's goroutine (Partition.Retire), which answers
+// it; a retire the owner does not take before it closes gets no answer. Arm.Retire is the replica's
+// retire of a session: the step of its own owner of the session's partition, or a request on the
+// partition's route to the replica that owns it, where no responder or no answer is not done.
 package scan
 
 import (

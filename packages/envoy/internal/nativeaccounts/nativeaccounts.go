@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -65,10 +66,6 @@ const (
 
 // RigOwner is the owner token of the rig's one owner, which OwnerAccount holds.
 const RigOwner = "theorem-session"
-
-// MoveBackSubject is the move back's request subject, which fan-out's users answer inside
-// FanoutAccount and ClientsAccount imports.
-const MoveBackSubject = "envoy.fanout.v1.moveback"
 
 // OwnerLaneDurable is the durable on ENVOY_NOTIFICATIONS through which owner reads its lane,
 // native.OwnerWakePrefix and owner, which provisioning makes and the owner never creates.
@@ -325,7 +322,7 @@ func markCrossings(fanoutAccount string, placement Placement) []Crossing {
 		{Into: OwnerAccount, From: notifications, Subject: "$JS.ACK.*.*." + durable + ".>"},
 		{Into: OwnerAccount, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
 		{Into: EndToolAccount, From: ends, Subject: operatorEndKeys},
-		{Into: ClientsAccount, From: fanoutAccount, Subject: MoveBackSubject, Served: true, Shared: true},
+		{Into: ClientsAccount, From: fanoutAccount, Subject: listenerwire.MoveBackSubject, Served: true, Shared: true},
 		{Into: ClientsAccount, From: notifications, Subject: markSubjects},
 		{Into: ClientsAccount, From: ends, Subject: ownerEndKeys},
 		{Into: ClientsAccount, From: ends, Subject: operatorEndKeys},
@@ -544,19 +541,21 @@ func subjects(crossings []Crossing, account string) []string {
 // ENVOY_NOTIFICATIONS and the reader durables of partitions partitions: it publishes each subject of
 // its crossings (fanoutCrossings), partition 0's control fence and pass subject in ENVOY_CONTROL,
 // each by its literal subject under the lane-wide import of fan-out's part of that stream, the
-// router arm's route requests and their answers, under FanoutInboxPrefix, which stay inside its
-// account, and its answers to the move back, each on the reply nats-server gives a request that
-// crossed ClientsAccount's import (_R_.>); and subscribes to its own inbox prefix, to the route
-// requests and to the move back.
+// router arm's route requests, each partition's retire route among them (scan.RetireSubject), and
+// their answers, under FanoutInboxPrefix, which stay inside its account, and the answers of its
+// move-back endpoint under _R_., where nats-server sends the reply of a request that crossed an
+// account's import; and it subscribes to its own inbox prefix, to the route requests and to the
+// move-back endpoint, listenerwire.MoveBackSubject, in its queue group, listenerwire.MoveBackQueue,
+// alone.
 func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
 	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount),
-		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>", importedReplies)
-	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes, MoveBackSubject}
+		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>", serviceImportReplies)
+	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes, listenerwire.MoveBackSubject + " " + listenerwire.MoveBackQueue}
 }
 
-// importedReplies are the replies nats-server gives the requests that cross a service import, which
-// the exporter's users answer on.
-const importedReplies = "_R_.>"
+// serviceImportReplies are the replies nats-server gives the requests that cross a service import,
+// which the exporter's users answer on.
+const serviceImportReplies = "_R_.>"
 
 // OwnerGrant is the owner stand-in's grant: it publishes each subject of its crossings
 // (markCrossings), RigOwner's marks and end keys and its lane durable's pulls and

@@ -1,0 +1,19 @@
+Control end-hook-before-heads-view: the retire step calls the retire-end hook before it reads the heads view, so the hook runs while the view still holds the session's contexts registered.
+It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -260,6 +260,12 @@
+ // registered, a hook that reports not done and a request the stream refused leave it not done, for
+ // its caller to take the step again.
+ func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
++	// Control end-hook-before-heads-view: the retire-end hook is called before the heads view is read.
++	if end := p.cfg.RetireEnd; end != nil {
++		if _, err := end(ctx, sid); err != nil {
++			return false, err
++		}
++	}
+ 	state := p.core.State()
+ 	held, registered := false, false
+ 	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {

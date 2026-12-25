@@ -630,9 +630,6 @@ func TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver(t *testing.T
 	if stop := bOwner.Err(); !errors.Is(stop, store.ErrFenceRefused) {
 		t.Fatalf("B's stop = %v, want store.ErrFenceRefused at its first fenced write", stop)
 	}
-	if n := len(readsOfR.Answers()); n != 1 {
-		t.Fatalf("after its release, B read R %d times, want once", n)
-	}
 
 	copies := passLinks(t, w, topology.ControlStream, store.ControlPassSubject)
 	var copied fanouttest.PassLink
@@ -660,6 +657,22 @@ func TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver(t *testing.T
 		!records[3].validation || records[3].names != records[2].msg.Sequence ||
 		records[4].pass == nil || !fanouttest.SameDecided(*records[4].pass, copied.Record) || records[4].names != records[1].msg.Sequence {
 		t.Fatalf("ENVOY_NOTIFICATIONS' pass subject holds %+v after the cut, want C's repair of pass k, C's validation record, B's repair of copy k+1 and B's validation record, and C's pass k+1 naming C's validation record over B's two", records)
+	}
+	var answered []uint64
+	for _, answer := range readsOfR.Answers() {
+		var got struct {
+			Message struct {
+				Seq uint64 `json:"seq"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(answer.Data, &got); err != nil {
+			t.Fatalf("B's read of R answered %q: %v", answer.Data, err)
+		}
+		answered = append(answered, got.Message.Seq)
+	}
+	if len(answered) != 2 || answered[0] != records[1].msg.Sequence || answered[1] < records[3].msg.Sequence {
+		t.Fatalf("after its release, B's reads of R answered %v, want two: its takeover's read of the lead, answered C's validation record at %d, then its proof's read of the newest pass's lines (readLines), answered at or past B's validation record at %d",
+			answered, records[1].msg.Sequence, records[3].msg.Sequence)
 	}
 	for _, p := range passLinks(t, w, bus.Stream, native.AuthorityPassSubject) {
 		if p.Validation {

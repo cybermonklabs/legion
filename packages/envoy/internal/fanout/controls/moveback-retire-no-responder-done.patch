@@ -1,0 +1,16 @@
+Control moveback-retire-no-responder-done: a forward that no owner of the partition answers, no responder, is taken as done.
+It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/retire.go
++++ b/packages/envoy/internal/fanout/scan/retire.go
+@@ -67,7 +67,8 @@
+ 	msg, err := conn.RequestWithContext(ctx, RetireSubject(partition), body)
+ 	switch {
+ 	case errors.Is(err, nats.ErrNoResponders):
+-		return false, nil
++		// Control moveback-retire-no-responder-done: a route no owner answers counts as done.
++		return true, nil
+ 	case err != nil:
+ 		return false, fmt.Errorf("scan: forward the retire of %s to partition %d's owner: %w", sid, partition, err)
+ 	}
