@@ -4,15 +4,6 @@ import { drawnHeight } from "./block-question";
 
 const EASE_MS = 160;
 
-/** A box around one element whose height follows that element's smoothly while growing is true.
- *  When growing begins, the box takes as its least height its own height then, or floorSource's
- *  where that is taller (the text the box's words stand in for, drawn elsewhere), so words that
- *  replace a longer text do not pull what is below up. The least height holds while the box draws
- *  something (filled); it is set in the same commit that fills the box, before the page lays the
- *  box out at its first word's height, which would clamp a scrolled pane's place. When growing
- *  ends, the box eases to its element's own height and then lets layout size it again; with a
- *  floorSource it eases to the height floorSource takes in flow and holds it until the box draws
- *  nothing, the commit in which floorSource takes its place, so nothing below moves. */
 export function useGrowingBox(
   growing: boolean,
   floorSource: Element | null,

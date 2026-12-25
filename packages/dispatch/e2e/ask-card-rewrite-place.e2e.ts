@@ -1,7 +1,4 @@
-/** @stack real The server rewrites a decision block's question through the stand-in, streams the
- *  draft to the page and applies or refuses the rewrite; the rows sample, on every frame, where
- *  the card's options, its answer box and the page's scroll stand while the question is drawn
- *  again. */
+/** @stack real */
 
 import type { AskOption } from "../web/src/api/types";
 import { createIssue, getArtifactText } from "./api";
@@ -22,6 +19,7 @@ import {
   rewriteText,
   type Seeded,
   seedProject,
+  seedSurface,
 } from "./ask-card";
 import { indexedBlockAsk } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
@@ -75,6 +73,20 @@ function rewritten(question: string): string {
   return text;
 }
 
+const LONGER = " It also says when the team that loses this choice hears of it, and from whom.";
+
+async function longerDescription(askId: string): Promise<string> {
+  const ask = await askNow(askId);
+  const [first, second] = ask.options ?? [];
+  if (first === undefined || second === undefined)
+    throw new Error("the ask has fewer than two options");
+  const options: AskOption[] = [
+    first,
+    { ...second, description: `${second.description ?? ""}${LONGER}`.trim() },
+  ];
+  return rewriteText(rewritten(await recordedBody(askId)), options, ask.multiple);
+}
+
 async function relabelled(askId: string): Promise<string> {
   const ask = await askNow(askId);
   const [first, second] = ask.options ?? [];
@@ -89,42 +101,68 @@ async function recordedBody(askId: string): Promise<string> {
   return text.body;
 }
 
-type Place = "document page" | "reading pane";
+type Place = "document page" | "reading pane" | "ask in no document";
 
 interface Opened {
   readonly frame: Locator;
   readonly card: Locator;
   readonly frameSelector: string;
+  readonly cardSelector: string;
+  readonly question: Locator;
 }
 
 async function openPlace(page: Page, place: Place, seeded: Seeded): Promise<Opened> {
-  const blockFrame = `[data-proof-block-type="ask"]:has([data-ask-card="${seeded.askId}"])`;
+  const cardOf = `[data-ask-card="${seeded.askId}"]`;
+  if (place === "ask in no document") {
+    await openSurface(page, "reading pane", seeded);
+    const cardSelector = `[data-testid="inbox-pane"] ${cardOf}`;
+    const card = page.locator(cardSelector);
+    await expect(card, "the reading pane draws the ask's card").toHaveCount(1);
+    return {
+      card,
+      cardSelector,
+      frame: card,
+      frameSelector: cardSelector,
+      question: card.locator("[data-ask-question]"),
+    };
+  }
+  const blockFrame = `[data-proof-block-type="ask"]:has(${cardOf})`;
   const frameSelector =
     place === "reading pane" ? `[data-testid="inbox-pane"] ${blockFrame}` : blockFrame;
   await openSurface(page, place === "reading pane" ? "reading pane" : "decision block", seeded);
   const frame = page.locator(frameSelector);
   await expect(frame, `the ${place} draws the decision block`).toHaveCount(1);
-  return { card: frame.locator(`[data-ask-card="${seeded.askId}"]`), frame, frameSelector };
+  return {
+    card: frame.locator(cardOf),
+    cardSelector: `${frameSelector} ${cardOf}`,
+    frame,
+    frameSelector,
+    question: frame.locator("[data-proof-block-content]"),
+  };
 }
 
-async function placeBeforePress(page: Page, { card, frame }: Opened): Promise<void> {
-  const option = card.locator("[data-ask-option]").first();
+async function placeBeforePress(page: Page, opened: Opened, place: Place): Promise<void> {
+  const option = opened.card.locator("[data-ask-option]").first();
   await option.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
   await expect(option).toBeFocused();
-  const options = card.locator("fieldset").filter({ has: page.locator("[data-ask-option]") });
+  const options = opened.card
+    .locator("fieldset")
+    .filter({ has: page.locator("[data-ask-option]") });
   await options.evaluate((element) => element.scrollIntoView({ block: "center" }));
   const placed = await settledValue("the card's place before the press", async () => ({
     options: await options.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       return { bottom: Math.round(rect.bottom), top: Math.round(rect.top) };
     }),
-    question: await frame
-      .locator("[data-proof-block-content]")
-      .evaluate((element) => Math.round(element.getBoundingClientRect().top)),
+    question: await opened.question.evaluate((element) =>
+      Math.round(element.getBoundingClientRect().top)
+    ),
   }));
   expect(placed.options.top, "the options are in view").toBeGreaterThanOrEqual(0);
   expect(placed.options.bottom, "the options are in view").toBeLessThanOrEqual(VIEWPORT.height);
-  expect(placed.question, "the question's top is above the window").toBeLessThan(0);
+  if (place !== "ask in no document") {
+    expect(placed.question, "the question's top is above the window").toBeLessThan(0);
+  }
   await expect(option).toBeFocused();
 }
 
@@ -134,9 +172,15 @@ interface Sample {
   readonly answer: number | null;
   readonly scrollY: number;
   readonly pane: number | null;
+  readonly question: number | null;
+  readonly height: number | null;
   readonly asked: string;
   readonly original: boolean;
   readonly badge: string | null;
+  readonly live: string | null;
+  readonly busy: string | null;
+  readonly focusKept: boolean;
+  readonly margin: boolean;
 }
 
 declare global {
@@ -145,43 +189,68 @@ declare global {
   }
 }
 
-function startSampler(page: Page, frameSelector: string): Promise<void> {
-  return page.evaluate((selector) => {
-    const samples: Sample[] = [];
-    window.__placeSamples = samples;
-    const topOf = (element: Element | null | undefined) =>
-      element == null ? null : Math.round(element.getBoundingClientRect().top * 10) / 10;
-    const sample = (t: number) => {
-      const frame = document.querySelector(selector);
-      const card = frame?.querySelector("[data-ask-card]");
-      const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
-        (set) => set.querySelector("[data-ask-option]") !== null
+function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
+  return page.evaluate(
+    ({ askId, cardSelector, frameSelector, marker }) => {
+      const samples: Sample[] = [];
+      window.__placeSamples = samples;
+      const focused = document.activeElement;
+      const tenths = (value: number) => Math.round(value * 10) / 10;
+      const topOf = (element: Element | null | undefined) =>
+        element == null ? null : tenths(element.getBoundingClientRect().top);
+      const sample = (t: number) => {
+        const frame = document.querySelector(frameSelector);
+        const card = document.querySelector(cardSelector);
+        const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
+          (set) => set.querySelector("[data-ask-option]") !== null
+        );
+        const inBlock = frame !== card;
+        const slot = inBlock
+          ? frame?.querySelector("[data-dispatch-ask-question] [data-ask-question]")
+          : card?.querySelector("[data-ask-question]");
+        const pane = document.querySelector('[data-testid="inbox-pane-scroller"]');
+        const original = inBlock && (frame?.hasAttribute("data-ask-original") ?? false);
+        const shown =
+          !inBlock || original ? slot : frame?.querySelector(":scope > [data-proof-block-content]");
+        const box = shown?.getBoundingClientRect();
+        const copies = [...document.querySelectorAll(`[data-ask-card="${askId}"]`)].filter(
+          (copy) => copy !== card && !(frame?.contains(copy) ?? false)
+        );
+        samples.push({
+          answer: topOf(card?.querySelector("[data-ask-answer]")),
+          asked:
+            (inBlock && !original ? "" : (slot?.textContent?.trim() ?? "")) ||
+            (card?.querySelector("[data-ask-question]")?.textContent?.trim() ?? ""),
+          badge: (frame ?? card)?.querySelector("[data-ask-rewrite]")?.textContent ?? null,
+          busy: slot?.getAttribute("aria-busy") ?? null,
+          focusKept: document.activeElement === focused,
+          height: box === undefined ? null : tenths(box.height),
+          live: slot?.getAttribute("aria-live") ?? null,
+          margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
+          options: topOf(options),
+          original,
+          pane: pane === null ? null : pane.scrollTop,
+          question:
+            box === undefined ? null : tenths(box.top + window.scrollY + (pane?.scrollTop ?? 0)),
+          scrollY: window.scrollY,
+          t,
+        });
+        requestAnimationFrame(sample);
+      };
+      return new Promise<void>((resolve) =>
+        requestAnimationFrame((t) => {
+          sample(t);
+          requestAnimationFrame(() => resolve());
+        })
       );
-      const slot = frame?.querySelector("[data-dispatch-ask-question] [data-ask-question]");
-      const slotText = slot?.textContent?.trim() ?? "";
-      const pane = document.querySelector('[data-testid="inbox-pane-scroller"]');
-      samples.push({
-        answer: topOf(card?.querySelector("[data-ask-answer]")),
-        asked:
-          slotText !== ""
-            ? slotText
-            : (card?.querySelector("[data-ask-question]")?.textContent?.trim() ?? ""),
-        badge: frame?.querySelector("[data-ask-rewrite]")?.textContent ?? null,
-        options: topOf(options),
-        original: frame?.hasAttribute("data-ask-original") ?? false,
-        pane: pane === null ? null : pane.scrollTop,
-        scrollY: window.scrollY,
-        t,
-      });
-      requestAnimationFrame(sample);
-    };
-    return new Promise<void>((resolve) =>
-      requestAnimationFrame((t) => {
-        sample(t);
-        requestAnimationFrame(() => resolve());
-      })
-    );
-  }, frameSelector);
+    },
+    {
+      askId,
+      cardSelector: opened.cardSelector,
+      frameSelector: opened.frameSelector,
+      marker: MARKER,
+    }
+  );
 }
 
 async function samplesOf(page: Page): Promise<Sample[]> {
@@ -190,7 +259,7 @@ async function samplesOf(page: Page): Promise<Sample[]> {
   return samples;
 }
 
-type Measure = "options" | "answer" | "scrollY" | "pane";
+type Measure = "options" | "answer" | "scrollY" | "pane" | "question" | "height";
 
 interface Move {
   readonly at: number;
@@ -262,6 +331,32 @@ function lastIndexBy(samples: readonly Sample[], until: number): number {
   return index;
 }
 
+interface HeightChange {
+  frames: number;
+  px: number;
+  first: number;
+  last: number;
+}
+
+function heightChanges(samples: readonly Sample[], last: number): HeightChange[] {
+  const runs: HeightChange[] = [];
+  let open: HeightChange | undefined;
+  for (let index = 1; index <= last; index += 1) {
+    const [move] = movesInto(samples, index, ["height"]);
+    if (move !== undefined && Math.abs(move.px) > 0.5) {
+      open = open ?? { first: move.px, frames: 0, last: move.px, px: 0 };
+      open.frames += 1;
+      open.px += move.px;
+      open.last = move.px;
+    } else if (open !== undefined) {
+      runs.push(open);
+      open = undefined;
+    }
+  }
+  if (open !== undefined) runs.push(open);
+  return runs;
+}
+
 async function pressRewrite(page: Page, askId: string): Promise<void> {
   const answered = page.waitForResponse(
     (response) =>
@@ -272,70 +367,151 @@ async function pressRewrite(page: Page, askId: string): Promise<void> {
   expect((await answered).status()).toBe(202);
 }
 
-const ALL: readonly Measure[] = ["options", "answer", "scrollY", "pane"];
-const CARD: readonly Measure[] = ["options", "answer"];
+const ALL: readonly Measure[] = ["options", "answer", "scrollY", "pane", "question", "height"];
+const MARKER = "Before any ledger row moves";
 
-for (const place of ["document page", "reading pane"] as const) {
-  // SLOW(>=2s): the stand-in holds the rewrite 1 s and writes it in 50 ms pieces, and the row
-  // samples every frame from the press until a second after the rewrite applies.
-  test(`a decision block's question keeps its place through a Rewrite on the ${place}`, async ({
+interface Expected {
+  readonly inBlock: boolean;
+  readonly reduced: boolean;
+  readonly margin: boolean;
+  readonly end: string;
+}
+
+function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
+  const firstWords = firstWordsAt(samples);
+  const ended = samples.findIndex((sample) => sample.badge === expected.end);
+  expect(ended, `a frame drew the ${expected.end} badge`).toBeGreaterThan(firstWords);
+  const stillFrames: [string, number][] = [["the first draft words", firstWords]];
+  if (expected.inBlock) {
+    stillFrames.push([
+      "the saved wording taking the draft's place",
+      handBackAt(samples, firstWords),
+    ]);
+  } else {
+    const after = largestMove(samples, ended, last, ["options", "answer", "question", "height"]);
+    noted("largest move after the end", after);
+    expect(
+      Math.abs(after.px),
+      `after the end, ${after.measure} moves ${after.px} px, ${after.at} ms after sampling began`
+    ).toBeLessThanOrEqual(STILL_PX);
+  }
+  for (const [name, index] of stillFrames) {
+    const move = noted(`move in the frame of ${name}`, largestMove(samples, index, index, ALL));
+    expect(
+      Math.abs(move.px),
+      `the frame of ${name} moves ${move.measure} by ${move.px} px`
+    ).toBeLessThanOrEqual(STILL_PX);
+  }
+  const moved = noted(
+    "largest move of the question's top",
+    largestMove(samples, 1, last, ["question"])
+  );
+  expect(
+    Math.abs(moved.px),
+    `the question's top moves ${moved.px} px, ${moved.at} ms after sampling began`
+  ).toBeLessThanOrEqual(STILL_PX);
+  const changes = heightChanges(samples, last);
+  test.info().annotations.push({
+    description: changes.map((change) => `${change.px} px over ${change.frames}`).join(", "),
+    type: "changes of the question's height",
+  });
+  if (expected.reduced) {
+    for (const change of changes) {
+      expect(change.frames, `a ${change.px} px change of height is whole in one frame`).toBe(1);
+    }
+  } else {
+    const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));
+    expect(
+      Math.abs(largest.px),
+      `the largest one-frame move is ${largest.px} px of ${largest.measure}, ${largest.at} ms after sampling began`
+    ).toBeLessThanOrEqual(STEP_PX);
+    for (const change of changes.filter((each) => Math.abs(each.px) > STEP_PX)) {
+      expect(
+        change.frames,
+        `a ${change.px} px change of height takes at least 3 frames`
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        Math.abs(change.last),
+        `a ${change.px} px change of height ends on a smaller step than it starts with`
+      ).toBeLessThan(Math.abs(change.first));
+    }
+  }
+  const drawing = samples[firstWords];
+  expect(drawing?.live, "the draft's region is a polite live region").toBe("polite");
+  expect(drawing?.busy, "the draft's region is busy while the words come").toBe("true");
+  expect(samples[last]?.busy ?? null, "the region is not busy once the text settles").toBeNull();
+  const lost = samples.findIndex((sample, index) => index <= last && !sample.focusKept);
+  expect(lost, "the focus stays on the reader's option through the draft and the end").toBe(-1);
+  if (expected.margin) {
+    expect(
+      samples.some((sample, index) => index < ended && sample.margin),
+      "the margin's card shows the draft's words before the end"
+    ).toBe(true);
+  }
+}
+
+async function seedPlace(place: Place): Promise<Seeded> {
+  if (place !== "ask in no document") return seedBlock();
+  return seedSurface("reading pane", { question: PARAGRAPHS.join("\n\n") });
+}
+
+const ROWS = [
+  { place: "document page", reduced: false },
+  { place: "reading pane", reduced: false },
+  { place: "ask in no document", reduced: false },
+  { place: "document page", reduced: true },
+] as const satisfies readonly { place: Place; reduced: boolean }[];
+
+for (const { place, reduced } of ROWS) {
+  // SLOW(>=2s): a 1 s wait, a rewrite in 50 ms pieces, and every frame to 1 s after it applies.
+  test(`a question keeps its place through a Rewrite: ${place}${reduced ? ", reduced motion" : ""}`, async ({
     browser,
   }) => {
     await seedProject();
-    const seeded = await seedBlock();
+    const seeded = await seedPlace(place);
     const question = await recordedBody(seeded.askId);
     expect(question.length, "the seeded question is about 1,100 characters").toBeGreaterThan(1_000);
-    const reply = rewritten(question);
-    expect(reply.length, "the rewrite is longer than the question").toBeGreaterThan(1_200);
-    await setModelRules([
-      rewriteRule(await keptRewrite(seeded.askId, rewritten), { chunkMs: 50, delayMs: 1_000 }),
-    ]);
+    expect(rewritten(question).length, "the rewrite is longer").toBeGreaterThan(question.length);
+    const inBlock = place !== "ask in no document";
+    const reply = inBlock
+      ? await longerDescription(seeded.askId)
+      : await keptRewrite(seeded.askId, rewritten);
+    await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
     try {
       const page = await alice.newPage();
+      if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
       const opened = await openPlace(page, place, seeded);
-      await placeBeforePress(page, opened);
-      await startSampler(page, opened.frameSelector);
+      await placeBeforePress(page, opened, place);
+      await startSampler(page, opened, seeded.askId);
       await pressRewrite(page, seeded.askId);
       await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
       await page.waitForTimeout(AFTER_END_MS + 200);
 
       const samples = await samplesOf(page);
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
-      expect(applied, "a frame drew the Rewritten badge").toBeGreaterThan(0);
       const last = lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
-      const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));
-      expect(
-        Math.abs(largest.px),
-        `the largest one-frame move is ${largest.px} px of ${largest.measure}, ${largest.at} ms after sampling began`
-      ).toBeLessThanOrEqual(STEP_PX);
-      const firstWords = firstWordsAt(samples);
-      const handBack = handBackAt(samples, firstWords);
-      for (const [name, index] of [
-        ["the first draft words", firstWords],
-        ["the block's own text coming back", handBack],
-      ] as const) {
-        const move = noted(`move in the frame of ${name}`, largestMove(samples, index, index, ALL));
-        expect(
-          Math.abs(move.px),
-          `the frame of ${name} moves ${move.measure} by ${move.px} px`
-        ).toBeLessThanOrEqual(STILL_PX);
+      expectNoJump(samples, last, {
+        end: "Rewritten",
+        inBlock,
+        margin: place === "document page",
+        reduced,
+      });
+      for (const paragraph of REWRITTEN_PARAGRAPHS)
+        await expect(opened.question).toContainText(paragraph);
+      if (inBlock) {
+        await expect(opened.card.locator("[data-ask-option]").nth(1)).toContainText(LONGER.trim());
+        expect((await getArtifactText(seeded.artifactId)).markdown).toContain(
+          REWRITTEN_PARAGRAPHS[1]
+        );
       }
-
-      const block = opened.frame.locator("[data-proof-block-content]");
-      for (const paragraph of REWRITTEN_PARAGRAPHS) await expect(block).toContainText(paragraph);
-      await expect(badgeOf(opened.frame)).toHaveText("Rewritten");
-      expect((await getArtifactText(seeded.artifactId)).markdown).toContain(
-        REWRITTEN_PARAGRAPHS[1]
-      );
     } finally {
       await alice.close();
     }
   });
 }
 
-// SLOW(>=2s): the stand-in writes a rewrite in 50 ms pieces that Dispatch then refuses for its
-// changed option label, and the row samples every frame until a second after the refusal.
+// SLOW(>=2s): a rewrite in 50 ms pieces that Dispatch refuses, and every frame to 1 s after.
 test("a decision block's question keeps its place when a streamed Rewrite is refused", async ({
   browser,
 }) => {
@@ -349,25 +525,23 @@ test("a decision block's question keeps its place when a streamed Rewrite is ref
   try {
     const page = await alice.newPage();
     const opened = await openPlace(page, "document page", seeded);
-    await placeBeforePress(page, opened);
-    await startSampler(page, opened.frameSelector);
+    await placeBeforePress(page, opened, "document page");
+    await startSampler(page, opened, seeded.askId);
     await pressRewrite(page, seeded.askId);
     await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
     await page.waitForTimeout(AFTER_END_MS + 200);
 
     const samples = await samplesOf(page);
     const failed = samples.findIndex((sample) => sample.badge === "Rewrite failed");
-    expect(failed, "a frame drew the Rewrite failed badge").toBeGreaterThan(0);
     const last = lastIndexBy(samples, (samples[failed]?.t ?? 0) + AFTER_END_MS);
-    const firstWords = firstWordsAt(samples);
-    const largest = noted("largest one-frame move", largestMove(samples, firstWords, last, CARD));
-    expect(
-      Math.abs(largest.px),
-      `the largest one-frame move is ${largest.px} px of ${largest.measure}, ${largest.at} ms after sampling began`
-    ).toBeLessThanOrEqual(STEP_PX);
+    expectNoJump(samples, last, {
+      end: "Rewrite failed",
+      inBlock: true,
+      margin: false,
+      reduced: false,
+    });
 
-    const block = opened.frame.locator("[data-proof-block-content]");
-    for (const paragraph of PARAGRAPHS) await expect(block).toContainText(paragraph);
+    for (const paragraph of PARAGRAPHS) await expect(opened.question).toContainText(paragraph);
     await expect(opened.frame).not.toHaveAttribute("data-ask-original", "");
     expect((await getArtifactText(seeded.artifactId)).markdown).toBe(before.markdown);
   } finally {

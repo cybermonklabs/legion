@@ -1,8 +1,5 @@
 import { createContext, useLayoutEffect, useState } from "react";
 
-/** The element in a decision block, just above the document's own text of the question, where the
- *  block's card draws a wording of the question other than the document's (a rewrite's draft, or
- *  the original), so the question keeps its place when the document's text comes back. */
 export const BlockQuestionSlot = createContext<HTMLElement | null>(null);
 
 function words(text: string): string[] {
@@ -13,11 +10,6 @@ function words(text: string): string[] {
   return plain.match(/[\p{L}\p{N}]{4,}/gu) ?? [];
 }
 
-/** The height text takes at width as the page lays it out in flow: from its top to the bottom of
- *  its last drawn child, since that child's bottom margin falls outside the text in flow. A
- *  decision block's own text that the card hides while it draws another wording
- *  (`data-ask-original`) is laid out out of flow and unseen for the one read, so nothing else on
- *  the page moves. */
 export function drawnHeight(text: Element, width: number): number {
   const frame = text.parentElement;
   const hidden = frame?.hasAttribute("data-ask-original") === true;
@@ -38,11 +30,6 @@ export function drawnHeight(text: Element, width: number): number {
   return bottom - top;
 }
 
-/** Whether a decision block's document text already draws wording, rather than replaced: true
- *  once the block's text holds most of the words of wording that replaced holds none of, or, where
- *  wording only reorders replaced's words, holds wording's words in its order. Its signal is the
- *  words alone, since the document draws links, pictures and references in its own way. Off a
- *  decision block (frame null) it is true. */
 export function useBlockDraws(
   frame: Element | null,
   wording: string | undefined,

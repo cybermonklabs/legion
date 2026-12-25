@@ -40,21 +40,16 @@ function closedBox(askId: string): HeldBox {
   return { askId, open: false, selectAll: false, text: "" };
 }
 
-/** The run of an ask's Rewrite that a press on this page started, by its `at`: the run whose
- *  draft Dispatch streams to this person, read by every card of the ask on the page, so the
- *  comment margin's copy of a decision block's card draws the draft as the block's does. */
 function startedRunKey(askId: string): readonly [string, string] {
   return ["ask-rewrite-started-run", askId];
 }
 
 export interface AskRewrite {
   readonly badge: ComponentProps<typeof RewriteBadge>;
-  /** The decision block's own text of the question, null off a decision block. */
   readonly blockText: Element | null;
   readonly draft: string | undefined;
   readonly instructions: RewriteInstructions | undefined;
   readonly original: TextWording | undefined;
-  /** Whether a draft's words are still to come or to be shown. */
   readonly revealing: boolean;
   readonly running: boolean;
   readonly start: (keyTarget?: Element | null) => void;
@@ -100,7 +95,7 @@ export function useAskRewrite({
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
     onSuccess: (answer, press) => {
-      if (answer !== null && answer.started) {
+      if (answer?.started) {
         queryClient.setQueryData(startedRunKey(press.ask.id), answer.rewrite.at);
       }
       if (

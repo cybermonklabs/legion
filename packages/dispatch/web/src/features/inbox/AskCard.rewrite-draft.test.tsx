@@ -443,7 +443,7 @@ test("a draft stream opens only for a run that a press on this page started", as
   }
 });
 
-test("every card of the ask on the page draws the draft of a run a press there started", async () => {
+test("every card of the ask on the page draws the draft of a run a press there started, from one stream", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
@@ -473,13 +473,12 @@ test("every card of the ask on the page draws the draft of a run a press there s
     await user.click(within(pressed).getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
     rerender(twoCards({ ...ask, rewrite: running }));
-    await waitFor(() => expect(streams.reads).toHaveLength(2));
-    act(() => {
-      for (const read of streams.reads) read.give(draftFrame({ body: "Ship the release" }));
-    });
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the release" })));
     for (const each of screen.getAllByTestId(`ask-${ask.id}`)) {
       expect(await within(each).findByText("Ship the release")).toBeTruthy();
     }
+    expect(streams.reads).toHaveLength(1);
   } finally {
     view.unmount();
     streams.readStream.mockRestore();

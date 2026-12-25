@@ -1492,7 +1492,7 @@ html[data-issue-page-drawn]
   font-size: inherit;
   line-height: inherit;
   margin-top: var(--block-text-gap-before, 0);
-  margin-bottom: var(--block-text-gap, 1em);
+  margin-bottom: var(--block-text-gap, 16px);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1507,7 +1507,7 @@ html[data-issue-page-drawn]
   .proof-typed-block-ask
   > [data-dispatch-ask-question]
   > [data-ask-question]:has(.dispatch-markdown) {
-  margin-bottom: var(--block-text-gap, 1em);
+  margin-bottom: var(--block-text-gap, 16px);
 }
 
 .dispatch-markdown code::before,
