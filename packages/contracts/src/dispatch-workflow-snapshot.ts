@@ -75,6 +75,9 @@ const facts = z.object({
   tasks: z.array(
     z.looseObject({
       key,
+      role: key,
+      serves: key.nullable(),
+      merge_occurrence: key.nullable(),
       readiness_revision: revision,
       ready: z.boolean(),
       launch_ready: z.boolean(),
