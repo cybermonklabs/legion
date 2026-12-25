@@ -53,11 +53,20 @@ jobs:
                   name = "probe_" + actor,
                   size = "small",
                   srcs = ["probe.sh"],
-                  args = [actor, peer],
-                  data = ["probe.py", "input.txt"],
+                  args = [
+                      actor,
+                      peer,
+                  ],
+                  data = [
+                      "input.txt",
+                      "probe.py",
+                  ],
                   tags = ["block-network"],
               )
-              for actor, peer in [("a", "b"), ("b", "a")]
+              for actor, peer in [
+                  ("a", "b"),
+                  ("b", "a"),
+              ]
           ]
 
           all_files()
