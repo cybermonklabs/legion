@@ -8,12 +8,14 @@ body: |-
   exit, legion's own `LEAK CHECK DID NOT FINISH` line, a check past its 10-second bound (legion and
   what it started are killed), a body over 4 MiB, or a compressed body. Each such write logs one
   WARN line, `airlock proxy: LEAK CHECK DID NOT FINISH, so a GitHub write went out unchecked`, with
-  why. `broker_airlock_github_write_checks_total` counts every check by `answer` (clean, refused,
-  unchecked) and `profile`, and `broker_airlock_github_write_check_seconds` how long each held its
-  write. Legion runs with the broker's PATH, HOME, TMPDIR, XDG_STATE_HOME and its
-  `PUBLIC_LEAK_CHECK*` and `LEGION_LEAK_CHECK*` settings alone, and `LEGION_LEAK_CHECK_DEADLINE`
-  set to the bound. Unset, no write is checked, and the broker says so at start. The Envoy image
-  now carries `/opt/legion/bin/legion` and `python3`, which the shared check runs under.
+  why. The check runs before the scan for a placeholder left after the swap, so the trailers of a
+  write it read whole are scanned too. `broker_airlock_github_write_checks_total` counts every check
+  by `answer` (clean, refused, unchecked) and `profile`, and
+  `broker_airlock_github_write_check_seconds` how long each held its write. Legion runs with the
+  broker's PATH, HOME, TMPDIR, XDG_STATE_HOME and its `PUBLIC_LEAK_CHECK*` and `LEGION_LEAK_CHECK*`
+  settings alone, and `LEGION_LEAK_CHECK_DEADLINE` set to the bound. Unset, no write is checked, and
+  the broker says so at start. The Envoy image now carries `/opt/legion/bin/legion` and `python3`,
+  which the shared check runs under.
 time: 2026-12-25T07:12:43Z
 custom:
     Issue: INFRA-9191
