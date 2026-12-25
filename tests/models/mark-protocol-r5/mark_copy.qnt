@@ -480,14 +480,18 @@ module mark_copy {
             realEnded: if (k.rec.ended) gh.realEnded.set(s, gh.realEnded.get(s).union(Set((k.rec.g, k.rec.n)))) else gh.realEnded })
     }
   }
-  /// A refused create or raise writes its copy back, in a batch with the owner key, and only then answers refused.
+  /// A refused create or raise writes its copy back, in a batch with the owner key, and only then answers refused. A
+  /// raise rewrites the copy "from the record as it stands" (spec v19 line 125): where a deposed write changed the
+  /// record since this raise read it, from that record, keeping the end the raise's copy holds.
   action fanWriteBack: bool = {
     val k = w.fo.work
     val s = k.s
     all {
       w.fo.up, k.has, k.step == "wb",
       if (copyOk(w.fn, s, k.copyRev, w.fo.okRev)) {
-        val f = putCopy(w.fn, s, k.wb)
+        val wb = if (k.op == "raise" and rec(s).rev != k.recRev) raiseBack(rec(s), { ...NOCOPY, heldEnd: k.copy.heldEnd }, w.fo.term)
+                 else k.wb
+        val f = putCopy(w.fn, s, wb)
         val x = { ...w, fn: f, fo: { ...w.fo, okRev: f.okRev, work: NOWORK,
                                      pendv: if (k.op == "fence") w.fo.pendv.set(s, NOPEND) else w.fo.pendv } }
         emit(B("fanWritesBack", k.op, s, k.rec.n), if (k.msg) advance(answer(x, s, "mark", k.rec.g, k.rec.n, "refused")) else x,
@@ -973,6 +977,9 @@ module mark_copy {
     w.fo.up and marksCurrent and w.fo.recon == "" and not(w.fo.work.has and w.fo.work.s == s)
     and not(w.flights.exists(f => f.s == s)) and not(w.fo.pendv.get(s).has) and not(cpy(s).pend.has)
     and not(endAhead(rec(s), cpy(s)))
+    // Wherever fan-out reads a record newer than its copy, or one with no copy key, it rewrites the copy (spec v19
+    // line 33), as after a refused create's write-back where the deposed create landed first.
+    and not(recordNewer(s))
     and not(cpy(s).heldEnd.has)
   val settledAgree = SESSIONS.forall(s => quiet(s) implies agree(rec(s), cpy(s)))
   /// A mark is answered applied only where a live head names its owner and binding and no end of that N stands.

@@ -64,7 +64,7 @@ Q2 as decided, the reverse order, the end clock and CR3: `replayOverLiveCopyTest
 
 `tools/runcopyfaults.sh` applies each patch of `faults/` to a copy of the model directory and runs its scripted run
 (`quint test --match ^<run>$ --max-samples 1 --seed 0x51a7 --verbosity 3`); "caught" means the run exits 1 at an
-`expect` of its target property. All 11 caught, at the final model (evidence/r5b/faults/):
+`expect` of its target property. All 11 caught, at the final model (evidence/r5b/final/faults/):
 
 | Fault (the old or control rule) | Run | Property violated |
 | --- | --- | --- |
@@ -82,11 +82,25 @@ Q2 as decided, the reverse order, the end clock and CR3: `replayOverLiveCopyTest
 
 ## Simulation
 
-@@SIMS@@
+`tools/simcopy.sh . final-sim-<seed> <seed> 300 60`, every hold invariant named, at the final model: seeds 1, 2 and 3,
+300 samples of 60 steps each, no violation (exit 0; evidence/r5b/final/sim/). This is bounded random simulation, not an
+exhaustive check. Random runs seldom reach the deposed-owner paths: `raiseWrittenBack`, `reconDeletedRecord` and
+`endRetryLanded` were reached by none of the 900 traces, and `fencedApplyLanded`, `pendingSetAgain` and
+`deposedWriteCopied` by at most one or two. The scripted runs and the focused starts cover them.
 
 ## Focused simulation of the deposed-owner paths
 
-@@FOCUS@@
+`mark_copy_focus.qnt` (from `tools/mkcopyfocus.py` and the 43 runs' ITF traces, written at 7c47b1f9, before the last
+two fixes: the write-back after a compare-and-set refusal and the end-intent exemption) puts the state of eleven
+scripted runs, right after a named step, into eleven init actions inside the deposed-owner, refusal and recovery paths.
+The types did not change since, so the starts are states of the final model too. `tools/focuscopy.sh . <out> 81 200 40`
+simulates from each, 200 samples of 40 steps, seeds 81 to 91, with every hold invariant: all eleven hold at the final
+model (exit 0; evidence/r5b/final/focus/), and between them they reach every witness (`raiseWrittenBack` 61 traces from
+`initRaiseCopiedCrash`, `reconDeletedRecord` 97 from `initMarksRepairedTomb`, `endRetryLanded` 17 from
+`initEndAndRaiseRefused`, `deposedWriteCopied` 1 to 4 from each of six starts).
+
+Fix 1 below predates the write-back after a compare-and-set refusal (finding B): with that write-back the state it
+describes no longer arises, and the relaxed `agree` stays as it is.
 
 The earlier focused runs found eight violations, each a fault of the model, not of the sources; each is fixed, and the
 runs named here pass:
@@ -176,9 +190,9 @@ marks repair from a backup at most 72 hours old.
 
 ## Open findings from the final focused run
 
-The focused run on the decided rules (seeds 81 to 91) found three violations: one is accepted as a loss of two repairs,
-one was a gap in a property that a written rule covers, and one stands as a finding. Their traces are in
-`evidence/r5b/focus-final/`.
+The focused run on the decided rules (seeds 81 to 91) found three violations: one is accepted as a loss of two repairs
+(A), one was a fault of the model that spec v19 line 125 settles (B), and one was a gap in a property that a written
+rule covers. Their traces are in `evidence/r5b/focus-final/`.
 
 **Finding A, a repair of `envoy_fanout` inside the marks reconcile (`tombstoneHolds`, start `initMarksRepairedTomb`,
 seed 89). Accepted by INFRA-9512's architect, with its cost stated, and pinned by case CR76
@@ -192,15 +206,18 @@ change of both stores, the class of fix 7, and reading it as `envoy_fanout` alon
 unchanged; `repairFanout`'s copy-loss exemption now also covers a session that the unfinished reconcile has already
 deleted, as fix 7's covers the earlier order.
 
-**Finding B, a record write refused by compare-and-set (`settledAgree`, start `initPlainStartInFlight`, seed 85).
-Open; the property is kept.** At a plain start this process creates S's mark N=2; the deposed process's create of N=1
-lands first, so this process's record write is refused by compare-and-set, and the model drops the write with its copy
-of N=2 as written; the owner's end (a) of N=2, still to apply, would later rewrite both. Copy rules v7 lines 75-80
-leave a copy of this activation's term as written only while this process "still owns [its record write] through its
-pending view", which a refused write ends; spec v19 line 125 says "Where the store refuses the record's write, it
-first returns its own copy in `envoy_fanout` to its state before the mark". No line leaves the copy as written after
-such a refusal, so the model's drop without a write-back looks like a fault of the model (it writes back only after a
-full bucket's refusal); a write-back after every refusal would follow line 125. Not changed here, pending a decision.
+**Finding B, a record write refused by compare-and-set (`settledAgree`, start `initPlainStartInFlight`, seed 85). A
+fault of the model, fixed by spec v19 line 125.** At a plain start this process creates S's mark N=2; the deposed
+process's create of N=1 lands first, so this process's record write is refused by compare-and-set, and the model
+dropped the write with its copy of N=2 as written. Spec v19 line 125: "Where the store refuses the record's write, it
+first returns its own copy in `envoy_fanout` to its state before the mark: a create's copy holds `prior` ... a refused
+raise rewrites the copy from the record as it stands". The model now writes back a create's or a raise's copy on every
+refusal of its record write, a compare-and-set refusal as well as a full bucket, answers nothing after a
+compare-and-set refusal, and reads again; a raise writes back from the record as it then stands, keeping the end its
+copy holds. The first rerun after this change found the write-back of a raise taken from the record it had read
+(seeds 83 and 86), which the "as it stands" wording corrects. Where a refused create's write-back leaves a record with
+no copy key, the copy is rewritten wherever fan-out reads the record (spec v19 line 33), so `quiet` leaves that state
+out. `settledAgree` itself is unchanged.
 
 **Fixed: an end intent whose key a restore of `envoy_session_ends` lost (`refusedNeverStands`, start
 `initRaiseCopiedCrash`, seed 86).** S's raise of N=2 was refused full, a retry of that N sent before the refusal
@@ -248,7 +265,7 @@ row 10, is owned by INFRA-9604 (task mark-model). Its inputs from this round:
   an ended record that a forward write brings back waits `EndKeyKeep` from that write before fan-out deletes it.
 - `priorOf` follows the Q1 decision. Before it, the model read spec v19 line 125 as "absent" for a live copy; the
   sentence can also be read as "the state before the mark", which is what the decision chose.
-- The applied answer after a create's or raise's record write (`fanAnswer`, line 511 at this commit, 498 at
+- The applied answer after a create's or raise's record write (`fanAnswer`'s `val ok = liveHead(...)`, line 498 at
   6400791e) asks for a live head of the mark's binding (`liveHead`). The spec states that binding test only for a
   pending view's decision (spec v19 line 135); after a plain write it asks for no head test. Loosened to the spec
   (`val ok = not(endStands(...))`, a scratch patch), all 43 scripted runs still pass, so no run depends on it.
@@ -265,4 +282,19 @@ for CI to try. It was not run through the repository's manifest validator here.
 
 ## Commands and their exit statuses
 
-@@COMMANDS@@
+All with the pinned Quint 0.35.0 (`QUINT_HOME` holding its Rust evaluator 0.8.0), one quint process at a time, in the
+issue's pod, at the final model unless named otherwise. Paths are relative to `tests/models/mark-protocol-r5/`.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `sha256sum -c` on `quint-linux-amd64` and the evaluator tarball | 0 | both digests match |
+| `quint typecheck mark_copy.qnt` | 0 | evidence/r5b/final/final-typecheck.out |
+| `quint typecheck mark_copy_focus.qnt` | 0 | |
+| `quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7` | 0 | 43 passing (evidence/r5b/final/final-test.out) |
+| `tools/runcopyfaults.sh <out>` (from the repository root) | 0 | 11 faults, each run exit 1, each caught on its target property |
+| `tools/focuscopy.sh . <out> 81 200 40` | 0 | 11 starts, every hold invariant holds |
+| `tools/simcopy.sh . final-sim-<s> <s> 300 60`, s = 1, 2, 3 | 0 | no violation |
+| `quint test ... --match '^reverseOrderRepairsTest$' --out-itf`, model as is and with the symmetric rule (scratch) | 0, 0 | identical traces, 44 states |
+| `quint test ... --match '^deposedCopyAcross(Restore\|Repair)Test$'`, with and without `acrossRestore` (scratch) | 0, 1 | pass with it, QNT508 without (evidence/r5b/across/) |
+| `quint test mark_copy_test.qnt ...`, `fanAnswer`'s head test loosened to the spec (scratch) | 0 | 43 passing |
+| `tools/mkarchive5b.sh <out>` | 0 | `mark-protocol-model-r5b.tar.gz` and its sha256 |
