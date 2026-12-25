@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -161,7 +162,11 @@ func goingReversalTargetsVisible(visible map[string]bool, keys []string) bool {
 }
 
 func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
-	if r.Body == nil || r.Body == http.NoBody {
+	if r.Body == nil {
+		return true
+	}
+	var probe [1]byte
+	if read, _ := io.ReadFull(r.Body, probe[:]); read == 0 {
 		return true
 	}
 	writeError(w, r, apicode.GoingPlanReviewInput, "reversal does not take a request body")
