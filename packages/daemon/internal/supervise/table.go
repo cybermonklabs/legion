@@ -1216,8 +1216,13 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	if definite && p.EventID == "" && p.EarlierEventID == "" && m.asked.delivery == "" {
 		m.forgetTaskRefusals()
 	}
-	if holderRefused && r.send != nil && r.send.holderEpoch < m.holderEpoch {
-		return m.sendPending(ctx)
+	if holderRefused && r.send != nil {
+		if errors.Is(r.Err, notify.ErrNoHolder) && r.send.holderEpoch >= m.holderEpoch {
+			m.holderEpoch = max(m.holderEpoch, m.readRoleEpoch(ctx))
+		}
+		if r.send.holderEpoch < m.holderEpoch {
+			return m.sendPending(ctx)
+		}
 	}
 	return nil
 }

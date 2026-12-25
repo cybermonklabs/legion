@@ -198,8 +198,29 @@ func (m *Machine) readRestoredTask(p *Delivery) bool {
 	if m.lastSend != nil && (m.lastSend.id != p.ID || m.lastSend.duplicateKey != taskKey(*p)) {
 		return false
 	}
-	return len(m.taskRefusals) != 0 || slices.ContainsFunc(m.claim.TurnOutcomes, func(outcome TurnOutcome) bool {
-		return outcome.Generation == m.claim.Generation && outcome.Refused && outcome.carried == ""
+	matches := func(carried string, generation, sequence uint64) bool {
+		return generation == m.claim.Generation && (carried == taskKey(*p) || carried == p.EventID) &&
+			!m.cleanTaskTurnAfter(*p, RequestTurnOutcome{Generation: generation, Sequence: sequence})
+	}
+	for carried, refusal := range m.taskRefusals {
+		if refusal.delivery == p.ID && matches(carried, refusal.report.Generation, refusal.report.Sequence) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(m.claim.TurnOutcomes, func(outcome TurnOutcome) bool {
+		return outcome.Refused && matches(outcome.Carried, outcome.Generation, outcome.Sequence)
+	})
+}
+
+func (m *Machine) recoverableThroughAsk(p Delivery) bool {
+	if m.recoverable == p.ID {
+		return true
+	}
+	if m.lastSend != nil || p.EventID == "" || p.PublishedGeneration != m.claim.Generation {
+		return false
+	}
+	return slices.ContainsFunc(m.claim.TurnOutcomes, func(outcome TurnOutcome) bool {
+		return outcome.Generation == m.claim.Generation && outcome.Refused && outcome.Carried == ""
 	})
 }
 

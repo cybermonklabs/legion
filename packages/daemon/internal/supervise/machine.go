@@ -849,7 +849,7 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 			published := m.Published()
 			c = &published
 		}
-		answer = TurnOutcomeAnswer{RefusedRun: c.RefusedRun(), Failed: m.turnOutcomeFailed}
+		answer = TurnOutcomeAnswer{RefusedRun: c.refusalAnswerCount(r), Failed: m.turnOutcomeFailed}
 		m.turnOutcomeFailed = false
 	}, nil, nil, nil)
 	if m.turnOutcomeDecided != nil {

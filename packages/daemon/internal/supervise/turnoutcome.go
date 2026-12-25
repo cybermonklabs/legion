@@ -14,7 +14,8 @@ type TurnOutcome struct {
 	Sequence   uint64 `json:"sequence"`
 	Refused    bool   `json:"refused"`
 	Message    string `json:"message,omitempty"`
-	carried    string
+	Carried    string `json:"carried,omitempty"`
+	RefusedRun int    `json:"refusedRun,omitempty"`
 }
 
 type taskRefusal struct {
@@ -34,11 +35,11 @@ func (m *Machine) forgetTaskRefusals() {
 
 func (m *Machine) finishUnusedTaskRefusal(refusal *taskRefusal) {
 	r := refusal.report
-	outcome := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, carried: r.Carried}
+	outcome := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, Carried: r.Carried}
 	if _, recorded := slices.BinarySearchFunc(m.claim.TurnOutcomes, outcome, compareTurnOutcomes); !recorded {
 		m.recordTurnOutcome(outcome)
 	}
-	refusal.answer.RefusedRun = m.claim.RefusedRun()
+	refusal.answer.RefusedRun = m.claim.refusalAnswerCount(r)
 	close(refusal.done)
 }
 
@@ -87,9 +88,9 @@ func (m *Machine) applyTaskRefusal(ctx context.Context, p *Delivery, key, eventI
 	delete(m.taskRefusals, matched.report.Carried)
 	m.asked = askedTask{}
 	r := matched.report
-	m.recordTurnOutcome(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: true, Message: r.Message})
+	m.recordTurnOutcome(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: true, Message: r.Message, Carried: r.Carried})
 	matched.err = m.applyUnpromptedTurnOutcome(ctx, r, askBackPending)
-	matched.answer = TurnOutcomeAnswer{RefusedRun: m.claim.RefusedRun(), Failed: m.turnOutcomeFailed}
+	matched.answer = TurnOutcomeAnswer{RefusedRun: m.claim.refusalAnswerCount(r), Failed: m.turnOutcomeFailed}
 	m.turnOutcomeFailed = false
 	close(matched.done)
 	m.forgetTaskRefusals()
@@ -128,6 +129,10 @@ func (m *Machine) recordTurnOutcome(o TurnOutcome) bool {
 	if extra := len(m.claim.TurnOutcomes) - m.turnOutcomeWindow(); extra > 0 {
 		m.claim.TurnOutcomes = slices.Delete(m.claim.TurnOutcomes, 0, extra)
 		kept = kept && at >= extra
+		at -= extra
+	}
+	if kept && o.Refused && o.Carried != "" {
+		m.claim.TurnOutcomes[at].RefusedRun = m.claim.RefusedRun()
 	}
 	return kept
 }
@@ -138,6 +143,18 @@ func (c Claim) RefusedRun() int {
 		run++
 	}
 	return run
+}
+
+func (c Claim) refusalAnswerCount(r RequestTurnOutcome) int {
+	if r.Refused && r.Unprompted && r.Carried != "" {
+		turn := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence}
+		if at, found := slices.BinarySearchFunc(c.TurnOutcomes, turn, compareTurnOutcomes); found {
+			if recorded := c.TurnOutcomes[at]; recorded.Refused && recorded.Carried != "" {
+				return recorded.RefusedRun
+			}
+		}
+	}
+	return c.RefusedRun()
 }
 
 func (c Claim) LastRefusal() string {
@@ -152,7 +169,7 @@ func (c Claim) LastRefusal() string {
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
 	m.turnOutcomeFailed = false
-	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, carried: r.Carried}
+	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, Carried: r.Carried}
 	if r.Refused && r.Unprompted && r.Carried != "" {
 		if _, recorded := slices.BinarySearchFunc(m.claim.TurnOutcomes, o, compareTurnOutcomes); recorded {
 			return nil
@@ -225,7 +242,7 @@ func (m *Machine) cleanTaskTurnAfter(task Delivery, refusal RequestTurnOutcome) 
 	refused := TurnOutcome{Generation: refusal.Generation, Sequence: refusal.Sequence}
 	window := m.claim.TurnOutcomes
 	for i := len(window) - 1; i >= 0 && compareTurnOutcomes(window[i], refused) > 0; i-- {
-		if !window[i].Refused && carriesTask(task, window[i].carried) {
+		if !window[i].Refused && carriesTask(task, window[i].Carried) {
 			return true
 		}
 	}

@@ -112,7 +112,7 @@ func TestARefusalThePreviousDaemonAlreadyAcknowledgedIsReofferedLive(t *testing.
 	logs := &syncBuffer{}
 	p.restartDaemonAfter(func() {
 		outcomes := append(before.TurnOutcomes, supervise.TurnOutcome{
-			Generation: r.report.Generation, Sequence: r.report.Sequence, Refused: true, Message: r.report.Message,
+			Generation: r.report.Generation, Sequence: r.report.Sequence, Refused: true, Message: r.report.Message, Carried: r.report.Carried,
 		})
 		data, err := json.Marshal(outcomes)
 		if err != nil {

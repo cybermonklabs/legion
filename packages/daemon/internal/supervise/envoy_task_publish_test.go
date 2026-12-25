@@ -149,6 +149,53 @@ func TestARoleGrantDuringTheFirstPublishDeliversTheTaskWhenThatPublishIsRefused(
 	}
 }
 
+func TestACommittedGrantWithNoWakeDeliversAfterReadyOvertakesTheFirstPublish(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	var epoch atomic.Uint64
+	h.m.deps.CurrentRoleGrant = func(context.Context, string) (string, uint64, error) {
+		if current := epoch.Load(); current != 0 {
+			return session, current, nil
+		}
+		return "", 0, nil
+	}
+	var attempts atomic.Int32
+	h.tasks.answerWith(func(taskPublish) (string, error) {
+		if attempts.Add(1) == 1 {
+			return "", notify.ErrNoHolder
+		}
+		if epoch.Load() == 0 {
+			return "", notify.ErrNoHolder
+		}
+		return session, nil
+	})
+	gate := h.tasks.holdPublishes()
+	delivery := RequestDeliver{Claim: h.token, ID: "row-1", Task: "implement the plan"}
+	if err := h.m.Handle(h.ctx, delivery); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first publish while its no-holder answer is held", gate.entered)
+	epoch.Store(1)
+	if err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); err != nil {
+		t.Fatalf("setup: second ready during the first publish returned %v", err)
+	}
+	select {
+	case <-gate.entered:
+		t.Fatal("setup: the second ready started another publish before the first answer")
+	default:
+	}
+
+	close(gate.release)
+	h.settle(h.m)
+	if sent := h.tasks.all(); len(sent) != 2 || sent[1].EventID == "" || sent[1].DedupeKey != delivery.ID {
+		t.Fatalf("the committed grant and second ready left %+v; want a single stored retry of %s without a wake or probe",
+			sent, delivery.ID)
+	}
+	if h.armed(TimerPublishRetry) {
+		t.Fatal("the granted task left a publish retry timer")
+	}
+}
+
 func TestAnUnresponsiveHolderRefusalArmsNoRetryAndLeavesTheTaskForTheAsk(t *testing.T) {
 	t.Parallel()
 	h := readyHarness(t)

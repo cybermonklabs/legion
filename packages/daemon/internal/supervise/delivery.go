@@ -519,7 +519,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		m.checkTaskState(*p)
 		return nil
 	}
-	if asking && (m.recoverable != p.ID || m.asked.carried || m.publishOutcomeUnknown(*p)) {
+	if asking && (m.asked.carried || m.publishOutcomeUnknown(*p) || !m.recoverableThroughAsk(*p)) {
 		return nil
 	}
 	if m.staleRefusesClaim() {
