@@ -67,6 +67,16 @@ function retryable(error: unknown) {
   return typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code);
 }
 
+/** Recovery can defer resource limits and transport failures without treating invalid SQL as empty. */
+export function isRecoveryReadFailure(error: unknown) {
+  return (
+    error instanceof StoreUnavailableError ||
+    retryable(error) ||
+    (error instanceof StoreResponseError &&
+      [159, 202, 209, 210, 241].includes(error.clickHouseCode ?? 0))
+  );
+}
+
 /** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
@@ -83,7 +93,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   return promise;
 }
 
-const defaultExecutionSeconds = 30;
+export const defaultExecutionSeconds = 30;
 const transportMarginMs = 10;
 
 function escapeParam(value: string) {

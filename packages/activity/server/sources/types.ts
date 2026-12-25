@@ -72,6 +72,8 @@ export interface SessionIntervals extends SessionKey {
 /** The revision caps recovery at the newest result observed for this session. */
 export type RecoverableWorkCut = Omit<ReadCut, "sessions"> & {
   sessions: readonly (SessionKey & { revision?: string })[];
+  /** Reports keys whose recovery read failed after its bounded retries. */
+  onReadFailure?: (sessions: readonly SessionKey[]) => void;
 };
 
 /** The commit time through which the stored result can count work. */
@@ -124,7 +126,10 @@ export interface Sources {
   activity(cut: ReadCut, signal: AbortSignal): AsyncIterable<ActivityRecord>;
   intervals(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionIntervals>;
   recoverableWork?(cut: RecoverableWorkCut, signal: AbortSignal): AsyncIterable<RecoverableWork>;
-  recoverableWorkProofs?(cut: RecoverableWorkCut, signal: AbortSignal): AsyncIterable<RecoverableWorkProof>;
+  recoverableWorkProofs?(
+    cut: RecoverableWorkCut,
+    signal: AbortSignal
+  ): AsyncIterable<RecoverableWorkProof>;
   markers(cut: ReadCut, signal: AbortSignal): AsyncIterable<MarkerRecord>;
   /**
    * The stage visit marks of one project's issues. Stage marks are marks, not measures: a writer

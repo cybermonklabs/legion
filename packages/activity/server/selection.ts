@@ -48,6 +48,7 @@ const uncountedWork = [
   ["waiting", "waiting for the classifier"],
   ["refused", "refused by the classifier"],
   ["unmeasured", "classified but not measured"],
+  ["recovery_unavailable", "with a failed work recovery read"],
 ] as const;
 type UncountedWork = Record<(typeof uncountedWork)[number][0], number>;
 
@@ -72,7 +73,8 @@ export function readHostCoverage(
       SELECT m.host,
         count(*) FILTER (WHERE u.cause = 'waiting') AS waiting,
         count(*) FILTER (WHERE u.cause = 'refused') AS refused,
-        count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured
+        count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured,
+        count(*) FILTER (WHERE u.cause = 'recovery_unavailable') AS recovery_unavailable
       FROM member_hosts m JOIN uncounted_work u USING (host, session_id)
       GROUP BY m.host
     ),
@@ -81,6 +83,7 @@ export function readHostCoverage(
       coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions,
       coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
       coalesce(u.unmeasured, 0) AS unmeasured,
+      coalesce(u.recovery_unavailable, 0) AS recovery_unavailable,
       s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known
     FROM (SELECT DISTINCT host FROM member_hosts) h CROSS JOIN host_sources s
     LEFT JOIN coverage c ON c.source = s.source AND c.host = h.host
@@ -89,9 +92,9 @@ export function readHostCoverage(
     ORDER BY s.source, h.host
   `)
     .all({ ...members.bindings, from: window.from, to: window.to })
-    .map(({ waiting, refused, unmeasured, known, ...row }) => {
+    .map(({ waiting, refused, unmeasured, recovery_unavailable, known, ...row }) => {
       const coverage = coverageAt(row, window.to);
-      const counts: UncountedWork = { waiting, refused, unmeasured };
+      const counts: UncountedWork = { waiting, refused, unmeasured, recovery_unavailable };
       const named =
         known === 1
           ? uncountedWork.flatMap(([cause, label]) =>
