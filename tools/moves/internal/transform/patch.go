@@ -49,7 +49,7 @@ func headFormatPending(ctx context.Context, id string) bool {
 		return false
 	}
 	side.state.FormatPending = append(side.state.FormatPending, id)
-	return true
+	return false
 }
 
 func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
