@@ -154,13 +154,7 @@ import {
   configuredValue,
   pluginDataDirectory,
 } from "./claude-session"
-import {
-  bridgeSupportsStop,
-  type ClaudeStop,
-  type ClaudeStopHost,
-  createClaudeStop,
-  type StopQueueMark,
-} from "./claude-stop"
+import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -282,15 +276,18 @@ export function sessionCapabilities(session: {
   return legionPaneCapabilities(session)
 }
 
-export interface ChannelNotification {
+interface ChannelNotificationOf<Take, Block> {
   readonly content: string
   readonly eventId?: string
   readonly messageId?: string
   readonly dispatchMessageId?: string
-  readonly take?: TakenMessage
-  readonly blocks?: readonly ModContentBlock[]
+  readonly take?: Take
+  readonly blocks?: readonly Block[]
   readonly carried?: string
 }
+
+/** The channel's notification, with Dispatch's take record and the mod's content blocks. */
+export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
 
 export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
   return {
@@ -313,12 +310,13 @@ export interface ChannelWithdrawal {
 
 export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
 
-export interface ChannelNotifier {
-  notification(
-    notification: ChannelNotification,
-  ): Promise<ChannelNotificationOutcome> | Promise<void>
-  card?(notification: ChannelNotification): Promise<ChannelNotificationOutcome | undefined>
+interface ChannelNotifierOf<Notification> {
+  notification(notification: Notification): Promise<ChannelNotificationOutcome> | Promise<void>
+  card?(notification: Notification): Promise<ChannelNotificationOutcome | undefined>
 }
+
+/** The notifier of the channel's notifications, as Dispatch fills them in. */
+export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
 
 export type RoleRegainReason = "reclaimed" | "reregistered"
 export type RoleRegainHook = (role: string, reason: RoleRegainReason) => Promise<void>
@@ -335,9 +333,10 @@ type ReplyOnClose = () => Promise<RelaySettlement>
 type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
   | { readonly settlement: Promise<RelaySettlement> }
-type PreparedChannelHandoff =
-  | { readonly handoff: PreparedUserTurn["handoff"] }
+type PreparedChannelHandoffOf<Handoff> =
+  | { readonly handoff: Handoff }
   | { readonly settle: ReplyOnClose }
+type PreparedChannelHandoff = PreparedChannelHandoffOf<PreparedUserTurn["handoff"]>
 
 interface UserTurnRouting {
   readonly router: UserTurnRouter
@@ -352,7 +351,7 @@ interface ChannelDeliveryLifetime {
 
 type ChannelReply = (
   target: DispatchDelivery,
-  result: Parameters<UserTurnRouterOptions["reply"]>[1],
+  result: DeliveryReplyArgs,
   recipient: string,
 ) => Promise<void>
 
@@ -374,8 +373,13 @@ interface ChannelDeliveryFrame {
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 
+interface ChannelWaitingMark {
+  ids?(): Promise<readonly string[]>
+  finish(stopped: readonly string[] | undefined): readonly string[]
+}
+
 export interface ChannelDeliveryPath extends ChannelDelivery {
-  markWaitingPersonMessages(): StopQueueMark
+  markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string): Promise<void>
 }
 
@@ -390,9 +394,30 @@ export interface UnfollowResult {
   readonly registrationError?: string
 }
 
-export interface ChannelSession {
+interface ChannelTurnStop {
+  readonly capability:
+    | { readonly stoppable: true; readonly path: "bridge" | "tmux" }
+    | { readonly stoppable: false; readonly reason: string }
+  stopTurn(
+    turn: string,
+  ): Promise<
+    | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+    | { readonly outcome: "nothing" }
+    | { readonly outcome: "cannot_stop"; readonly reason: string }
+  >
+  readonly watchTurns?: (
+    report: (
+      turn:
+        | { readonly running: false }
+        | { readonly running: true; readonly turn: string }
+        | undefined,
+    ) => void,
+  ) => () => void
+}
+
+interface ChannelSessionOf<Event> {
   readonly delivery: ChannelDelivery
-  readonly turnStop?: ClaudeStop
+  readonly turnStop?: ChannelTurnStop
   topics(): readonly string[]
   follow(topics: readonly string[]): Promise<FollowResult>
   unfollow(topics: readonly string[] | undefined): Promise<UnfollowResult>
@@ -400,22 +425,20 @@ export interface ChannelSession {
   stopping(): boolean
   onRoleRegained(hook: RoleRegainHook): void
   capabilitiesChanged(): void
-  observe(event: ModEvent): void
+  observe(event: Event): void
   messageOf(row: string): string | undefined
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
 }
 
-export interface ChannelSessionOptions {
+/** The shared channel session, observing the mod's live-view events. */
+export type ChannelSession = ChannelSessionOf<ModEvent>
+
+interface ChannelSessionOptionsOf<Notification, Router, Title> {
   readonly identity: SessionIdentity
   readonly connection: ChannelConnection
-  readonly notifier: ChannelNotifier
-  readonly claudeStop?: ClaudeStopHost
+  readonly notifier: ChannelNotifierOf<Notification>
   readonly capabilities: () => readonly DeliveryCapability[]
-  readonly router?: (
-    state: UserTurnState,
-    reply: UserTurnRouterOptions["reply"],
-    taken: UserTurnRouterOptions["taken"],
-  ) => UserTurnRouter
+  readonly router?: Router
   readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
@@ -437,11 +460,21 @@ export interface ChannelSessionOptions {
   readonly stateDirectory: string
   readonly clientInstanceID: string
   readonly handoffPid?: number
-  readonly title?: SessionTitle
+  readonly title?: Title
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
   readonly pluginName: string
 }
+
+type DispatchSessionOptions = ChannelSessionOptionsOf<
+  ChannelNotification,
+  (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+  ) => UserTurnRouter,
+  SessionTitle
+>
 
 const argumentSchemas = new WeakMap<ToolSpec, z.ZodObject<z.ZodRawShape>>()
 function argumentsSchema(spec: ToolSpec): z.ZodObject<z.ZodRawShape> {
@@ -564,19 +597,25 @@ function deliveredDispatchMessage(rendered: RenderInboundResult): string | undef
   return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
 }
 
-interface ChannelDeliveryInput {
+interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly identity: SessionIdentity
-  readonly notifier: ChannelNotifier
+  readonly notifier: ChannelNotifierOf<Notification>
   readonly reply: ChannelReply
-  readonly routing?: () => UserTurnRouting | undefined
+  readonly routing?: () => Routing | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
-  readonly taken?: (take: TakenMessage) => void
+  readonly taken?: (take: Take) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
   readonly unreadPersonMessages?: () => Promise<readonly string[]>
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
 }
+
+type ChannelDeliveryInput = ChannelDeliveryInputOf<
+  ChannelNotification,
+  UserTurnRouting,
+  TakenMessage
+>
 
 interface ChannelDeliveryState {
   tail: Promise<void>
@@ -1089,7 +1128,7 @@ async function readWholeBody(context: WholeBodyContext): Promise<RenderInboundRe
 
 interface LegionWithdrawalContext {
   readonly rendered: RenderInboundResult
-  readonly write: PreparedChannelHandoff | undefined
+  readonly write: PreparedChannelHandoffOf<unknown> | undefined
   readonly outcome: ChannelWithdrawal
 }
 
@@ -1152,7 +1191,7 @@ type WaitingMarkContext = Pick<
   readonly input: Pick<ChannelDeliveryInput, "identity" | "unreadPersonMessages">
 }
 
-function markWaitingMessages(context: WaitingMarkContext): StopQueueMark {
+function markWaitingMessages(context: WaitingMarkContext): ChannelWaitingMark {
   const { input, waiting, stopHolds, stopsInFlight, namedByStops, releaseSlot } = context
   const captured: WaitingPersonDelivery[] = []
   const hold = Promise.withResolvers<void>()
@@ -1384,12 +1423,12 @@ async function flushThroughRedials(
   }
 }
 
-interface ChannelSessionState {
+interface ChannelSessionStateOf<Routing> {
   directSubject: LegacyAgentSubject
   connection: ChannelConnection
   followSession: (() => Promise<void>) | undefined
   connectionLost: LostConnection | undefined
-  routing: UserTurnRouting | undefined
+  routing: Routing | undefined
   heldRole: string | undefined
   shuttingDown: boolean
   registryWrites: Promise<unknown>
@@ -1402,6 +1441,8 @@ interface ChannelSessionState {
   roleTransferFailureReported: boolean
   registrationFailed: boolean
 }
+
+type ChannelSessionState = ChannelSessionStateOf<UserTurnRouting>
 
 function newChannelSessionState(
   initial: Pick<
@@ -1429,11 +1470,8 @@ function newChannelSessionState(
   }
 }
 
-interface ChannelSessionLater {
-  closingRelays: Map<
-    string,
-    { readonly closed: Promise<void>; readonly turns: UserTurnState | undefined }
-  >
+interface ChannelSessionLaterOf<Turns> {
+  closingRelays: Map<string, { readonly closed: Promise<void>; readonly turns: Turns | undefined }>
   openRelay: (
     sessionID: string,
     state: ReplayStateWriter,
@@ -1443,9 +1481,11 @@ interface ChannelSessionLater {
   heartbeat: (fromRetry?: boolean) => Promise<void>
 }
 
+type ChannelSessionLater = ChannelSessionLaterOf<UserTurnState>
+
 interface DispatchRepliesContext {
   readonly identity: Pick<SessionIdentity, "id" | "directory">
-  readonly options: Pick<ChannelSessionOptions, "userAgent" | "configFile">
+  readonly options: Pick<DispatchSessionOptions, "userAgent" | "configFile">
 }
 
 function dispatchReplies(context: DispatchRepliesContext) {
@@ -1465,8 +1505,15 @@ function dispatchReplies(context: DispatchRepliesContext) {
   return { reply, deliveryReply }
 }
 
+interface ClaudeStopOption {
+  readonly claudeStop?: ClaudeStopHost
+}
+
+/** The options a Claude Code session passes: the shared options, and the host of its turn stop. */
+export type ChannelSessionOptions = DispatchSessionOptions & ClaudeStopOption
+
 interface TerminalModContext {
-  readonly options: Pick<ChannelSessionOptions, "claudeStop">
+  readonly options: ClaudeStopOption
 }
 
 function terminalModOf(context: TerminalModContext): ModStopSession | undefined {
@@ -1477,7 +1524,7 @@ function terminalModOf(context: TerminalModContext): ModStopSession | undefined 
 }
 
 interface PersonTurnSetupContext {
-  readonly options: Pick<ChannelSessionOptions, "stateDirectory">
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
   readonly sessionStderr: (line: string) => void
 }
 
@@ -1497,7 +1544,7 @@ function personTurnSetup(context: PersonTurnSetupContext) {
 type PersonTurnSetup = ReturnType<typeof personTurnSetup>
 
 interface PersonStopInputContext {
-  readonly options: Pick<ChannelSessionOptions, "claudeStop">
+  readonly options: ClaudeStopOption
   readonly terminalMod: ModStopSession | undefined
 }
 
@@ -1514,7 +1561,7 @@ function personStopInput(
 }
 
 interface TurnStopContext {
-  readonly options: Pick<ChannelSessionOptions, "claudeStop">
+  readonly options: ClaudeStopOption
   readonly identity: Pick<SessionIdentity, "id">
   readonly delivery: Pick<ChannelDeliveryPath, "markWaitingPersonMessages">
   readonly sessionStderr: (line: string) => void
@@ -1537,7 +1584,7 @@ function startTurnStop(context: TurnStopContext) {
 }
 
 interface HandoffFileContext {
-  readonly options: Pick<ChannelSessionOptions, "handoffPid" | "stateDirectory">
+  readonly options: Pick<DispatchSessionOptions, "handoffPid" | "stateDirectory">
 }
 
 function handoffFileOf(context: HandoffFileContext): string | undefined {
@@ -1697,9 +1744,15 @@ function installChannelSetup(options: ChannelSessionOptions, later: ChannelSessi
 
 type ChannelSetupPart = ReturnType<typeof installChannelSetup>
 
+type TurnRestoreScope = Pick<PersonTurnSetup, "routers" | "taken"> & {
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly reply: UserTurnRouterOptions["reply"]
+  readonly sessionStderr: (line: string) => void
+}
+
 function installTurnRestore(
-  options: ChannelSessionOptions,
-  scope: ChannelSetupPart,
+  options: DispatchSessionOptions,
+  scope: TurnRestoreScope,
   vars: ChannelSessionState,
   later: ChannelSessionLater,
 ) {
@@ -1773,7 +1826,7 @@ function heldRoles(context: HeldRolesContext): readonly string[] {
 }
 
 interface TitleStampContext {
-  readonly options: Pick<ChannelSessionOptions, "stampTitle">
+  readonly options: Pick<DispatchSessionOptions, "stampTitle">
   readonly identity: Pick<SessionIdentity, "id">
   readonly sessionStderr: (line: string) => void
 }
@@ -1804,8 +1857,18 @@ function sessionTitleStamp(context: TitleStampContext): (title: string) => void 
   }
 }
 
+interface TitleReadContext {
+  readonly options: Pick<DispatchSessionOptions, "title">
+  readonly identity: Pick<SessionIdentity, "id">
+}
+
+function sessionTitleOf(context: TitleReadContext): string {
+  const { options, identity } = context
+  return options.title?.(identity.id) ?? ""
+}
+
 function installRelay(
-  options: ChannelSessionOptions,
+  options: DispatchSessionOptions,
   scope: ChannelSetupPart,
   vars: ChannelSessionState,
   later: ChannelSessionLater,
@@ -2200,7 +2263,7 @@ function installRelay(
       })
       if (vars.shuttingDown) return
     }
-    const title = options.title?.(identity.id) ?? ""
+    const title = sessionTitleOf({ options, identity })
     stampSessionTitle(title)
     const sessionID = identity.id
     const lost = vars.connectionLost
@@ -2276,7 +2339,7 @@ function installRelay(
 type RelayPart = ReturnType<typeof installRelay>
 
 function installRoleRecord(
-  options: ChannelSessionOptions,
+  options: DispatchSessionOptions,
   scope: ChannelSetupPart,
   vars: ChannelSessionState,
 ) {
@@ -2433,7 +2496,7 @@ function noteRoleTransfer(context: RoleTransferContext): void {
 }
 
 function installSessionAdoption(
-  options: ChannelSessionOptions,
+  options: DispatchSessionOptions,
   scope: ChannelSetupPart & TurnRestorePart & RelayPart,
   vars: ChannelSessionState,
 ) {
@@ -2516,7 +2579,7 @@ async function restoreStartRole(context: StartRoleContext): Promise<void> {
 }
 
 interface HandoffPruneContext {
-  readonly options: Pick<ChannelSessionOptions, "stateDirectory">
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
 }
 
 function staleHandoffPrune(context: HandoffPruneContext): () => Promise<void> {
@@ -2525,7 +2588,7 @@ function staleHandoffPrune(context: HandoffPruneContext): () => Promise<void> {
 }
 
 interface DispatchPruneContext {
-  readonly options: Pick<ChannelSessionOptions, "stateDirectory">
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
 }
 
 function staleDispatchPrunes(context: DispatchPruneContext): readonly (() => Promise<void>)[] {
@@ -2537,7 +2600,7 @@ function staleDispatchPrunes(context: DispatchPruneContext): readonly (() => Pro
 }
 
 interface RolePruneContext {
-  readonly options: Pick<ChannelSessionOptions, "stateDirectory">
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
   readonly identity: Pick<SessionIdentity, "id">
 }
 
@@ -2594,7 +2657,7 @@ function turnMessageOf(context: TurnRowContext): string | undefined {
 }
 
 interface HeldRoleContext {
-  readonly options: Pick<ChannelSessionOptions, "stateDirectory">
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
   readonly identity: Pick<SessionIdentity, "id">
   readonly vars: Pick<ChannelSessionState, "shuttingDown" | "heldRole">
   readonly writeRoleRecord: RoleRecordPart["writeRoleRecord"]
