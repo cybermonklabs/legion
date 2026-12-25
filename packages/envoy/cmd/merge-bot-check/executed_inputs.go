@@ -25,16 +25,25 @@ failed-targets reads the file as --executed: a change to one of these files reac
 target of the part, since the command ran it outside Bazel's sandbox.
 Each --entry is a file of the checkout that the command runs. From each one the command follows
 the scripts it names by text: a path from the checkout's root under .github/, bazel/, scripts/,
-tools/ or packages/, a script named beside the file (also as ./name, $dir/name or
-$(...)/name), and a Python module imported beside the file. A path that continues another path,
-such as /elsewhere/bazel/x.sh, is not the checkout's. Files lists each entry and each script it
-reached; a link that leaves the checkout is listed and not read. Data lists the other files
-under .github/ that a reached file names. Tools lists each label, with its repository, that a
-reached file passes to bazel run; failed-targets then needs --tools, the query of their inputs.
-Comment lines and message lines are not read. A named file that is missing is left out; a
-missing entry is an error. The scan reads text, not a run, so it can list a script that a run
-skips; failed-targets reads the Bazel files of the checkout's root (MODULE.bazel, .bazelrc and
-the like) on its own.
+tools/ or packages/; a relative script path (name.sh, ./name.sh, nested/name.sh,
+../dir/name.sh, also after $dir/, {name}/ or $(...)/), taken both from the file's own directory
+and from the checkout's root, where the command runs; and a Python module imported beside the
+file (import x, from x import y, from . import x). A path that continues another path, such as
+/elsewhere/bazel/x.sh, is not the checkout's. In Python it reads each string, f-strings and
+strings with spaces included, such as "bash scripts/b.sh" or f"{ROOT}/scripts/a.sh"; it does not
+join a path that the program builds from parts, so os.path.join(ROOT, "scripts", "a.sh") gives
+only a.sh. Files lists each entry and each script it reached. A script reached through a
+relative link inside the checkout is listed with the file that the link names, and that file's
+relative paths are followed too. A script reached through a link that leaves the checkout, on
+the file or on a directory of its path, is listed and not read, as is an absolute link inside
+the checkout. Data lists the other files under .github/ that a reached file names, leaving out
+.github/workflows/ and test files. Tools lists each label, with its repository, that a reached
+file passes to bazel run, read from one shell command (a Python list's strings are read
+together); failed-targets then needs --tools, the query of their inputs. Comments and message
+lines are not read. A named file that is missing is left out; a missing entry, or one that
+leaves the checkout, is an error. The scan reads text, not a run, so it can list a script that
+a run skips; failed-targets reads the Bazel files of the checkout's root (MODULE.bazel, .bazelrc
+and the like) on its own.
 Exit status: 0 the file is written, 1 a file could not be read or written, 2 invalid arguments.`
 
 type executedInventory struct {
@@ -45,11 +54,12 @@ type executedInventory struct {
 
 var (
 	executedRepoPath      = regexp.MustCompile(`(?:\.github|bazel|scripts|tools|packages)/[\w./@-]*[\w-]`)
-	executedSibling       = regexp.MustCompile(`[\w-]+(?:\.[\w-]+)*\.(?:sh|bash|py|js|mjs|ts)`)
-	executedVariableEnd   = regexp.MustCompile(`(?:\$\{?\w+\}?|\}\}|\))/$`)
+	executedRelative      = regexp.MustCompile(`(?:[\w.-]+/)*[\w-]+(?:\.[\w-]+)*\.(?:sh|bash|py|js|mjs|ts)`)
+	executedVariableEnd   = regexp.MustCompile(`(?:\$\{?\w+\}?|\{\w+\}|\}\}|\))/$`)
 	executedMessageLine   = regexp.MustCompile(`^\s*(?:(?:\|\||&&|then|else|do)\s+)?(?:echo|printf|fail|die|error|warn|note|log)\b|::(?:error|warning|notice)`)
 	executedInlineComment = regexp.MustCompile(`\s#\s.*$`)
 	executedBazelRun      = regexp.MustCompile(`(?:^|[^\w/.-])(?:bazel|\$\{?BAZEL\}?)["']?(?:\s+[^\s;|&]+)*?\s+run\s+([^;|&\n]*)`)
+	executedShellBazelRun = regexp.MustCompile(`(?:^|[^\w/.-])(?:bazel|\$\{?BAZEL\}?)["']?(?:[ \t]+[^\s;|&]+)*?[ \t]+run[ \t]+([^;|&\n]*)`)
 	executedBazelLabel    = regexp.MustCompile(`(?:@@?[\w.~+-]*)?//(?:[\w./+~-]+(?::[\w.+~/-]+)?|:[\w.+~/-]+)`)
 )
 
@@ -139,6 +149,9 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 			return executedInventory{}, fmt.Errorf("read %s: %w", file, err)
 		}
 		files[file] = true
+		if real, ok := executedRealPath(root, file); ok && real != file {
+			queue = append(queue, real)
+		}
 		here, ext := path.Dir(file), path.Ext(file)
 		lines := executedShellCode(string(text))
 		if ext == ".py" {
@@ -162,12 +175,16 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 					}
 				}
 			}
-			for _, loc := range executedSibling.FindAllStringIndex(line, -1) {
-				if !executedNameEnd(line, loc[1]) || !executedPathStart(line, loc[0]) {
+			for _, loc := range executedRelative.FindAllStringIndex(line, -1) {
+				start, ok := executedRelativeStart(line, loc[0], loc[1])
+				if !ok || !executedNameEnd(line, loc[1]) {
 					continue
 				}
-				if candidate := path.Join(here, line[loc[0]:loc[1]]); executedScript(candidate) {
-					queue = append(queue, candidate)
+				relative := line[start:loc[1]]
+				for _, candidate := range []string{path.Join(here, relative), path.Clean(relative)} {
+					if executedScript(candidate) {
+						queue = append(queue, candidate)
+					}
 				}
 			}
 			if ext == ".py" && strings.HasPrefix(line, "import ") {
@@ -176,7 +193,11 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 			}
 		}
 		joined := strings.ReplaceAll(strings.Join(lines, "\n"), "\\\n", " ")
-		for _, match := range executedBazelRun.FindAllStringSubmatch(joined, -1) {
+		bazelRun := executedShellBazelRun
+		if ext == ".py" {
+			bazelRun = executedBazelRun
+		}
+		for _, match := range bazelRun.FindAllStringSubmatch(joined, -1) {
 			if label := executedBazelLabel.FindString(match[1]); label != "" {
 				tools[label] = true
 			}
@@ -231,13 +252,58 @@ func executedPathStart(line string, start int) bool {
 	return before == "" || executedBoundary(before[len(before)-1]) || executedVariableEnd.MatchString(before)
 }
 
+func executedRelativeStart(line string, start, end int) (int, bool) {
+	for start < end {
+		if executedPathStart(line, start) {
+			return start, true
+		}
+		slash := strings.IndexByte(line[start:end], '/')
+		if slash < 0 {
+			break
+		}
+		start += slash + 1
+	}
+	return 0, false
+}
+
 func executedBoundary(c byte) bool {
 	return !executedWord(c) && !strings.ContainsRune("/.$-", rune(c))
 }
 
+func executedRealPath(root *os.Root, name string) (string, bool) {
+	parts := strings.Split(name, "/")
+	for i, hops := 0, 0; i < len(parts); i++ {
+		prefix := strings.Join(parts[:i+1], "/")
+		info, err := root.Lstat(prefix)
+		if err != nil {
+			return "", false
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			continue
+		}
+		if hops++; hops > 40 {
+			return "", false
+		}
+		link, err := root.Readlink(prefix)
+		if err != nil || path.IsAbs(link) {
+			return "", false
+		}
+		resolved := path.Join(path.Dir(prefix), link, strings.Join(parts[i+1:], "/"))
+		if !filepath.IsLocal(resolved) {
+			return "", false
+		}
+		parts, i = strings.Split(resolved, "/"), -1
+	}
+	return strings.Join(parts, "/"), true
+}
+
 func executedLinkOut(root *os.Root, name string) bool {
-	info, err := root.Lstat(name)
-	return err == nil && info.Mode()&fs.ModeSymlink != 0
+	for p := name; p != "." && p != "/"; p = path.Dir(p) {
+		if info, err := root.Lstat(p); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func executedShellCode(text string) []string {
@@ -302,15 +368,13 @@ func executedPythonCode(text string) []string {
 				i++
 			}
 			value := text[start:i]
-			if !strings.Contains(prefix, "b") && !strings.ContainsFunc(value, unicode.IsSpace) {
+			if !strings.Contains(prefix, "b") {
 				if !strings.Contains(prefix, "r") {
 					if decoded, err := strconv.Unquote("\"" + strings.ReplaceAll(value, "\"", "\\\"") + "\""); err == nil {
 						value = decoded
 					}
 				}
-				if !strings.ContainsFunc(value, unicode.IsSpace) {
-					lines = append(lines, value)
-				}
+				lines = append(lines, strings.Split(value, "\n")...)
 			}
 			if i < len(text) {
 				i += width

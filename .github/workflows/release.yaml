@@ -581,9 +581,6 @@ jobs:
           name: legion-envoy-${{ matrix.arch }}
           path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
-      # The archive is for Dispatch's build-service part Jobs, which download it by its SHA-256 on
-      # SHA256SUMS and run the writer from it, never from the staging commit. CGO is off, so the
-      # binary runs in any image; this runner's arch runs the two subcommands those Jobs call.
       - name: Build the merge-bot-check archive
         env:
           SHA: ${{ env.RELEASE_SHA }}
