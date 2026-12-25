@@ -1,7 +1,8 @@
 name: row328 mounts
 
 # A scratch branch's measurement: the mount options under Bazel's output base and the checkout on
-# both GitHub runner labels, and whether a step can remount them.
+# both GitHub runner labels, whether a step can remount them, and where a linux-sandbox test's
+# /tmp, TMPDIR, TEST_TMPDIR and HOME land with and without --sandbox_base=/dev/shm.
 on:
   push:
     branches: [infra-8091/scratch-row328-mounts]
@@ -11,25 +12,62 @@ permissions: {}
 jobs:
   mounts:
     strategy:
+      fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Read and try the mounts
         run: |
           set -x
-          findmnt -T "$GITHUB_WORKSPACE"
-          findmnt -T "$HOME/.cache"
-          findmnt -T "$RUNNER_TEMP"
-          findmnt -T /tmp
-          findmnt -T /dev/shm
+          mkdir -p "$GITHUB_WORKSPACE" "$HOME/.cache"
+          findmnt -T "$GITHUB_WORKSPACE" || true
+          findmnt -T "$HOME/.cache" || true
+          findmnt -T "$RUNNER_TEMP" || true
+          findmnt -T /tmp || true
+          findmnt -T /dev/shm || true
           findmnt -T /mnt || true
           df -h / /mnt /dev/shm /tmp "$GITHUB_WORKSPACE" || true
-          free -m
-          nproc
-          id
-          sudo -n true && echo "sudo: passwordless"
+          free -m || true
+          nproc || true
+          id || true
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone || true
+          sudo -n true && echo "sudo: passwordless" || true
           target=$(findmnt -no TARGET -T "$GITHUB_WORKSPACE")
-          sudo -n mount -o remount,noatime "$target" && findmnt -T "$GITHUB_WORKSPACE"
-          sudo -n mount -o remount,relatime,lazytime "$target" && findmnt -T "$GITHUB_WORKSPACE"
+          sudo -n mount -o remount,noatime "$target" && findmnt -T "$GITHUB_WORKSPACE" || true
+          sudo -n mount -o remount,relatime,lazytime "$target" && findmnt -T "$GITHUB_WORKSPACE" || true
+      - name: Where a sandboxed test's temporary directories land
+        run: |
+          set -x
+          ws=$RUNNER_TEMP/ws
+          mkdir -p "$ws"
+          cd "$ws"
+          echo 8.9.0 > .bazelversion
+          : > MODULE.bazel
+          cat > defs.bzl <<'EOF'
+          def _impl(ctx):
+              out = ctx.actions.declare_file(ctx.label.name + ".sh")
+              ctx.actions.write(out, ctx.attr.script, is_executable = True)
+              return [DefaultInfo(executable = out)]
+
+          probe_test = rule(implementation = _impl, attrs = {"script": attr.string()}, test = True)
+          EOF
+          cat > BUILD.bazel <<'EOF'
+          load(":defs.bzl", "probe_test")
+
+          probe_test(
+              name = "env",
+              script = "\n".join([
+                  "#!/bin/bash",
+                  "echo TMPDIR=${TMPDIR-unset} TEST_TMPDIR=$TEST_TMPDIR HOME=${HOME-unset} PWD=$PWD",
+                  "findmnt -T /tmp; findmnt -T \"$TEST_TMPDIR\"; findmnt -T \"$PWD\"",
+                  "df -h /tmp \"$TEST_TMPDIR\"",
+                  "echo mktemp: $(mktemp -d)",
+                  "ls -la /tmp | head -5",
+              ]),
+          )
+          EOF
+          bazel --batch test //:env --test_output=all --nocache_test_results || true
+          bazel --batch test //:env --test_output=all --nocache_test_results --sandbox_base=/dev/shm || true
+          bazel --batch test //:env --test_output=all --nocache_test_results --sandbox_base=/dev/shm --spawn_strategy=linux-sandbox || true
