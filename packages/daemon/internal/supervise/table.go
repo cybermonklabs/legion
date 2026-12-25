@@ -256,6 +256,8 @@ type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
+	Publish    func(context.Context, Claim) error
+	Accepted   func(context.Context, Claim)
 }
 
 type RequestSuspend struct {

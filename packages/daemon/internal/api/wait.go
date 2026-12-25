@@ -90,7 +90,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	entry, delivery := takenWaitWork(held, run.Role)
 	id := uuid.NewString()
 	result, err := s.apply(r.Context(), "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref,
-		Claim: held.Token, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
+		Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
 		WakeAt: wakeAt.UTC().Truncate(time.Microsecond), At: s.now().UTC().Truncate(time.Microsecond),
 		TakenEntry: entry, TakenDelivery: delivery})
 	if err != nil {
@@ -138,7 +138,7 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, req.WaitID), intake.WaitNews{
-		Issue: held.Issue, Claim: held.Token, Session: held.Session, ID: req.WaitID})
+		Issue: held.Issue, Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: req.WaitID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the news report")

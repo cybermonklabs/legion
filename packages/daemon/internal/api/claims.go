@@ -237,34 +237,52 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
 	defer decided()
-	if req.Capabilities == nil && s.roleHoldersChanged != nil {
-		if c := m.Claim(); c.Issue != "" && c.Role != claim.RoleController {
-			if err := s.roleHoldersChanged(ctx, c); err != nil {
-				s.log.Warn("api: refused a ready: the daemon could not queue the publication of its issue's role sessions",
-					"claim", c.Token, "issue", c.Issue, "error", err)
-				s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
-				return
-			}
-		}
-	}
+	var accepted supervise.Claim
 	err := m.Handle(ctx, supervise.RequestReady{
 		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
+		Publish: s.readyPublication(req),
+		Accepted: func(ctx context.Context, c supervise.Claim) {
+			accepted = c
+			if req.Capabilities == nil {
+				return
+			}
+			report := s.capabilityReport(c, req)
+			if s.capabilityReported != nil {
+				s.capabilityReported(ctx, c, report)
+			}
+		},
 	})
+	if errors.Is(err, errRolePublication) {
+		s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
+		return
+	}
 	if err != nil {
 		s.claimFailure(w, r, "ready", req.ClaimToken, err)
 		return
 	}
-	c := m.Claim()
-	if req.Capabilities != nil {
-		report := s.capabilityReport(c, req)
-		if s.capabilityReported != nil {
-			s.capabilityReported(ctx, c, report)
-		}
-	}
 	if s.claimReady != nil {
-		s.claimReady(c)
+		s.claimReady(accepted)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+var errRolePublication = errors.New("the daemon could not queue the publication of the issue's role sessions")
+
+func (s *server) readyPublication(req claim.ReadyRequest) func(context.Context, supervise.Claim) error {
+	if req.Capabilities != nil || s.roleHoldersChanged == nil {
+		return nil
+	}
+	return func(ctx context.Context, c supervise.Claim) error {
+		if c.Issue == "" || c.Role == claim.RoleController {
+			return nil
+		}
+		if err := s.roleHoldersChanged(ctx, c); err != nil {
+			s.log.Warn("api: refused a ready: the daemon could not queue the publication of its issue's role sessions",
+				"claim", c.Token, "issue", c.Issue, "error", err)
+			return errRolePublication
+		}
+		return nil
+	}
 }
 
 func (s *server) capabilityReport(c supervise.Claim, req claim.ReadyRequest) capabilities.Report {

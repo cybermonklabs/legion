@@ -79,6 +79,11 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if session == "" || session != fact.Session {
 		return refused("WAIT_NOT_OPEN_PHASE", "the claim runs another session")
 	}
+	if generation, err := e.store.ClaimGeneration(ctx, tx, run.Claim); err != nil {
+		return intake.Result{}, err
+	} else if generation != fact.Generation {
+		return refused("WAIT_NOT_OPEN_PHASE", "the claim runs another generation")
+	}
 	if cause, err := record.WaitEndCause(ctx, e.store, tx, *issue, run); err != nil {
 		return intake.Result{}, err
 	} else if cause != "" && cause != "fresh session" {
@@ -112,6 +117,9 @@ func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) 
 	}
 	if run.Wait == nil || run.Wait.Session != fact.Session {
 		return intake.Result{}, nil
+	}
+	if generation, err := e.store.ClaimGeneration(ctx, tx, fact.Claim); err != nil || generation != fact.Generation {
+		return intake.Result{}, err
 	}
 	ended, err := endRunWait(ctx, tx, e.store, run, "news reached the session", "news:"+fact.ID, e.now())
 	return intake.Result{WaitEnded: ended}, err

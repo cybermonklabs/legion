@@ -364,7 +364,7 @@ func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
 		workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	w.handlers = []intake.Handler{engine}
 	declared := time.Now().UTC().Truncate(time.Microsecond)
-	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Session: session,
+	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Generation: 1, Session: session,
 		ID: "merge-window", WaitingOn: mergeWindow, At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry}, engine)
 	starts := func() int {
 		t.Helper()
@@ -384,7 +384,7 @@ func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
 	if queued := starts(); queued != 0 {
 		t.Fatalf("a pass during the merger's wait queued %d start rows, want none: no backstop wakes a merger whose wait stands", queued)
 	}
-	applyFact(t, pool, "api", "wait-news:merge-window", intake.WaitNews{Issue: pauseIssue, Claim: merger, Session: session,
+	applyFact(t, pool, "api", "wait-news:merge-window", intake.WaitNews{Issue: pauseIssue, Claim: merger, Generation: 1, Session: session,
 		ID: "merge-window"}, engine)
 
 	w.fireDueBackstops(ctx, time.Now().UTC())
