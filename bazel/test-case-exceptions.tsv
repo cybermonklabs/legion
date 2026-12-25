@@ -20208,7 +20208,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStaleUnchangedHeadNeverRecordsTheOlderCommit"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnIDAnotherSourceImportsRevivesItsAttachment"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNotes"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds"]	300	-

@@ -880,6 +880,35 @@ func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 	}
 }
 
+// The server's importer records a refusal of the notes under the build the server serves, so a
+// process of another build reads that tree again.
+func TestTheSyncRouteRecordsARefusalOfTheNotesUnderTheServersBuild(t *testing.T) {
+	t.Parallel()
+	fake := twoSourceFake()
+	options := architectureAppOptions(t, fake)
+	options.buildCommit = shaRelease
+	handler, database, _ := newTestServer(t, options)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	arch := fake.repos["legion/arch"]
+	arch.commit = shaBroken
+	arch.files = map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
+
+	synced := syncSource(t, handler, "CORE", "legion/arch")
+	if synced.LastError == nil || !strings.Contains(*synced.LastError, "duplicate component id") {
+		t.Fatalf("the sync of notes that do not parse = %s; want the parse failure on the row", synced)
+	}
+	var build string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(failed_tree_build, '<null>') from architecture_sources
+		where project_key = 'CORE' and repo = 'legion/arch' and failed_tree_at = last_sync_at`).Scan(&build); err != nil {
+		t.Fatalf("read the recorded refusal: %v", err)
+	}
+	if build != shaRelease {
+		t.Fatalf("the refusal is recorded under build %q; want the server's, %q", build, shaRelease)
+	}
+}
+
 // The one-source Refresh route (and the `dispatch architecture-sync --repo` command that rides
 // it): a happy import answers the updated row; a rejected model still answers 200 with the reason
 // on the row, because the HTTP call itself succeeded and the previous projection stays up; a

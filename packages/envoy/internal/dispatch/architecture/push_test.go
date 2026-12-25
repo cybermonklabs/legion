@@ -163,7 +163,7 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := importer.Pushed(cancelled, archRepo, "main"); err != nil {
-		t.Fatalf("Pushed after Close answered %v; want nil, with no read of the sources", err)
+		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next pass", err)
 	}
 	waitForPushWorkers(t, importer)
 	if left := pendingPushes(importer); left != 0 {
