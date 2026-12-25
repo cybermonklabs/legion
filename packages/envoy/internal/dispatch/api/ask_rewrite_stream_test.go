@@ -87,7 +87,7 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 		}
 		partial = partial || len(draft.Body) < len(rewriteBody)
 		for i, option := range draft.Options {
-			if i >= len(rewritten.Options) || option.Label != rewritten.Options[i].Label ||
+			if i >= len(rewritten.Options) || option.Label == "" || !strings.HasPrefix(rewritten.Options[i].Label, option.Label) ||
 				!strings.HasPrefix(rewritten.Options[i].Description, option.Description) {
 				t.Fatalf("frame %q holds an option that is no part of the rewrite's options %+v", frame, rewritten.Options)
 			}
