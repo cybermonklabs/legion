@@ -50,6 +50,19 @@ So each L here keeps the released write in flight across the send deadline by a 
 
 `pair.sh` judges each run against these expectations: a head run whose gap is at most 100 ms must fail at (c); a freeze head run with a longer gap must fail at (a); and no run may fail at (b). A freeze lasts at most 2.5 s, under nats-server's 4 s minimum election timeout less its 1 s heartbeat. Each run counts the vote requests from the freeze to the released write's check.
 
+## Measured at 7b427f8d
+
+Run `20261225T024813Z-b2196c7fbde4-dc1d` (this kit's scripts, before this section was added), node `gke-theorem-us-centr-nap-e2-highcpu-8-1be71e95-skqq`. Every run came out as stated above. B was 9.888-9.894 s, and no run counted a vote request between the freeze and the check.
+
+| Form | L | Send deadline after the release | Check after the release | Head | R3 |
+|---|---|---|---|---|---|
+| write-time, 1 s, nothing held | 8.888-8.894 s | 1.000 s | W = 0.664-0.772 ms | 3/3 pass, "a value lost" | not run |
+| `freeze:500ms` | 9.390-9.393 s | 500.0 ms | head 2.102 s, seen 11.51 s after the start; R3 1.602 s | 3/3 fail at (a), `lastseqfault.go:329` | 3/3 fail at the judge's assertion, `:57` |
+| `freeze:20ms` | 9.872-9.874 s | 20.0 ms | R3 1.122 s | 3/3 fail at (c), `lastseqfault.go:316`, released 9.88 s after the start | 3/3 fail at the judge's assertion, `:57` |
+| `checkhold:20ms` | 9.872-9.874 s | 20.0 ms | R3 0.62-0.74 ms, held to 1.12 s | 3/3 fail at (c), `lastseqfault.go:316` | 3/3 pass, "a value lost" |
+
+A head run that fails at (c) ends at the release. The forcing's figures for its check and thaw then come from the test's cleanup, which thaws the routes and cancels the writer, so the table leaves them out.
+
 ## Measured at 37a3a9af
 
 Run `20261225T022234Z-72907b13d31a-04ff`, before the release margin and the narrower post-answer check. B was 9.860-9.894 s, and the writer answered at its deadline, 11.000-11.001 s after its start.
@@ -65,6 +78,8 @@ The write-time runs failed at that check there too. 7b427f8d narrows it to (a) a
 ## Control
 
 `control.sh <late>` starts the first write only once the second writer answered, and `<late>` after its deadline. The send then gives up during the hold, before the release. The head is expected to fail at (c), since the release comes after the send deadline.
+
+In the uncounted run `20261225T024813Z-b2196c7fbde4-4641` (node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-sqmr`), all 3 runs failed at (c), `lastseqfault.go:316`. The send gives up 9.9 s after the write's start, and the held write was released 12.011-12.015 s after it.
 
 ## nats-server 2.10.29
 
