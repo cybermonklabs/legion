@@ -160,6 +160,10 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
 		}
+		if err := validateTaskRunStartsAtBoot(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: fill and compare task run starts", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	fileStore, err := openFileStore(ctx, boot)

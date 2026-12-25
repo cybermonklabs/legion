@@ -320,6 +320,73 @@ func TestAV2VersionReadCarriesThatVersionsBlocksWithIncludeBlocks(t *testing.T) 
 	}
 }
 
+func TestAPlanVersionWriteRecordsTaskRunStarts(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createArtifactIssue(t, handler)
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md",
+		":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n")
+	check := func(version int, want string) {
+		t.Helper()
+		var held string
+		err := database.Pool.QueryRow(testwait.Context(t), `
+			select coalesce((to_jsonb(f)->'task_run_starts')::text, 'missing')
+			from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1 and v.number = $2`, plan.ID, version).Scan(&held)
+		if err != nil {
+			t.Fatalf("read the stored run starts of version %d: %v", version, err)
+		}
+		if held != want {
+			t.Errorf("version %d stored task run starts %s, want %s", version, held, want)
+		}
+	}
+	check(1, `{"review": 1}`)
+	editToVersion(t, handler, plan.ID, 2, map[string]any{
+		"op": "replace", "find": "Review the change.", "with": "Review both changes.",
+	})
+	check(2, `{"review": 1}`)
+	editToVersion(t, handler, plan.ID, 3, map[string]any{"op": "delete", "block": "review"})
+	check(3, `{}`)
+	editToVersion(t, handler, plan.ID, 4, map[string]any{
+		"op": "insert", "after": "end", "markdown": ":::plan_task{#review steps=\"tester\"}\nReview the new change.\n:::\n",
+	})
+	check(4, `{"review": 4}`)
+	editToVersion(t, handler, plan.ID, 5, map[string]any{
+		"op": "replace", "find": "Review the new change.", "with": "Review the previous publisher's draft.",
+	})
+	check(5, `{"review": 4}`)
+	seedExec(t, database, "leave version 5 with only the text available to the earlier publisher", `
+		delete from artifact_version_forms f using artifact_versions v
+		where v.artifact_id = $1 and v.number = 5 and f.version_id = v.id`, plan.ID)
+	editToVersion(t, handler, plan.ID, 6, map[string]any{
+		"op": "replace", "find": "Review the previous publisher's draft.", "with": "Review the final draft.",
+	})
+	check(6, `{"review": 4}`)
+
+	checkReader := func(stage string) {
+		t.Helper()
+		want := plan.RefKey + "#review@4"
+		for _, path := range []string{
+			"/api/v1/artifacts/" + plan.ID + "/versions/6?blocks=true&task-identities=true",
+			"/api/v2/artifacts/" + plan.ID + "/versions/6?include=blocks&task-identities=true",
+		} {
+			answer := readVersionBlocks(t, handler, path)
+			if answer.Blocks == nil || len(*answer.Blocks) != 1 {
+				t.Fatalf("%s: %s did not return the one plan task", stage, path)
+			}
+			if got := (*answer.Blocks)[0].BlockID; got != want {
+				t.Errorf("%s: %s returned task identity %q, want %q", stage, path, got, want)
+			}
+		}
+	}
+	checkReader("unmapped text predecessor")
+	if filled, err := store.FillTaskRunStarts(testwait.Context(t), database.Pool); err != nil || filled != 1 {
+		t.Fatalf("backfill wrote %d versions, want one: %v", filled, err)
+	}
+	check(6, `{"review": 4}`)
+	checkReader("mapped predecessor")
+}
+
 func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -328,10 +395,16 @@ func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
 		":::plan_task{#retyped steps=\"tester\"}\nTest this change.\n:::\n"
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", tasks)
 	retyped := strings.Replace(tasks, `plan_task{#retyped steps="tester"}`, "requirement{#retyped}", 1)
-	seedExec(t, database, "unindexed plan history with a gap", `
+	seedExec(t, database, "unindexed plan history with a gap and file", `
 		insert into artifact_versions (artifact_id, number, markdown)
-		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $4), ($1, 6, $4)
+		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $4), ($1, 6, $4), ($1, 8, $4)
 	`, plan.ID, strings.Replace(tasks, "Review this change.", "Review the new diff.", 1), retyped, tasks)
+	seedExec(t, database, "stored file between the plan versions", `
+		insert into artifact_versions (artifact_id, number, content, mime, size)
+		values ($1, 7, 'file'::bytea, 'application/pdf', 4)`, plan.ID)
+	if filled, err := store.FillTaskRunStarts(testwait.Context(t), database.Pool); err != nil || filled != 5 {
+		t.Fatalf("backfill wrote %d of the five earlier document versions: %v", filled, err)
+	}
 
 	for _, test := range []struct {
 		path, steady, retyped string
@@ -340,6 +413,7 @@ func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
 		{"/api/v1/artifacts/%s/versions/3?blocks=true&task-identities=true", "@1", ""},
 		{"/api/v1/artifacts/%s/versions/4?blocks=true&task-identities=true", "@1", "@4"},
 		{"/api/v2/artifacts/%s/versions/6?include=blocks&task-identities=true", "@6", "@6"},
+		{"/api/v2/artifacts/%s/versions/8?include=blocks&task-identities=true", "@8", "@8"},
 		{"/api/v1/artifacts/%s/versions/4?blocks=true", "", ""},
 	} {
 		target := fmt.Sprintf(test.path, plan.ID)
