@@ -137,7 +137,7 @@ class TouchTest(unittest.TestCase):
         for command in ('psql -h db.example -c "DELETE FROM collector"', 'docker run -h box collector-image',
                         'redis-cli -h host DEL collector', 'mysql -h db -e "DROP TABLE collector"',
                         'dropdb -h localhost collector', 'rsync -a -h src/ host:collector/', 'touch -h collector',
-                        'tar -c -h -f out.tar collector', 'docker run --rm collector --help', 'test-collector.sh',
+                        'tar -c -h -f out.tar collector', 'docker run collector --help', 'test-collector.sh',
                         'find . -name collector -delete', 'sed -n 1p collector -i', 'sed -ni 1p collector',
                         'awk -i inplace 1 collector', 'mktemp -d collector.XXXX', 'sleep 1 & git push origin collector',
                         'for r in $(gh pr merge 12 --squash); do echo collector; done',
@@ -146,7 +146,11 @@ class TouchTest(unittest.TestCase):
                         'echo $(git push origin collector)', "gh api -X 'POST' repos/x/collector",
                         'gh api -X=DELETE repos/x/collector', "gh api --method 'PATCH' repos/x/collector",
                         'gh api repos/x/collector/issues -ftitle=t', 'gh api repos/x/collector -F a=b',
-                        'gh api repos/x/collector --field a=b', 'gh api repos/x/collector --input body.json'):
+                        'gh api repos/x/collector --field a=b', 'gh api repos/x/collector --input body.json',
+                        'gh api -iX DELETE repos/x/collector', 'gh api -if title=t repos/x/collector',
+                        'cat <<EOF\n$(echo x > collector)\nEOF', 'cat <<EOF\nPushed: `git push origin collector`\nEOF',
+                        "echo 'use <<EOF'\necho x > collector\nEOF", "cat <<'EOF' > collector\nnotes\nEOF",
+                        'echo $(echo $(git push origin collector))'):
             with self.subTest(command=command):
                 self.assertTrue(m.acts_on([call('bash', command=command)], patterns))
         for command in ('dispatch ask -h', 'git log collector -h', 'sed -n 1p collector', 'find . -name collector',
@@ -155,6 +159,8 @@ class TouchTest(unittest.TestCase):
                         "cat <<'EOF'\nthen rm collector\nEOF", "echo '$(rm collector)'"):
             with self.subTest(command=command):
                 self.assertFalse(m.acts_on([call('bash', command=command)], patterns))
+        for command in ('sudo shutdown -h', 'shutdown -h', 'docker run image --help'):
+            self.assertTrue(m._changes_state(call('bash', command=command)), command)
         self.assertFalse(m.touched([call('bash', command="dispatch comment --body-file - <<'EOF'\n> collector\nEOF")],
                                    patterns))
 

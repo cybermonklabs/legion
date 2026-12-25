@@ -36,8 +36,16 @@ _HEREDOC = re.compile(r'(?<!<)<<(?!<)-?[ \t]*([\'"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?
 
 
 def _without_heredocs(command):
-    """The shell line with each here-document's body removed; the line that opens it stays."""
-    return _HEREDOC.sub(lambda match: match.group(3), command)
+    """The shell line without here-document bodies; the opening line stays, and so do the substitutions of an unquoted body."""
+    def strip(match):
+        line = _QUOTED.sub('', command[command.rfind('\n', 0, match.start()) + 1:match.start()])
+        if "'" in line or '$((' in line or ('"' in line and '$(' not in line.rsplit('"', 1)[1]):
+            return match.group(0)
+        if match.group(1):
+            return match.group(3)
+        body = match.group(0).split('\n', 1)[1]
+        return match.group(3) + ''.join('\n' + part for part in _substitutions(body.replace("'", ' ')))
+    return _HEREDOC.sub(strip, command)
 
 
 def _substitutions(command):
@@ -57,7 +65,7 @@ def _substitutions(command):
 
 
 def _shell_writes(command):
-    """A write outside quoted text: a file redirect (not `2>/dev/null` or `>&2`), or a command that changes files."""
+    """A file redirect (not `2>/dev/null` or `>&2`) or a command that changes files, outside quoted text or in a substitution."""
     command = _without_heredocs(command)
     return any(_WRITE_SHELL.search(_QUOTED.sub("''", part)) for part in (command, *_substitutions(command)))
 
@@ -212,9 +220,9 @@ _READ_VERBS = re.compile(
     r'mktemp(?:\s+-d)?(?=[\s)]*$)|sed\s+-n|awk|diff|sort|uniq|cut|tr|readlink|realpath|test|\[|true|false|'
     r'git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|grep|blame|rev-parse|ls-files|ls-remote|merge-base|fetch)|'
     r'jj\s+(?:log|status|show|diff|st)|gh\s+(?:pr|run|issue)\s+(?:view|list|checks|diff|status)|'
-    r'gh\s+api\b(?!.*(?:\s-X(?!\s*=?\s*GET\b)|\s--method(?![= ]+GET\b)|\s-[fF]|\s--(?:raw-)?field|\s--input))|'
+    r'gh\s+api\b(?!.*(?:\s-[a-zA-Z]*X(?!\s*=?\s*GET\b)|\s--method(?![= ]+GET\b)|\s-[a-zA-Z]*[fF]|\s--(?:raw-)?field|\s--input))|'
     r'dispatch\s+(?:read|search|doc-read|issues|whoami|answers|open-asks)|knives\s+status|'
-    r'[\w./-]+(?:\s+[a-z][\w-]*)*\s+(?:--help|-h)(?=\s*(?:2>&1)?\s*$))(?=[\s<>)]|$)')
+    r'(?!(?:docker|podman|kubectl)\s+run\b|(?:sudo\s+)?(?:shutdown|halt|poweroff|reboot)\b)[\w./-]+(?:\s+[a-z][\w-]*)*\s+(?:--help|-h)(?=\s*(?:2>&1)?\s*$))(?=[\s<>)]|$)')
 _SHELL_LEAD = re.compile(r'^\s*(?:(?:do|then|else|elif|if|while|until|!|\{|\()\s+|\w+=\$?\(?|\$\(|'
                          r'timeout\s+\d+[smh]?\s+|nice(?:\s+-n\s*\d+)?\s+)+')
 _SHELL_ONLY = re.compile(r'^\s*(?:for\s+\w+\s+in\b.*|done|fi|esac|\}|\)+|:)?\s*$')
