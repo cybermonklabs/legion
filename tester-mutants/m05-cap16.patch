@@ -1,0 +1,33 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224055602_pull_request_heads_whole_read.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224055602_pull_request_heads_whole_read.up.sql
+@@ -110,7 +110,7 @@
+           or not exists (select from pull_request_heads stored where stored.repo = new.repo and stored.number = new.number))
+   then
+     new.attribution_complete := false;
+-    new.attribution_rule := least(new.attribution_rule, 18);
++    new.attribution_rule := least(new.attribution_rule, 16);
+   end if;
+   return new;
+ end $$;
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224055604_pull_request_incomplete_stamp.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224055604_pull_request_incomplete_stamp.up.sql
+@@ -58,7 +58,7 @@
+           or not exists (select from pull_request_heads stored where stored.repo = new.repo and stored.number = new.number))
+   then
+     new.attribution_complete := false;
+-    new.attribution_rule := least(new.attribution_rule, 18);
++    new.attribution_rule := least(new.attribution_rule, 16);
+     new.attribution_incomplete_by := null;
+     new.attribution_incomplete_cause := 'judged before the whole commit-history read';
+     new.attribution_incomplete_at := now();
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+@@ -73,7 +73,7 @@
+ 
+ const (
+ 	wholeReadJudgement  = "judged before the whole commit-history read"
+-	wholeReadJudgedRule = 18
++	wholeReadJudgedRule = 16
+ )
+ 
+ type headAttributionCheck struct {

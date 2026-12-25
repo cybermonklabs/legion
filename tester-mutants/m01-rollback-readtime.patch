@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224055602_pull_request_heads_whole_read.down.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224055602_pull_request_heads_whole_read.down.sql
+@@ -36,7 +36,4 @@
+ update pull_request_heads set attribution_rule = 13
+ where not attribution_complete and attribution_source not in ('branch', 'external_link', 'github_issue_link');
+ 
+-update pull_request_heads set checked_at = null
+-where not attribution_complete and state = 'merged' and read_via is not null;
+-
+ delete from schema_migrations where version = 20261224055602;

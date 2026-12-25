@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -240,11 +240,9 @@
+ 			case at.mapErr != nil:
+ 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
+ 					ciMapUnreadDetail(head, at.mapErr), words)
+-				reader.metCIHead(p.check.BlockID, dependencyCIChecksMap, head, at.mapErr)
+ 			case at.recordErr != nil:
+ 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
+ 					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes), words)
+-				reader.metCIHead(p.check.BlockID, dependencyCIRecord, head, at.recordErr)
+ 			default:
+ 				unreadCase := ciCaseReadFailed
+ 				if gate != nil {

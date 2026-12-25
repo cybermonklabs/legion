@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -255,9 +255,6 @@
+ 				if gate != nil && answer.Case == ciCaseAbsent {
+ 					gate.noteAbsent(p.check.BlockID, selected.CIOKProvesNothing)
+ 				}
+-				for _, failed := range selected.FailedReads {
+-					reader.metCIHead(p.check.BlockID, dependencyCheckRuns, head, errors.New(failed))
+-				}
+ 				atHead[key] = answer
+ 				if result != nil {
+ 					p.check.Results = append(p.check.Results, *result)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/results_merge.go
++++ b/packages/envoy/internal/dispatch/api/results_merge.go
+@@ -276,7 +276,7 @@
+ 		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(read)}
+ 	}
+ 	merge := c.newestAfterMerge(ctx, repo, branch, set.pulls)
+-	if unproven := c.unprovenMerges(set.pulls); len(unproven) > 0 {
++	if unproven := c.unprovenMerges(set.pulls); false && len(unproven) > 0 {
+ 		proven := slices.DeleteFunc(slices.Clone(set.pulls), func(pull delivery.MergedPullRequest) bool { return !pull.Proven })
+ 		if c.newestAfterMerge(ctx, repo, branch, proven) != merge {
+ 			c.metUnproven(unproven)

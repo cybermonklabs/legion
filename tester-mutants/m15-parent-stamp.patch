@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/parent_pull_requests.go
++++ b/packages/envoy/internal/dispatch/delivery/parent_pull_requests.go
+@@ -84,7 +84,7 @@
+ 			}
+ 			counts.failed.Add(1)
+ 			if row.State == "open" {
+-				if stampErr := stampOpenParentChecked(ctx, r.logger(), r.pool, row, now, err); stampErr != nil {
++				if stampErr := MarkPullRequestHeadChecked(ctx, r.logger(), r.pool, row.Repo, row.Number, now, err); stampErr != nil {
+ 					err = errors.Join(err, stampErr)
+ 				}
+ 			} else {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/results_merge.go
++++ b/packages/envoy/internal/dispatch/api/results_merge.go
+@@ -263,7 +263,7 @@
+ 
+ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
+ 	unread := afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+-	set := c.creditedMergesIn(ctx, issueKey, repo, linked)
++	set := c.mergesIn(ctx, issueKey, repo, linked)
+ 	if !set.read {
+ 		return unread
+ 	}

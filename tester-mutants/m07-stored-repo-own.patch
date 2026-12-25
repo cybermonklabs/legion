@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+@@ -1753,7 +1753,7 @@
+ 	return head, nil
+ }
+ 
+-const storedHeadColumns = `repo, number, not attribution_complete and issue_key is distinct from $3::text,
++const storedHeadColumns = `$1::text, number, not attribution_complete and issue_key is distinct from $3::text,
+ 		attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at`
+ 
+ const storedAtRepo = `(lower(repo) = lower($1) or read_via is not null and lower(read_via) = lower($1))`

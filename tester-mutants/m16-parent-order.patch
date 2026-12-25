@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/parent_pull_requests.go
++++ b/packages/envoy/internal/dispatch/delivery/parent_pull_requests.go
+@@ -70,7 +70,7 @@
+ 		return fmt.Errorf("rate-limited moving the parent pull requests stored under a fork: %w", moveErr)
+ 	}
+ 	readBefore := now.Add(-r.parentReadPeriod())
+-	due, err := listDueParentPullRequests(ctx, r.pool, readBefore, ParentPullRequestBatch, r.parentFailures.since(readBefore)...)
++	due, err := listDueParentPullRequests(ctx, r.pool, readBefore, ParentPullRequestBatch)
+ 	if err != nil {
+ 		r.logPass(moved, 0, nil)
+ 		return errors.Join(moveErr, err)

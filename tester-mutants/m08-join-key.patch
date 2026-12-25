@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/results_fetch_join.go
++++ b/packages/envoy/internal/dispatch/api/results_fetch_join.go
+@@ -180,7 +180,7 @@
+ 		if head.State != "open" && head.State != "merged" || head.AttributionComplete {
+ 			continue
+ 		}
+-		if err := c.messages.ReadErrorAt(head.Repo, head.Number, head.HeadSHA); err != nil {
++		if err := c.messages.ReadError(read.repo, head.Number); err != nil {
+ 			if errs == nil {
+ 				errs = map[pullHistoryKey]error{}
+ 			}

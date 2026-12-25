@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224055604_pull_request_incomplete_stamp.down.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224055604_pull_request_incomplete_stamp.down.sql
+@@ -18,8 +18,8 @@
+       new.attribution_commit_keys := null;
+       new.attribution_commit_keys_head := null;
+       new.attribution_history_decided := null;
+-    elsif (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
+-          is distinct from (old.issue_key, old.attribution_source, old.attribution_complete, old.title) then
++    elsif (new.issue_key, new.attribution_source, new.attribution_complete)
++          is distinct from (old.issue_key, old.attribution_source, old.attribution_complete) then
+       new.attribution_whole_read_at := null;
+     end if;
+   end if;

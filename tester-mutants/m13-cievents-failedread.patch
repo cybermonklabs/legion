@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/cievents/selection.go
++++ b/packages/envoy/internal/dispatch/cievents/selection.go
+@@ -150,7 +150,7 @@
+ 			if suiteApp, known := apps[gap.SuiteID]; known && app > 0 && suiteApp != app {
+ 				continue
+ 			}
+-			return gap.words(), gap.Reason == GapGone || gap.Reason == GapRepairGaveUp, true
++			return gap.words(), false, true
+ 		}
+ 		return "", false, false
+ 	}

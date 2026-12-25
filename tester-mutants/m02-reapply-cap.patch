@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224055602_pull_request_heads_whole_read.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224055602_pull_request_heads_whole_read.up.sql
+@@ -124,7 +124,7 @@
+     is distinct from (new.repo, new.number, new.head_sha, new.state, new.issue_key, new.attribution_complete))
+   execute function check_states_owe_head();
+ 
+-update pull_request_heads set attribution_complete = false, attribution_rule = least(attribution_rule, 18)
++update pull_request_heads set attribution_complete = false
+ where attribution_complete and state in ('open', 'merged')
+   and attribution_source not in ('branch', 'external_link', 'github_issue_link');
+ 
