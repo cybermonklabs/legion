@@ -329,6 +329,7 @@ class CheckinRead {
       searched: claims.openPulls.state === "complete",
     });
     if (this.pullRead === null) this.sources = pullsRefused(this.sources);
+    else this.sources = { ...this.sources, pullsUnknown: this.pullRead.counts.unknown };
     return this.pullRead;
   }
 
@@ -467,9 +468,10 @@ class CheckinRead {
   notMerged(): Checkin["notMerged"] {
     const pulls = this.pulls();
     if (pulls === null) return null;
+    const groups = this.groups(pulls);
     return {
-      total: pulls.counts.open,
-      groups: this.groups(pulls).map(([reason, rows]) => ({
+      total: groups.reduce((sum, [, rows]) => sum + rows.length, 0),
+      groups: groups.map(([reason, rows]) => ({
         reason,
         label: notMergedLabels[reason],
         count: rows.length,

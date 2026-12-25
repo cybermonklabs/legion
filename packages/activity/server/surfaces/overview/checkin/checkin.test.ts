@@ -607,6 +607,13 @@ test("each open pull request keeps its own hold record, else the link to its iss
     const all = Number.MAX_SAFE_INTEGER;
     expect(calls).toEqual([{ observedAt: cut.observedAt, since: epoch + 31, limit: all }]);
     expect(atCut.pullCounts).toEqual({ open: 6, merged: 1, unknown: 3 });
+    for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
+      expect([figure, atCut.claims[figure].state]).toEqual([figure, "partial"]);
+      expect([figure, atCut.claims[figure].detail?.includes("3")]).toEqual([figure, true]);
+    }
+    expect(atCut.notMerged?.total).toBe(
+      (atCut.notMerged?.groups ?? []).reduce((sum, { count }) => sum + count, 0)
+    );
     const held = holds(atCut);
     const { url, ...recorded } = review;
     expect(held.get(1)).toEqual({ ...recorded, href: url });

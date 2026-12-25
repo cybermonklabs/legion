@@ -31,6 +31,9 @@ export interface OverviewSources {
   hosts: readonly Coverage[];
   /** S8: the latest refresh's failure. */
   refreshError: string | null;
+  /** S5: the pull requests linked to the selection whose state at the cutoff is unknown, once the
+   * Pulls reader has answered. They are in no list, so the lists can miss some. */
+  pullsUnknown?: number;
 }
 
 /** What a claim needs from the request besides its sources. */
@@ -210,8 +213,12 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const noIssues = context.experiments ? "Experiments have no issue records." : null;
   const missing = (source: SourceState, words: string | null) =>
     source.state === "missing" ? words : null;
+  const count = new Intl.NumberFormat("en-GB").format;
   const failed = refreshError
     ? "The latest data refresh failed, so changes after that time are not shown."
+    : null;
+  const unknownPulls = sources.pullsUnknown
+    ? `${count(sources.pullsUnknown)} pull requests linked to the selection have no known state at ${time(to)}, so these lists can miss some of them.`
     : null;
 
   const figure = (
@@ -269,7 +276,10 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         ? "The lists leave out work done on these hosts after the time shown for each."
         : null,
     ]),
-    merged: figure(pullRequests, [pulls], noIssues ?? missing(pulls, pullData), [pullLists]),
+    merged: figure(pullRequests, [pulls], noIssues ?? missing(pulls, pullData), [
+      pullLists,
+      unknownPulls,
+    ]),
     finished: pageRecords,
     records: pageRecords,
     checkpoint: figure(
@@ -284,6 +294,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     openPulls: figure(pullRequests, [pulls, overview], noIssues ?? missing(pulls, pullData), [
       pullData,
       workData && `The open prerequisites are not known. ${workData}`,
+      unknownPulls,
     ]),
     counts: workFigure,
     series: workFigure,
@@ -294,12 +305,16 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         [pulls, pullLists],
         [overview, checkinData],
       ],
-      [early]
+      [early, unknownPulls]
     ),
-    notMergedThrough: line(`${pullRequests} and ${work}`, [
-      [pulls, pullData],
-      [overview, workData],
-    ]),
+    notMergedThrough: line(
+      `${pullRequests} and ${work}`,
+      [
+        [pulls, pullData],
+        [overview, workData],
+      ],
+      [unknownPulls]
+    ),
     recordsThrough: line(checkin, [[overview, checkinData]]),
     workThrough: line(work, [[overview, workData]]),
   };
