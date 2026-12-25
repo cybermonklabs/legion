@@ -98,6 +98,9 @@ func (s *Service) readFence(ctx context.Context, conn *bus.Client, h head, cause
 			}
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
+			if err := s.hooks.conditional(attempt, kindReadFence, keyPrefix()+key, expected); err != nil {
+				return 0, err
+			}
 			return conn.PutKeyIfSubjectEmpty(attempt, native.ContextRecordsBucket, key, nil, subject)
 		})
 	} else {
@@ -107,7 +110,9 @@ func (s *Service) readFence(ctx context.Context, conn *bus.Client, h head, cause
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
-		_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, nil, subject, h.revision)
+		if err = s.hooks.conditional(attempt, kindReadFenceAbove, keyPrefix()+key, h.revision); err == nil {
+			_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, nil, subject, h.revision)
+		}
 	}
 	switch {
 	case err == nil:
