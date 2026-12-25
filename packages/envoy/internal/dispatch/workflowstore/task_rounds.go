@@ -51,6 +51,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 		return err
 	}
 	a.Report, a.Decision, a.CheckSerial = &r, decision, serial
+	a.storedDecision = decision
 	if decision == "fail" {
 		unmerged := make([]string, 0, len(failed))
 		for _, target := range failed {
@@ -80,6 +81,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 					return err
 				}
 				a.Decision = "pass"
+				a.storedDecision = "pass"
 			}
 		}
 	}

@@ -390,6 +390,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
 			return nil, err
 		}
+		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
+			return nil, err
+		}
 	}
 	if err := bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID}); err != nil {
 		return nil, err

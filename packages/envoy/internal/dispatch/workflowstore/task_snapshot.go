@@ -70,6 +70,7 @@ type TaskAttempt struct {
 	Independent []string          `json:"independent_for" nullable:"false"`
 	Findings    []string          `json:"findings" nullable:"false"`
 	Step        *model.StepRecord `json:"step,omitempty"`
+	storedDecision string
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -102,6 +103,7 @@ type TaskCheckSet struct {
 	Serial     int64       `json:"serial"`
 	Current    bool        `json:"current"`
 	Checks     []TaskCheck `json:"checks" nullable:"false"`
+	pullRequests []int
 }
 
 type TaskPull struct {
@@ -362,6 +364,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		r.Launch = uint64(launch)
 		if a := w.Attempt(r.Run); a != nil {
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
+			a.storedDecision = decision
 		}
 		return nil
 	}); err != nil {
@@ -386,7 +389,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 
 func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `
-		select s.repo, s.head_sha, coalesce(v.serial, 0),
+		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests,
 		       coalesce(s.verification_serial <= v.verification_serial and v.basis_owed is null and v.parent_verification_owed is null, false),
 		       ids.id, coalesce(c.state, 'unknown'), coalesce(c.reason, ''), coalesce(c.ci_case, ''), coalesce(c.event_seq, 0)
 		from check_state_sets s left join check_state_serials v using (issue_key)
@@ -396,13 +399,15 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		var repo, head string
 		var serial int64
 		var current bool
+		var pullRequests []int
 		var id *string
 		var check TaskCheck
-		if err := row.Scan(&repo, &head, &serial, &current, &id, &check.State, &check.Reason, &check.CI, &check.Cursor); err != nil {
+		if err := row.Scan(&repo, &head, &serial, &pullRequests, &current, &id, &check.State, &check.Reason, &check.CI, &check.Cursor); err != nil {
 			return err
 		}
 		if len(w.Checks) == 0 || w.Checks[len(w.Checks)-1].Repository != repo || w.Checks[len(w.Checks)-1].Head != head {
-			w.Checks = append(w.Checks, TaskCheckSet{Repository: repo, Head: head, Serial: serial, Current: current, Checks: []TaskCheck{}})
+			w.Checks = append(w.Checks, TaskCheckSet{Repository: repo, Head: head, Serial: serial,
+				Current: current, Checks: []TaskCheck{}, pullRequests: pullRequests})
 		}
 		if id != nil {
 			check.ID = *id
@@ -413,30 +418,38 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 	})
 }
 
+func (w *TaskWorkflow) checkSet(repository, head string) *TaskCheckSet {
+	for i := range w.Checks {
+		set := &w.Checks[i]
+		if strings.EqualFold(set.Repository, repository) && set.Head == head {
+			return set
+		}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) TestingDecision(repository, head string) (string, int64) {
-	for _, set := range w.Checks {
-		if !strings.EqualFold(set.Repository, repository) || set.Head != head {
+	set := w.checkSet(repository, head)
+	if set == nil {
+		return "waiting", 0
+	}
+	if !set.Current || set.Serial == 0 {
+		return "waiting", set.Serial
+	}
+	waiting := false
+	for _, check := range set.Checks {
+		if check.CI != "" {
 			continue
 		}
-		if !set.Current || set.Serial == 0 {
-			return "waiting", set.Serial
+		if check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonFail && check.Cursor > 0 {
+			return "fail", set.Serial
 		}
-		waiting := false
-		for _, check := range set.Checks {
-			if check.CI != "" {
-				continue
-			}
-			if check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonFail && check.Cursor > 0 {
-				return "fail", set.Serial
-			}
-			waiting = waiting || check.Cursor == 0 || check.State != model.PassStandsYes
-		}
-		if waiting {
-			return "waiting", set.Serial
-		}
-		return "pass", set.Serial
+		waiting = waiting || check.Cursor == 0 || check.State != model.PassStandsYes
 	}
-	return "waiting", 0
+	if waiting {
+		return "waiting", set.Serial
+	}
+	return "pass", set.Serial
 }
 
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {

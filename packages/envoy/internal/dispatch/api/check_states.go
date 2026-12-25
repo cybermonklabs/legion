@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -881,6 +882,7 @@ type publishedCheckState struct {
 
 type publishedCheckSet struct {
 	checks    []string
+	pullRequests []int
 	eventSeq  int64
 	unstamped bool
 }
@@ -937,7 +939,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	artifact := computed.artifact
 	var events []model.Event
-	var taskStates []model.CheckStateChangedEventPayload
+	taskHeads := map[checkSetKey]bool{}
 	appendState := func(payload model.CheckStateChangedEventPayload) (int64, error) {
 		if payload.Repo == "" {
 			return 0, fmt.Errorf("publish check states for %s at %s: the head names no repository", issue, payload.Head)
@@ -949,7 +951,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return 0, err
 		}
 		if taskWorkflow {
-			taskStates = append(taskStates, payload)
+			taskHeads[checkSetKey{strings.ToLower(payload.Repo), payload.Head}] = true
 		}
 		events = append(events, event)
 		return int64(event.Seq), nil
@@ -991,6 +993,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		keptSets[set] = true
 		if sameSet && setRow.eventSeq != 0 {
 			stampLegacy = stampLegacy || setRow.unstamped
+			if taskWorkflow && !slices.Equal(slices.Sorted(slices.Values(setRow.pullRequests)), slices.Sorted(slices.Values(head.pullRequests))) {
+				if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setRow.eventSeq, serial); err != nil {
+					return nil, err
+				}
+				taskHeads[checkSetKey{strings.ToLower(head.repo), head.head}] = true
+			}
 			continue
 		}
 		if setEventSeq == 0 {
@@ -1024,6 +1032,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			issue, set.repo, set.head); err != nil {
 			return nil, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
 		}
+		if taskWorkflow {
+			taskHeads[checkSetKey{strings.ToLower(set.repo), set.head}] = true
+		}
 	}
 	if stampLegacy {
 		if _, err := tx.Exec(ctx, `
@@ -1032,7 +1043,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("stamp %s's legacy check sets: %w", issue, err)
 		}
 	}
-	if len(events) > 0 || stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil {
+	restamp := stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil
+	if len(events) > 0 || restamp {
 		// A review or gate change may have committed after compute started.
 		// Clear the stamp only if it is still the one the computation saw.
 		if _, err := tx.Exec(ctx, `
@@ -1067,14 +1079,26 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
-	if taskWorkflow && len(taskStates) > 0 {
+	if taskWorkflow && (len(taskHeads) > 0 || restamp) {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
 			return nil, err
 		}
 		if workflow.Plan.TaskForm() {
-			if err := workflow.SettleTaskChecks(ctx, tx, taskStates); err != nil {
+			changed, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
+				return restamp || taskHeads[checkSetKey{strings.ToLower(repo), head}]
+			})
+			if err != nil {
 				return nil, err
+			}
+			if len(events) == 0 {
+				for _, task := range changed {
+					wake, err := c.events.Append(ctx, tx, owner.event(report.TaskChangedEvent, model.CheckStatesActor, report.TaskChanged{Task: task}))
+					if err != nil {
+						return nil, err
+					}
+					events = append(events, wake)
+				}
 			}
 		}
 	}
@@ -1118,7 +1142,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 	}
 	setRows, err := tx.Query(ctx, `
-		select repo, head_sha, checks, event_seq, verification_serial is null
+		select repo, head_sha, checks, pull_requests, event_seq, verification_serial is null
 		from check_state_sets where issue_key = $1`, issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published sets of checks of %s: %w", issue, err)
@@ -1128,7 +1152,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for setRows.Next() {
 		var key checkSetKey
 		var row publishedCheckSet
-		if err := setRows.Scan(&key.repo, &key.head, &row.checks, &row.eventSeq, &row.unstamped); err != nil {
+		if err := setRows.Scan(&key.repo, &key.head, &row.checks, &row.pullRequests, &row.eventSeq, &row.unstamped); err != nil {
 			return nil, nil, fmt.Errorf("read the published sets of checks of %s: %w", issue, err)
 		}
 		sets[key] = row
