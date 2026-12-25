@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// unusedHoldOf is the one hold PausePodHoldsSince reads for the root issue's pod, read at an hour
-// past pausedAt, with the idle view of the same pod (idleViewOf): the round clock's and the
-// unowned release's reading of unusedPausePod. It holds the third reading, the standing hold as
-// PausePodHoldOf reads it, to the round clock's UnusedSince, so every test that reads the rule
-// through it reads all three readings. The control is PausePodHoldOf leaving UnusedSince zero.
 func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
 	ctx := context.Background()
@@ -36,8 +31,6 @@ func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	return holds[0], view
 }
 
-// heldAndResumedPod is the root issue's pod as a pause left it once it ended: the pause held the
-// pod at pausedAt and ended a minute later, which it answers. The pod has no claim.
 func heldAndResumedPod(t *testing.T, st *Store) time.Time {
 	t.Helper()
 	openRunningTree(t, st)
@@ -50,12 +43,6 @@ func heldAndResumedPod(t *testing.T, st *Store) time.Time {
 	return ended
 }
 
-// A row a pause held keeps the pod by one rule alone (unusedPausePod), whatever the row's kind,
-// and the rows that wait for a role (idleWaitingRow) do not restate it. A start queued for news
-// alone, a worker start that waits for an admission slot its issue does not hold, a phase-ended
-// message to a role with no claim on the issue, and a role message are each a row no waiting rule
-// counts. Each of them, held by the pause, keeps the pod used after the pause ended, for both
-// readers of the rule. With no such row, the same pod reads unused from the pause's end.
 func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -95,10 +82,6 @@ func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
 	}
 }
 
-// unusedPausePod reads a claim that may still run in the pod by claimMayRun, the store's one
-// statement of such a claim, so the held pod of an ended pause reads unused exactly where
-// StoredClaimMayRun reads that the pod's one claim may not run: for every claim state, with a
-// locator recorded and with none.
 func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -135,15 +118,6 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 	}
 }
 
-// A held pod of an ended pause that only claims of its issue still need, a claim that may run or a
-// claim a pause still owes a launch, is read with those claims (PausePodHold.ClaimsOnly) from the
-// pause's end (ClaimsOnlySince), each once. That is what lets a round tell a pod that only its own
-// waiting launch keeps (internal/daemon's podHolds.awaited). Another claim of the owed launch's
-// role is none of them where it may not run and no launch is owed to it: two claims of one issue
-// can hold one role, as a plan's numbered agent `implementer-2` does (record.StepRunClaim).
-// Anything else that needs the pod leaves both unset: a row a pause held, or a launch owed to a
-// claim with no row, whether its role has no claim or another claim of its role stands. A pod
-// nothing needs reads unused, with neither set.
 func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -204,9 +178,6 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	want("with a launch owed to the released implementer", false, []claim.Token{token})
 	put(supervise.StateLaunching)
 	want("with a launch owed to the launching implementer", false, []claim.Token{token})
-	// A second claim of the role, the numbered agent `…-implementer-2`, retired with no locator, may
-	// not run, and the launch the pause owes names the role's own claim, not it: the read names the
-	// own claim alone, from the same end.
 	second := supervise.Claim{Token: "legion-legion-legion-208-implementer-2", Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateRetired}
 	if err := st.PutClaim(ctx, second); err != nil {
@@ -216,11 +187,6 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 		t.Fatalf("the retired second implementer with no locator: claimMayRun = %t, %v; want false", may, err)
 	}
 	want("with a launch owed to the launching implementer beside a retired second implementer", false, []claim.Token{token})
-	// pod_resumes.claim references no claims row, so a launch a pause owes can name a claim the store
-	// holds no row of: a hand-run way back and roll-forward of the migration that added the column can
-	// leave one. Here it is the numbered agent `…-implementer-3`, while the implementer's own claim
-	// launches. Like a launch owed to a role with no claim, it needs a claim the issue lacks, so the
-	// read names no claims.
 	const third = claim.Token("legion-legion-legion-208-implementer-3")
 	if _, found, err := st.ReadClaim(ctx, third); err != nil || found {
 		t.Fatalf("read the claim %s: found %t, %v; want no claim row", third, found, err)
@@ -234,12 +200,6 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	want("with a launch owed to a tester with no claim", false, nil)
 }
 
-// The update round's keep of a held pod that a launch waits on is the controller's decline
-// (claim.RoleController), and whether the controller was told of the pod is read apart from whether
-// the architect was (recordDecline). Each step records a Kept decline of one pod in turn and reads
-// whether it queued its message: a silent keep tells nobody and keeps no notice back; the
-// controller is told once for each result of the pod, and again where the result changes; the
-// architect's notice of the pod and the controller's keep each other back in neither order.
 func TestTheControllersKeepNoticeIsToldApartFromTheArchitects(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -280,29 +240,10 @@ func TestTheControllersKeepNoticeIsToldApartFromTheArchitects(t *testing.T) {
 	}
 }
 
-// A silent Kept decline (Kept, with no message), the keep a launch writes over its read of every
-// head of a pod a stop of a project's pause covers (internal/daemon's recordPauseStopKept), or the
-// idle release's read of every head, tells nobody. Over a role worker's row of the same pod and
-// the same work it is therefore a read that role was already told of (recordDecline's same): the
-// row stays the implementer's, and the implementer's next read of that work queues it no message.
-// A role worker is told only of work, since a read through a role that fails tells nobody, so over
-// its row the work and the pod alone decide, and the row's reason, the result of the last read, is
-// no part of it. Each case holds this: the silent keep straight after the implementer's decline,
-// and a silent keep whose read of the same pod failed (pods.DeclineWorkspaceUnread) between them,
-// which moves the row's reason to the failed read and keeps the implementer's row and its work.
-//
-// Two wrong copies fail it. One compares told_reason on every row: the implementer's row holds
-// none, so in each case the silent keep of the work replaces the row whole as the architect's, and
-// the implementer's next read of the same work tells it again. The other compares the row's reason
-// on a row of any role but the controller: after the failed read the row's reason is the failed
-// read's, so the silent keep of the work replaces the row as the architect's, and the implementer
-// is told again.
 func TestASilentKeepOverARoleWorkersDeclineOfTheSameWorkKeepsTheRowAndTellsTheRoleNothingMore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// failedRead is a silent keep of pod-a whose read failed, between the implementer's
-		// decline and the silent keep of the work.
+		name       string
 		failedRead bool
 	}{
 		{name: "the silent keep straight after the implementer's decline"},
@@ -315,7 +256,6 @@ func TestASilentKeepOverARoleWorkersDeclineOfTheSameWorkKeepsTheRowAndTellsTheRo
 			message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`)}
 			work := IdleReleaseDecline{At: pausedAt, Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork, Head: "head", Commits: 1,
 				PodUID: "pod-a", Message: &message}
-			// read is the role and pod the decline row names, and the messages queued for the issue.
 			read := func(when string) (role, pod string, messages int) {
 				t.Helper()
 				if err := st.Pool().QueryRow(ctx, `select role, pod_uid, (select count(*) from outbox where issue = $1 and kind = 'role_message')
@@ -370,11 +310,6 @@ func TestASilentKeepOverARoleWorkersDeclineOfTheSameWorkKeepsTheRowAndTellsTheRo
 	}
 }
 
-// A later pause opens no second hold over a hold that stands, so what the later pause does to the
-// pod is the standing hold's to read: the launch it owes the architect keeps the pod used, is named
-// among the hold's owed roles with its let-out, and keeps the claims-only read of the pod to the
-// architect; and the hold counts on to the later pause's end, from which the pod reads unused once
-// the architect is ready, not from the earlier pause's.
 func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

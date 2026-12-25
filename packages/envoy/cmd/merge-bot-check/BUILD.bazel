@@ -3,7 +3,10 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "merge-bot-check_lib",
     srcs = [
+        "cause.go",
+        "cause_base.go",
         "dispatch.go",
+        "failed_target_records.go",
         "failed_targets.go",
         "github.go",
         "github_request.go",
@@ -27,6 +30,7 @@ go_library(
         "untouched.go",
         "verdict_time.go",
         "verdict_time_collect.go",
+        "verdict_time_population.go",
         "verdict_time_rules.go",
         "writer.go",
     ],
@@ -37,10 +41,12 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
+        "@com_github_google_uuid//:uuid",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -55,9 +61,10 @@ go_test(
     name = "merge-bot-check_test",
     size = "small",
     srcs = [
+        "cause_test.go",
         "dispatch_test.go",
         "evidence_test.go",
-        "failed_targets_script_test.go",
+        "failed_target_records_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
         "github_stack_codeowners_test.go",
@@ -86,8 +93,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "job-minutes.sh",
-        "//.github/scripts:base-tool.sh",
-        "//.github/scripts:leg-failed-targets.sh",
+        "//:.github/workflows/ci.yaml",
     ],
     embed = [":merge-bot-check_lib"],
     deps = [

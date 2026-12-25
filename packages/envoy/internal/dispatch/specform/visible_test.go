@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// judgedRow is one stored document: each finding of its texts as "<kind> <node> <rule>", in
-// order, and, when node is set, the body of the text of that node and kind, or of the definition
-// of the term of that name (kind definition).
 type judgedRow struct {
 	name, markdown string
 	want           []string
@@ -20,8 +17,6 @@ type judgedRow struct {
 	body           string
 }
 
-// requireJudged stores each row's markdown as Dispatch stores a version, reads it and judges it,
-// with the person ada.lovelace@example.com signed in.
 func requireJudged(t *testing.T, rows []judgedRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -53,9 +48,6 @@ func requireJudged(t *testing.T, rows []judgedRow) {
 	}
 }
 
-// heldWords is body and the words of each footnote that notes holds, directly or in turn, once
-// and in the order of the first reference, each on a line: the words of a text that a person
-// reads.
 func heldWords(body string, notes []*Footnote) string {
 	var lines []string
 	if body != "" {
@@ -77,17 +69,10 @@ func heldWords(body string, notes []*Footnote) string {
 	return strings.Join(lines, "\n")
 }
 
-// requirement is a requirement block of id that holds body.
 func requirement(id, body string) string {
 	return ":::requirement{#" + id + "}\n" + body + "\n:::\n"
 }
 
-// The rules of a sentence, the port of ste-lint and the rules of a name judge the words that a
-// person reads: a link is its words, and an image is its alternative text. The reference rules
-// also read each address and each title that a link or an image holds: an address names a record
-// only by a reference to a record of Dispatch, the address of a pull request and an email address,
-// and a title is words. A footnote that a text refers to is part of that text. A link at a served
-// or a former origin of the server links to a record as a link at its canonical origin does.
 func TestTheRulesJudgeTheWordsAndTheReferenceRulesTheAddresses(t *testing.T) {
 	requireJudged(t, []judgedRow{
 		{"a stop in an address", requirement("dot", "Dispatch opens [the record](https://example.com/Web.Config)."),
@@ -139,8 +124,6 @@ func TestTheRulesJudgeTheWordsAndTheReferenceRulesTheAddresses(t *testing.T) {
 		{"a footnote that two paragraphs refer to is read once",
 			requirement("twice", "Dispatch stores each record.[^n]\n\nDispatch shows it.[^n]") + "\n[^n]: The note says so.\n",
 			[]string{"statement twice sentences"}, "twice", KindStatement, "Dispatch stores each record.\nDispatch shows it.\nThe note says so."},
-		// A footnote of a term is part of its definition, so its sentence counts: R50's definition
-		// has one sentence, and a definition with a footnote of one more breaks definition-sentences.
 		{"a footnote of a term is part of its definition, and no line of Terms",
 			"## Terms\n\n- **lease**: One record of a claim.[^1]\n\n[^1]: The design note names it.\n",
 			[]string{"definition lease definition-sentences"}, "lease", KindDefinition, "One record of a claim.\nThe design note names it."},
@@ -159,13 +142,6 @@ func TestTheRulesJudgeTheWordsAndTheReferenceRulesTheAddresses(t *testing.T) {
 	})
 }
 
-// A link whose address is its own shown words after "mailto:" is the form in which Dispatch stores
-// an email address that the words hold, so it is judged one time, in the words of the page, where
-// its neighbours are. So the SSH address of a repository opens in each of its forms, in words as
-// in code font, and each form of an email address of a person is refused. Each other link is
-// judged in its address too, whatever stands beside it: a word joined to an autolink of a record
-// or a pull request hides it from the words, and not from the address. A link whose words and
-// address give the same finding gives it once.
 func TestAnAutolinkIsJudgedOnceInTheWordsOfThePage(t *testing.T) {
 	requireJudged(t, []judgedRow{
 		{"an SSH address in words", requirement("scp", "Legion clones git@github.com:owner/repo.git for each run."),
@@ -219,13 +195,6 @@ func TestAnAutolinkIsJudgedOnceInTheWordsOfThePage(t *testing.T) {
 	})
 }
 
-// One link gives one finding: where the address of a link and the words of the page name one
-// record of Dispatch, the text has one finding, the address's. The words name that record also by
-// a part of what the address names: the key of its issue, or its id. That one finding names the
-// address and, where the words name the record in another form, the words' form too. So an
-// autolink of a record beside a closing mark, a dash or a "_" gives one finding, and two links to
-// two records give two. The stated scope: a digit joined after an autolink makes the words name
-// another record, so that text names two records and gives two findings.
 func TestOneLinkGivesOneFinding(t *testing.T) {
 	const id = "0195f3c2-7b1d-7c3e-9a4f-2b6d8e1f0a37"
 	requireJudged(t, []judgedRow{
@@ -278,16 +247,6 @@ func TestOneLinkGivesOneFinding(t *testing.T) {
 	}
 }
 
-// A link whose address is a path of a page of a record of Dispatch, on the server that shows the
-// document, links to that record, as the whole address of the page does: an issue, a document of
-// an issue, of a project or of an agent, an ask, a comment, a message and a block, as the server
-// reads the address of its pages. An address with no scheme is read against the origin of the
-// server, as the dashboard reads the address of a link in a component's prose, with each "\" read
-// as "/". So a path that starts with "/", "./" or "../" or with none of them names the same page.
-// A path of another page, and an address of another host, link to no record; an address on the
-// host of a served or a former origin of the server links as one on the server's host does. A
-// context that names no server still reads a path, which names one page on each server. These
-// rows name no page of a document, which TestAnAddressIsReadAgainstThePageOfItsDocumentToo reads.
 func TestARelativeLinkToARecordLinksToTheRecord(t *testing.T) {
 	const id = "0195f3c2-7b1d-7c3e-9a4f-2b6d8e1f0a37"
 	requireJudged(t, []judgedRow{
@@ -355,17 +314,6 @@ func TestARelativeLinkToARecordLinksToTheRecord(t *testing.T) {
 	}
 }
 
-// Each page that draws a document reads an address with no scheme against itself, as the editor
-// and the browser do, and the origin reads it as the dashboard reads a component's prose. An
-// address links to a record when any reading opens the page of one. The pages of a document are
-// the dashboard's (text.DocumentPages): a spec is drawn on its issue's page, on the Spec tab and on
-// its Artifacts page, so from a spec a document of its issue, its Verification document, its
-// decisions, a tab of the issue, a block or a part of the spec itself, and the name of a document
-// of the issue alone each name a record. A Verification document is drawn on its own tab and on
-// its Artifacts page, so from it the name of another document of its issue and a path of the
-// Artifacts route each name one; from a document of a project, another document of the project. A
-// path that opens no record from any base links to none, and with no page the origin's reading
-// alone decides.
 func TestAnAddressIsReadAgainstThePageOfItsDocumentToo(t *testing.T) {
 	spec := text.DocumentPages(text.DocumentOwner{IssueKey: "ACME-1", Slug: "spec", Primary: true})
 	checks := text.DocumentPages(text.DocumentOwner{IssueKey: "ACME-1", Slug: "verification-md", Role: "verification"})
@@ -413,20 +361,9 @@ func TestAnAddressIsReadAgainstThePageOfItsDocumentToo(t *testing.T) {
 	}
 }
 
-// A footnote is part of each text that refers to it, directly or through another footnote, and
-// Check judges it once: each of its findings is given once, to the first text that holds it and
-// whose kind the rule judges, and its words name the footnote and how many other texts refer to
-// it. One footnote that breaks two rules gives two findings, and two footnotes that break one rule
-// give two. The sentences of a footnote count in each statement that holds it, and the finding
-// names each footnote whose sentences it counts, with how many it adds. Two verbs for one action
-// (synonym-rotation) are one finding of the one text or footnote whose words hold them both, or
-// with what it refers to holds them both where no one footnote of that holds them all: so a
-// footnote of two such verbs gives one finding however many texts refer to it, and a verb of a
-// text with its synonym in a footnote of that text gives the text's finding.
 func TestAFootnoteIsJudgedOnceAndGivesEachFindingOnce(t *testing.T) {
 	shared := requirement("first", "Dispatch stores each record.[^n]") + "\n" + requirement("second", "Dispatch shows each record.[^n]") +
 		"\n[^n]: Ada Lovelace wrote it.\n"
-	// claims is count claims that refer to the footnote [^n], and then note, its words.
 	claims := func(count int, note string) string {
 		var markdown strings.Builder
 		for index := 1; index <= count; index++ {
@@ -515,14 +452,6 @@ func TestAFootnoteIsJudgedOnceAndGivesEachFindingOnce(t *testing.T) {
 	}
 }
 
-// A reference reads the footnote that the parser links to it: the first whose label it writes, or
-// else the first whose label matches it up to case (pmdoc.FootnoteLabelKey). The browser editor's
-// parser links it to the first that matches up to case, so the reference also reads each other
-// footnote whose label matches its own up to case, a second footnote of its own label among them,
-// and no such definition goes unread: each holds the next one of its label up to case. The
-// sentences of each count in a statement that refers to it, and its findings stand under the
-// first text that refers to it. The control: a footnote that no reference reads, whatever its
-// label, is read by no text, as no other prose outside a block is.
 func TestAReferenceReadsEachFootnoteWhoseLabelMatchesItUpToCase(t *testing.T) {
 	const ada = `it names a person: "Ada Lovelace"`
 	const twelve = `it names a pull request: "#12". ` + pullRequestForms
@@ -566,7 +495,6 @@ func TestAReferenceReadsEachFootnoteWhoseLabelMatchesItUpToCase(t *testing.T) {
 		if len(statement.Notes) != 1 || statement.Notes[0].Label != test.linked {
 			t.Errorf("%s: the reference reads %d footnotes, want the one that the parser links, [^%s]", test.name, len(statement.Notes), test.linked)
 		}
-		// held is each footnote that the statement holds, in the order of a walk from it, once.
 		var held []string
 		seen := map[*Footnote]bool{}
 		for walk := slices.Clone(statement.Notes); len(walk) > 0; walk = walk[1:] {
@@ -589,9 +517,6 @@ func TestAReferenceReadsEachFootnoteWhoseLabelMatchesItUpToCase(t *testing.T) {
 	}
 }
 
-// The red team's two inputs of a part of Terms and a container, with their controls: a heading in
-// a block quote does not close the part of Terms around the quote, and a part of Terms in a block
-// quote or a callout ends with the quote or the callout.
 func TestAPartOfTermsEndsWithItsContainer(t *testing.T) {
 	const bad = "- **bad**: Dispatch performs a validation of each upload.\n"
 	const control = ":::requirement{#control}\nDispatch stores each comment.\n:::\n\n"
@@ -614,12 +539,10 @@ func TestAPartOfTermsEndsWithItsContainer(t *testing.T) {
 	})
 }
 
-// quoted writes prefix before each line of text.
 func quoted(prefix, text string) string {
 	return prefix + strings.ReplaceAll(text, "\n", "\n"+prefix)
 }
 
-// indented is text with each line after the first indented by indent, as a list item's content.
 func indented(indent, text string) string {
 	return strings.ReplaceAll(text, "\n", "\n"+indent)
 }
@@ -628,7 +551,6 @@ func callout(text string) string {
 	return "::::callout{kind=\"note\"}\n" + text + "\n::::"
 }
 
-// sectionContainers is each container that the parser lets hold a heading, alone and nested.
 var sectionContainers = []struct {
 	name string
 	wrap func(string) string
@@ -644,11 +566,6 @@ var sectionContainers = []struct {
 	{"a block quote in a callout", func(text string) string { return callout(quoted("> ", text)) }},
 }
 
-// A section belongs to its container: a heading opens and closes one only among the blocks of its
-// own container. For each kind of section that the form knows (a part of Terms, a component
-// heading with its purpose, the components table), in each container that the parser lets hold a
-// heading, with a heading in a container before the section, inside it and after it, the form
-// reads the same texts in every container.
 func TestASectionBelongsToItsContainer(t *testing.T) {
 	const bad = "Dispatch performs a validation of each upload."
 	const terms = "## Terms\n\n- **lease**: One record of a claim."
@@ -734,11 +651,6 @@ func TestASectionBelongsToItsContainer(t *testing.T) {
 	}
 }
 
-// The texts of The Spec are a statement, the claim and the procedure of a check, the name and the
-// purpose of a component and the term and the definition of a term, where plan decision 3 places
-// each. Other prose of a document is no text of The Spec, and the form does not judge it: R49
-// leaves it to the reviewer of R25. Three of the red team's inputs pin that, beside a statement
-// that the form reads, and the control: the same link in a requirement is refused.
 func TestOtherProseOfADocumentIsNoTextOfTheSpec(t *testing.T) {
 	const control = ":::requirement{#control}\nDispatch stores each comment.\n:::\n\n"
 	for _, test := range []struct {
@@ -761,11 +673,6 @@ func TestOtherProseOfADocumentIsNoTextOfTheSpec(t *testing.T) {
 	}
 }
 
-// The reference rules judge the words exactly as the page shows them, with no mark of code font,
-// while the rules of a sentence and the port of ste-lint keep code font: a name or the address of a
-// record that code font splits is the name or the address that the person reads. A name or an
-// address wholly in code font is refused too: code font is the way to write a name of code, and
-// the page shows the person's name or the record's address all the same.
 func TestTheReferenceRulesJudgeTheWordsThatThePageShows(t *testing.T) {
 	rows := []judgedRow{
 		{"one part of a name in code font", requirement("one", "Dispatch asks `Ada` Lovelace."),
@@ -780,7 +687,6 @@ func TestTheReferenceRulesJudgeTheWordsThatThePageShows(t *testing.T) {
 			[]string{"statement whole person"}, "whole", KindStatement, "Dispatch asks `Ada Lovelace`."},
 		{"the address of a record wholly in code font", requirement("whole-record", "Dispatch keeps `dispatch://ACME-12`."),
 			[]string{"statement whole-record dispatch-link"}, "whole-record", KindStatement, "Dispatch keeps `dispatch://ACME-12`."},
-		// R50 reads the name of a term as the page shows it, so code font makes no second name.
 		{"a name in a term line split by code font", "## Terms\n\n- **`Ada` Lovelace**: One owner of a `request` of `Ada` Lovelace.\n",
 			[]string{"term Ada Lovelace person", "definition Ada Lovelace person"}, "Ada Lovelace", KindDefinition, "One owner of a `request` of `Ada` Lovelace."},
 		{"the control: the rules of a sentence keep code font", requirement("config", "Dispatch reads the file `Web.Config` at boot."),
@@ -811,9 +717,6 @@ func TestTheReferenceRulesJudgeTheWordsThatThePageShows(t *testing.T) {
 	}
 }
 
-// The address of a pull request has a host of its own: github.com in any case, or its www
-// subdomain, which no letter, digit, dot or hyphen comes before, so github.com that ends another
-// host names no pull request. A scheme and the address of a record of Dispatch have no case either.
 func TestTheAddressOfAPullRequestHasAHostOfItsOwn(t *testing.T) {
 	for _, test := range []struct {
 		address string
@@ -855,8 +758,6 @@ func TestTheAddressOfAPullRequestHasAHostOfItsOwn(t *testing.T) {
 	})
 }
 
-// A definition can stand wholly in its footnote: the footnote is part of the definition before the
-// line is read as a term line, and its words are judged as the definition.
 func TestADefinitionCanStandWhollyInItsFootnote(t *testing.T) {
 	requireJudged(t, []judgedRow{
 		{"a definition wholly in its footnote", "## Terms\n\n- **lease**: [^a]\n\n[^a]: One record of a claim.\n",
@@ -868,9 +769,6 @@ func TestADefinitionCanStandWhollyInItsFootnote(t *testing.T) {
 	})
 }
 
-// An address that the words show, such as https://example.com/Web.Config, is one word for the
-// rules of a sentence, as the address of a link is no text of a sentence: no stop in it breaks
-// the rule stop-no-space, and a stop after it still ends the sentence.
 func TestABareAddressIsOneWordForTheRulesOfASentence(t *testing.T) {
 	requireJudged(t, []judgedRow{
 		{"an address in a sentence", requirement("url", "Dispatch opens https://example.com/Web.Config."),

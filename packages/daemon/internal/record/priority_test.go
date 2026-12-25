@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// Dispatch serves an issue's priority as an integer from 0 (P0, the most urgent) to 3 (P3), or
-// null for none, and refuses any other value (its INVALID_PRIORITY). The record keeps the four
-// levels and none, and reads a value Dispatch never writes as none, saying it could not read it.
-// None is the zero value, so a record built or stored before the daemon read priorities reads as
-// an issue with none.
 func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
+	t.Parallel()
 	level := func(n int) *int { return &n }
 	for _, tc := range []struct {
 		name  string
@@ -47,11 +43,8 @@ func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
 	}
 }
 
-// The store keeps an issue's own priority as Dispatch's own level, 0 to 3, and none as null: a
-// record written with P0 reads back P0 from a column holding 0, a change to P2 and then to none
-// reads back each in turn, and a record written with none holds null. The column is the one an
-// operator reads in psql beside Dispatch's own issue, so it holds Dispatch's numbers.
 func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -106,10 +99,8 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 	}
 }
 
-// Level writes a priority back as Dispatch serves it, so the store's column and the wire hold the
-// level DispatchPriority read: each of Dispatch's four levels, and null for none, makes the round
-// trip.
 func TestLevelIsTheLevelDispatchPriorityRead(t *testing.T) {
+	t.Parallel()
 	for _, level := range []*int{nil, new(0), new(1), new(2), new(3)} {
 		priority, read := DispatchPriority(level)
 		if !read {

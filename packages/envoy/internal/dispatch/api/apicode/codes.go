@@ -197,6 +197,10 @@ var (
 	// DocServiceUnavailable means a room or store could not serve the document. Retry it;
 	// this is not [DocumentUnloadable] and does not call for a rebuild.
 	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
+	// DocumentDeletedSinceRead refuses a write of a document's content made at a count of deletes
+	// other than the document's, from any caller but an earlier page, which EarlierPageRefused
+	// answers (docs.ErrDocumentDeletedSinceRead). Nothing is written.
+	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict)
 	// DocumentLive refuses a rebuild without deleting anything when a room still holds the
 	// document, another rebuild is running, or the head moved. See docs.Service.holdRoomForRebuild
 	// for room checks and docs.liveRebuildRefusal for the refusal text and advice. A rebuild
@@ -219,8 +223,13 @@ var (
 	// YYYY-MM-DD form, from 0001-01-01 to 9999-12-31, that formats back to the original string
 	// without trimming. This applies to POST /api/v1/issues and /api/v2/issues and PATCH on
 	// their /{key} paths. The request writes nothing and appends no event.
-	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
-	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
+	DueDateInput  = both("DUE_DATE_INPUT", http.StatusBadRequest)
+	DurationInput = both("DURATION_INPUT", http.StatusBadRequest)
+	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
+	// build and not the document-delete capability (webcaps), to a document whose count of deletes
+	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
+	// with it as plain text. Nothing is written.
+	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
@@ -394,6 +403,14 @@ var (
 	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
+	// IssueChecksNotPassing refuses a close while a merged issue has a check that does not pass.
+	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
+	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
+	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
+	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
+	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
+	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's
@@ -430,6 +447,7 @@ var (
 	// (storedAnswer).
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	KeyNotReceiving          = both("KEY_NOT_RECEIVING", http.StatusNotFound)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
 	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
@@ -442,10 +460,8 @@ var (
 	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
-	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
-	// before_merge check whose input carries an empty negative_control, or one of whitespace
-	// alone: a passing before_merge result states the negative control that would have caught its
-	// failure.
+	// NegativeControlRequired is the 400 returned by a result write or dry run only for a
+	// before_merge pass whose negative_control is absent, empty or whitespace alone.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
 	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
@@ -492,13 +508,18 @@ var (
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
 	// decides a credential request or mints or changes a personal token).
-	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
-	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
-	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
-	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
-	PostDeleted           = both("POST_DELETED", http.StatusConflict)
+	BrowserSignInRequired    = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
+	PushOff                  = both("PUSH_OFF", http.StatusNotFound)
+	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest)
+	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound)
+	PauseArmed               = both("PAUSE_ARMED", http.StatusConflict)
+	PauseNotArmed            = both("PAUSE_NOT_ARMED", http.StatusNotFound)
+	PausePointInput          = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
+	PlanApprovedByReview     = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
+	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
+	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
+	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
+	PostDeleted        = both("POST_DELETED", http.StatusConflict)
 	// PreconditionFailed means a write's precondition no longer holds. For
 	// PUT /api/v2/comments/{id}/body, another save or block-index pass changed the body ETag
 	// after the caller read it. Nothing is written; the message names the current ETag and
@@ -565,6 +586,7 @@ var (
 	ReplyForbidden        = both("REPLY_FORBIDDEN", http.StatusForbidden)
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	TreeNodeTooLarge      = v2Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	// RestoreNotAvailable refuses every restore of a document, of a deleted one and of a live one
 	// alike, with nothing written, while the restore is withheld: a page of the release before the
 	// delete mark still holding edits typed before a delete would send them into the restored
@@ -640,9 +662,15 @@ var (
 	TokenExpired      = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked      = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput  = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
-	TurnRequiresAsk   = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
-	Unauthorized      = both("UNAUTHORIZED", http.StatusUnauthorized)
-	UnknownCheck      = both("UNKNOWN_CHECK", http.StatusBadRequest)
+	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its
+	// COMMIT ran, so it may stand: a read shows whether it does.
+	TransactionOutcomeUnknown = both("TRANSACTION_OUTCOME_UNKNOWN", http.StatusServiceUnavailable)
+	// TransactionTimeout is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, so it rolled back and wrote nothing.
+	TransactionTimeout = both("TRANSACTION_TIMEOUT", http.StatusServiceUnavailable)
+	TurnRequiresAsk    = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
+	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)
+	UnknownCheck       = both("UNKNOWN_CHECK", http.StatusBadRequest)
 	// VersionNotFound is a version of a document that it does not have: the 404 of a /api/v2 path
 	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
 	// which /api/v1 answers under the same name, and of the version a Define body names
@@ -792,6 +820,9 @@ var (
 	// model group for them (DISPATCH_REWRITE_DEFINE_MODEL_*).
 	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
 	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	// RewriteInstructionsTooLong refuses a Rewrite whose instructions pass their bound, before a
+	// run starts.
+	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest)
 	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
 	// long selections, neither or both of an ask and a document, a document with no words, or a
 	// version with an ask that is no decision block's.
@@ -842,6 +873,8 @@ var (
 	// AccessAccountRequired refuses an access answer to a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
+	PrivacyStoreRequired  = both("PRIVACY_STORE_REQUIRED", http.StatusForbidden)
+	PrivacyRevisionStale  = both("PRIVACY_REVISION_STALE", http.StatusConflict)
 	// TokenProjectsInput refuses a personal token's list of projects: more than the most a token
 	// lists, a project the minting credential does not see or no project holds, or a list on a
 	// read-only token.
@@ -970,7 +1003,9 @@ var (
 	// PositionInvalid refuses a log's after beyond its last written position, or an after or
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
-	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	PositionInvalid           = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
+	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).
@@ -979,8 +1014,18 @@ var (
 	// row served at /api/v2 alone whose answer names a private project's repositories, to an
 	// authenticated caller other than a verified service-account token whose subject
 	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
-	// readsProjectRepositories (project_repositories.go).
+	// listsServiceAccount (project_repositories.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
+	// SessionMoveConsumerRequired refuses POST /api/v2/session-moves/consume and /assign
+	// to an authenticated caller other than a verified service account in DISPATCH_SESSION_MOVE_CONSUMERS.
+	// The session watch uses both routes to retain a session's id on its Sandbox.
+	SessionMoveConsumerRequired = v2Only("SESSION_MOVE_CONSUMER_REQUIRED", http.StatusForbidden)
+	// SessionMoveNonPerson refuses a move whose confirmed registration names a service, not a person.
+	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden)
+	// SessionMoveNotFound is a consume of a Sandbox uid no reservation holds unconsumed and
+	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
+	// reservation serves.
+	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
@@ -1076,14 +1121,6 @@ var (
 	ServiceLogsInWithToken   = v2Only("SERVICE_LOGS_IN_WITH_TOKEN", http.StatusBadRequest)
 	SigninIDInput            = v2Only("SIGNIN_ID_INPUT", http.StatusBadRequest)
 	StateInput               = v2Only("STATE_INPUT", http.StatusBadRequest)
-
-	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
-	// before the route runs (accountAuth in its route table), each under the broker's name: those
-	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
-	// address Dispatch calls from before any token is verified, and ISSUER_UNAVAILABLE, its 503
-	// when it could not check that token at all. The broker refused Dispatch, not the caller, so
-	// none is answered at the 401, 403 or 429 the broker wrote, which would tell the caller its own
-	// credential failed or that it sent too many.
 
 	// AccountLacksPower is the broker's 403 to Dispatch's account, listed in its
 	// BROKER_API_ACCOUNTS without the power the route needs. It is answered 502: the broker
@@ -1233,13 +1270,9 @@ var (
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 
-	// DocSocketCredentialRefused refuses a request of the document socket, GET /ws/doc/{room},
-	// that presents no broker-issued token and whose sign-in does not resolve, with an
-	// Authorization header that is not blank beside it: the shared bearer, a personal token, a
-	// service-account token or any other scheme, none of which the socket reads
-	// (refuseDocumentSocketCredential). The socket is a mount beside the route table that no
-	// /api/v2 path serves, so the version its refusals answer for is /api/v1's
-	// (requestAPIVersion), and /api/v2 never answers the code.
+	// DocSocketCredentialRefused refuses a shared bearer or Kubernetes service-account token
+	// at GET /ws/doc/{room}. A sign-in sent beside either does not change that answer.
+	// This mount beside the API route table uses the /api/v1 refusal format (requestAPIVersion).
 	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
 
 	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
