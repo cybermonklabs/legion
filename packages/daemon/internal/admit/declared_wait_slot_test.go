@@ -408,37 +408,7 @@ func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerIsSuspended(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
 			records := record.NewStore()
-			seedStarted(t, pool, waiter, phase.Implementing, nil)
-			owner, err := record.OwnerClaim(issue(t, pool, waiter))
-			if err != nil {
-				t.Fatalf("resolve the claim of %s's owner: %v", waiter, err)
-			}
-			worker := agentToken(t, waiter, "implementer")
-			first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			acceptance := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
-			version, tasks, steps := ownersPlanRows(t, waiter, waiter, generation, record.PlanTask{State: record.TaskRunning, Place: first})
-			tasks = append(tasks, record.PlanTask{Issue: waiter, Generation: generation, Task: "b", PlanVersion: version.Version,
-				BlockText: "Build the gadget.", State: record.TaskRunning, Place: acceptance})
-			for _, step := range steps[:2] {
-				step.Task = "b"
-				steps = append(steps, step)
-			}
-			steps = append(steps, record.PlanStep{Issue: waiter, Generation: generation, Task: "b", Position: 3,
-				Role: "acceptance", AgentKey: "owner", Type: "review"})
-			var ownerRun record.StepRef
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := replaceSeededPlan(ctx, tx, records, waiter, version, tasks, steps, phase.Implementing); err != nil {
-					t.Fatalf("seed task a at implementation and task b at owner acceptance: %v", err)
-				}
-				startStepRun(t, tx, records, waiter, generation, "a", first, worker, record.RunEntry{Entry: 1}, fixedNow)
-				startStepRun(t, tx, records, waiter, generation, "b", acceptance, owner, record.RunEntry{}, fixedNow)
-				run, found, err := records.LatestRun(ctx, tx, waiter, acceptance.StepPlace("b"))
-				if err != nil || !found || run.Mark != record.RunOpen || run.Claim != owner || run.Role != claim.RoleArchitect {
-					t.Fatalf("task b's acceptance run = %+v (found %t, error %v), want the open run of %s", run, found, err, owner)
-				}
-				ownerRun = run.Ref
-			})
-			putWorkerClaimAs(t, pool, "legion", waiter, waiter, worker, claim.RoleImplementer, generation, supervise.StateWorking, "")
+			owner, worker, ownerRun := seedOwnerAcceptanceSlotTest(t, pool, waiter, generation)
 			claims, err := store.Open(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the claim store: %v", err)
@@ -462,22 +432,8 @@ func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerIsSuspended(t *testing.T) {
 
 			assertFixture := func(state supervise.ClaimState, source supervise.SuspendSource, confirmedAt time.Time) {
 				t.Helper()
-				member := issue(t, pool, waiter)
-				implementing, accepting := member.RunningAt(phase.Implementing), member.RunningAt(phase.Accepting)
-				if member.Phase != phase.Implementing ||
-					len(implementing) != 1 || implementing[0].Task != "a" || implementing[0].Held || implementing[0].Role != claim.RoleImplementer ||
-					len(accepting) != 1 || accepting[0].Task != "b" || accepting[0].Held || accepting[0].Role != claim.RoleArchitect {
-					t.Fatalf("%s projects %s with running steps %+v, want a at implementation and b at owner acceptance", waiter, member.Phase, member.Running)
-				}
+				assertWaitingWorkerBesideOwnerAcceptance(t, pool, waiter, worker, owner, ownerRun)
 				inTx(t, pool, func(tx pgx.Tx) {
-					run, found, err := records.Run(ctx, tx, ownerRun)
-					if err != nil || !found || run.Mark != record.RunOpen || run.Claim != owner {
-						t.Fatalf("task b's acceptance run while the owner is %s = %+v (found %t, error %v), want its original open run", state, run, found, err)
-					}
-					wait, found, err := records.RunOfClaimWait(ctx, tx, waiter, worker, "wait-a")
-					if err != nil || !found || wait.Mark != record.RunOpen || wait.Wait == nil || wait.Wait.EndedAt != nil {
-						t.Fatalf("task a's wait while the owner is %s = %+v (found %t, error %v), want its original standing wait", state, wait, found, err)
-					}
 					held, err := records.RoleClaims(ctx, tx, []claim.Token{owner})
 					got := held[owner]
 					if err != nil || got == nil || got.State != state || got.SuspendedBy != source || !got.Step.TurnStartedAt.Equal(fixedNow) {
@@ -505,6 +461,185 @@ func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerIsSuspended(t *testing.T) {
 			assertRowHolders(t, pool, filler)
 		})
 	}
+}
+
+func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerHasNoRetry(t *testing.T) {
+	t.Parallel()
+	const waiter, filler = "LEGION-51", "LEGION-60"
+	const generation = 1
+	for _, tc := range []struct {
+		name       string
+		queueStart bool
+		ruleResume bool
+		wantHolder string
+	}{
+		{name: "no-retry", wantHolder: filler},
+		{name: "queued-retry", queueStart: true, wantHolder: waiter},
+		{name: "rule-resume", queueStart: true, ruleResume: true, wantHolder: filler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			records := record.NewStore()
+			owner, worker, ownerRun := seedOwnerAcceptanceSlotTest(t, pool, waiter, generation)
+			claims, err := store.Open(ctx, pool.Config().ConnString())
+			if err != nil {
+				t.Fatalf("open the claim store: %v", err)
+			}
+			defer claims.Close()
+			if err := claims.PutClaim(ctx, supervise.Claim{Token: owner, Project: "legion", Tree: waiter, Issue: waiter,
+				Role: claim.RoleArchitect, Generation: generation, ServingGeneration: generation, TreeEpoch: 1,
+				Session: "ses_owner", State: supervise.StateFailed}); err != nil {
+				t.Fatalf("store the failed owner: %v", err)
+			}
+			seedMirror(t, pool, waiter, "in_progress")
+			seedWaiting(t, pool, filler, "B")
+			seedMirror(t, pool, filler, "todo")
+			assertRowHolders(t, pool, waiter)
+
+			failed := pwApply(t, pool, admission, "supervise", "task-owner-failed", intake.ClaimFailed{
+				Issue: waiter, Role: claim.RoleArchitect, Claim: owner, Reason: "the owner's process ended during acceptance",
+			})
+			if failed.Refusal != nil {
+				t.Fatalf("record the owner's failure: %+v", failed.Refusal)
+			}
+			if notices := gateNotices(t, pool, waiter, "worker-died"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+				t.Fatalf("owner failure notices = %+v, want one for the architect", notices)
+			}
+
+			var wantStarts []int64
+			if tc.queueStart {
+				member := issue(t, pool, waiter)
+				inTx(t, pool, func(tx pgx.Tx) {
+					start := record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: claim.RoleArchitect,
+						Generation: member.GenerationOf("start", claim.RoleArchitect), Readmission: member.Readmitted(), RuleResume: tc.ruleResume}
+					row, err := workflow.StartRow(ctx, tx, records, waiter, start, fixedNow)
+					if err != nil {
+						t.Fatalf("build the current architect start: %v", err)
+					}
+					id, err := records.EnqueueID(ctx, tx, row)
+					if err != nil {
+						t.Fatalf("queue the current architect start: %v", err)
+					}
+					wantStarts = []int64{id}
+				})
+			}
+
+			declareSlotTestWait(t, pool, admission, waiter, "a", fixedNow)
+			tick(t, pool, admission, "after-task-owner-failed")
+			member := assertWaitingWorkerBesideOwnerAcceptance(t, pool, waiter, worker, owner, ownerRun)
+			inTx(t, pool, func(tx pgx.Tx) {
+				held, err := records.RoleRun(ctx, tx, owner, member, claim.RoleArchitect)
+				if err != nil || held.Claim == nil || held.Claim.State != supervise.StateFailed || held.Claim.Pending != nil {
+					t.Fatalf("stored owner claim after failure = %+v (error %v), want a failed claim without a pending delivery", held.Claim, err)
+				}
+				var queuedStarts []int64
+				for _, queued := range held.Queued {
+					if queued.Request.Op == "start" {
+						queuedStarts = append(queuedStarts, queued.ID)
+					}
+				}
+				if !slices.Equal(queuedStarts, wantStarts) {
+					t.Fatalf("starts for the failed owner in RoleRun = %v, want %v", queuedStarts, wantStarts)
+				}
+				var outboxStarts, ruleResumes int
+				if err := tx.QueryRow(ctx, `select count(*), count(*) filter (where payload->>'ruleResume' = 'true')
+					from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'`,
+					waiter).Scan(&outboxStarts, &ruleResumes); err != nil {
+					t.Fatalf("count every architect start and rule resume for %s in the outbox: %v", waiter, err)
+				}
+				wantRuleResumes := 0
+				if tc.ruleResume {
+					wantRuleResumes = 1
+				}
+				if outboxStarts != len(wantStarts) || ruleResumes != wantRuleResumes {
+					t.Fatalf("architect starts for %s in the outbox = %d, with %d rule resumes, want %d starts and %d rule resumes",
+						waiter, outboxStarts, ruleResumes, len(wantStarts), wantRuleResumes)
+				}
+				rows, err := records.DueRows(ctx, tx, testProject, waiter, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
+				if err != nil {
+					t.Fatalf("list due supervision rows for %s: %v", waiter, err)
+				}
+				var dueStarts []int64
+				for _, row := range rows {
+					payload, err := record.DecodeOutboxPayload(row)
+					if err != nil {
+						t.Fatalf("decode due supervision row %d: %v", row.ID, err)
+					}
+					if start, ok := payload.(record.SuperviseRequest); ok && start.Op == "start" && start.Role == claim.RoleArchitect {
+						dueStarts = append(dueStarts, row.ID)
+					}
+				}
+				if !slices.Equal(dueStarts, wantStarts) {
+					t.Fatalf("due starts for the failed owner = %v, want %v", dueStarts, wantStarts)
+				}
+			})
+			assertRowHolders(t, pool, tc.wantHolder)
+		})
+	}
+}
+
+func seedOwnerAcceptanceSlotTest(t *testing.T, pool *pgxpool.Pool, waiter string, generation uint64) (claim.Token, claim.Token, record.StepRef) {
+	t.Helper()
+	ctx := t.Context()
+	records := record.NewStore()
+	seedStarted(t, pool, waiter, phase.Implementing, nil)
+	owner, err := record.OwnerClaim(issue(t, pool, waiter))
+	if err != nil {
+		t.Fatalf("resolve the claim of %s's owner: %v", waiter, err)
+	}
+	worker := agentToken(t, waiter, "implementer")
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	acceptance := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
+	version, tasks, steps := ownersPlanRows(t, waiter, waiter, generation, record.PlanTask{State: record.TaskRunning, Place: first})
+	tasks = append(tasks, record.PlanTask{Issue: waiter, Generation: generation, Task: "b", PlanVersion: version.Version,
+		BlockText: "Build the gadget.", State: record.TaskRunning, Place: acceptance})
+	for _, step := range steps[:2] {
+		step.Task = "b"
+		steps = append(steps, step)
+	}
+	steps = append(steps, record.PlanStep{Issue: waiter, Generation: generation, Task: "b", Position: 3,
+		Role: "acceptance", AgentKey: "owner", Type: "review"})
+	var ownerRun record.StepRef
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := replaceSeededPlan(ctx, tx, records, waiter, version, tasks, steps, phase.Implementing); err != nil {
+			t.Fatalf("seed task a at implementation and task b at owner acceptance: %v", err)
+		}
+		startStepRun(t, tx, records, waiter, generation, "a", first, worker, record.RunEntry{Entry: 1}, fixedNow)
+		startStepRun(t, tx, records, waiter, generation, "b", acceptance, owner, record.RunEntry{}, fixedNow)
+		run, found, err := records.LatestRun(ctx, tx, waiter, acceptance.StepPlace("b"))
+		if err != nil || !found || run.Mark != record.RunOpen || run.Claim != owner || run.Role != claim.RoleArchitect {
+			t.Fatalf("task b's acceptance run = %+v (found %t, error %v), want the open run of %s", run, found, err, owner)
+		}
+		ownerRun = run.Ref
+	})
+	putWorkerClaimAs(t, pool, "legion", waiter, waiter, worker, claim.RoleImplementer, generation, supervise.StateWorking, "")
+	return owner, worker, ownerRun
+}
+
+func assertWaitingWorkerBesideOwnerAcceptance(t *testing.T, pool *pgxpool.Pool, waiter string, worker, owner claim.Token, ownerRun record.StepRef) record.Issue {
+	t.Helper()
+	member := issue(t, pool, waiter)
+	implementing, accepting := member.RunningAt(phase.Implementing), member.RunningAt(phase.Accepting)
+	if member.Phase != phase.Implementing ||
+		len(implementing) != 1 || implementing[0].Task != "a" || implementing[0].Held || implementing[0].Role != claim.RoleImplementer ||
+		len(accepting) != 1 || accepting[0].Task != "b" || accepting[0].Held || accepting[0].Role != claim.RoleArchitect {
+		t.Fatalf("%s projects %s with running steps %+v, want a at implementation and b at owner acceptance", waiter, member.Phase, member.Running)
+	}
+	ctx, records := t.Context(), record.NewStore()
+	inTx(t, pool, func(tx pgx.Tx) {
+		run, found, err := records.Run(ctx, tx, ownerRun)
+		if err != nil || !found || run.Mark != record.RunOpen || run.Claim != owner {
+			t.Fatalf("task b's acceptance run = %+v (found %t, error %v), want its original open run", run, found, err)
+		}
+		wait, found, err := records.RunOfClaimWait(ctx, tx, waiter, worker, "wait-a")
+		if err != nil || !found || wait.Mark != record.RunOpen || wait.Wait == nil || wait.Wait.EndedAt != nil {
+			t.Fatalf("task a's wait = %+v (found %t, error %v), want its original standing wait", wait, found, err)
+		}
+	})
+	return member
 }
 
 func declareSlotTestWait(t *testing.T, pool *pgxpool.Pool, admission *Admission, key, task string, at time.Time) {

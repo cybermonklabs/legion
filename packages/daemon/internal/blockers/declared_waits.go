@@ -78,6 +78,7 @@ type siblingWorker struct {
 	issue record.Issue
 	root  record.Issue
 	step  record.RunningStep
+	token claim.Token
 	run   record.Run
 }
 
@@ -94,23 +95,23 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 	}
 	var workers []siblingWorker
 	var keys []record.RoleRunKey
-	owners := make(map[string]claim.Token)
-	var ownerTokens []claim.Token
 	for _, key := range parallel {
 		issue := issues[key]
+		root := issues[issue.Tree]
+		var owner claim.Token
 		for _, step := range otherSteps(issue, waiting[key]) {
+			run, found := record.RunOfStep(runs, key, step)
 			if step.Role == claim.RoleArchitect {
-				if _, found := owners[key]; !found {
-					token, err := record.OwnerClaim(issue)
+				if owner == "" {
+					owner, err = record.OwnerClaim(issue)
 					if err != nil {
 						return err
 					}
-					owners[key] = token
-					ownerTokens = append(ownerTokens, token)
+					keys = append(keys, record.RunKey(owner, issue, step.Role))
 				}
+				workers = append(workers, siblingWorker{issue: issue, root: root, step: step, run: run, token: owner})
 				continue
 			}
-			run, found := record.RunOfStep(runs, key, step)
 			if !found || run.Ref.Generation() != issue.Generation {
 				delete(waiting, key)
 				break
@@ -119,18 +120,9 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 				continue
 			}
 			if token, ours := run.ClaimOf(projectToken); ours {
-				workers = append(workers, siblingWorker{issue: issue, root: issues[issue.Tree], step: step, run: run})
+				workers = append(workers, siblingWorker{issue: issue, root: root, step: step, run: run, token: token})
 				keys = append(keys, record.RunKey(token, issue, run.Role))
 			}
-		}
-	}
-	ownerClaims, err := store.RoleClaims(ctx, tx, ownerTokens)
-	if err != nil {
-		return err
-	}
-	for key, token := range owners {
-		if !siblingHeld(ownerClaims[token]) {
-			delete(waiting, key)
 		}
 	}
 	roleRuns, err := store.RoleRuns(ctx, tx, keys)
@@ -143,7 +135,7 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 		if len(waiting[w.issue.Key]) == 0 {
 			continue
 		}
-		held := roleRuns[w.run.Claim]
+		held := roleRuns[w.token]
 		active, err := w.hasDelivery(ctx, tx, store, held)
 		if err != nil {
 			return err
@@ -161,7 +153,7 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 		return err
 	}
 	for _, w := range workers {
-		held := roleRuns[w.run.Claim]
+		held := roleRuns[w.token]
 		if len(waiting[w.issue.Key]) == 0 || !w.canRepair(held) {
 			continue
 		}
@@ -178,7 +170,8 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 
 func (w siblingWorker) canRepair(held record.RoleRun) bool {
 	c := held.Claim
-	return w.run.Entry.Entry > 0 && record.InWorkflow(w.issue) && record.InWorkflow(w.root) && w.root.HandedOver &&
+	return w.step.Role != claim.RoleArchitect && w.run.Entry.Entry > 0 &&
+		record.InWorkflow(w.issue) && record.InWorkflow(w.root) && w.root.HandedOver &&
 		(c == nil || c.State != supervise.StateRetired) && !siblingHeld(c)
 }
 
@@ -191,6 +184,9 @@ func (w siblingWorker) hasDelivery(ctx context.Context, tx pgx.Tx, store record.
 	if siblingHeld(c) {
 		return false, nil
 	}
+	if w.step.Role == claim.RoleArchitect && (c == nil || !supervise.FailedOrRetired(c.State)) {
+		return true, nil
+	}
 	if c != nil && c.Tree == w.issue.Tree && slices.Contains(supervise.LiveStates(), c.State) {
 		return true, nil
 	}
@@ -199,19 +195,49 @@ func (w siblingWorker) hasDelivery(ctx context.Context, tx pgx.Tx, store record.
 	}
 	stop := record.ActingStop(held, w.root)
 	for _, queued := range held.Queued {
-		if !record.PhaseStartActs(queued, stop, w.issue, w.run, w.step.Phase) {
+		q := queued.Request
+		if c != nil && (c.State == supervise.StateFailed && q.RuleResume ||
+			supervise.FailedOrRetired(c.State) && q.ExitWake) {
 			continue
 		}
-		if c != nil && c.State == supervise.StateFailed && queued.Request.RuleResume {
+		stands, err := w.startStands(ctx, tx, store, queued, stop)
+		if err != nil {
+			return false, err
+		}
+		if !stands {
 			continue
 		}
 		if c == nil || c.State != supervise.StateRetired {
 			return true, nil
 		}
-		before, err := store.StartPredatesRetirement(ctx, tx, queued.ID, w.run.Claim)
+		before, err := store.StartPredatesRetirement(ctx, tx, queued.ID, w.token)
 		if err != nil || !before {
 			return !before, err
 		}
 	}
 	return false, nil
+}
+
+func (w siblingWorker) startStands(ctx context.Context, tx pgx.Tx, store record.Store, queued record.QueuedSupervise, stop int64) (bool, error) {
+	if w.step.Role != claim.RoleArchitect {
+		return record.PhaseStartActs(queued, stop, w.issue, w.run, w.step.Phase), nil
+	}
+	q := queued.Request
+	if !record.StartActs(queued, stop, q.Phase) || q.Role != w.step.Role || q.Tree != w.issue.Tree ||
+		q.Generation != w.issue.GenerationOf("start", q.Role) ||
+		q.CheckLook != 0 || !q.CheckOpenedAt.IsZero() || q.RetroRun != 0 || q.RetroWake ||
+		q.PlanTask != "" && q.PlanTask != w.step.Task {
+		return false, nil
+	}
+	if q.OwnerStep != nil && (w.run.Mark != record.RunOpen || w.run.Ref.Generation() != w.issue.Generation ||
+		*q.OwnerStep != w.run.Ref.Notice()) {
+		return false, nil
+	}
+	if q.Phase == "" {
+		return true, nil
+	}
+	if q.Phase != w.step.Phase {
+		return false, nil
+	}
+	return store.StepStands(ctx, tx, w.issue.Key, q.Generation, w.token, q.Phase, w.step.Task)
 }
