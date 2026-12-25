@@ -83,8 +83,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
         lowercase hex digits of the applied block, which the key layout of the ConfigMap
         envoy-deny-proofs in ENVOY_TOPOLOGY_REPORT's namespace must name.
       Under wait apply makes nothing of that stream, prints it owed and exits 0, and deny-check
-      prints the family not judged and exits 0. Any other refusal, an empty family table, an unset
-      input and a failed read among them, makes nothing of the stream, prints it owed, and exits 1.
+      prints the family not judged and exits 0. Any other refusal, an unset input and a failed read
+      among them, makes nothing of the stream, prints it owed, and exits 1.
     ENVOY_COPIED_BUCKET_REPAIR, create or restore, names the repair of a missing copied bucket:
       plain envoy-infra buckets create, or the held buckets restore. Unset names the runbook's.
     ENVOY_TOPOLOGY_AUTH_SWITCH (on, off, mixed or empty), ENVOY_TOPOLOGY_STAND_UP (1 or unset)
@@ -128,13 +128,12 @@ const admissionInterval = 10 * time.Second
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap, families: releasedFamilies()})
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap})
 }
 
 type surroundings struct {
 	clock     waitClock
 	configMap func(configMapName) configMaps
-	families  familyTable
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, around surroundings) int {
@@ -268,11 +267,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	switch word {
 	case "apply":
 		applying := applyRun{program: program, stdout: stdout, stderr: stderr, clock: c, placementWait: *placementWait,
-			stores: stores, pod: pod, configMap: around.configMap, families: around.families}
+			stores: stores, pod: pod, configMap: around.configMap}
 		return applying.run(work, conn, probed)
 	case "deny-check":
 		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: pod,
-			configMap: around.configMap, families: around.families}.run(work, conn)
+			configMap: around.configMap}.run(work, conn)
 	}
 	differences, err := reconcile.Check(work, conn, stores)
 	var printErr error

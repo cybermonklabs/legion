@@ -169,10 +169,13 @@ hold (`notifications.envoy.mailbox.>`, the private wake capture, each `notificat
 family the table adds to `ENVOY_NOTIFICATIONS`, the old catch-up pair, `notifications.envoy.control.>`
 and both hold barriers), before `apply` makes a stream whose create captures one; a create that
 captures none, such as `ENVOY_CI_EVENTS` or a bucket, goes ahead whatever the inputs.
-A family passes only where a row of the release's family table covers it, the auth service denies
-that row's capture, and no builder of the release and no static user of the hub that the row does
-not name a writer can publish on the family, compared as NATS subject wildcards; and the layout
-gate passes.
+A family passes only where a row of the release's family table (`natsgrant.ProtectedFamilies`)
+covers it, the auth service denies that row's capture, and no builder of the release
+(`natsgrant.Builders`) and no static user of the hub that the row does not name a writer can publish
+on the family; and the layout gate passes.
+An identity can publish on a family where a subject of the family lies in its publish allow and
+outside each of its denies (`natsgrant.PassesFamily`), so several denies can cover a family that
+none covers alone.
 A static user can publish on a subject where its publish allow minus deny reaches it, or reaches
 the local subject of an import that carries the publish onto it: a service import of the user's
 account, onto its subject in the exporting account and onto each subject that account's mappings
@@ -182,8 +185,6 @@ A mapping of the user's own account adds nothing, since nats-server checks the a
 subject the mapping gives, and a token holding a placeholder (`$1`, `{{...}}`) widens its subject to
 every subject from that token on.
 A static user whose name `auth.conf` does not give is a writer of no row.
-The release's family table is empty until `natsgrant` exports its rows, so every protected family
-is refused until then.
 Under `ENVOY_TOPOLOGY_DENIED_FAMILIES=wait`, `apply` owes the stream to the auth service and exits 0;
 every other refusal owes it as a deny read and exits 1.
 
@@ -206,8 +207,7 @@ It returns each judged row's capture with each static user that can publish on i
 one the row does not name a writer; where no row is captured, it returns no row and no error.
 It refuses an empty table, no captured subject and an `auth.conf` it cannot read.
 `ReleasedFamilies` of the same package returns the rows of the release's own family table, the one
-the deny read judges with, to pass it as that table: no rows until `natsgrant` exports them, so the
-census refuses it until then.
+the deny read judges with, to pass it as that table.
 
 `apply` and `deny-check` read their pod input from the environment, and a malformed value is a
 usage error:

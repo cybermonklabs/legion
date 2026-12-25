@@ -18,7 +18,6 @@ type denyCheckRun struct {
 	stores         []topology.Store
 	pod            podInput
 	configMap      func(configMapName) configMaps
-	families       familyTable
 }
 
 func (r denyCheckRun) run(ctx context.Context, conn *nats.Conn) int {
@@ -27,7 +26,7 @@ func (r denyCheckRun) run(ctx context.Context, conn *nats.Conn) int {
 		printErrors(r.stderr, r.program, requestError(ctx, err))
 		return 1
 	}
-	read := &denyRead{table: r.families, pod: r.pod, configMap: r.configMap}
+	read := newDenyRead(r.pod, r.configMap)
 	code, judged := 0, false
 	var printErr error
 	say := func(format string, args ...any) {

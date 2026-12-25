@@ -22,7 +22,6 @@ type applyRun struct {
 	stores         []topology.Store
 	pod            podInput
 	configMap      func(configMapName) configMaps
-	families       familyTable
 }
 
 func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error) int {
@@ -58,7 +57,7 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 			return 1
 		}
 	}
-	read := &denyRead{table: a.families, pod: a.pod, configMap: a.configMap}
+	read := newDenyRead(a.pod, a.configMap)
 	options := reconcile.Options{Hold: a.pod.hold, BeforeCut: a.pod.expect == preCut, Admit: read.admit}
 	changes, err := applyWhileMomentary(ctx, a.clock, a.stderr, a.placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 		return reconcile.Apply(ctx, conn, a.stores, options)

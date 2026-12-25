@@ -1,11 +1,13 @@
 package staticcensus_test
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
 )
 
@@ -23,6 +25,19 @@ func authConfOf(users ...string) string {
 
 func namedUser(name, key, allow string) string {
 	return "    # " + name + "\n    {\"nkey\": \"" + key + "\", \"permissions\": {\"publish\": {\"allow\": [" + allow + "]}, \"subscribe\": {\"allow\": [\"_INBOX.>\"]}}}"
+}
+
+func grantedUser(name, key string, grant natsgrant.Permissions) string {
+	var entry strings.Builder
+	encoder := json.NewEncoder(&entry)
+	// nats-server's configuration reader refuses the \u003e that HTML escaping writes for ">".
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(map[string]any{"nkey": key, "permissions": map[string]any{
+		"publish": map[string][]string{"allow": grant.Publish, "deny": grant.PublishDeny},
+	}}); err != nil {
+		panic(err)
+	}
+	return "    # " + name + "\n    " + entry.String()
 }
 
 func accountsOf(accounts ...string) string {
@@ -101,18 +116,19 @@ func refusedOf(capture string, users ...string) []string {
 // user that allows notifications.> is judged on no row of the captures of legion-envoy-v45.0.0,
 // which hold no protected family, and on the mailbox row where notifications.envoy.mailbox.> or
 // notifications.envoy.> is captured. For each judged row it lists each static user that can publish
-// on it: whose publish allow minus deny reaches the capture, or reaches the local subject of a
-// service import of its account whose subject, or a mapping of that subject in the exporting
-// account, reaches it, or the subject of a stream import another account takes from its account
-// onto it, or a chain of those; a mapping's placeholder widens the subject from that token on. It
-// refuses each one the row does not name a writer, and a user auth.conf names no one whatever the
-// row names, and still returns the census; a user each row names, a deny that covers the captures,
-// a user whose only rights on a capturing stream are its configuration calls
-// ($JS.API.STREAM.CREATE, UPDATE and INFO of the stream), which publish under no capture, an import
-// whose local subject the user cannot publish on and a mapping of the user's own account onto a
-// subject its allow does not reach, which nats-server checks the allow against, pass. An empty
-// table, no captured subject, an auth.conf it cannot read and an import of neither a service nor a
-// stream are refused. Each case's break is the rule it names dropped from the census.
+// on it: whose publish allow minus its denies, taken together, reaches the capture, or reaches the
+// local subject of a service import of its account whose subject, or a mapping of that subject in
+// the exporting account, reaches it, or the subject of a stream import another account takes from
+// its account onto it, or a chain of those; a mapping's placeholder widens the subject from that
+// token on. It refuses each one the row does not name a writer, and a user auth.conf names no one
+// whatever the row names, and still returns the census; a user each row names, a deny that covers
+// the captures, denies that cover a capture or an import's local subject only together, a user
+// whose only rights on a capturing stream are its configuration calls ($JS.API.STREAM.CREATE,
+// UPDATE and INFO of the stream), which publish under no capture, an import whose local subject the
+// user cannot publish on and a mapping of the user's own account onto a subject its allow does not
+// reach, which nats-server checks the allow against, pass. An empty table, no captured subject, an
+// auth.conf it cannot read and an import of neither a service nor a stream are refused. Each case's
+// break is the rule it names dropped from the census.
 func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T) {
 	t.Parallel()
 	edgeB := namedUser("edge-b", userC, `">"`)
@@ -137,6 +153,15 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 		{name: "a deny that covers the captures", families: censusTable(),
 			authConf: stackUsers("    # edge-b\n    {\"nkey\": \"" + userC + "\", \"permissions\": {\"publish\": {\"allow\": [\">\"], \"deny\": [\"notifications.envoy.>\"]}}}"),
 			want:     map[string][]string{hold: {"static:holder"}, control: nil}},
+		{name: "two denies that cover a capture only together", families: censusTable(),
+			authConf: stackUsers(grantedUser("edge-b", userC, natsgrant.Permissions{Publish: []string{"notifications.envoy.control.>"},
+				PublishDeny: []string{"notifications.envoy.control.*", "notifications.envoy.control.*.>"}})),
+			want: map[string][]string{hold: {"static:holder"}, control: nil}},
+		{name: "two denies that leave a subject of a capture", families: censusTable(),
+			authConf: stackUsers(grantedUser("edge-b", userC, natsgrant.Permissions{Publish: []string{"notifications.envoy.control.>"},
+				PublishDeny: []string{"notifications.envoy.control.*", "notifications.envoy.control.pass.>"}})),
+			want:    map[string][]string{hold: {"static:holder"}, control: {"static:edge-b"}},
+			refused: refusedOf(control, "the static user edge-b")},
 		{name: "stream configuration calls of the capturing stream, CREATE, UPDATE and INFO, are no publish under its capture", families: censusTable(),
 			authConf: stackUsers(namedUser("stream-maker", userC,
 				`"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"`)),
@@ -149,6 +174,12 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 		{name: "a service import whose local subject the user cannot publish on", families: censusTable(),
 			authConf: stackUsers() + accountsOf(clientsOf(`"other.>"`, serviceImport("JETSTREAM", "notifications.envoy.control.jobs", "harmless.jobs")),
 				storeOf(exportOf("service", "notifications.envoy.control.jobs"))),
+			want: map[string][]string{hold: {"static:holder"}, control: nil}},
+		{name: "a service import whose local subject two denies cover only together", families: censusTable(),
+			authConf: stackUsers() + accountsOf(
+				accountOf("CLIENTS", serviceImport("JETSTREAM", "notifications.envoy.control.>", "harmless.>"),
+					grantedUser("edge-c", userD, natsgrant.Permissions{Publish: []string{"harmless.>"}, PublishDeny: []string{"harmless.*", "harmless.*.>"}})),
+				storeOf(exportOf("service", "notifications.envoy.control.>"))),
 			want: map[string][]string{hold: {"static:holder"}, control: nil}},
 		{name: "a mapping of the exporting account", families: censusTable(),
 			authConf: stackUsers() + accountsOf(clientsOf(`"harmless.>"`, serviceImport("JETSTREAM", "jobs.in", "harmless.jobs")),
@@ -237,6 +268,41 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 			census, err := staticcensus.StaticUserCensus(c.authConf, c.families, c.captured)
 			if err == nil || census != nil || !strings.HasPrefix(err.Error(), c.refusal) {
 				t.Fatalf("the census is %v, refusing %v; want no census and a refusal starting %q", census, err, c.refusal)
+			}
+		})
+	}
+}
+
+// The release's own rows judge a hub's static users as natsgrant grants them. A listener's user
+// without the families' denies is refused by name on the mailbox row, and passes it with them. A
+// row a listener writes names its user, and refuses the same grant under a name it does not hold.
+// The breaks it catches are a ReleasedFamilies without natsgrant's rows or without their writers.
+func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
+	t.Parallel()
+	const mailbox, notice = "notifications.envoy.mailbox.>", "notifications.envoy.notice.>"
+	undenied := natsgrant.Listener("example-host")
+	denied := natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener)
+	for _, c := range []struct {
+		name, user, captured string
+		grant                natsgrant.Permissions
+		publishers, refused  []string
+	}{
+		{name: "a listener without the families' denies", user: "gke", captured: mailbox, grant: undenied,
+			publishers: []string{"static:gke"}, refused: refusedOf(mailbox, "the static user gke")},
+		{name: "that listener with them", user: "gke", captured: mailbox, grant: denied},
+		{name: "a listener on a row that names it", user: "gke", captured: notice, grant: denied, publishers: []string{"static:gke"}},
+		{name: "that grant under a name the row does not hold", user: "edge-b", captured: notice, grant: denied,
+			publishers: []string{"static:edge-b"}, refused: refusedOf(notice, "the static user edge-b")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			census, err := staticcensus.StaticUserCensus(authConfOf(grantedUser(c.user, userA, c.grant)), staticcensus.ReleasedFamilies(), []string{c.captured})
+			var refused []string
+			if err != nil {
+				refused = strings.Split(err.Error(), "\n")
+			}
+			if len(census) != 1 || census[0].Capture != c.captured || !slices.Equal(census[0].Publishers, c.publishers) || !slices.Equal(refused, c.refused) {
+				t.Fatalf("the census is %v, refusing %q; want the row %s alone with the publishers %v, refusing %q", census, refused, c.captured, c.publishers, c.refused)
 			}
 		})
 	}

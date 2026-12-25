@@ -12,8 +12,8 @@ body: |-
   family through a service import of its account, onto the imported subject and each subject the
   exporting account's mappings map it to, through a stream import another account takes from its
   account, and through chains of those. `ReleasedFamilies` of the same package returns the rows of
-  the release's own family table, the one the deny read judges with, for a caller to pass to the
-  census; it holds no rows until `natsgrant` exports them.
+  the release's own family table, `natsgrant.ProtectedFamilies`, the one the deny read judges with,
+  for a caller to pass to the census.
 time: 2026-12-25T05:44:57Z
 custom:
   Issue: INFRA-7052

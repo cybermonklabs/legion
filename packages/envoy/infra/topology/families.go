@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -40,24 +39,11 @@ var gatedFamilies = []string{
 
 type familyTable struct {
 	families []staticcensus.Family
-	builders map[string]natsgrant.Permissions
+	builders []natsgrant.Builder
 }
-
-func tableOf[F ~struct {
-	Capture string
-	Writers []string
-}](families []F, builders map[string]natsgrant.Permissions) familyTable {
-	table := familyTable{families: make([]staticcensus.Family, len(families)), builders: builders}
-	for i, family := range families {
-		table.families[i] = staticcensus.Family(family)
-	}
-	return table
-}
-
-var releasedBuilders map[string]natsgrant.Permissions
 
 func releasedFamilies() familyTable {
-	return tableOf(staticcensus.ReleasedFamilies(), releasedBuilders)
+	return familyTable{families: staticcensus.ReleasedFamilies(), builders: natsgrant.Builders()}
 }
 
 type familyVerdict struct {
@@ -97,6 +83,10 @@ type denyRead struct {
 	layoutErr  error
 }
 
+func newDenyRead(pod podInput, configMap func(configMapName) configMaps) *denyRead {
+	return &denyRead{table: releasedFamilies(), pod: pod, configMap: configMap}
+}
+
 func gatedBy(captures []string) []string {
 	var families []string
 	for _, family := range gatedFamilies {
@@ -113,12 +103,6 @@ func (d *denyRead) judge(ctx context.Context, captures []string) judgment {
 		return judgment{}
 	}
 	j := judgment{families: make([]familyVerdict, len(families))}
-	if len(d.table.families) == 0 || len(d.table.builders) == 0 {
-		for i, family := range families {
-			j.families[i] = familyVerdict{family: family, reasons: []string{"the release's family table is empty, so it judges no family's writers"}}
-		}
-		return j
-	}
 	if d.pod.denied.wait {
 		for i, family := range families {
 			j.families[i] = familyVerdict{family: family}
@@ -154,10 +138,9 @@ func (d *denyRead) familyReasons(family string, users staticcensus.StaticUsers) 
 		case !slices.Contains(d.pod.denied.families, row.Capture):
 			reasons = append(reasons, fmt.Sprintf("the auth service does not deny %s: %s lacks it", row.Capture, deniedEnv))
 		}
-		for _, name := range slices.Sorted(maps.Keys(d.table.builders)) {
-			grant := d.table.builders[name]
-			if !slices.Contains(row.Writers, name) && staticcensus.Reaches(grant.Publish, grant.PublishDeny, family) {
-				reasons = append(reasons, fmt.Sprintf("the builder %s, no writer of %s, can publish on it", name, row.Capture))
+		for _, builder := range d.table.builders {
+			if !slices.Contains(row.Writers, builder.Name) && !natsgrant.PassesFamily(builder.Grant, family) {
+				reasons = append(reasons, fmt.Sprintf("the builder %s, no writer of %s, can publish on it", builder.Name, row.Capture))
 			}
 		}
 		_, refused := users.Judge(row, family)
