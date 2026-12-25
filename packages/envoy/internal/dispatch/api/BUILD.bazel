@@ -474,6 +474,7 @@ go_test_part(
             "TestSearchAddsAnIssueAboveItsOwnDocument",
             "TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage",
             "TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith",
+            "TestTheRerankFreshnessCheckAsksTheQueueAboutThePageAlone",
             "TestSearchRerankKeepsNamedKeyConditions",
             "TestSearchRerankKeepsNamedKeysAndOwnersAhead",
             "TestSearchReranksBeforePaginationAndKeepsOrderOnFailure",
