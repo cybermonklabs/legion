@@ -288,6 +288,11 @@ func (a *operation) changeFlowHolds(ctx context.Context, tx pgx.Tx, change intak
 	if err := store.RecordFlowHoldsTx(ctx, tx, a.project, change.Holds, change.By, change.Reason, change.At); err != nil {
 		return nil, nil, err
 	}
+	if !change.Holds {
+		if err := record.ClearFlowHoldsOutside(ctx, tx, a.project, nil); err != nil {
+			return nil, nil, err
+		}
+	}
 	_, released, err := a.promote(ctx, tx)
 	return released, nil, err
 }
