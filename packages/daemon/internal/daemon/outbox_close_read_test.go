@@ -645,16 +645,26 @@ func TestCloseReadDoesNotUseProofFromARewoundDefaultBranch(t *testing.T) {
 	}
 }
 
+// A task pull request recorded closed and not merged counts for the close only once GitHub has
+// shown its state in this read: a reopen whose webhook is late holds the issue, and a read GitHub
+// refuses or does not answer fails the read, so the outbox reads again, rather than counting the
+// record. A pull request GitHub shows still closed lets the issue finish.
 func TestCloseReadUsesTheLiveStateOfARecordedClosedTaskPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		state string
-		want  phase.Phase
+		name    string
+		state   string
+		status  int
+		limited bool
+		want    phase.Phase
 	}{
-		{state: "closed", want: phase.Done},
-		{state: "open", want: phase.Verifying},
+		{name: "closed", state: "closed", want: phase.Done},
+		{name: "open", state: "open", want: phase.Verifying},
+		{name: "open_read_unavailable", state: "open", status: http.StatusServiceUnavailable, want: phase.Verifying},
+		{name: "open_read_rate_limited", state: "open", status: http.StatusForbidden, limited: true, want: phase.Verifying},
+		{name: "open_read_timed_out", state: "open", status: http.StatusGatewayTimeout, want: phase.Verifying},
 	} {
-		t.Run(tc.state, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTaskBranchRig(t, plannedTask{id: "t"}, plannedTask{id: "m", needs: []string{"t"}})
 			branch := rig.branch(t, "t")
@@ -688,6 +698,15 @@ func TestCloseReadUsesTheLiveStateOfARecordedClosedTaskPullRequest(t *testing.T)
 				if req.Method != http.MethodGet || req.URL.Path != "/repos/acme/widgets/pulls/44" {
 					return false
 				}
+				if tc.status != 0 {
+					// GitHub holds #44 in tc.state, but refuses or does not answer this read.
+					if tc.limited {
+						w.Header().Set("X-RateLimit-Remaining", "0")
+						w.Header().Set("Retry-After", "60")
+					}
+					http.Error(w, `{"message":"GitHub did not answer"}`, tc.status)
+					return true
+				}
 				_, _ = fmt.Fprintf(w, `{"number":44,"state":%q,"merged":false,"updated_at":%q,"head":{"ref":%q,"sha":%q},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}`,
 					tc.state, updatedAt.Format(time.RFC3339), branch, head)
 				return true
@@ -696,13 +715,14 @@ func TestCloseReadUsesTheLiveStateOfARecordedClosedTaskPullRequest(t *testing.T)
 			rig.runner.now = func() time.Time { return readAt }
 			row := leasedOutboxRow(t, rig.pool, rig.records,
 				mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, readAt))
-			if err := rig.runner.execute(t.Context(), row); err != nil {
-				t.Fatalf("apply the close read: %v", err)
+			err := rig.runner.execute(t.Context(), row)
+			if (err != nil) != (tc.status != 0) {
+				t.Fatalf("close read with GitHub answering #44 with status %d: %v, want a failure the outbox retries exactly when GitHub did not answer", tc.status, err)
 			}
 			after := recordOf(t, rig.pool, rig.records, issue.Key)
 			if after.Phase != tc.want || (after.ClosedOnChecksAt != nil) != (tc.want == phase.Done) {
-				t.Fatalf("close read with task pull request #44 %s on GitHub: issue is %s (closed on checks: %t), want %s",
-					tc.state, after.Phase, after.ClosedOnChecksAt != nil, tc.want)
+				t.Fatalf("close read with task pull request #44 %s on GitHub (read status %d): issue is %s (closed on checks: %t), want %s",
+					tc.state, tc.status, after.Phase, after.ClosedOnChecksAt != nil, tc.want)
 			}
 		})
 	}
