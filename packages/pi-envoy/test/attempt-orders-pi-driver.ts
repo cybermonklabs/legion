@@ -1,7 +1,7 @@
 import { jest, mock, setSystemTime } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -156,11 +156,11 @@ export class PiOrderDriver implements HostDriver {
   readonly dispatch: FakeDispatch;
   readonly nativeInputs: string[] = [];
   readonly #body: string;
-  readonly #file: string;
   readonly #processes: PiProcess[] = [];
   readonly #frames: { generation: number; inbox: string; eventId: string; attempt: number }[] = [];
   readonly #restoreEnvironment: () => void;
   readonly #priorFetch: typeof fetch;
+  #savedTranscript = "[]";
   #written = 0;
   #commandRuns = 0;
   #acknowledged = false;
@@ -175,7 +175,6 @@ export class PiOrderDriver implements HostDriver {
   ) {
     this.#body = ATTEMPT_FRAME_BODY[kind];
     this.dispatch = new FakeDispatch({ body: ATTEMPT_BODY[kind] });
-    this.#file = join(directory, "transcript.json");
     this.#restoreEnvironment = captureEnvironment([
       "PATH",
       "DISPATCH_HOST",
@@ -262,7 +261,7 @@ export class PiOrderDriver implements HostDriver {
 
   #persist(process: PiProcess): void {
     if (process.dead) throw new Error(`dead Pi generation ${process.generation} appended a row`);
-    writeFileSync(this.#file, JSON.stringify(process.entries));
+    this.#savedTranscript = JSON.stringify(process.entries);
   }
 
   async #startProcess(): Promise<void> {
@@ -287,7 +286,7 @@ export class PiOrderDriver implements HostDriver {
       host,
       textByTag,
       inputs,
-      entries: existsSync(this.#file) ? JSON.parse(readFileSync(this.#file, "utf8")) : [],
+      entries: JSON.parse(this.#savedTranscript),
       start: new HeldCall<void>(),
       intervals: [],
       context: sessionContext(SESSION),
