@@ -557,6 +557,24 @@ func hiddenBySig(sigs []bubbleSig, site *callSite) string {
 	return ""
 }
 
+// unlinked is a package of fn that the binary does not link, or nil: fn's own, or one whose types
+// fn, or the instance fn is nested in, takes. The program holds a package's test variant
+// beside the package, so an instance of a generic function of a package every binary links can
+// take a type of a variant that this binary does not link.
+func (b *binary) unlinked(fn *funcNode) *typedPkg {
+	for n := fn; n != nil; n = n.outer {
+		if !b.linked[n.pkg] {
+			return n.pkg
+		}
+		for _, t := range n.takes {
+			if !b.linked[t] {
+				return t
+			}
+		}
+	}
+	return nil
+}
+
 func (b *binary) seed() *state {
 	if b.seedState != nil {
 		return b.seedState
@@ -879,7 +897,7 @@ func (b *binary) startClosure() *startClosure {
 	var seenType typeutil.Map
 	seenType.SetHasher(typeutil.MakeHasher())
 	for _, fn := range p.bodies {
-		if !b.linked[fn.pkg] {
+		if b.unlinked(fn) != nil {
 			continue
 		}
 		bodies = append(bodies, fn)

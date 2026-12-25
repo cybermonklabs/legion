@@ -287,6 +287,7 @@ func (p *program) instanceNode(fn *ssa.Function) *funcNode {
 	if origin := p.decls[obj]; origin != nil && len(fn.Blocks) > 0 {
 		n = p.newFunc(origin.pkg, nil)
 		n.fn, n.decl, n.sig = fn, origin.decl, fn.Signature
+		n.takes = p.typePkgs(fn.TypeArgs()...)
 		p.markFunc(origin.pkg, fn)
 		p.setResults(n)
 		p.indexAnon(origin.pkg, n, fn.AnonFuncs)
@@ -325,6 +326,61 @@ func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg) *funcNode {
 	p.markFunc(t, fn)
 	p.setResults(n)
 	return n
+}
+
+// typePkgs is the repository package of each named type that ts name: the types themselves, their
+// type arguments, elements, fields, parameters and results. A named type's own declaration needs
+// no walk, since a binary that links the type's package links each package that declaration names.
+func (p *program) typePkgs(ts ...types.Type) []*typedPkg {
+	seen := map[*typedPkg]bool{}
+	var walk func(t types.Type)
+	walkTuple := func(tuple *types.Tuple) {
+		for i := range tuple.Len() {
+			walk(tuple.At(i).Type())
+		}
+	}
+	walk = func(t types.Type) {
+		switch t := types.Unalias(t).(type) {
+		case *types.Named:
+			if tp := p.repo[t.Obj().Pkg()]; tp != nil {
+				seen[tp] = true
+			}
+			for i := range t.TypeArgs().Len() {
+				walk(t.TypeArgs().At(i))
+			}
+		case *types.Pointer:
+			walk(t.Elem())
+		case *types.Slice:
+			walk(t.Elem())
+		case *types.Array:
+			walk(t.Elem())
+		case *types.Chan:
+			walk(t.Elem())
+		case *types.Map:
+			walk(t.Key())
+			walk(t.Elem())
+		case *types.Signature:
+			walkTuple(t.Params())
+			walkTuple(t.Results())
+		case *types.Struct:
+			for i := range t.NumFields() {
+				walk(t.Field(i).Type())
+			}
+		case *types.Interface:
+			for i := range t.NumEmbeddeds() {
+				walk(t.EmbeddedType(i))
+			}
+			for i := range t.NumExplicitMethods() {
+				walk(t.ExplicitMethod(i).Type())
+			}
+		}
+	}
+	for _, t := range ts {
+		if t != nil {
+			walk(t)
+		}
+	}
+	return slices.SortedFunc(maps.Keys(seen), func(x, y *typedPkg) int { return strings.Compare(x.id, y.id) })
 }
 
 func receiverOf(fn *ssa.Function) types.Type {

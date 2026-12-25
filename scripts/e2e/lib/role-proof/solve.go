@@ -365,8 +365,11 @@ func (s *state) activate(fn *funcNode) {
 	if s.reached(fn) {
 		return
 	}
-	if !s.bin.linked[fn.pkg] {
-		defect("a fixpoint of %s entered %s, of %s, which the binary does not link", s.bin.id, fn.name(s.p.fset), fn.pkg.id)
+	switch t := s.bin.unlinked(fn); {
+	case t == fn.pkg:
+		defect("a fixpoint of %s entered %s, of %s, which the binary does not link", s.bin.id, fn.name(s.p.fset), t.id)
+	case t != nil:
+		defect("a fixpoint of %s entered %s, which takes types of %s, which the binary does not link", s.bin.id, fn.name(s.p.fset), t.id)
 	}
 	if fn.fn != nil && generic(fn.fn) {
 		defect("a fixpoint of %s entered the generic body of %s, which runs only as its instances", s.bin.id, fn.name(s.p.fset))

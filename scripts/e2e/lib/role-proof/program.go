@@ -31,6 +31,8 @@ type funcNode struct {
 	outer   *funcNode
 	results []*node
 	tmpl    *template
+	// takes is each repository package, beside pkg, whose types an instance takes.
+	takes []*typedPkg
 }
 
 func (n *funcNode) holder() *ast.FuncDecl {
