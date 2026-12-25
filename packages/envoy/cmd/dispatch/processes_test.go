@@ -292,20 +292,31 @@ func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStreamContext, durable, when string) {
 	t.Helper()
 	began := time.Now()
-	read := natsgo.Context(testwait.Context(t))
+	giveUp := testwait.Context(t)
 	var info *natsgo.ConsumerInfo
 	drained := func() bool {
-		var err error
-		if info, err = js.ConsumerInfo(bus.Stream, durable, read); err != nil {
+		read, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(giveUp))
+		if err != nil {
+			if giveUp.Err() != nil {
+				return false
+			}
 			t.Fatalf("read %s: %v", durable, err)
 		}
+		info = read
 		return info.NumPending == 0 && info.NumAckPending == 0 &&
 			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
 	}
-	if !testwait.Holds(testwait.UntilGiveUp(t), 100*time.Millisecond, drained) {
-		testwait.NoteGaveUp(t)
-		t.Fatalf("%s still has %d pending and %d awaiting acknowledgement %s, at the test's give-up %v on, its ack floor at consumer %d of stream %d against %d of %d delivered.\n%s",
-			durable, info.NumPending, info.NumAckPending, when, time.Since(began).Round(time.Millisecond),
-			info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, buffers())
+	// Each poll is a JetStream API request to the servers under test, so it runs every 100 ms, not
+	// at testwait.Poll's 10 ms as testwait.HeldBeforeGiveUp would.
+	if testwait.Holds(testwait.UntilGiveUp(t), 100*time.Millisecond, drained) {
+		return
 	}
+	testwait.NoteGaveUp(t)
+	if info == nil {
+		t.Fatalf("no reading of %s came back %s before the test's give-up, %v on.\n%s",
+			durable, when, time.Since(began).Round(time.Millisecond), buffers())
+	}
+	t.Fatalf("%s still has %d pending and %d awaiting acknowledgement %s, at the test's give-up %v on, its ack floor at consumer %d of stream %d against %d of %d delivered.\n%s",
+		durable, info.NumPending, info.NumAckPending, when, time.Since(began).Round(time.Millisecond),
+		info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, buffers())
 }
