@@ -2,13 +2,15 @@
 set -euo pipefail
 
 here=$(dirname -- "${BASH_SOURCE[0]}")
-tmp=$(mktemp -d)
-printf 'Fixture: %s\n' "$tmp"
+tmp=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/activity-preview.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
 state="$tmp/state with spaces/legion-activity-preview"
+memory="$tmp/memory with spaces/legion-activity-preview"
 first=1111111111111111111111111111111111111111
 second=2222222222222222222222222222222222222222
 bad=3333333333333333333333333333333333333333
-mkdir -p "$tmp/bin" "$state/releases"
+mkdir -p "$tmp/bin" "$state/releases" "$memory" "$state/change-effect-mirrors/acme/x.git"
+printf 'ref: refs/heads/main\n' > "$state/change-effect-mirrors/acme/x.git/HEAD"
 cp -- "${1:-$here/activity-preview.sh}" "$state/activity-preview.sh"
 
 cat > "$tmp/bin/systemctl" <<'EOF'
@@ -18,7 +20,7 @@ set -euo pipefail
 case "$2" in
     restart)
         env ACTIVITY_REVISION=wrong ACTIVITY_WEB_DIST=wrong ACTIVITY_DB_PATH=wrong \
-            ACTIVITY_DISCOVERY_DB=wrong ACTIVITY_PORT=wrong \
+            ACTIVITY_DISCOVERY_DB=wrong ACTIVITY_PORT=wrong SQLITE_TMPDIR=wrong \
             bash "$FIXTURE_STATE/activity-preview.sh" serve > "$FIXTURE_STATE/running"
         if [[ ${FIXTURE_INTERRUPT:-} == 1 ]]; then
             kill -KILL "$PPID"
@@ -46,9 +48,10 @@ while (( $# )); do
     shift
 done
 [[ -n $url ]]
-IFS=$'\t' read -r revision web model candidates port < "$FIXTURE_STATE/running"
+IFS=$'\t' read -r revision web model candidates port temporary < "$FIXTURE_STATE/running"
 [[ $web == "$FIXTURE_STATE/releases/$revision/web" ]]
-[[ $model == "$FIXTURE_STATE/read-model.sqlite" && $candidates == "$FIXTURE_STATE/candidates.sqlite" ]]
+[[ $model == "$ACTIVITY_PREVIEW_MEMORY_DIR/read-model.sqlite" && $candidates == "$FIXTURE_STATE/candidates.sqlite" ]]
+[[ $temporary == "$ACTIVITY_PREVIEW_MEMORY_DIR/tmp" && -d $temporary && ! -L $temporary ]]
 [[ $port == 8790 ]]
 if [[ $status_only == yes ]]; then
     [[ -z $header ]]
@@ -72,7 +75,12 @@ for revision in "$first" "$second" "$bad"; do
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $PWD == "$FIXTURE_STATE/releases/$ACTIVITY_REVISION" ]]
-printf '%s\t%s\t%s\t%s\t%s\n' "$ACTIVITY_REVISION" "$ACTIVITY_WEB_DIST" "$ACTIVITY_DB_PATH" "$ACTIVITY_DISCOVERY_DB" "$ACTIVITY_PORT"
+# Change effect keeps its git mirrors next to the read model; they must live on persistent disk.
+mirrors="$(dirname -- "$ACTIVITY_DB_PATH")/change-effect-mirrors"
+[[ -L $mirrors && $(readlink -- "$mirrors") == "$FIXTURE_STATE/change-effect-mirrors" ]]
+[[ $(stat -c %a -- "$(dirname -- "$ACTIVITY_DB_PATH")") == 700 ]]
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$ACTIVITY_REVISION" "$ACTIVITY_WEB_DIST" "$ACTIVITY_DB_PATH" \
+    "$ACTIVITY_DISCOVERY_DB" "$ACTIVITY_PORT" "$SQLITE_TMPDIR"
 EOF
     chmod 0755 "$release/activity-server"
     (
@@ -80,24 +88,28 @@ EOF
         find . -type f ! -path ./SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
     )
 done
+database() {
+    if [[ $1 == read-model.sqlite ]]; then printf '%s/%s' "$memory" "$1"; else printf '%s/%s' "$state" "$1"; fi
+}
 for db in read-model.sqlite candidates.sqlite; do
     bun -e 'import { Database } from "bun:sqlite";
         const db = new Database(process.argv[1]);
         db.run("CREATE TABLE evidence (value TEXT)");
         db.run("INSERT INTO evidence VALUES (?)", process.argv[2]);
-        db.close();' "$state/$db" "$db"
+        db.close();' "$(database "$db")" "$db"
     if [[ $db == candidates.sqlite ]]; then
         bun -e 'import { Database } from "bun:sqlite";
             const db = new Database(process.argv[1]);
             db.run("CREATE TABLE candidates (id INTEGER PRIMARY KEY, status TEXT NOT NULL)");
             db.run("INSERT INTO candidates VALUES (1, ?)", "dismissed");
-            db.close();' "$state/$db"
+            db.close();' "$(database "$db")"
     fi
-    cp -- "$state/$db" "$tmp/$db.before"
+    cp -- "$(database "$db")" "$tmp/$db.before"
 done
 
 fixture() {
-    env PATH="$tmp/bin:$PATH" FIXTURE_STATE="$state" FIXTURE_BAD="$bad" "$@"
+    env PATH="$tmp/bin:$PATH" FIXTURE_STATE="$state" FIXTURE_BAD="$bad" \
+        ACTIVITY_PREVIEW_MEMORY_DIR="$memory" "$@"
 }
 
 run() {
@@ -168,14 +180,66 @@ run activate "$second"
 expect_current "$second" "$first"
 
 for db in read-model.sqlite candidates.sqlite; do
-    cmp -- "$state/$db" "$tmp/$db.before"
+    cmp -- "$(database "$db")" "$tmp/$db.before"
     [[ $(bun -e 'import { Database } from "bun:sqlite";
         const db = new Database(process.argv[1], { readonly: true });
         console.log(db.query("SELECT value FROM evidence").get().value);
-        db.close();' "$state/$db") == "$db" ]]
+        db.close();' "$(database "$db")") == "$db" ]]
 done
 [[ $(bun -e 'import { Database } from "bun:sqlite";
     const db = new Database(process.argv[1], { readonly: true });
     console.log(db.query("SELECT status FROM candidates WHERE id = 1").get().status);
     db.close();' "$state/candidates.sqlite") == dismissed ]]
-printf 'PASS: verified releases survive interruption, checksum mismatch and failed activation; rollback preserved both SQLite databases\n'
+[[ $(cat -- "$state/change-effect-mirrors/acme/x.git/HEAD") == 'ref: refs/heads/main' ]]
+
+# Another account can create a name in a shared memory directory first. Refuse a link there.
+moved="$tmp/elsewhere"
+mkdir -p "$moved"
+mv -- "$memory" "$tmp/memory.saved"
+ln -s -- "$moved" "$memory"
+if fixture bash "$state/activity-preview.sh" serve; then
+    printf 'FAIL: served from a read-model directory that is a symbolic link\n' >&2
+    exit 1
+fi
+rm -- "$memory"
+mv -- "$tmp/memory.saved" "$memory"
+chmod 0755 "$memory"
+run rollback
+expect_current "$first" "$second"
+[[ $(stat -c %a -- "$memory") == 700 ]]
+
+# The git token refresh writes the command's one token atomically and keeps the old token when
+# the command fails or prints nothing usable.
+token_file="$state/secrets/git-token"
+source_command="$tmp/bin/token-source"
+cat > "$source_command" <<'EOF'
+#!/usr/bin/env bash
+case ${FIXTURE_TOKEN_MODE:-good} in
+    good) printf 'fixture-token-%s\n' "$FIXTURE_TOKEN_VALUE" ;;
+    fail) printf 'fixture-token-ignored\n'; exit 3 ;;
+    empty) printf '\n' ;;
+    lines) printf 'fixture-token-a\nfixture-token-b\n' ;;
+esac
+EOF
+chmod 0755 "$source_command"
+refresh() {
+    fixture env ACTIVITY_GIT_TOKEN_FILE="$token_file" ACTIVITY_GIT_TOKEN_COMMAND="$source_command" \
+        "$@" bash "$state/activity-preview.sh" refresh-git-token
+}
+refresh FIXTURE_TOKEN_VALUE=1 > "$tmp/refresh.out" 2>&1
+[[ $(cat -- "$token_file") == fixture-token-1 && $(stat -c %a -- "$token_file") == 600 ]]
+if grep -q fixture-token "$tmp/refresh.out"; then
+    printf 'FAIL: the refresh printed the token\n' >&2
+    exit 1
+fi
+refresh FIXTURE_TOKEN_VALUE=2
+[[ $(cat -- "$token_file") == fixture-token-2 ]]
+for mode in fail empty lines; do
+    if refresh FIXTURE_TOKEN_MODE="$mode" > /dev/null 2>&1; then
+        printf 'FAIL: the refresh accepted a token source that answered %s\n' "$mode" >&2
+        exit 1
+    fi
+    [[ $(cat -- "$token_file") == fixture-token-2 ]]
+done
+[[ -z $(find "$state/secrets" -mindepth 1 ! -name git-token) ]]
+printf 'PASS: verified releases survive interruption, checksum mismatch and failed activation; rollback preserved the read model, the candidates and the mirrors; the git token refresh keeps the last good token\n'

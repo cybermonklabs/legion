@@ -3,6 +3,9 @@ set -euo pipefail
 umask 077
 
 state=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# The read model lives in memory so that reads never wait on disk. The directory survives a
+# service restart and a rollback, but not a reboot: the writer then builds it again.
+memory=${ACTIVITY_PREVIEW_MEMORY_DIR:-/dev/shm/legion-activity-preview}
 unit=legion-activity-preview.service
 port=8790
 url="http://127.0.0.1:$port/api/preview"
@@ -34,6 +37,23 @@ verify_checksums() {
     ) | cmp -s -- "$release/SHA256SUMS" -; then
         fail "Release $1 does not match its SHA256SUMS manifest."
     fi
+}
+
+# The read model directory, its SQLite temporary directory, and the link from it to the git
+# mirrors, which stay on persistent disk because a new clone is slow and the mirrors are small.
+# The umask above makes each new directory private.
+prepare_directories() {
+    mkdir -p -- "$memory" "$state/change-effect-mirrors"
+    [[ -d $memory && ! -L $memory && -O $memory ]] ||
+        fail "The read model directory $memory must be a directory this account owns, not a link."
+    chmod 0700 -- "$memory"
+    mkdir -p -- "$memory/tmp"
+    [[ -d $memory/tmp && ! -L $memory/tmp ]] || fail "$memory/tmp must be a directory, not a link."
+    local link="$memory/change-effect-mirrors"
+    if [[ -e $link && ! -L $link ]]; then
+        fail "$link must be the link to $state/change-effect-mirrors."
+    fi
+    ln -sfn -- "$state/change-effect-mirrors" "$link"
 }
 
 read_current() {
@@ -110,7 +130,31 @@ finish() {
     exit "$status"
 }
 
+# Run the private token source and replace the token file in one rename. Change effect reads the
+# file at each git call, so a new token takes effect without a restart. The token never reaches
+# this script's output.
+refresh_git_token() {
+    local file=${ACTIVITY_GIT_TOKEN_FILE:-} source=${ACTIVITY_GIT_TOKEN_COMMAND:-} token next
+    [[ $file == /* && $source == /* && -x $source ]] ||
+        fail 'Set ACTIVITY_GIT_TOKEN_FILE and ACTIVITY_GIT_TOKEN_COMMAND (an executable) to absolute paths.'
+    mkdir -p -- "$(dirname -- "$file")"
+    token=$("$source") || fail "The git token source failed. $file keeps its last token."
+    [[ $token =~ ^[^[:space:]]+$ ]] ||
+        fail "The git token source did not print exactly one token. $file keeps its last token."
+    next=$(mktemp -- "$file.XXXXXX")
+    if ! { printf '%s\n' "$token" > "$next" && mv -f -- "$next" "$file"; }; then
+        rm -f -- "$next"
+        fail "Could not replace $file."
+    fi
+    printf 'Replaced the git token in %s\n' "$file"
+}
+
 case "${1:-}" in
+    refresh-git-token)
+        [[ $# == 1 ]] || fail 'Usage: activity-preview.sh refresh-git-token'
+        refresh_git_token
+        exit 0
+        ;;
     serve)
         [[ $# == 1 ]] || fail 'Usage: activity-preview.sh serve'
         revision=$(live_candidate)
@@ -120,15 +164,16 @@ case "${1:-}" in
         fi
         [[ -n $revision ]] || fail 'No verified preview release is installed.'
         validate_release "$revision"
+        prepare_directories
         cd -P -- "$state/releases/$revision"
         # Keep assets and the executable on the same release even if current changes.
         exec env ACTIVITY_REVISION="$revision" ACTIVITY_WEB_DIST="$PWD/web" \
-            ACTIVITY_DB_PATH="$state/read-model.sqlite" ACTIVITY_DISCOVERY_DB="$state/candidates.sqlite" \
-            ACTIVITY_PORT="$port" ./activity-server
+            ACTIVITY_DB_PATH="$memory/read-model.sqlite" ACTIVITY_DISCOVERY_DB="$state/candidates.sqlite" \
+            SQLITE_TMPDIR="$memory/tmp" ACTIVITY_PORT="$port" ./activity-server
         ;;
     activate) [[ $# == 2 ]] || fail 'Usage: activity-preview.sh activate <full Git commit hash>' ;;
     rollback) [[ $# == 1 ]] || fail 'Usage: activity-preview.sh rollback' ;;
-    *) fail 'Usage: activity-preview.sh activate <full Git commit hash> | rollback' ;;
+    *) fail 'Usage: activity-preview.sh activate <full Git commit hash> | rollback | serve | refresh-git-token' ;;
 esac
 
 exec {lock_fd}>"$state/.activation.lock"

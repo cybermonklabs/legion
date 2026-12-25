@@ -20,7 +20,10 @@ def activity_preview_targets():
         srcs = app + [
             "build-preview.sh",
             "deploy/activity-preview.sh",
+            "deploy/legion-activity-git-token.service",
+            "deploy/legion-activity-git-token.timer",
             "deploy/legion-activity-preview.service",
+            "deploy/legion-activity-preview.slice",
         ],
         command = ["bash", "build-preview.sh"],
         memory = 2300,
