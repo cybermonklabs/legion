@@ -29,6 +29,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"ClickHouse()":        ClickHouse(),
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
+		"Owner()":             Owner(),
 		"CaptureRead()":       CaptureRead(),
 		"HoldProbe()":         HoldProbe(),
 		"HoldCensus()":        HoldCensus(),

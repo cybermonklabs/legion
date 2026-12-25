@@ -65,6 +65,30 @@ func TestParseNATSServicesReadsTheIssuersAnEntryNames(t *testing.T) {
 	require.Equal(t, []NATSService{{Kind: NATSDaemon, Account: inCluster(daemonAccount), Issuers: []string{""}, AllProjects: true, Text: daemon}}, services)
 }
 
+func TestParseNATSServicesAcceptsOnlyOneKubernetesOwner(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example-ns:example-watch"
+	const valid = "owner/-/*=" + account + "=second"
+	issuers := issuersOf(t, twoIssuers)
+	services, err := ParseNATSServices(valid, issuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{
+		Kind: "owner", Account: inCluster(account), Issuers: []string{"second"}, AllProjects: true, Text: valid,
+	}}, services)
+
+	for _, invalid := range []string{
+		"owner/another/*=" + account + "=second",
+		"owner/-/-=" + account + "=second",
+		"owner/-/*=google:" + measureAccount,
+		valid + " owner/-/*=system:serviceaccount:example-ns:another-watch=first",
+	} {
+		t.Run(invalid, func(t *testing.T) {
+			_, err := ParseNATSServices(invalid, issuers)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestParseNATSServicesReadsTheIssuersAnEdgeListenersEntryNames(t *testing.T) {
 	named, unnamed := "edge-listener/edge-a/PRIV="+edgeAccount+"=second,first", "edge-listener/edge-b/OTHER="+otherEdgeAccount
 	services, err := ParseNATSServices(named+" "+unnamed, issuersOf(t, twoIssuers))
@@ -268,7 +292,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, owner, operator or probe")
 }
 
 // If this test fails because it is brittle, delete it.

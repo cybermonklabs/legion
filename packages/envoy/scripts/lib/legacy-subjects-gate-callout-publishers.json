@@ -13,6 +13,7 @@
     "operator": true,
     "ossv-find": false,
     "ossv-find-consumers": false,
+    "owner": true,
     "probe": false,
     "proof-frontier": false,
     "stepdown": false,
