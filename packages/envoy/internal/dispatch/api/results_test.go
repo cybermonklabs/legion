@@ -2459,9 +2459,15 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 type readThroughStandIn struct {
 	pem, upstream string
 	fake          *commitPullsFake
+	records       *listenerCIRig
 }
 
 func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
+	t.Helper()
+	return newReadThroughStandInWithChecks(t, nil, repos...)
+}
+
+func newReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repos ...string) readThroughStandIn {
 	t.Helper()
 	installed := map[string]bool{}
 	for _, repo := range repos {
@@ -2488,20 +2494,30 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
+	var records *listenerCIRig
+	if checks != nil {
+		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checks)
+		records = newListenerCIRig(t)
+	}
 	return readThroughStandIn{
 		pem:      fixtureAppPEM(t),
 		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
 		fake:     fake,
+		records:  records,
 	}
 }
 
 func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
-	})
+	}
+	if s.records != nil {
+		options.stagedCI, options.ciRecords = true, s.records.reader
+	}
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	return handler, database, served
 }
 
@@ -3312,6 +3328,16 @@ func (f *checkRunsFake) reads(sha string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.asked[sha]
+}
+
+func (f *checkRunsFake) allReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, asked := range f.asked {
+		total += asked
+	}
+	return total
 }
 
 func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
