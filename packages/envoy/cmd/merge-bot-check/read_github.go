@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 )
@@ -46,16 +45,22 @@ type listEnvelope struct {
 func (c *apiClient) readListPages(ctx context.Context, spec listRead, path string) (listPages, error) {
 	out := listPages{Source: cmp.Or(spec.source, path), Key: spec.key, Rows: []json.RawMessage{}, Limit: spec.limit}
 	maxPages := cmp.Or(spec.maxPages, githubPageLimit)
+	first, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return out, fmt.Errorf("GitHub %s: the list URL is invalid", out.Source)
+	}
+	query := first.URL.Query()
+	query.Set("per_page", "100")
+	query.Set("page", "1")
+	first.URL.RawQuery = query.Encode()
+	next := first.URL.String()
+	seen := make(map[string]bool)
 	for page := 1; ; page++ {
-		u, err := url.Parse(path)
-		if err != nil {
-			return out, fmt.Errorf("GitHub %s: the list URL is invalid", out.Source)
+		if seen[next] {
+			return out, fmt.Errorf("GitHub %s: the list repeats a next page link", out.Source)
 		}
-		query := u.Query()
-		query.Set("per_page", "100")
-		query.Set("page", strconv.Itoa(page))
-		u.RawQuery = query.Encode()
-		body, headers, err := c.request(ctx, http.MethodGet, u.String(), nil)
+		seen[next] = true
+		body, headers, err := c.request(ctx, http.MethodGet, next, nil)
 		if err != nil {
 			return out, err
 		}
@@ -70,7 +75,7 @@ func (c *apiClient) readListPages(ctx context.Context, spec listRead, path strin
 		}
 		out.Rows = append(out.Rows, rows...)
 		out.Pages = page
-		next, err := nextLink(headers.Get("Link"), c.github)
+		next, err = nextLink(headers.Get("Link"), c.github)
 		if err != nil || next == "" {
 			return out, err
 		}

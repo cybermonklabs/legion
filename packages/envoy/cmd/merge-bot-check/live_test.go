@@ -352,7 +352,11 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				reads = append(reads, r.URL.Path)
 				mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				next := func() { w.Header().Set("Link", fmt.Sprintf(`<%s%s?page=2>; rel="next"`, "http://"+r.Host, r.URL.Path)) }
+				next := func() {
+					q := r.URL.Query()
+					q.Set("page", "2")
+					w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
+				}
 				page := r.URL.Query().Get("page")
 				if strings.HasSuffix(r.URL.Path, "/check-runs") {
 					if q := r.URL.Query(); q.Get("check_name") != "merge-bot" || q.Get("app_id") != "5341240" || q.Get("filter") != "all" {

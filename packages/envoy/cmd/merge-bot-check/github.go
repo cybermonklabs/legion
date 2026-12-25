@@ -66,6 +66,9 @@ func requestFailed(method, path string, err error) error {
 	if errors.Is(err, errWriteRedirect) {
 		return fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
 	}
+	if errors.Is(err, errGitHubRedirectOrigin) {
+		return fmt.Errorf("GitHub %s %s: %w", method, path, errGitHubRedirectOrigin)
+	}
 	return fmt.Errorf("GitHub %s %s: request failed", method, path)
 }
 

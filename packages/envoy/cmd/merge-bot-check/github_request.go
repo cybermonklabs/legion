@@ -13,8 +13,24 @@ import (
 	"time"
 )
 
+var errGitHubRedirectOrigin = errors.New("refusing GitHub's redirect to another origin")
+
 func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	resp, sent, err := c.respond(ctx, c.http, method, path, body)
+	client := *c.http
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		first := via[0].URL
+		if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+			return errGitHubRedirectOrigin
+		}
+		if c.http.CheckRedirect != nil {
+			return c.http.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	resp, sent, err := c.respond(ctx, &client, method, path, body)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -29,7 +45,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 func (c *apiClient) respond(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, string, error) {
 	canRenew := true
 	for {
-		held, err := c.budget.pace(ctx, path)
+		held, err := c.budget.pace(ctx, strings.TrimPrefix(path, c.github))
 		if err != nil {
 			return nil, "", err
 		}

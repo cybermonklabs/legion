@@ -2,11 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -572,5 +576,70 @@ func TestStrictShapesRoundTrip(t *testing.T) {
 				t.Fatalf("a recording of the record differs:\n%s\n%s", recorded, rerecorded)
 			}
 		})
+	}
+}
+
+func TestReadListPagesFollowsTheServerCursor(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/runs" && r.URL.Query().Get("page") == "1":
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/42/runs?after=cursor>; rel="next"`, r.Host))
+			_, _ = fmt.Fprint(w, `{"total_count":2,"items":[{"id":1}]}`)
+		case r.URL.Path == "/repositories/42/runs" && r.URL.Query().Get("after") == "cursor":
+			_, _ = fmt.Fprint(w, `{"total_count":2,"items":[{"id":2}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := apiClient{github: srv.URL, http: srv.Client()}
+	pages, err := c.readListPages(t.Context(), listRead{key: "items"}, "/runs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, g := listRows[strictOpenShape](pages, false)
+	if len(g) != 0 || len(rows) != 2 || rows[0].ID != 1 || rows[1].ID != 2 {
+		t.Fatalf("read %+v, gaps %v; want IDs 1 and 2 from both pages", rows, g)
+	}
+}
+
+func TestReadListPagesRejectsARepeatedNextLink(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s/runs?page=1&per_page=100>; rel="next"`, r.Host))
+		_, _ = fmt.Fprint(w, `[{"id":1}]`)
+	}))
+	defer srv.Close()
+	c := apiClient{github: srv.URL, http: srv.Client()}
+	_, err := c.readListPages(t.Context(), listRead{maxPages: 3}, "/runs")
+	if err == nil || requests.Load() != 1 || !strings.Contains(err.Error(), "repeats") {
+		t.Fatalf("read made %d requests and returned %v; want a repeated link error without rereading the page", requests.Load(), err)
+	}
+}
+
+func TestReadListPagesRefusesAnOffOriginRedirect(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = fmt.Fprint(w, `{"total_count":2,"items":[{"id":2}]}`)
+	}))
+	defer foreign.Close()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			http.Redirect(w, r, foreign.URL+"/runs", http.StatusFound)
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s/runs?page=2>; rel="next"`, r.Host))
+		_, _ = fmt.Fprint(w, `{"total_count":2,"items":[{"id":1}]}`)
+	}))
+	defer api.Close()
+	c := apiClient{github: api.URL, http: api.Client(), githubToken: "test-token"}
+	_, err := c.readListPages(t.Context(), listRead{key: "items"}, "/runs")
+	if err == nil || !strings.Contains(err.Error(), "redirect") || requests.Load() != 0 {
+		t.Fatalf("read returned %v and sent %d requests to the other origin; want a redirect error without a request", err, requests.Load())
 	}
 }
