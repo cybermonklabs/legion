@@ -7,6 +7,7 @@ import {
   createReader,
   StoreIncompleteError,
   type StoreReader,
+  StoreResponseError,
   StoreUnavailableError,
 } from "./store";
 
@@ -243,6 +244,42 @@ test("a read sends its query ID and each retry sends its own", async () => {
     );
     expect(rows).toEqual([{ value: 1 }]);
     expect(ids).toEqual(["ask-1", "ask-1-retry2"]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
+test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
+  const refusal =
+    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.40 GiB, maximum: 1.40 GiB. (MEMORY_LIMIT_EXCEEDED)";
+  let body = refusal;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(`${body}\n`, {
+        status: 500,
+        headers: { "X-ClickHouse-Exception-Code": "241" },
+      }),
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+  const query = async () => {
+    const error = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, new AbortController().signal)
+    ).catch((cause: unknown) => cause);
+    if (!(error instanceof StoreResponseError)) throw new Error("The store read did not fail.");
+    return error;
+  };
+  try {
+    const refused = await query();
+    expect(refused).toBeInstanceOf(StoreResponseError);
+    expect(refused.clickHouseCode).toBe(241);
+    expect(refused.storeText).toBe(refusal);
+    expect(refused.message).not.toContain("DB::Exception");
+    body = "x".repeat(100_000);
+    const long = await query();
+    expect(long.storeText.length).toBeLessThan(2_100);
+    expect(long.message).not.toContain("xxxx");
   } finally {
     await store.stop(true);
   }

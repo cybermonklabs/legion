@@ -11,10 +11,12 @@ export type StoreReader = <T>(
   queryId?: string
 ) => AsyncIterable<T>;
 
+/** A read the store answered with an error. `storeText` keeps the start of the store's own text. */
 export class StoreResponseError extends Error {
   constructor(
     readonly status: number,
-    readonly clickHouseCode?: number
+    readonly clickHouseCode?: number,
+    readonly storeText = ""
   ) {
     super(
       clickHouseCode === undefined
@@ -22,6 +24,25 @@ export class StoreResponseError extends Error {
         : `The activity store read failed (ClickHouse ${clickHouseCode}).`
     );
   }
+}
+
+const storeTextChars = 2_000;
+
+async function errorText(response: Response) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const utf8 = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length < storeTextChars) {
+      const next = await reader.read();
+      if (next.done) break;
+      text += utf8.decode(next.value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return text.trim().slice(0, storeTextChars);
 }
 
 /**
@@ -249,11 +270,11 @@ export function createReader(
         redirect: "error",
       });
       if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code") || !response.body) {
-        await response.body?.cancel();
         const code = response.headers.get("X-ClickHouse-Exception-Code");
         throw new StoreResponseError(
           response.status,
-          code && /^\d+$/.test(code) ? Number(code) : undefined
+          code && /^\d+$/.test(code) ? Number(code) : undefined,
+          await errorText(response)
         );
       }
       // The server's own count of the answer's rows, when the door passes it on (it does).

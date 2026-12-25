@@ -1,0 +1,94 @@
+import { expect, test } from "bun:test";
+import {
+  type PullCounts,
+  type PullRow,
+  pullsCoverageSources,
+} from "../../../../server/surfaces/pulls/contract";
+import type { Receipt } from "../../../../shared/contract";
+import { absentSentence, absentSources, dashRows } from "./coverage";
+
+type Source = keyof typeof pullsCoverageSources;
+
+function receipt(unknown: readonly Source[]): Receipt {
+  return {
+    scope: { kind: "all" },
+    window: { from: "2026-12-24T00:00:00.000Z", to: "2026-12-25T00:00:00.000Z" },
+    label: "All projects",
+    generation: "g",
+    publishedAt: "2026-12-25T00:00:00.000Z",
+    refreshError: null,
+    coverage: (Object.keys(pullsCoverageSources) as Source[]).map((source) => ({
+      source: pullsCoverageSources[source],
+      host: null,
+      through: unknown.includes(source) ? null : "2026-12-25T00:00:00.000Z",
+      state: unknown.includes(source) ? "unknown" : "partial",
+      detail: null,
+    })),
+  };
+}
+
+test("only a source unknown for the whole selection is absent", () => {
+  expect([...absentSources(receipt([]))]).toEqual([]);
+  expect([...absentSources(receipt(["attempts", "jobs"]))]).toEqual(["attempts", "jobs"]);
+  expect([...absentSources(receipt(["credit", "states"]))]).toEqual([]);
+  expect([...absentSources(undefined)]).toEqual([]);
+});
+
+test("a sentence appears only when a unit with a column has no record, and it names the set", () => {
+  expect(absentSentence(new Set())).toBeUndefined();
+  expect(absentSentence(new Set(["unresolved"] as const))).toBeUndefined();
+  const jobs = absentSentence(absentSources(receipt(["jobs"])));
+  const workflow = absentSentence(absentSources(receipt(["jobs", "attempts"])));
+  expect(jobs).toBeDefined();
+  expect(workflow).toBeDefined();
+  expect(workflow).not.toBe(jobs);
+});
+
+test("a row has a dash when a shown unit has no record, unless the row has no GitHub record", () => {
+  const known: PullCounts = {
+    reviews: 1,
+    decisions: 0,
+    attempts: 0,
+    requests: 0,
+    jobs: 2,
+    unresolved: 0,
+  };
+  const row = (
+    number: number,
+    counts: Partial<PullCounts>,
+    title: string | null = "Change"
+  ): PullRow => ({
+    repo: "demo/pull-receipts",
+    number,
+    title,
+    state: "open",
+    decision: null,
+    updatedAt: null,
+    issues: ["DEMO-1"],
+    counts: { ...known, ...counts },
+    failedJobs: 0,
+    changesRequested: 0,
+  });
+  const rows = [
+    row(1, {}),
+    row(2, { attempts: null }),
+    row(3, { jobs: null, requests: null }),
+    row(4, { unresolved: null }),
+  ];
+  expect(dashRows(rows, ["reviews", "decisions", "attempts", "jobs"])).toBe(2);
+  expect(dashRows(rows, ["reviews", "decisions", "jobs"])).toBe(1);
+  const nothing = {
+    ...row(5, {}, null),
+    counts: {
+      reviews: null,
+      decisions: null,
+      attempts: null,
+      requests: null,
+      jobs: null,
+      unresolved: null,
+    },
+    failedJobs: null,
+    changesRequested: null,
+  };
+  expect(dashRows([nothing], ["reviews", "decisions", "attempts", "jobs"])).toBe(0);
+});
