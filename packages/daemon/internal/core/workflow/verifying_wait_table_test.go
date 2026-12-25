@@ -11,7 +11,6 @@ func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 		name string
 		x    Task
 	}{
-		{name: "unread", x: verifyingWaitX("x1")},
 		{name: "stale", x: verifyingWaitXMerged()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

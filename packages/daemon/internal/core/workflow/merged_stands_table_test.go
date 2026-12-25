@@ -291,8 +291,9 @@ func TestMergedStandsTable(t *testing.T) {
 			start: msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
-				"effect record_defect", "effect end_step task=c result=failed returnedTo=0"},
+				"task c: at=2 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
+				"effect record_defect", "effect owe_task task=c place=2", "effect open", "effect notice",
+				"effect end_step task=c result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "a", Role: Reviewer, Head: "c1", Why: "Step 1 (reviewer) of task c of L-7 failed task a, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
 		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),

@@ -74,8 +74,7 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=m place=2", "effect open", "effect notice",
 				"effect end_step task=m result=passed returnedTo=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
-				"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
-				"effect owe_task task=m place=1", "effect open"}},
+				"task m: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=0"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

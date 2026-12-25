@@ -468,9 +468,9 @@ func attestSequences() []sequence {
 			"the core reads the report at the step its task stands at, with the claim's newest run as its own, and leaves it to rule 14c"),
 
 		{
-			name: "an attester's pass keeps its evidence, and each input it completes is done",
+			name:    "an attester's pass keeps its evidence, and each input it completes is done",
 			control: "the evidence is not kept; or the pass records no head; or finishAttested makes no input done",
-			start: attesting(),
+			start:   attesting(),
 			steps: []step{{NewReport(200, cReport(nil)), with(attesting(), func(s *State) {
 				s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
 				s.Rows = []Row{cRow(cReport(nil), 200)}
