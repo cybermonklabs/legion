@@ -91,16 +91,19 @@ func TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertQueuedAgainAfterAQueueFail
 	}
 }
 
-// The outbox runs the owner's row again after the message and the alert were queued (its finish
-// lost), and then a restarted daemon's outbox runs over the same store: Dispatch takes one message
-// and the alert topic one alert, and no second row of either is queued.
+// The run that queues the message and the alert ends the owner's row in the same write. A second run
+// of that row, and then a restarted daemon's outbox over the same store, queue no second row of
+// either: Dispatch takes one message and the alert topic one alert.
 func TestAHeldRefreshTellsItsOwnerByOneMessageAndOneAlertAcrossARunAgainAndARestart(t *testing.T) {
 	t.Parallel()
 	r := newUnheardRig(t, unheardOptions{})
 	row := r.queue(unheardIssue, unheardIssueTelling())
 	r.runLost(row)
 	if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
-		t.Fatalf("after the run whose finish was lost, message rows %v and alert rows %v; want one each", messages, alerts)
+		t.Fatalf("after the run that ended the telling, message rows %v and alert rows %v; want one each", messages, alerts)
+	}
+	if tellings := r.tellings(); len(tellings) != 0 {
+		t.Fatalf("after the run that ended the telling, its rows %v; want the row ended with the write", tellings)
 	}
 	r.runLost(row)
 	r.runner = r.newRunner(r.runner.records)

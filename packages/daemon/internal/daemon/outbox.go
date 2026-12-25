@@ -547,14 +547,18 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			}
 			payload = decoded
 		}
-		if owners, ok := payload.(record.Notice); ok {
-			notice, key := owners.Published(row.ID)
-			if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the listener refused the message itself"); err != nil {
-				return err
-			}
-		}
 		told := func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
+		}
+		if owners, ok := payload.(record.Notice); ok && owners.Kind == record.RefreshHeldNotice {
+			notice, key := owners.Published(row.ID)
+			err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the listener refused the message itself",
+				func(ctx context.Context, tx pgx.Tx) error { return r.finishRefusedRow(ctx, tx, row, told) })
+			if errors.Is(err, record.ErrOutboxLeaseLost) {
+				r.logWait(ctx, slog.LevelInfo, row, err.Error())
+				return nil
+			}
+			return err
 		}
 		if noReader := r.refusedNoReaderEnd(row, payload, kept); noReader != nil {
 			return r.endRefusedNoReader(ctx, row, noReader, told)
@@ -2013,7 +2017,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if errors.Is(err, errNoticeUnroutable) {
 		notice, key := payload.Published(row.ID)
-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the issue has no architect the notice can reach"); err != nil {
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the issue has no architect the notice can reach", r.endsTold(row)); err != nil {
 			return err
 		}
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
@@ -2103,7 +2107,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "the architect stopped with its finished tree"); err != nil {
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "the architect stopped with its finished tree", r.endsTold(row)); err != nil {
 			return err
 		}
 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
@@ -2114,7 +2118,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
 	}
 	if waitsOnSuspendedOwner(lingers, owner) {
-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended", keepsRow(row)); err != nil {
 			return err
 		}
 	}

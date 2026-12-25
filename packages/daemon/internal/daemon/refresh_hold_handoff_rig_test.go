@@ -94,6 +94,7 @@ func wantReasonSentences(t *testing.T, what, reason string, sentences []string) 
 }
 
 type unheardListener struct {
+	during    func()
 	mu        sync.Mutex
 	holders   map[string][2]string
 	refusals  map[string]error
@@ -114,6 +115,10 @@ func (l *unheardListener) PublishKept(_ context.Context, topic, message string, 
 }
 
 func (l *unheardListener) answer(published outboxPublish) error {
+	if during := l.during; during != nil {
+		l.during = nil
+		during()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.attempts[published.topic]++
@@ -323,8 +328,10 @@ func (r *unheardRig) queue(issue string, notice record.Notice) record.OutboxRow 
 	r.t.Helper()
 	row := mustOutboxRow(r.t, issue, notice, r.clock)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		row.ID, err = r.records.EnqueueID(ctx, tx, row)
-		return err
+		if row.ID, err = r.records.EnqueueID(ctx, tx, row); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, "select created_at from outbox where id = $1", row.ID).Scan(&row.CreatedAt)
 	}); err != nil {
 		r.t.Fatalf("enqueue %s's %s row: %v", issue, notice.Kind, err)
 	}

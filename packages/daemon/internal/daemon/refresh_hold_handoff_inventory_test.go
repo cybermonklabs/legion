@@ -106,7 +106,7 @@ func writtenBefore(path []ast.Node) bool {
 }
 
 // Every place the daemon ends a notice undelivered to its owner calls the writer of a telling its
-// owner did not take before it ends the row. The endings are read from the package's own source,
+// owner did not take. The endings are read from the package's own source,
 // not listed here: each write of how a notice ended for its architect (noReaderNoticeEnded and
 // noReaderRecordEnded with store.NoReaderArchitect), finishRefused's branch for a message the
 // listener refused, gated on the owner's notice row, and deliverNotice's check of an owner whose

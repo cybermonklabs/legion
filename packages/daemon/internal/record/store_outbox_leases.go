@@ -158,6 +158,17 @@ func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding W
 	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
 }
 
+func LockLeased(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, "select from outbox where id = $1 and "+heldUnder("$2")+" for no key update", row.ID, row.LeaseToken)
+	if err != nil {
+		return fmt.Errorf("lock outbox row %d under its lease: %w", row.ID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("lock outbox row %d under its lease: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
 	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"notice_recorded":true}'::jsonb
 		where id = $1 and `+heldUnder("$2")+` and first_publish is not null
