@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"os"
@@ -180,6 +181,7 @@ type flowLive struct {
 	ticks     chan time.Time
 	limits    bool
 	reference bool
+	logs      *syncBuffer
 }
 
 type flowEnvelope struct {
@@ -277,7 +279,11 @@ func (r *flowLive) boot() {
 	if r.ticks != nil {
 		o.controllerTicks = r.ticks
 	}
-	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
+	log := r.log()
+	if r.logs != nil {
+		log = slog.New(slog.NewJSONHandler(r.logs, nil))
+	}
+	r.d = startDaemonLogging(r.t, r.cfg, o, log)
 }
 
 func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {

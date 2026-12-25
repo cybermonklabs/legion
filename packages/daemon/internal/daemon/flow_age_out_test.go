@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"slices"
 	"strconv"
@@ -23,7 +24,8 @@ func TestFlowAgeOutTimerArmsAtTheDeliveryDeadline(t *testing.T) {
 	cfg.Project = project
 	cfg.Projects = map[string]config.Project{project: {FlowTargetHours: map[string]*big.Rat{liveRepo: big.NewRat(48, 1)}}}
 	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
-	r := &flowLive{liveProof: newLiveProofWithConfig(t, cfg, false, true), clock: flowAgeTestClock{clock}}
+	logs := &syncBuffer{}
+	r := &flowLive{liveProof: newLiveProofWithConfig(t, cfg, false, true), clock: flowAgeTestClock{clock}, logs: logs}
 	r.boot()
 	r.move(1, "todo", 2)
 	r.waitSlot(key)
@@ -39,7 +41,8 @@ func TestFlowAgeOutTimerArmsAtTheDeliveryDeadline(t *testing.T) {
 		t.Fatalf("delivery before age-out: got %v (%v), want one delivered run", deliveredAt, err)
 	}
 	deadline := deliveredAt.Add(24 * time.Hour)
-	testwait.Until(t, "the daemon to arm an admission pass at the delivery's deadline", func() ([]time.Time, bool) {
+	testwait.Until(t, fmt.Sprintf("the daemon to arm an admission pass at the delivery's deadline %s (the last read is every armed timer)",
+		deadline.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
 		timers := clock.Armed()
 		return timers, slices.ContainsFunc(timers, deadline.Equal)
 	})
@@ -52,14 +55,25 @@ func TestFlowAgeOutTimerArmsAtTheDeliveryDeadline(t *testing.T) {
 		}
 		return n
 	}
-	if got := wakes(); got != 0 {
-		t.Fatalf("before age-out: got %d deadline passes, want 0", got)
+	deadlinePasses := func() []map[string]any {
+		t.Helper()
+		return slices.DeleteFunc(loggedMessages(t, logs.String(), "admission: pass"), func(line map[string]any) bool {
+			return line["fact"] != "intake.FlowDeadline"
+		})
+	}
+	if got, passes := wakes(), deadlinePasses(); got != 0 || len(passes) != 0 {
+		t.Fatalf("before age-out: got %d deadline facts and admission passes %v, want none", got, passes)
 	}
 	r.wantDelivered("before age-out", run)
 	clock.Set(deadline)
 	testwait.Until(t, "the timer alone to commit the admission pass at age-out", func() (int, bool) {
 		got := wakes()
 		return got, got == 1
+	})
+	testwait.Until(t, fmt.Sprintf("the admission pass of the FlowDeadline fact at %s to run in the live daemon (log line admission: pass with fact intake.FlowDeadline)",
+		deadline.Format(time.RFC3339Nano)), func() ([]map[string]any, bool) {
+		passes := deadlinePasses()
+		return passes, len(passes) == 1
 	})
 	r.wantDelivered("at age-out")
 	wantFlowTargetReading(t, r.state(), liveRepo, 48, 1)
