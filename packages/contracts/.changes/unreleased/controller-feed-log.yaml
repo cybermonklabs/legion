@@ -1,0 +1,4 @@
+kind: Changed
+body: The Dispatch HTTP event logs omit copies addressed to a project’s controller role. Ordinary issue, document, and project events remain in the logs.
+custom:
+  Issue: INFRA-9487

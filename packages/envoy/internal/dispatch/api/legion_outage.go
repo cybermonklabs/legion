@@ -162,7 +162,11 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockIssueOwnersThenProjects(ctx, tx, []store.Owner{store.IssueOwner(issue)}, []store.Owner{store.ProjectOwner(project)}); err != nil {
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

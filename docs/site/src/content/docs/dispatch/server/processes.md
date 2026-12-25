@@ -65,6 +65,7 @@ Use a stop-before-start deployment for the writer.
 Stop all Dispatch processes that lack the writer's read filter before any process starts writing feed copies.
 This prevents both exposure in the global event log and conflicting owner lock orders.
 One replica uses `Recreate`.
+For multiple replicas, use [`replaceUnderHold`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule) during the writer hold to stop the old pods before starting their replacements.
 After any feed copy commits, roll back only to a build with the read filter.
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**

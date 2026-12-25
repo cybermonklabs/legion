@@ -228,7 +228,6 @@ func TestTheGlobalReadsLeaveControllerCopiesOnTheirRoleRoute(t *testing.T) {
 		map[string]string{"key": "OTHER", "name": "Bob's project"}, "bob"), http.StatusCreated)
 	requireTaken(t, "Alice's project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": "FEED", "name": "Alice's project"}, "alice"), http.StatusCreated)
-	seedExec(t, rig.database, "publish the FEED controller", `insert into project_controllers (project_key, publication_revision) values ('FEED', 0)`)
 	client := rig.dialBuild(t, "dev", asUser("bob"))
 	since := subscribeEvents(t, client, "live", nil)
 

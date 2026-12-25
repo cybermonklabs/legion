@@ -447,8 +447,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	var chain []string
 	if input.Status != nil || parentProvided {
 		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, issueOwners, projectOwners)
-	} else {
-		err = store.LockIssueOwnersThenProjects(ctx, tx, issueOwners, projectOwners)
+	} else if err = store.LockOwners(ctx, tx, issueOwners...); err == nil {
+		err = store.LockOwners(ctx, tx, projectOwners...)
 	}
 	if err != nil {
 		return issueWriteResult{}, err

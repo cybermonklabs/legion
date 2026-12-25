@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,12 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func publishedFeedProjects(t *testing.T) *controllerAPIRig {
+func newFeedRig(t *testing.T) *controllerAPIRig {
 	t.Helper()
-	rig := newControllerAPIRig(t, testServerOptions{settle: time.Hour})
-	rig.publishRevision(t, brokerTestProject, nil, 0)
-	rig.publishRevision(t, otherControllerProject, new("board-controller"), 1)
-	return rig
+	return newControllerAPIRig(t, testServerOptions{settle: time.Hour})
 }
 
 func feedIssuePatch(t *testing.T, rig *controllerAPIRig, issue string, body map[string]any) {
@@ -115,7 +114,7 @@ func feedLevel(issue model.Issue, field string, before, after *string) model.Con
 
 func TestAnIssueCreateSendsOneCreatedCopy(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	feedPriority(t, rig, "parent-work", "Parent work")
 	feedPriority(t, rig, "child-work", "Child work")
 	parent := rig.issue(t, otherControllerProject, "Parent in the other project", map[string]any{"priority": 2, "advances": []string{"parent-work"}})
@@ -134,7 +133,7 @@ func TestAnIssueCreateSendsOneCreatedCopy(t *testing.T) {
 
 func TestACloseSendsOneClosedCopy(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	parent := rig.issue(t, otherControllerProject, "Parent of the closed issue", nil)
 	issue := rig.issue(t, brokerTestProject, "Close this child", map[string]any{"parent": parent.Key})
 	from := lastEventID(t, rig.database)
@@ -153,7 +152,7 @@ func TestACloseSendsOneClosedCopy(t *testing.T) {
 
 func TestALevelChangeSendsOneCopyPerProjectForTheWholeCascade(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	ancestor := rig.issue(t, brokerTestProject, "Source of the priority level", map[string]any{"priority": 2})
 	parent := rig.issue(t, brokerTestProject, "Root of the cascade", map[string]any{"parent": ancestor.Key})
 	children := []model.Issue{
@@ -176,7 +175,7 @@ func TestALevelChangeSendsOneCopyPerProjectForTheWholeCascade(t *testing.T) {
 
 func TestATitleChangeReachesEachMemberProject(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	seedExec(t, rig.database, "completed membership fill", `update priority_members_fill set done = true`)
 	const id = "release"
 	feedPriority(t, rig, id, "Release candidate")
@@ -195,7 +194,7 @@ func TestATitleChangeReachesEachMemberProject(t *testing.T) {
 
 func TestAMembershipChangeReachesOnlyTheProjectWhoseMemberMoved(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	feedPriority(t, rig, "old-work", "Work before the move")
 	feedPriority(t, rig, "new-work", "Work after the move")
 	old := rig.issue(t, otherControllerProject, "Former parent", map[string]any{"advances": []string{"old-work"}})
@@ -218,7 +217,7 @@ func TestAMembershipChangeReachesOnlyTheProjectWhoseMemberMoved(t *testing.T) {
 
 func TestADeleteReachesThePreDeleteMemberProjects(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	seedExec(t, rig.database, "completed membership fill", `update priority_members_fill set done = true`)
 	const id = "retire"
 	feedPriority(t, rig, id, "Retire this priority")
@@ -236,7 +235,7 @@ func TestADeleteReachesThePreDeleteMemberProjects(t *testing.T) {
 
 func TestMemberProjectsBeforeTheFillIsDone(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	const id = "unfilled"
 	feedPriority(t, rig, id, "Before filling")
 	parent := rig.issue(t, brokerTestProject, "Own member", map[string]any{"advances": []string{id}})
@@ -251,7 +250,7 @@ func TestMemberProjectsBeforeTheFillIsDone(t *testing.T) {
 
 func TestAPriorityCreateSendsNothing(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	from := lastEventID(t, rig.database)
 	feedPriority(t, rig, "new-priority", "A priority without members")
 	if n := countRows(t, rig.database, `select count(*) from events where id > $1 and type = 'priority.updated'`, from); n != 1 {
@@ -262,7 +261,7 @@ func TestAPriorityCreateSendsNothing(t *testing.T) {
 
 func TestStatusCommentPlanAndOwnerEditsSendNothing(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	const id = "quiet"
 	feedPriority(t, rig, id, "Quiet priority")
 	issue := rig.issue(t, brokerTestProject, "Ordinary issue updates", map[string]any{"advances": []string{id}, "priority": 1})
@@ -306,7 +305,7 @@ func TestAProjectWithoutAControllerPublicationQueuesItsFeed(t *testing.T) {
 
 func TestACloseWithALevelEditIsOneCopy(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	issue := rig.issue(t, brokerTestProject, "Close and reprioritize", map[string]any{"priority": 3})
 	from := lastEventID(t, rig.database)
 	feedIssuePatch(t, rig, issue.Key, map[string]any{"status": "done", "priority": 1})
@@ -320,7 +319,7 @@ func TestACloseWithALevelEditIsOneCopy(t *testing.T) {
 
 func TestAFailedWriteLeavesNoCopy(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	issue := rig.issue(t, brokerTestProject, "Refuse this close at commit", nil)
 	from := lastEventID(t, rig.database)
 	seedExec(t, rig.database, "deferred feed refusal", `
@@ -349,7 +348,7 @@ func TestAFailedWriteLeavesNoCopy(t *testing.T) {
 
 func TestAnIssueImportReplaySendsNoSecondCopy(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	from := lastEventID(t, rig.database)
 	body := controllerIssueBody(brokerTestProject, "Import this issue once", map[string]any{"external": "example/widgets#147"})
 	for _, status := range []int{http.StatusCreated, http.StatusOK} {
@@ -363,7 +362,7 @@ func TestAnIssueImportReplaySendsNoSecondCopy(t *testing.T) {
 
 func TestAPriorityTitleAndRankEditGivesOneCopyWithBothValues(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	feedPriority(t, rig, "first", "Already first")
 	feedPriority(t, rig, "moved", "Old title")
 	rig.issue(t, brokerTestProject, "Member of moved only", map[string]any{"advances": []string{"moved"}})
@@ -392,7 +391,7 @@ func TestAPriorityTitleAndRankEditGivesOneCopyWithBothValues(t *testing.T) {
 
 func TestAFeedWriteAndAProjectWriteDoNotDeadlock(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	parent := rig.issue(t, brokerTestProject, "Root that changes level", map[string]any{"priority": 1})
 	rig.issue(t, otherControllerProject, "Child taking the new level", map[string]any{"parent": parent.Key})
 	from := lastEventID(t, rig.database)
@@ -413,17 +412,24 @@ func TestAFeedWriteAndAProjectWriteDoNotDeadlock(t *testing.T) {
 	}
 }
 
+func seedIssueNumberWithLargerOwnerHash(t *testing.T, database *store.Store, project store.Owner) {
+	t.Helper()
+	var number int
+	keyPattern := store.IssueOwner(project.Key + "-__number__").LockKey()
+	if err := database.Pool.QueryRow(t.Context(), `
+		select n from generate_series(1, 10000) n
+		where hashtext(replace($1, '__number__', n::text)) > hashtext($2) order by n limit 1
+	`, keyPattern, project.LockKey()).Scan(&number); err != nil {
+		t.Fatalf("choose an issue whose lock hash sorts after the project: %v", err)
+	}
+	seedExec(t, database, "select the adverse issue number", `update projects set next_number = $2 where key = $1`, project.Key, number)
+}
+
 func TestAFeedPatchAndAMovingThreadReadDoNotDeadlock(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	project := store.ProjectOwner(brokerTestProject)
-	var number int
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select n from generate_series(1, 10000) n
-		where hashtext('issue:' || $1::text || '-' || n) > hashtext($2) limit 1`, brokerTestProject, project.LockKey()).Scan(&number); err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, rig.database, "the project hash sorts before its issue hash", `update projects set next_number = $2 where key = $1`, brokerTestProject, number)
+	seedIssueNumberWithLargerOwnerHash(t, rig.database, project)
 	issue := rig.issue(t, brokerTestProject, "Close during an Inbox mark", nil)
 	comment := createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "Ready?"}, "alice")
 	reply := sessionComment(t, rig.handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": comment.ID})
@@ -473,15 +479,9 @@ func TestAFeedPatchAndAMovingThreadReadDoNotDeadlock(t *testing.T) {
 
 func TestAFeedPatchLocksIssueBeforeItsProjectRegardlessOfHashOrder(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	project := store.ProjectOwner(brokerTestProject)
-	var number int
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select n from generate_series(1, 10000) n
-		where hashtext('issue:' || $1::text || '-' || n) > hashtext($2) limit 1`, brokerTestProject, project.LockKey()).Scan(&number); err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, rig.database, "select an issue number whose owner lock follows its project", `update projects set next_number = $2 where key = $1`, brokerTestProject, number)
+	seedIssueNumberWithLargerOwnerHash(t, rig.database, project)
 	issue := rig.issue(t, brokerTestProject, "Issue whose owner locks after its project", nil)
 	issueOwner := store.IssueOwner(issue.Key)
 	blocked := make(chan *httptest.ResponseRecorder, 1)
@@ -516,19 +516,7 @@ func proveFeedWriterLockOrder(t *testing.T, database *store.Store, first, later 
 	if held := try(database.Pool, first); len(held) != 0 {
 		t.Fatalf("control expected another transaction not to be able to lock %s", first.LockKey())
 	}
-	answer := start()
-	testwait.Until(t, "the writer to wait on "+first.LockKey(), func() (int, bool) {
-		select {
-		case response := <-answer:
-			t.Fatalf("writer answered %d before acquiring %s: %s", response.Code, first.LockKey(), response.Body.String())
-		default:
-		}
-		waiters, err := storetest.LockWaiters(t.Context(), tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiters, waiters >= 1
-	})
+	waitForFeedWriterOwner(t, tx, first, start())
 	if held := try(tx, later); len(held) != 1 {
 		t.Fatalf("the waiting writer already holds %s ahead of %s", later.LockKey(), first.LockKey())
 	}
@@ -537,31 +525,68 @@ func proveFeedWriterLockOrder(t *testing.T, database *store.Store, first, later 
 	}
 }
 
-func TestAPriorityFeedLocksAllMemberProjectsInHashOrder(t *testing.T) {
+func waitForFeedWriterOwner(t *testing.T, holder pgx.Tx, owner store.Owner, answer <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	testwait.Until(t, "the writer to wait on "+owner.LockKey(), func() (int, bool) {
+		select {
+		case response := <-answer:
+			t.Fatalf("writer answered %d before acquiring %s: %s", response.Code, owner.LockKey(), response.Body.String())
+		default:
+		}
+		waiters, err := storetest.LockWaiters(t.Context(), holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiters, waiters >= 1
+	})
+}
+
+func TestAPriorityFeedLocksEveryMemberBeforeRecordingTheEdit(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	feedPriority(t, rig, "shared-order", "Shared priority")
 	rig.issue(t, brokerTestProject, "First project's member", map[string]any{"advances": []string{"shared-order"}})
 	rig.issue(t, otherControllerProject, "Second project's member", map[string]any{"advances": []string{"shared-order"}})
-	first, later := store.ProjectOwner(brokerTestProject), store.ProjectOwner(otherControllerProject)
-	var firstHash, laterHash int32
-	if err := rig.database.Pool.QueryRow(t.Context(), `select hashtext($1), hashtext($2)`, first.LockKey(), later.LockKey()).Scan(&firstHash, &laterHash); err != nil {
-		t.Fatal(err)
+	eventID := func(t *testing.T) int64 {
+		t.Helper()
+		var id int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select pg_sequence_last_value(pg_get_serial_sequence('events', 'id')::regclass)
+		`).Scan(&id); err != nil {
+			t.Fatalf("read the last allocated event ID: %v", err)
+		}
+		return id
 	}
-	if firstHash == laterHash {
-		t.Fatal("control projects must have different advisory keys")
+	for _, project := range []string{brokerTestProject, otherControllerProject} {
+		t.Run(project, func(t *testing.T) {
+			ctx := t.Context()
+			holder, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			owner := store.ProjectOwner(project)
+			if err := store.LockOwner(ctx, holder, owner); err != nil {
+				t.Fatal(err)
+			}
+			before := eventID(t)
+			answer := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answer <- rig.asPerson(t, http.MethodPatch, "/api/v1/priorities/shared-order", map[string]any{"title": "Shared priority after " + project})
+			}()
+			waitForFeedWriterOwner(t, holder, owner, answer)
+			if allocated := eventID(t); allocated != before {
+				t.Errorf("the edit allocated event ID %d while waiting on %s; the last ID before the edit was %d", allocated, project, before)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireTaken(t, "edit the priority after the project unlocks", awaitResponse(t, answer), http.StatusOK)
+			if allocated := eventID(t); allocated <= before {
+				t.Errorf("the edit allocated no event after %s unlocked", project)
+			}
+		})
 	}
-	if firstHash > laterHash {
-		first, later = later, first
-	}
-	answer := make(chan *httptest.ResponseRecorder, 1)
-	proveFeedWriterLockOrder(t, rig.database, first, later, func() <-chan *httptest.ResponseRecorder {
-		go func() {
-			answer <- rig.asPerson(t, http.MethodPatch, "/api/v1/priorities/shared-order", map[string]any{"title": "Rename the shared priority"})
-		}()
-		return answer
-	})
-	requireTaken(t, "write the priority after the lower project unlocks", awaitResponse(t, answer), http.StatusOK)
 }
 
 type controllerFeedClaims struct{ claimedRole }
@@ -572,7 +597,7 @@ func (controllerFeedClaims) RoleClaim(_ context.Context, role string) (envoystor
 
 func TestAWriteAnswerDoesNotReportTheControllerCopy(t *testing.T) {
 	t.Parallel()
-	rig := publishedFeedProjects(t)
+	rig := newFeedRig(t)
 	source := rig.issue(t, brokerTestProject, "Issue with a controller feed", map[string]any{"priority": 1})
 	claims := controllerFeedClaims{}
 	for _, attempt := range []struct {
@@ -623,8 +648,6 @@ func TestAForeignControllerCopyOmitsPrivateWriterProvenance(t *testing.T) {
 	const cwd = "/workspace/private-plan"
 	source := rig.issue(t, privateTestProject, title, map[string]any{"priority": 1})
 	child := rig.issue(t, brokerTestProject, "Public inheritor", map[string]any{"parent": source})
-	seedExec(t, rig.database, "two controller publications", `insert into project_controllers (project_key, publication_revision)
-		select p, 0 from unnest($1::text[]) as p`, []string{brokerTestProject, privateTestProject})
 	from := lastEventID(t, rig.database)
 	response := rig.send(t, namingToken, http.MethodPatch, "/api/v1/issues/"+source, map[string]any{
 		"priority": 2,
@@ -671,13 +694,7 @@ func TestAnExistingOutageWriteLocksItsIssueBeforeItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newOutageRig(t)
 	const project = brokerTestProject
-	var number int
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select n from generate_series(1, 10000) n
-		where hashtext('issue:' || $1::text || '-' || n) > hashtext('project:' || $1) limit 1`, project).Scan(&number); err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, rig.database, "the project hash sorts before its issue hash", `update projects set next_number = $2 where key = $1`, project, number)
+	seedIssueNumberWithLargerOwnerHash(t, rig.database, store.ProjectOwner(project))
 	from := lastEventID(t, rig.database)
 	opened := rig.send(t, "open", outageJoin(1, 11, "first", "Can not start the first worker"))
 	requireTaken(t, "open the outage", opened, http.StatusOK)

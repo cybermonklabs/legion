@@ -277,10 +277,18 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		if err != nil {
 			return nil, err
 		}
+		readOwners := owners
+		if len(projects) != 0 {
+			if err := store.LockOwners(ctx, attempt, owners...); err != nil {
+				_ = attempt.Rollback(ctx)
+				return nil, err
+			}
+			readOwners = projects
+		}
 		if checkChain {
-			err = store.LockIssueOwnersThenProjectsAndRead(ctx, attempt, owners, projects, read, []any{key}, &lockedParent, &lockedClosed, &lockedChain)
+			err = store.LockOwnersAndRead(ctx, attempt, readOwners, read, []any{key}, &lockedParent, &lockedClosed, &lockedChain)
 		} else {
-			err = store.LockIssueOwnersThenProjectsAndRead(ctx, attempt, owners, projects, parentKeyRead, []any{key}, &lockedParent)
+			err = store.LockOwnersAndRead(ctx, attempt, readOwners, parentKeyRead, []any{key}, &lockedParent)
 			if errors.Is(err, pgx.ErrNoRows) {
 				err = nil
 			}
