@@ -118,6 +118,7 @@ go_library(
         "storedorder.go",
         "task_progress.go",
         "testhooks.go",
+        "testhooks_compaction.go",
         "testhooks_hold_verdicts.go",
         "testhooks_rooms.go",
         "testhooks_schema_admission.go",
