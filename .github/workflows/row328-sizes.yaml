@@ -35,7 +35,7 @@ jobs:
               runfiles = info.default_runfiles
               files = runfiles.files.to_list()
               links = len(runfiles.symlinks.to_list()) + len(runfiles.root_symlinks.to_list())
-              if len(files) > 150000:
+              if len(files) > 25000:
                   return "\t".join([str(target.label), str(len(files)), str(links), "-", "-", "-", "-", ""])
               external = [f for f in files if f.short_path.startswith("../")]
               main_sources = [f.path for f in files if f.is_source and not f.short_path.startswith("../")]
