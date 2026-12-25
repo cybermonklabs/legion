@@ -1463,25 +1463,29 @@ finalize_exit() {
 }
 
 # An exec would replace the shell and skip its EXIT trap, and so the tree key's check, so the shell
-# runs the command as its child: with the shell's stdin, stdout, stderr and environment, in a process
-# group of its own so that HUP, INT and TERM reach it once, forwarded by the shell. The shell waits for
-# it, returns its status, or exits 129, 130 or 143 for a forwarded signal, through the EXIT trap.
+# runs the command as its child, with the shell's stdin, stdout, stderr and environment, and in the
+# shell's process group, as an exec left it, so that a KILL to the group ends the child too. Without
+# job control bash starts the child with INT and QUIT ignored, which a program keeps across its exec,
+# so env puts both back to their defaults first, and drops the _ bash adds to a child's environment,
+# which an exec does not: /usr/bin/env, since the rig puts stand-ins on PATH. The shell forwards HUP,
+# INT and TERM to the child while it runs, waits for it, and returns its status, or exits 129, 130 or
+# 143 for a forwarded signal, through the EXIT trap.
 run_child() {
   local child='' signal='' forwarded='' status traps
   traps=$(trap -p HUP INT TERM)
-  trap 'signal=HUP; [ -z "$child" ] || { kill -HUP "$child" 2>/dev/null || true; forwarded=1; }' HUP
-  trap 'signal=INT; [ -z "$child" ] || { kill -INT "$child" 2>/dev/null || true; forwarded=1; }' INT
-  trap 'signal=TERM; [ -z "$child" ] || { kill -TERM "$child" 2>/dev/null || true; forwarded=1; }' TERM
-  set -m
-  "$@" <&0 &
+  # The pid names the child only until the shell reaps it, and may then name another process, so a
+  # signal goes to the pid only while it names a running child of this shell.
+  trap 'signal=HUP; [ -z "$child" ] || { [ "$(proc_parent "$child")" != "$BASHPID" ] || [ -z "$(proc_start "$child")" ] || kill -HUP "$child" 2>/dev/null || true; forwarded=1; }' HUP
+  trap 'signal=INT; [ -z "$child" ] || { [ "$(proc_parent "$child")" != "$BASHPID" ] || [ -z "$(proc_start "$child")" ] || kill -INT "$child" 2>/dev/null || true; forwarded=1; }' INT
+  trap 'signal=TERM; [ -z "$child" ] || { [ "$(proc_parent "$child")" != "$BASHPID" ] || [ -z "$(proc_start "$child")" ] || kill -TERM "$child" 2>/dev/null || true; forwarded=1; }' TERM
+  /usr/bin/env -u _ --default-signal=INT,QUIT "$@" <&0 &
   child=$!
-  set +m
-  # A signal that came before the child's pid was known still reaches the child.
-  [ -z "$signal" ] || [ -n "$forwarded" ] || kill "-$signal" "$child" 2>/dev/null || true
+  # A signal that came before the child's pid was known comes again, to a trap that knows it.
+  [ -z "$signal" ] || [ -n "$forwarded" ] || kill "-$signal" "$BASHPID"
   status=0
   wait "$child" || status=$?
   # A trapped signal ends the wait before the child ends.
-  while kill -0 "$child" 2>/dev/null; do
+  while [ "$(proc_parent "$child")" = "$BASHPID" ]; do
     status=0
     wait "$child" || status=$?
   done

@@ -882,6 +882,8 @@ test.each([
 );
 
 const judgeFunctions = ["run_child", "cmd_judge"];
+const processTree = `. ${JSON.stringify(path.join(root, "scripts/e2e/lib/process-tree.sh"))}`;
+const realPython = hostTool("python3");
 
 function judgeStandIn(dir: string, ...lines: string[]) {
   writeFileSync(path.join(dir, "judge"), ["#!/usr/bin/env bash", ...lines, ""].join("\n"), {
@@ -891,11 +893,15 @@ function judgeStandIn(dir: string, ...lines: string[]) {
 
 test("rig.sh judge runs judge.ts as its child, with the shell's stdin, environment and the child's status, and the tree key's check still runs after it", () => {
   const { run, dir } = treeKeyShell("rig-tree-key-judge");
-  const reads = 'read -r line; echo "judge saw $line, work $SKILL_SCENARIOS_WORK, args $*"';
-  const said = `judge saw from-stdin, work ${dir}/work, args ${dir}/judge.ts run ${dir}/run-one\n`;
+  const reads = [
+    'read -r line; echo "judge saw $line, work $SKILL_SCENARIOS_WORK, args $*"',
+    String.raw`tr '\0' '\n' </proc/$$/environ | grep '^_=' || echo "judge's environment holds no _"`,
+  ].join("\n");
+  const said = `judge saw from-stdin, work ${dir}/work, args ${dir}/judge.ts run ${dir}/run-one\njudge's environment holds no _\n`;
   const judge = () =>
     run(
       judgeFunctions,
+      processTree,
       "work=$1/work bun_bin=$1/judge here=$1",
       'cmd_judge "$1/run-one" <<<from-stdin'
     );
@@ -905,27 +911,141 @@ test("rig.sh judge runs judge.ts as its child, with the shell's stdin, environme
   expect(judge()).toEqual({ code: 3, stdout: said, stderr: "", scans: 2 });
 });
 
-test("a TERM to rig.sh judge reaches judge.ts, and the shell exits 143 after the tree key's check", () => {
-  const { run, dir } = treeKeyShell("rig-tree-key-judge-term");
-  const ready = path.join(dir, "ready");
-  rmSync(ready, { force: true });
-  judgeStandIn(
-    dir,
-    `trap 'echo "judge stopped by TERM"; exit 7' TERM`,
-    `echo tree-two >${JSON.stringify(path.join(dir, "key"))}`,
-    `echo "$$" >${JSON.stringify(`${ready}.tmp`)} && mv ${JSON.stringify(`${ready}.tmp`)} ${JSON.stringify(ready)}`,
-    "while :; do sleep 0.02; done"
-  );
+test("a signal that reaches rig.sh judge's shell after judge.ts has ended goes to no pid, which may name another process by then, and the shell still exits 143 after the tree key's check", () => {
+  const { run, dir } = treeKeyShell("rig-tree-key-judge-ended");
+  const marks = path.join(dir, "marks");
+  rmSync(marks, { force: true });
+  judgeStandIn(dir, `echo tree-two >${JSON.stringify(path.join(dir, "key"))}`);
   expect(
     run(
       judgeFunctions,
-      "work=$1/work bun_bin=$1/judge here=$1",
-      '( until [ -s "$1/ready" ]; do sleep 0.02; done; kill -TERM "$$" ) &',
+      processTree,
+      "work=$1/work bun_bin=$1/judge here=$1 d=$1",
+      'kill() { echo "kill $*" >>"$d/marks"; builtin kill "$@"; }',
+      'wait() { local s=0; builtin wait "$@" || s=$?; builtin kill -TERM "$$"; return "$s"; }',
       'cmd_judge "$1/run-one"'
     )
-  ).toEqual({ code: 143, stdout: "judge stopped by TERM\n", stderr: keyChanged, scans: 2 });
-  const child = Number(readFileSync(ready, "utf8"));
-  expect(() => process.kill(child, 0)).toThrow();
+  ).toEqual({ code: 143, stdout: "", stderr: keyChanged, scans: 2 });
+  expect(existsSync(marks) ? readFileSync(marks, "utf8") : "").toBe("");
+});
+
+function pythonJudge(dir: string) {
+  const ready = path.join(dir, "ready");
+  rmSync(ready, { force: true });
+  writeFileSync(
+    path.join(dir, "judge.ts"),
+    String.raw`import os
+import signal
+import sys
+import time
+
+
+def disposition(number):
+    handler = signal.getsignal(number)
+    if handler == signal.SIG_IGN:
+        return "ignored"
+    return "default" if handler in (signal.SIG_DFL, signal.default_int_handler) else "handled"
+
+
+def stopped(number, _frame):
+    print("judge stopped by " + signal.Signals(number).name[3:], flush=True)
+    sys.exit(7)
+
+
+signal.signal(signal.SIGHUP, stopped)
+signal.signal(signal.SIGTERM, stopped)
+with open(${JSON.stringify(path.join(dir, "key"))}, "w") as key:
+    key.write("tree-two\n")
+with open(${JSON.stringify(`${ready}.tmp`)}, "w") as seen:
+    seen.write("%d %d %d INT=%s QUIT=%s\n" % (os.getpid(), os.getpgrp(), os.getpgid(os.getppid()), disposition(signal.SIGINT), disposition(signal.SIGQUIT)))
+os.rename(${JSON.stringify(`${ready}.tmp`)}, ${JSON.stringify(ready)})
+try:
+    while True:
+        time.sleep(0.02)
+except KeyboardInterrupt:
+    print("judge stopped by INT", flush=True)
+    sys.exit(7)
+`
+  );
+  return ready;
+}
+
+describe.skipIf(withoutPython)("rig.sh judge with judge.ts a real program", () => {
+  test("a KILL to the process group of rig.sh judge's shell ends judge.ts too, and leaves no process of it, not even a zombie", () => {
+    const dir = freshDir("rig-judge-group-kill");
+    pythonJudge(dir);
+    writeFileSync(
+      path.join(dir, "rig-shell.sh"),
+      [
+        "set -euo pipefail",
+        processTree,
+        ...judgeFunctions.map(fn),
+        `work=$1/work bun_bin=${JSON.stringify(realPython)} here=$1`,
+        'cmd_judge "$1/run-one"',
+        "",
+      ].join("\n")
+    );
+    expect(
+      bash(
+        [
+          "set -euo pipefail",
+          processTree,
+          "set -m",
+          'bash "$1/rig-shell.sh" "$1" &',
+          "rig=$!",
+          "set +m",
+          'until [ -s "$1/ready" ]; do sleep 0.02; done',
+          'read -r child _ <"$1/ready"',
+          'kill -KILL -- "-$rig"',
+          'status=0; wait "$rig" 2>/dev/null || status=$?',
+          'echo "the shell ended with $status"',
+          'for _ in $(seq 250); do [ -n "$(proc_stat_field "$child" 3 state)" ] || break; sleep 0.02; done',
+          'state=$(proc_stat_field "$child" 3 state)',
+          'if [ -z "$state" ]; then echo "judge.ts is gone"; else echo "judge.ts is still there, in state $state"; fi',
+          'case $state in "" | Z) ;; *) kill -KILL "$child" ;; esac',
+        ].join("\n"),
+        [dir]
+      )
+    ).toEqual({ code: 0, stdout: "the shell ended with 137\njudge.ts is gone\n", stderr: "" });
+  });
+
+  test.each([
+    ["HUP", 129],
+    ["INT", 130],
+    ["TERM", 143],
+  ])(
+    "%s to rig.sh judge's shell ends judge.ts, which runs in the shell's process group with INT and QUIT at their defaults, and the shell exits %d after the tree key's check",
+    (signal, code) => {
+      const { run, dir } = treeKeyShell(`rig-tree-key-judge-${signal}`);
+      const ready = pythonJudge(dir);
+      expect(
+        run(
+          judgeFunctions,
+          processTree,
+          `work=$1/work bun_bin=${JSON.stringify(realPython)} here=$1`,
+          [
+            "(",
+            '  until [ -s "$1/ready" ]; do sleep 0.02; done',
+            '  read -r child _ <"$1/ready"',
+            `  kill -${signal} "$$"`,
+            '  for _ in $(seq 250); do [ -e "/proc/$child" ] || exit 0; sleep 0.02; done',
+            `  echo "judge.ts still ran 5 s after the ${signal}" >&2`,
+            '  kill -KILL "$child"',
+            ") &",
+          ].join("\n"),
+          'cmd_judge "$1/run-one"'
+        )
+      ).toEqual({ code, stdout: `judge stopped by ${signal}\n`, stderr: keyChanged, scans: 2 });
+      const [child, group, shellGroup, ...dispositions] = readFileSync(ready, "utf8")
+        .trim()
+        .split(" ");
+      expect({ group, dispositions }).toEqual({
+        group: shellGroup,
+        dispositions: ["INT=default", "QUIT=default"],
+      });
+      expect(() => process.kill(Number(child), 0)).toThrow();
+    }
+  );
 });
 
 test("stop_run, run by the EXIT trap in the shell itself, closes rpc_fd so its peer sees EOF before the run's process is killed, and waits for that process's own status", () => {
