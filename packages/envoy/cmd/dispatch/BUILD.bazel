@@ -1092,6 +1092,7 @@ dispatch_build_test(
     tag = "twobuild",
     tags = [
         "cpu:5",
+        "external",
         "release-comparison",
         "x86_64",
     ],
@@ -1135,6 +1136,7 @@ dispatch_build_test(
     inner = ":dispatch_basebuild_inner",
     services = ["postgres"],
     tags = [
+        "external",
         "release-comparison",
         "resources:memory:2700",
         "x86_64",

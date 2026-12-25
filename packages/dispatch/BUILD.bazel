@@ -1260,12 +1260,14 @@ bun_script_test(
 bun_script_test(
     name = "e2e_cross_build_previous",
     size = "small",
+    timeout = "long",
     command = _BUILT + ["e2e/cross-build-run.sh"],
     data = _MULTIPROCESS_DATA + [
         "e2e/cross-build.multiprocess.e2e.ts",
         "e2e/cross-build-run.sh",
         _MULTIPROCESS_RELEASE,
     ],
+    deadline = 600,
     directory = "packages/dispatch",
     env = _BUILT_RUNFILES | {
         "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
@@ -1275,6 +1277,7 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "cpu:2",
+        "external",
         "release-comparison",
         "x86_64",
     ],
