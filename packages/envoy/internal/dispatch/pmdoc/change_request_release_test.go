@@ -14,6 +14,12 @@ func TestThisBuildCreatesTheDefectReferenceAndKeepsOtherFieldsStaged(t *testing.
 	} else if version := DocumentSince(written); version != 23 {
 		t.Errorf("a task with a defect reference declares schema version %d, want 23", version)
 	}
+	for name, want := range map[string]int{"fixes_defect": 24, "pull_request": 25, "attests": 25, "workspace": 25} {
+		versions, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: name}.Versions()
+		if !declared || versions.CreatableSince != want {
+			t.Errorf("plan_task.%s is creatable from %+v (declared %v), want %d", name, versions, declared, want)
+		}
+	}
 	const change = ":::conclusion{#outcome difference=\"check_wrong\"}\nThe expected output was wrong.\n:::\n"
 	if _, err := Parse(change); err != nil {
 		t.Fatalf("read a stored conclusion: %v", err)

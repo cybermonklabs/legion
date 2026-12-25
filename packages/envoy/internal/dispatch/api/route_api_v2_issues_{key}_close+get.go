@@ -19,7 +19,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"The answer is {issue, revision, state, blockers, disposition, request}: revision is the issue's last_seq; state is open " +
 			"or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, " +
 			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker " +
-			"lists the IDs of undelivered tasks that merge separately in keys. " + closeVerificationDescription +
+			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
+			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
+			"work. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
+			"the close. " + closeVerificationDescription +
 			"Dispatch reads the standing check verdicts before the database snapshot used for the other close facts. Disposition is " +
 			"verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null " +
 			"for an open one; request is the record of the issue's newest close request, its reason naming only the issues the " +

@@ -125,17 +125,32 @@ func TestAPullRequestFinalizedEventReachesAnIssueThatAttributesAMergedRowLate(t 
 
 func TestAPullRequestFinalizedEventIsNotProtectedForAMergeIntoAnotherBranch(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDefaultBranch(t, ctx, pool)
-	issue := seedHeadIssue(t, ctx, pool, 83)
-	head := attributedHeadRow(183, &issue, sourceBranch)
-	head.BaseRef, head.State, head.MergeCommitSHA = "release/1", "merged", finalizedMerge
-	if err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), head); err != nil {
-		t.Fatalf("merge into release/1: %v", err)
-	}
-	found := finalizedPayloads(t, ctx, pool, issue)
-	if len(found) != 1 || found[0].Protected || found[0].Base != "release/1" || !strings.EqualFold(found[0].Repository, "acme/widgets") {
-		t.Fatalf("a merge into release/1 appended %+v, want one unprotected merge into release/1", found)
+	for _, row := range []struct {
+		name, base, merge string
+		recorded          bool
+	}{
+		{"a merge into another branch", "release/1", finalizedMerge, true},
+		{"a merge into the default branch with no merge commit", "main", "", true},
+		{"a merge into a repository with no default-branch record", "main", finalizedMerge, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if row.recorded {
+				seedDefaultBranch(t, ctx, pool)
+			}
+			issue := seedHeadIssue(t, ctx, pool, 83)
+			head := attributedHeadRow(183, &issue, sourceBranch)
+			head.BaseRef, head.State, head.MergeCommitSHA = row.base, "merged", row.merge
+			if err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), head); err != nil {
+				t.Fatalf("merge into %s: %v", row.base, err)
+			}
+			found := finalizedPayloads(t, ctx, pool, issue)
+			if len(found) != 1 || found[0].Protected || found[0].Base != row.base || found[0].Merge != row.merge ||
+				!strings.EqualFold(found[0].Repository, "acme/widgets") {
+				t.Fatalf("%s appended %+v, want one unprotected merge into %s", row.name, found, row.base)
+			}
+		})
 	}
 }
 

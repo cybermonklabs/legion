@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -458,6 +459,12 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		writeKnownMergeOnBase(t, rig.database, closeRepo, 72, headCommit, rig.issue, "integration/x", integrationCommit)
 		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, closeRepo+"#72")
 	})
+	t.Run("a merge into the default branch with no merge commit", func(t *testing.T) {
+		t.Parallel()
+		rig := newCloseRig(t, "VCLMC")
+		writeKnownMergeOnBase(t, rig.database, closeRepo, 73, headCommit, rig.issue, "main", "")
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, closeRepo+"#73")
+	})
 	t.Run("no recorded default branch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLM")
@@ -474,7 +481,8 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		rig := newCloseRig(t, "VCLT")
 		plan := map[string]any{"tasks": []any{
 			closeTask("first", map[string]any{"merges": true}),
-			closeTask("second", nil),
+			closeTask("prep", nil),
+			closeTask("second", map[string]any{"needs": []string{"prep"}}),
 			closeTask("notes", map[string]any{"merges": false}),
 		}}
 		wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
@@ -484,7 +492,7 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		assertSecondMissing := func(t *testing.T) {
 			t.Helper()
 			refusal := wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, "second")
-			if strings.Contains(refusal.Reason, "first") || strings.Contains(refusal.Reason, "notes") {
+			if strings.Contains(refusal.Reason, "first") || strings.Contains(refusal.Reason, "notes") || strings.Contains(refusal.Reason, "prep") {
 				t.Fatalf("the missing delivery names a task that does not block the close: %q", refusal.Reason)
 			}
 			state := rig.closeState(t, rig.daemon)
@@ -678,6 +686,29 @@ func (rig closeRig) seedAttempt(t *testing.T, task, attempt, receipt, pullReques
 	}
 }
 
+func (rig closeRig) seedProductionCheck(t *testing.T, key, input, decision string) {
+	t.Helper()
+	attempt := uuid.NewString()
+	for _, step := range []struct {
+		what, query string
+		args        []any
+	}{
+		{"the production check's attempt", `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			values ($1, $2, $3, $3, gen_random_uuid(), $4, 'plan', 1, jsonb_build_object('id', $3::text, 'role', 'tester', 'type', 'production'))`,
+			[]any{rig.issue, attempt, key, rig.project}},
+		{"its input", `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2, $3, false)`,
+			[]any{rig.issue, attempt, input}},
+		{"its launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ($1, $2, 1, $3, 'task', 0, (select coalesce(max(start_no), 0) + 1 from workflow_run_launches where issue_key = $1 and task = $3),
+			$4, gen_random_uuid())`, []any{rig.issue, attempt, key, "session-" + attempt}},
+		{"its report", `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
+			values (gen_random_uuid(), $1, $2, 1, 'The production check.', $3, $4, '{}', $3)`, []any{rig.issue, attempt, decision, headCommit}},
+		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.issue, key, attempt}},
+	} {
+		seedExec(t, rig.database, step.what, step.query, step.args...)
+	}
+}
+
 func (rig closeRig) seedDefect(t *testing.T) string {
 	t.Helper()
 	wantStatus(t, "register a task plan", rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": []any{closeTask("work", nil)}}), http.StatusOK)
@@ -735,6 +766,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredByItsDeliveredTask(t *testing.T) {
 	rig.seedAttempt(t, "fix", uuid.NewString(), uuid.NewString(), `{"repository":"`+closeRepo+`","number":70}`)
 	defectOpen(t, "fix-more")
 	rig.seedAttempt(t, "fix-more", uuid.NewString(), uuid.NewString(), `{"repository":"`+closeRepo+`","number":71}`)
+	defectOpen(t, "fix-more")
 	rig.protectedMerge(t, 71)
 	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 }
@@ -788,4 +820,40 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 			wantClosed(t, response, closeOutcomeClosed)
 		})
 	}
+}
+
+func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLPC")
+	rig.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+	plan := map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true}), closeTask("notes", map[string]any{"merges": false})}}
+	wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+	merge, other := uuid.NewString(), uuid.NewString()
+	rig.seedAttempt(t, "notes", other, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":69}`, closeRepo))
+	rig.seedAttempt(t, "work", merge, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
+	rig.protectedMerge(t, 70)
+	rig.record(t, "k1", "pass", headCommit)
+	rig.passStands(t, "k1", model.PassStandsYes)
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
+	if err != nil || workflow.Plan == nil {
+		t.Fatalf("read the workflow of %s: %v", rig.issue, err)
+	}
+	key := fmt.Sprintf("generated/production/%d/default/work", workflow.Plan.Generation)
+	seedExec(t, rig.database, "the production check's slot",
+		`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.issue, key)
+	wantBlocked := func(t *testing.T, code apicode.Code) {
+		t.Helper()
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), code, key, "work")
+		state := rig.closeState(t, rig.daemon)
+		if len(state.Blockers) != 1 || state.Blockers[0].Rule != code.Name() || !slices.Equal(state.Blockers[0].Keys, []string{key}) {
+			t.Fatalf("the close state has blockers %+v, want only %s on %s", state.Blockers, code.Name(), key)
+		}
+	}
+	wantBlocked(t, apicode.CloseCheckPending)
+	rig.seedProductionCheck(t, key, other, "pass")
+	wantBlocked(t, apicode.CloseCheckPending)
+	rig.seedProductionCheck(t, key, merge, "fail")
+	wantBlocked(t, apicode.CloseCheckFailed)
+	rig.seedProductionCheck(t, key, merge, "pass")
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 }

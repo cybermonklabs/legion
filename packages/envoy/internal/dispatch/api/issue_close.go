@@ -321,6 +321,7 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 		blocks = append(blocks, *deliveryBlock)
 	}
 	failed, pending := closeCheckVerdicts(checks)
+	closeProductionChecks(workflow, &failed, &pending)
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -363,6 +364,35 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []string {
 		missing = append(missing, task.ID)
 	}
 	return missing
+}
+
+func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending *closeCheckList) {
+	if !workflow.Plan.TaskForm() {
+		return
+	}
+	for _, task := range workflow.Plan.Tasks {
+		if !workflow.SeparatelyMerges(task) {
+			continue
+		}
+		key := fmt.Sprintf("generated/production/%d/%s", workflow.Plan.Generation, task.TaskKey())
+		check := workflow.Slot(key)
+		source := workflow.Slot(task.TaskKey())
+		if check == nil || check.Cancelled || source == nil || source.Cancelled {
+			continue
+		}
+		merge, attempt := workflow.Attempt(source.Attempt), workflow.Attempt(check.Attempt)
+		checksMerge := merge != nil && merge.Delivered && attempt != nil && attempt.Current &&
+			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
+		switch {
+		case checksMerge && attempt.PassStands:
+		case checksMerge && attempt.Report != nil && attempt.Decision == "fail":
+			failed.keys = append(failed.keys, key)
+			failed.named = append(failed.named, key+" (the production check of "+task.ID+"'s merge failed)")
+		default:
+			pending.keys = append(pending.keys, key)
+			pending.named = append(pending.named, key+" (no standing pass of the production check of "+task.ID+"'s delivered merge)")
+		}
+	}
 }
 
 func closeUnknownDefaultBranches(ctx context.Context, q queryer, repositories []string) ([]string, error) {

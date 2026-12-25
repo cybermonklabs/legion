@@ -33,7 +33,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"recorded default branch. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
-			"CLOSE_CHECK_PENDING. A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
+			"CLOSE_CHECK_PENDING. Where the workflow holds a generated production check for a delivered merge (task key " +
+			"generated/production/{generation}/{task key}), its current attempt must take that merge's attempt as input: a " +
+			"standing failure gives CLOSE_CHECK_FAILED, and no standing pass gives CLOSE_CHECK_PENDING, whatever the other checks say. " +
+			"A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
 			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
 			"Dispatch records a verified close and appends issue.closed with close {disposition: verified, request_id, actor} in the " +
 			"same transaction. The close record gives 200 for closed or already_closed, and 409 with error for a verified-close " +
