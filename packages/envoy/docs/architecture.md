@@ -1584,11 +1584,12 @@ names its `reason`: `below_floor`, `below_base` or `missing`. A stretch the cove
 copy gets no notice; the cursor moves past it alone (`listener kept role drain passed a stretch it
 could not read that the sweep proves holds no copy of the lane, with no notice`). A named copy
 leaves the sweep's state only when the cursor passes it, so a pass hands a lane whose held copy or
-stretch lies past its cursor to a drain even when the lane holds no copy, and a pass that reads the
-stream's first sequence past its floor after its stretch reads keeps its stretches as they were
-before them. A drain whose lane's next copy waits moves the cursor, when it names no claim of that
-copy, to just below that copy, so a floor that moves up to the copy gives up no new stretch before
-it in each later drain.
+stretch lies past its cursor to a drain even when the lane holds no copy. A pass whose read of a
+stretch answered a copy past where the read started reads the stream's first sequence after its
+stretch reads, and keeps that lane's stretch as it was before them when the first sequence lies
+past that start. A drain whose lane's next copy waits moves the cursor, when it names no claim of
+that copy, to just below that copy, so a floor that moves up to the copy gives up no new stretch
+before it in each later drain.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the oldest copy the sweep holds that the
 stream still holds at or past its first sequence, 0 when it holds none; a pass that holds a copy an

@@ -371,7 +371,8 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 		return cmp.Or(compareBools(!walk.open[a].unseen, !walk.open[b].unseen), cmp.Compare(a.role, b.role), cmp.Compare(a.keepFor, b.keepFor))
 	})
 	before := maps.Clone(walk.open)
-	defer keepStretchesReadBelowFirst(ctx, cfg, stream, floor, walk, before, budget)
+	skipped := make(map[keptLane]uint64)
+	defer keepStretchesReadBelowFirst(ctx, cfg, stream, walk, before, skipped)
 	named := 0
 	for _, lane := range lanes {
 		if ctx.Err() != nil || budget.left == 0 {
@@ -439,6 +440,9 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 			}
 			stored, took, err := readKeptLaneBySubject(ctx, cfg, lane, next, floor, keptReadSiteStretch)
 			budget.timed(cfg, lane, took)
+			if _, found := skipped[lane]; err == nil && stored.Sequence > next && !found {
+				skipped[lane] = next
+			}
 			if err == nil && stored.Sequence > open.through {
 				next = open.through + 1
 				break
@@ -471,21 +475,24 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 	return named
 }
 
-func keepStretchesReadBelowFirst(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, floor keptFloor, walk *keptCopyWalk, before map[keptLane]keptOpenRange, budget *keptReadBudget) {
-	if budget.reads == 0 {
+func keepStretchesReadBelowFirst(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, walk *keptCopyWalk, before map[keptLane]keptOpenRange, skipped map[keptLane]uint64) {
+	if len(skipped) == 0 {
 		return
 	}
 	now, first, _, err := cfg.client.StreamPosition(ctx)
-	if err == nil && now == stream && first <= floor.seq {
-		return
-	}
-	walk.open = before
-	if ctx.Err() == nil {
-		attrs := []slog.Attr{slog.Uint64("floor", floor.seq), slog.Uint64("first", first), slog.String("stream", now)}
+	for lane, start := range skipped {
+		if err == nil && now == stream && first <= start {
+			continue
+		}
+		walk.open[lane] = before[lane]
+		if ctx.Err() != nil {
+			continue
+		}
+		attrs := []slog.Attr{slog.String("role", lane.role), slog.Duration("keep_for", lane.keepFor), slog.Uint64("start", start), slog.Uint64("first", first), slog.String("stream", now)}
 		if err != nil {
 			attrs = append(attrs, slog.String("error", err.Error()))
 		}
-		cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep keeps its open stretches as they were before this pass's reads: it cannot show that the stream held every read's start", attrs...)
+		cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep keeps a lane's open stretch as it was before this pass's reads: it cannot show that the stream held the start of a read that answered a later copy", attrs...)
 	}
 }
 

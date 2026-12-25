@@ -74,8 +74,9 @@ body: |-
     logs `listener kept role drain passed a stretch it could not read that the sweep proves holds no
     copy of the lane, with no notice`. A named copy leaves the sweep's state only when the cursor
     passes it, so a pass hands a lane whose held copy or stretch lies past its cursor to a drain,
-    even when the lane holds no copy. A pass reads the stream's first sequence after its stretch
-    reads, and keeps its stretches as they were before them when it passed the floor. A drain whose
+    even when the lane holds no copy. A pass whose read of a stretch answered a copy past where the
+    read started reads the stream's first sequence after its stretch reads, and keeps that lane's
+    stretch as it was before them when the first sequence lies past that start. A drain whose
     lane's next copy waits moves the cursor, when it names no claim of that copy, to just below that
     copy, so later drains read from the copy and a floor that moves up to it gives up no new stretch
     before it. Nothing reads the new subject yet; Dispatch's outbox reads only
@@ -86,10 +87,11 @@ body: |-
     next drain, most for stretches that hold no copy. After that, one notice per lane after each
     raise of the base (a walk or listing that found the stream's first sequence past where it began)
     or a new stream, and one per named copy the stream no longer holds. Each read by subject a drain
-    makes is followed by one stream-info read, and each pass that read a stretch makes one more;
-    neither loads a message block. A listener of an earlier build of form 3 reads no record this
-    build writes and the other way round, and each that finds the other's record seeds again, which
-    raises the base: deploy every listener of the stream at once.
+    makes is followed by one stream-info read, and each pass whose stretch read answered a copy
+    past where it started makes one more; neither loads a message block. A listener of an earlier
+    build of form 3 reads no record this build writes and the other way round, and each that finds
+    the other's record seeds again, which raises the base: deploy every listener of the stream at
+    once.
   - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
     and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
     to the scan bound of copies by subject, after which the stretch starts past the last copy it
