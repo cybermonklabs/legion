@@ -143,6 +143,13 @@ func roleRigNow() time.Time { return fixtureTime }
 func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
 	bustest.Fixture(conn)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the test's connection: %v", err)
+	}
+	if err := bustest.ProvisionKeptNotices(js, 1); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	registry := listenertest.OpenRoleRegistry(t, conn)
 	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(roleRigNow))
 	return &roleRig{url: url, client: client, conn: conn, registry: registry, sessions: sessions,

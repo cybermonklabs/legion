@@ -186,7 +186,8 @@ type Deps struct {
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
 	// past the forward's fence or acknowledgement window while the forward waits.
-	clock func() time.Time
+	clock               func() time.Time
+	beforeKeptNoticeAck func(sequence uint64) error
 	// keptFloorAge and keptFloorBytes are the read floor's bounds (bus.Client.ReadFloor) for the
 	// reads of the listeners' notices; 0 is bus.KeptReadFloorAge and bus.KeptReadFloorBytes, as
 	// cmd/dispatch leaves them. A test sets a floor it can pass in seconds.

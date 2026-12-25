@@ -60,6 +60,12 @@ const (
 	keptNoticesAge         = 72 * time.Hour
 )
 
+// KeptNoticesDurableConfig is Dispatch's durable as the row declares it, which Dispatch creates
+// when the hub holds the stream without it.
+func KeptNoticesDurableConfig() nats.ConsumerConfig {
+	return keptNotices().Consumers[0].Config
+}
+
 func keptNotices() Store {
 	return Store{
 		Stream: &nats.StreamConfig{
