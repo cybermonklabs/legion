@@ -13,6 +13,10 @@ const makeDirectory = temporaryDirectories("artifact-delete-command");
 
 const TOKEN = fixtureSecret("dsp");
 const SESSION = "ses-1";
+const SPEC_ID = "00000000-0000-4000-8000-000000000001";
+const DESIGN_ID = "00000000-0000-4000-8000-000000000002";
+const RUNBOOK_ID = "00000000-0000-4000-8000-000000000003";
+const WRITTEN_ID = "00000000-0000-4000-8000-000000000004";
 const DELETED_AT = "2026-11-29T08:00:00Z";
 const DELETE_REFUSAL = "This document already has writing. document_delete is disabled for DSP.";
 const PRIMARY_REFUSAL = "The primary document cannot be removed.";
@@ -39,12 +43,13 @@ let markedDeleteEnabled = false;
 let beforeRestore: ((document: Document) => void) | undefined;
 let marksAtRestore: boolean[] = [];
 let deleteAnswer: (() => Response) | undefined;
+let afterDelete: (() => void) | undefined;
 
 beforeEach(() => {
   documents = [
-    { id: "spec-1", slug: "spec", name: "spec.md", kind: "doc", primary: true, issue: "DSP-1" },
+    { id: SPEC_ID, slug: "spec", name: "spec.md", kind: "doc", primary: true, issue: "DSP-1" },
     {
-      id: "design-2",
+      id: DESIGN_ID,
       slug: "design-md",
       name: "design.md",
       kind: "doc",
@@ -52,7 +57,7 @@ beforeEach(() => {
       issue: "DSP-1",
     },
     {
-      id: "runbook-3",
+      id: RUNBOOK_ID,
       slug: "runbook-md",
       name: "runbook.md",
       kind: "doc",
@@ -66,6 +71,7 @@ beforeEach(() => {
   artifactReadRefusal = undefined;
   markedDeleteEnabled = false;
   deleteAnswer = undefined;
+  afterDelete = undefined;
   beforeRestore = undefined;
   marksAtRestore = [];
   stateDir = makeDirectory();
@@ -128,7 +134,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
       key: "DSP-1",
       title: "Native workspace",
       status: "in_progress",
-      primary_artifact_id: "spec-1",
+      primary_artifact_id: SPEC_ID,
       artifacts: listed(onIssue, false),
       open_asks: [],
     });
@@ -216,6 +222,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
         } else {
           documents = documents.filter((candidate) => candidate.id !== document.id);
         }
+        afterDelete?.();
       }
       return new Response(null, { status: 204 });
     }
@@ -299,39 +306,37 @@ describe("a command that names a deleted document", () => {
   test.each([
     ["its slug", "design-md"],
     ["its filename", "design.md"],
-    ["its id", "design-2"],
+    ["its id", DESIGN_ID],
   ])("dispatch doc-read by %s exits non-zero with the 410's words", async (_by, reference) => {
-    deletedBefore("design-2");
+    deletedBefore(DESIGN_ID);
 
     const { code, stdout } = await run(["doc-read", "--issue", "DSP-1", "--artifact", reference]);
 
     expect(code).not.toBe(0);
     expect(stdout).toContain(DESIGN_GONE);
+    const inventory = "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true";
+    const byId = `GET /api/v1/artifacts/${DESIGN_ID}`;
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      `GET /api/v1/issues/DSP-1/artifacts/${reference}`,
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      "GET /api/v1/artifacts/design-2",
+      ...(reference === DESIGN_ID ? [byId, inventory] : [inventory, byId]),
     ]);
   });
 
   test("dispatch doc-read of a project document by its id finds it among the deleted ones", async () => {
-    deletedBefore("runbook-3");
+    deletedBefore(RUNBOOK_ID);
 
-    const { code, stdout } = await run(["doc-read", "--project", "DSP", "--artifact", "runbook-3"]);
+    const { code, stdout } = await run(["doc-read", "--project", "DSP", "--artifact", RUNBOOK_ID]);
 
     expect(code).not.toBe(0);
     expect(stdout).toContain("ARTIFACT_DELETED: artifact runbook-md (runbook.md) was deleted by");
     expect(requests).toEqual([
-      "GET /api/v1/projects/DSP/artifacts/runbook-3",
-      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
+      `GET /api/v1/artifacts/${RUNBOOK_ID}`,
       "GET /api/v1/projects/DSP/artifacts?unlinked=true&include_deleted=true",
-      "GET /api/v1/artifacts/runbook-3",
     ]);
   });
 
   test("a reference that names no document, live or deleted, keeps the refusal of the live ones", async () => {
-    deletedBefore("design-2");
+    deletedBefore(DESIGN_ID);
 
     const { code, stdout } = await run(["doc-read", "--issue", "DSP-1", "--artifact", "notes-md"]);
 
@@ -342,17 +347,27 @@ describe("a command that names a deleted document", () => {
     expect(stdout).not.toContain("ARTIFACT_DELETED");
   });
 
-  test("a list of deleted documents that fails leaves a read the refusal of the live ones", async () => {
-    deletedBefore("design-2");
+  test("a failed list with deleted documents refuses both read and delete with the service error", async () => {
+    deletedBefore(DESIGN_ID);
     refuseDeletedList = true;
 
     const read = await run(["doc-read", "--issue", "DSP-1", "--artifact", "design-md"]);
     const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design-md"]);
 
     expect(read.code).not.toBe(0);
-    expect(read.stdout).toContain('document "design-md" not found by slug');
+    expect(read.stdout).toContain("BAD_REQUEST: the list failed");
     expect(deleted.code).not.toBe(0);
     expect(deleted.stdout).toContain("BAD_REQUEST: the list failed");
+    expect(stored(DESIGN_ID).deleted).toEqual({
+      at: DELETED_AT,
+      by: { kind: "session", id: "ses-other" },
+    });
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+    ]);
   });
 });
 
@@ -613,12 +628,13 @@ describe("dispatch artifact-delete", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("design.md (design-md) of DSP-1 was permanently removed.");
     expect(stdout).not.toContain("dispatch artifact-restore");
-    expect(documents.find((document) => document.id === "design-2")).toBeUndefined();
+    expect(documents.find((document) => document.id === DESIGN_ID)).toBeUndefined();
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "DELETE /api/v1/artifacts/design-2",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      "GET /api/v1/artifacts/design-2",
+      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      `GET /api/v1/artifacts/${DESIGN_ID}`,
     ]);
 
     const refused = await run(["artifact-restore", "--issue", "DSP-1", "--artifact", "design.md"]);
@@ -627,7 +643,7 @@ describe("dispatch artifact-delete", () => {
   });
 
   test("a retained mark outside the flag is unchanged and the server refuses its restore", async () => {
-    deletedBefore("design-2");
+    deletedBefore(DESIGN_ID);
 
     const { code, stdout } = await run([
       "artifact-delete",
@@ -641,21 +657,21 @@ describe("dispatch artifact-delete", () => {
     expect(lastOutcome()).toMatchObject({
       tool: "dispatch_artifact_delete",
       details: {
-        artifact: "design-2",
+        artifact: DESIGN_ID,
         deleted_at: DELETED_AT,
         deleted_by: { kind: "session", id: "ses-other" },
       },
     });
     expect(lastOutcome()?.details).not.toHaveProperty("changed");
     expect(stdout).toContain("design.md (design-md) of DSP-1 is deleted");
-    expect(stored("design-2")).toMatchObject({
+    expect(stored(DESIGN_ID)).toMatchObject({
       deleteCount: 1,
       deleted: { at: DELETED_AT, by: { id: "ses-other" } },
     });
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      "DELETE /api/v1/artifacts/design-2",
+      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
     ]);
 
@@ -665,7 +681,7 @@ describe("dispatch artifact-delete", () => {
     const refused = await run(restore);
     expect(refused.code).not.toBe(0);
     expect(refused.stdout).toContain(`RESTORE_NOT_AVAILABLE: ${RESTORE_REFUSAL}`);
-    expect(stored("design-2").deleted).toEqual({
+    expect(stored(DESIGN_ID).deleted).toEqual({
       at: DELETED_AT,
       by: { kind: "session", id: "ses-other" },
     });
@@ -677,8 +693,8 @@ describe("dispatch artifact-delete", () => {
     const deleted = await run(["artifact-delete", ...target]);
     expect(deleted.code, deleted.stdout).toBe(0);
     expect(deleted.stdout).toContain("runbook.md (runbook-md) of DSP/runbook-md is deleted");
-    expect(stored("runbook-3")).toMatchObject({ deleteCount: 1, deleted: { by: { id: SESSION } } });
-    expect(stored("design-2").deleted).toBeUndefined();
+    expect(stored(RUNBOOK_ID)).toMatchObject({ deleteCount: 1, deleted: { by: { id: SESSION } } });
+    expect(stored(DESIGN_ID).deleted).toBeUndefined();
     const gone = await run(["doc-read", ...target]);
     expect(gone.code).not.toBe(0);
     expect(gone.stdout).toContain("ARTIFACT_DELETED");
@@ -689,11 +705,11 @@ describe("dispatch artifact-delete", () => {
     const restored = await run(restore);
     expect(restored.code, restored.stdout).toBe(0);
     expect(restored.stdout).toContain("runbook.md (runbook-md) of DSP/runbook-md is live.");
-    expect(stored("runbook-3").deleted).toBeUndefined();
+    expect(stored(RUNBOOK_ID).deleted).toBeUndefined();
     expect(lastOutcome()).toMatchObject({
       tool: "dispatch_artifact_restore",
       details: {
-        artifact: "runbook-3",
+        artifact: RUNBOOK_ID,
         write_recipients: { known: true, items: [], event_ids: [] },
       },
     });
@@ -703,25 +719,25 @@ describe("dispatch artifact-delete", () => {
     const result = await run(read);
     expect(result.code, result.stdout).toBe(0);
     expect(result.stdout).toContain("# On-call runbook\n\nRotate the duty phone.");
-    expect(stored("runbook-3").deleteCount).toBe(1);
-    expect(requests).toContain("POST /api/v1/artifacts/runbook-3/restores");
-    expect(requests).toContain("GET /api/v1/artifacts/runbook-3/text");
+    expect(stored(RUNBOOK_ID).deleteCount).toBe(1);
+    expect(requests).toContain(`POST /api/v1/artifacts/${RUNBOOK_ID}/restores`);
+    expect(requests).toContain(`GET /api/v1/artifacts/${RUNBOOK_ID}/text`);
   });
 
   test("repeat delete keeps the mark and its restore command bypasses a live name collision", async () => {
     markedDeleteEnabled = true;
-    deletedBefore("design-2");
-    const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design-2"]);
+    deletedBefore(DESIGN_ID);
+    const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", DESIGN_ID]);
     expect(deleted.code, deleted.stdout).toBe(0);
     expect(lastOutcome()).toMatchObject({
       tool: "dispatch_artifact_delete",
       details: {
-        artifact: "design-2",
+        artifact: DESIGN_ID,
         deleted_at: DELETED_AT,
         deleted_by: { kind: "session", id: "ses-other" },
       },
     });
-    expect(stored("design-2")).toMatchObject({
+    expect(stored(DESIGN_ID)).toMatchObject({
       deleteCount: 1,
       deleted: { at: DELETED_AT, by: { id: "ses-other" } },
     });
@@ -739,13 +755,13 @@ describe("dispatch artifact-delete", () => {
     if (restore === undefined) return;
     const restored = await run(restore);
     expect(restored.code, restored.stdout).toBe(0);
-    expect(stored("design-2").deleted).toBeUndefined();
-    expect(requests).toContain("POST /api/v1/artifacts/design-2/restores");
+    expect(stored(DESIGN_ID).deleted).toBeUndefined();
+    expect(requests).toContain(`POST /api/v1/artifacts/${DESIGN_ID}/restores`);
   });
 
   test.each([400, 404] as const)("%i after delete does not prove removal", async (status) => {
     const args = ["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"];
-    const document = stored("design-2");
+    const document = stored(DESIGN_ID);
     const removal = await run(args);
     expect(removal.code, removal.stdout).toBe(0);
     expect(removal.stdout).toContain("design.md (design-md) of DSP-1 was permanently removed.");
@@ -754,34 +770,40 @@ describe("dispatch artifact-delete", () => {
     requests = [];
 
     markedDeleteEnabled = true;
-    artifactReadRefusal = status;
-    refuseDeletedList = true;
+    afterDelete = () => {
+      artifactReadRefusal = status;
+      refuseDeletedList = true;
+    };
     const deleted = await run(args);
 
     expect(deleted.code, deleted.stdout).toBe(0);
-    expect(stored("design-2").deleted).toBeDefined();
+    expect(stored(DESIGN_ID)).toMatchObject({
+      deleteCount: 1,
+      deleted: { at: DELETED_AT, by: { kind: "session", id: SESSION } },
+    });
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "DELETE /api/v1/artifacts/design-2",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      "GET /api/v1/artifacts/design-2",
+      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      `GET /api/v1/artifacts/${DESIGN_ID}`,
     ]);
     expect(deleted.stdout).toContain("could not confirm the document's state");
     expect(deleted.stdout.split("\n")).toContain(
-      "dispatch api --path /api/v1/artifacts/design-2/text"
+      `dispatch api --path /api/v1/artifacts/${DESIGN_ID}/text`
     );
     expect(deleted.stdout).not.toContain("was permanently removed");
     expect(deleted.stdout).not.toContain("dispatch artifact-restore");
   });
 
   test.each([
-    ["a written document", false, "written-v1", "ARTIFACT_NOT_UNTOUCHED", DELETE_REFUSAL],
-    ["the spec outside the flag", false, "spec-1", "ARTIFACT_NOT_UNTOUCHED", PRIMARY_REFUSAL],
-    ["the spec inside the flag", true, "spec-1", "ARTIFACT_NOT_DELETABLE", PRIMARY_REFUSAL],
+    ["a written document", false, WRITTEN_ID, "ARTIFACT_NOT_UNTOUCHED", DELETE_REFUSAL],
+    ["the spec outside the flag", false, SPEC_ID, "ARTIFACT_NOT_UNTOUCHED", PRIMARY_REFUSAL],
+    ["the spec inside the flag", true, SPEC_ID, "ARTIFACT_NOT_DELETABLE", PRIMARY_REFUSAL],
   ] as const)("%s keeps the server's refusal", async (_case, enabled, id, refusal, message) => {
     markedDeleteEnabled = enabled;
     documents.push({
-      id: "written-v1",
+      id: WRITTEN_ID,
       slug: "written-md",
       name: "written.md",
       kind: "doc",
@@ -800,7 +822,7 @@ describe("dispatch artifact-delete", () => {
   test("delete reports the mark made by another caller between lookup and DELETE", async () => {
     markedDeleteEnabled = true;
     deleteAnswer = () => {
-      deletedBefore("design-2");
+      deletedBefore(DESIGN_ID);
       return new Response(null, { status: 204 });
     };
 
@@ -811,14 +833,14 @@ describe("dispatch artifact-delete", () => {
       "design.md (design-md) of DSP-1 is deleted by session ses-other"
     );
     expect(lastOutcome()?.details).not.toHaveProperty("changed");
-    expect(stored("design-2").deleteCount).toBe(1);
+    expect(stored(DESIGN_ID).deleteCount).toBe(1);
   });
 
   test("delete reports a live document if its follow-up finds a competing restore", async () => {
     markedDeleteEnabled = true;
     deleteAnswer = () => {
-      deletedBefore("design-2");
-      delete stored("design-2").deleted;
+      deletedBefore(DESIGN_ID);
+      delete stored(DESIGN_ID).deleted;
       return new Response(null, { status: 204 });
     };
 
@@ -827,7 +849,7 @@ describe("dispatch artifact-delete", () => {
     expect(result.code, result.stdout).toBe(0);
     expect(result.stdout).toContain("design.md (design-md) of DSP-1 is live.");
     expect(suggestedCommand(result.stdout, "artifact-restore")).toBeUndefined();
-    expect(stored("design-2").deleteCount).toBe(1);
+    expect(stored(DESIGN_ID).deleteCount).toBe(1);
   });
 
   test("a delete stopped before its commit prints Dispatch's refusal and is sent once", async () => {
@@ -848,7 +870,7 @@ describe("dispatch artifact-delete", () => {
     expect(stdout).toContain(`TRANSACTION_TIMEOUT: ${stopped}`);
     expect(stdout).not.toContain("may or may not have taken effect");
     expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      "DELETE /api/v1/artifacts/design-2",
+      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
     ]);
   });
 
@@ -876,7 +898,7 @@ describe("dispatch artifact-delete", () => {
     expect(stdout).toContain("sending it again is safe");
     expect(stdout).not.toContain("may or may not have taken effect");
     expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      "DELETE /api/v1/artifacts/design-2",
+      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
     ]);
   });
 });
@@ -885,11 +907,11 @@ describe("dispatch artifact-restore", () => {
   test.each([
     ["its slug", "design-md"],
     ["its filename", "design.md"],
-    ["its id", "design-2"],
+    ["its id", DESIGN_ID],
   ])(
     "a restore of a deleted document named by %s exits non-zero with Dispatch's hold",
     async (_by, reference) => {
-      deletedBefore("design-2");
+      deletedBefore(DESIGN_ID);
 
       const { code, stdout } = await run([
         "artifact-restore",
@@ -901,8 +923,8 @@ describe("dispatch artifact-restore", () => {
 
       expect(code).not.toBe(0);
       expect(stdout).toContain(`RESTORE_NOT_AVAILABLE: ${RESTORE_REFUSAL}`);
-      expect(requests.slice(-1)).toEqual(["POST /api/v1/artifacts/design-2/restores"]);
-      expect(documents.find((document) => document.id === "design-2")?.deleted).toBeDefined();
+      expect(requests.slice(-1)).toEqual([`POST /api/v1/artifacts/${DESIGN_ID}/restores`]);
+      expect(documents.find((document) => document.id === DESIGN_ID)?.deleted).toBeDefined();
     }
   );
 
@@ -910,7 +932,7 @@ describe("dispatch artifact-restore", () => {
     "restore reports the live result when another caller %s between lookup and POST",
     async (competingWrite) => {
       markedDeleteEnabled = true;
-      if (competingWrite === "restored") deletedBefore("design-2");
+      if (competingWrite === "restored") deletedBefore(DESIGN_ID);
       beforeRestore = (document) => {
         if (competingWrite === "restored") delete document.deleted;
         else deletedBefore(document.id);
@@ -922,8 +944,8 @@ describe("dispatch artifact-restore", () => {
       expect(result.stdout).toContain("design.md (design-md) of DSP-1 is live.");
       expect(lastOutcome()?.details).not.toHaveProperty("changed");
       expect(marksAtRestore).toEqual([competingWrite === "deleted"]);
-      expect(stored("design-2").deleted).toBeUndefined();
-      expect(stored("design-2").deleteCount).toBe(1);
+      expect(stored(DESIGN_ID).deleted).toBeUndefined();
+      expect(stored(DESIGN_ID).deleteCount).toBe(1);
     }
   );
 
@@ -942,20 +964,20 @@ describe("dispatch artifact-restore", () => {
 
   test("a repeated restore changes nothing and its suggested command reads the live document", async () => {
     markedDeleteEnabled = true;
-    deletedBefore("runbook-3");
-    const args = ["artifact-restore", "--project", "DSP", "--artifact", "runbook-3"];
+    deletedBefore(RUNBOOK_ID);
+    const args = ["artifact-restore", "--project", "DSP", "--artifact", RUNBOOK_ID];
     const first = await run(args);
     expect(first.code, first.stdout).toBe(0);
     const repeated = await run(args);
     expect(repeated.code, repeated.stdout).toBe(0);
     expect(lastOutcome()).toMatchObject({
       tool: "dispatch_artifact_restore",
-      details: { artifact: "runbook-3" },
+      details: { artifact: RUNBOOK_ID },
     });
     expect(lastOutcome()?.details).not.toHaveProperty("changed");
     expect(repeated.stdout).toContain("runbook.md (runbook-md) of DSP/runbook-md is live.");
-    expect(stored("runbook-3")).toMatchObject({ deleteCount: 1 });
-    expect(stored("runbook-3").deleted).toBeUndefined();
+    expect(stored(RUNBOOK_ID)).toMatchObject({ deleteCount: 1 });
+    expect(stored(RUNBOOK_ID).deleted).toBeUndefined();
 
     const read = suggestedCommand(repeated.stdout, "doc-read");
     expect(read, repeated.stdout).toBeDefined();
@@ -963,6 +985,6 @@ describe("dispatch artifact-restore", () => {
     const result = await run(read);
     expect(result.code, result.stdout).toBe(0);
     expect(result.stdout).toContain("# On-call runbook\n\nRotate the duty phone.");
-    expect(requests).toContain("GET /api/v1/artifacts/runbook-3/text");
+    expect(requests).toContain(`GET /api/v1/artifacts/${RUNBOOK_ID}/text`);
   });
 });

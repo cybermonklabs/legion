@@ -295,6 +295,7 @@ const TABLE: readonly TableRow[] = [
       "read: an issue's log, with bodies its events cut",
       "read: an issue's children",
       "read: an issue's comments",
+      "read: a block of an issue document",
       "read: an issue document's summary",
       "doc-read: an issue's primary document",
       "doc-read: an issue named owner/repo#n",
@@ -302,7 +303,6 @@ const TABLE: readonly TableRow[] = [
       "doc-read: --version",
       "doc-read: an uploaded file",
     ],
-    calledAtACutBy: ["read: a block of an issue document"],
   },
   { routes: ["GET /api/v1/issues"], kind: "answers" },
   {
@@ -420,7 +420,11 @@ const TABLE: readonly TableRow[] = [
       "read: a part of an ask",
     ],
   },
-  { routes: ["GET /api/v1/issues/{key}/artifacts"], kind: "answers" },
+  {
+    routes: ["GET /api/v1/issues/{key}/artifacts"],
+    kind: "answers",
+    calledBy: ["read: an issue document's summary", "doc-read: an uploaded file"],
+  },
   {
     routes: ["GET /api/v1/issues/{key}/artifacts/{slug}"],
     kind: "answers",
@@ -443,11 +447,9 @@ const TABLE: readonly TableRow[] = [
       "read: a project document's ask by an id prefix",
       "read: a project document's comment by its whole id",
       "read: a project document's comment by an id prefix",
-      "read: a project document's summary",
+      "read: a block of a project document",
       "read: a picture at a project address",
-      "doc-read: a project document",
     ],
-    calledAtACutBy: ["read: a block of a project document"],
   },
   {
     routes: ["GET /api/v1/agents/{session_id}/artifacts/{slug}"],
@@ -479,14 +481,12 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/artifacts/{slug}/blocks"],
-    kind: "answers",
-    calledAtThePresentBy: ["read: a block of an issue document"],
-  },
-  {
-    routes: ["GET /api/v1/projects/{key}/artifacts/{slug}/blocks"],
-    kind: "answers",
-    calledAtThePresentBy: ["read: a block of a project document"],
+    routes: ["GET /api/v1/artifacts/{id}/blocks"],
+    kind: "no history",
+    calledAtThePresentBy: [
+      "read: a block of an issue document",
+      "read: a block of a project document",
+    ],
   },
   {
     routes: ["GET /api/v1/issues/{key}/results"],
@@ -770,6 +770,12 @@ function answerFor(
       const found = ASKS.find((candidate) => candidate.id === id);
       return answer(found === undefined ? undefined : { ...askReadBody(), ask: found });
     }
+    case "GET /api/v1/issues/{key}/artifacts":
+      return answer(
+        params.key === ISSUE && query.get("include_deleted") === "true"
+          ? ISSUE_ARTIFACTS
+          : undefined
+      );
     case "GET /api/v1/issues/{key}/artifacts/{slug}":
       return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params.slug));
     case "GET /api/v1/projects/{key}/artifacts":
@@ -815,10 +821,8 @@ function answerFor(
       }
       return NOT_FOUND();
     }
-    case "GET /api/v1/issues/{key}/artifacts/{slug}/blocks":
-      return Response.json([SPEC_BLOCK]);
-    case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
-      return Response.json([RUNBOOK_BLOCK]);
+    case "GET /api/v1/artifacts/{id}/blocks":
+      return answer(DOCUMENTS.get(id)?.blocks);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
     case "GET /api/v1/search":
@@ -1046,12 +1050,20 @@ test("historical block read reports a missing block and both missing selectors",
   expect(result.output).toContain(`No block missing-block in ${document} at`);
   expect(result.output).toContain(`--artifact ${id} names no document`);
   expect(result.output).toContain(`--ref ${ref} names no document`);
+  expect(result.calls.flatMap((call) => callProblem(call) ?? [])).toEqual([]);
   expect(result.calls.some(({ route }) => route === "GET /api/v1/artifacts/{id}/text")).toBe(false);
 });
 
 test("live block read checks competing selectors before reading the graph", async () => {
   const ref = `dispatch://${ISSUE}/artifact/${NOTES}#b-${DESIGN_BLOCK.id}`;
   const control = await run(["read", "--ref", ref]);
+  expect(control.code, control.output).toBe(0);
+  expect(
+    control.calls
+      .filter(({ route }) => route === "GET /api/v1/artifacts/{id}/blocks")
+      .map(({ text }) => text)
+  ).toEqual([`GET /api/v1/artifacts/${DESIGN}/blocks`]);
+  expect(control.output).toContain("Type: heading");
   expect(control.calls.some(({ route }) => route === "GET /api/v1/references")).toBe(true);
   const result = await run(["read", "--ref", ref, "--artifact", NOTES]);
 
@@ -1059,5 +1071,8 @@ test("live block read checks competing selectors before reading the graph", asyn
   expect(result.output).toContain(DESIGN);
   expect(result.output).toContain(NOTES);
   expect(result.calls.some(({ route }) => route === "GET /api/v1/references")).toBe(false);
+  expect(result.calls.some(({ route }) => route === "GET /api/v1/artifacts/{id}/blocks")).toBe(
+    false
+  );
   expect(result.calls.some(({ route }) => route === "GET /api/v1/artifacts/{id}/text")).toBe(false);
 });

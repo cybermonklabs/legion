@@ -221,7 +221,10 @@ export async function refuseAskOffRef(
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return;
   await refuseItemOffRef(tool, "ask", ref, reference, ask, async () => {
-    const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
+    const document = await resolveArtifact(client, ref.owner, ref.artifact, {
+      canonical: true,
+      retired: ref.owner.kind === "project",
+    });
     return document.artifact.id;
   });
 }

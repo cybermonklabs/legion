@@ -13,6 +13,10 @@ When a document command accepts an ID in `--artifact`, a universally unique iden
 The command recognizes a UUID with or without hyphens and in either letter case.
 It accepts a `urn:uuid:` prefix for either form and braces around the hyphenated form only.
 If a title or slug looks like an ID, use the document's own ID or, where the command supports it, a `dispatch://` reference with the slug.
+If a bare value is one document's slug and another document's title, the command refuses it.
+Use an exact ID or a `dispatch://` reference to the intended slug.
+If you give more than one document selector, they must select the same document.
+`--dry-run` checks the arguments without asking Dispatch which documents they select.
 `dispatch premortem-convert` takes the slug as written, even if it looks like an ID.
 
 ![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)

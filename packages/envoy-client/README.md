@@ -2516,9 +2516,9 @@ A bare project reference that parses as a full UUID uses `GET /api/v1/artifacts/
 The document must belong to the project directly, not to one of its issues.
 A mark can require the project's list with deleted documents included to confirm ownership.
 A missing ID does not fall back to a name or slug.
-A different bare reference reads the project document route first.
-It needs the project list after a filename to check ambiguity, or after a 404 to look for the document or show the choices.
-An explicit `dispatch://` document reference uses the project slug route first, even when its slug looks like a UUID.
+A bare value that is not a full ID can match a slug or a filename.
+The owner list must include marked documents so the command can refuse a value that names two artifacts.
+An explicit `dispatch://` document reference uses only its slug, even if the slug looks like a UUID.
 At a cut, every route used for the lookup reads at that cut.
 If the lookup needs no project list, `Left out at` does not include fields left out of other documents' list entries.
 
@@ -2638,16 +2638,14 @@ it names that way (`resolveArtifact`'s `retired`, `src/dispatch-commands/documen
 `--artifact <slug>`, `--artifact <whole id>`, a `dispatch://…/artifact/<slug>` reference with or
 without `@v<N>`, an ask or a comment named through such a reference, and a block of one read at a
 cut.
-For issue documents, bare references resolved from the list and canonical references with a listed slug need no extra request.
-A canonical reference that falls back to a listed id or filename first probes the slug route.
 A bare full UUID is normalized and resolves only by ID.
-Other bare references use the slug and then the filename, and a canonical `dispatch://` reference looks for its slug first.
-An issue read asks `GET /api/v1/artifacts/{id}` for a whole ID the issue's list does not carry.
-The result counts only for a document of that issue.
-A project read of a bare full UUID asks the exact-ID route directly and checks that the document belongs to the project, not to one of its issues.
-A slug can also be read through the owner's document route (`GET /api/v1/issues/{key}/artifacts/{slug}` or `GET /api/v1/projects/{key}/artifacts/{slug}`).
-For an issue's `dispatch://` reference the slug route comes before a listed ID.
-For a bare non-UUID reference, an issue probes that route only if the list does not resolve the reference.
+Other bare references can match a slug or a filename, and refuse if those identify different documents.
+An explicit `dispatch://` document reference looks up only its slug.
+A full ID the issue list does not carry uses `GET /api/v1/artifacts/{id}` and checks the owner.
+A project ID uses that exact route and must belong directly to the project, not to one of its issues.
+When an ID or slug can name a marked document, the command checks the owner's list with deleted documents included.
+If you give multiple document selectors, each must resolve to the same owner and ID.
+`--dry-run` checks the argument form without resolving document identities.
 
 Dispatch says a document is retired in a response header, `Dispatch-Document-Retired: ?1`
 (`DISPATCH_DOCUMENT_RETIRED_HEADER` in `@legion/contracts`), on its read of that one document at
@@ -2663,10 +2661,10 @@ header (one uploaded after the list was read, or any document a Dispatch older t
 answers) reads as any other. At a cut before the retirement the document is in its owner's list,
 and reads as it stood then.
 
-For issue documents, every other command resolves among the documents the issue lists, as before:
-`doc-edit`, `artifact-rename`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
-These callers refuse a retired issue document's slug or id as one the issue does not hold.
-Project documents still use the existing slug route, which can resolve a retired document: Dispatch then refuses the write, but takes a rename (`artifact-rename`) of a retired project document found by its slug, since a rename writes no new text.
+The CLI refuses edits to retired issue or project documents after identifying them.
+The exported `readDocumentBlocks` helper reports a retired document as a refusal, not `not-found`.
+`artifact-rename` can still change a retired project document's title without changing its text or slug.
+Canonical item links still identify an existing comment or ask on a retired project document without allowing edits to its text.
 An upload under a retired document's name also reaches Dispatch, which refuses it.
 
 ### `dispatch proxy`

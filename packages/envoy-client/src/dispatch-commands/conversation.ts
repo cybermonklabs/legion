@@ -67,8 +67,10 @@ export async function resolveCommentArgument(
       client.getComments(issueKey)
     );
   } else {
-    const artifact = (await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true }))
-      .artifact;
+    const { artifact } = await resolveArtifact(client, ref.owner, ref.artifact, {
+      canonical: true,
+      retired: true,
+    });
     document = artifact;
     id = await resolveIdPrefix(tool, "comment", ref.id, refOwnerName(ref), () =>
       client.getArtifactComments(artifact.id)

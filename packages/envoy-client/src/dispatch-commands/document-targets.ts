@@ -1,11 +1,17 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
 import type { AsOfRead, DispatchClient, DocumentRead } from "../dispatch-http";
-import { dispatchDocumentRef, type Owner, type ParsedDispatchRef } from "../dispatch-owner";
+import {
+  dispatchDocumentRef,
+  dispatchIssueRef,
+  type Owner,
+  type ParsedDispatchRef,
+} from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
 import { ownerConflictProblems, refForOwner, resolveOwnerArguments } from "./check";
 import {
+  asObject,
   type DispatchCallCheckInput,
   type OwnerResolution,
   optionalNumber,
@@ -22,59 +28,6 @@ function documentIdNotFound(reference: string, owner: Owner): DocumentNotFoundEr
   return new DocumentNotFoundError(
     `document with ID "${reference}" not found on this ${owner.kind}`
   );
-}
-
-function artifactByReference(
-  artifacts: readonly Artifact[],
-  artifactReference: string,
-  owner: Owner,
-  canonical: boolean
-): Artifact {
-  const bySlug = artifacts.find((candidate) => candidate.slug === artifactReference);
-  if (canonical && bySlug !== undefined) return bySlug;
-  const byId = artifacts.find((candidate) => candidate.id === artifactReference);
-  if (byId !== undefined) return byId;
-  if (!canonical && normalizeUUID(artifactReference) === artifactReference) {
-    throw documentIdNotFound(artifactReference, owner);
-  }
-  if (bySlug !== undefined) return bySlug;
-  const byName = artifacts.filter((candidate) => candidate.name === artifactReference);
-  if (byName.length > 1) {
-    throw new Error(documentReferenceProblem(artifactReference, byName, owner, true));
-  }
-  const [artifact] = byName;
-  if (artifact === undefined) {
-    throw new DocumentNotFoundError(documentReferenceProblem(artifactReference, artifacts, owner));
-  }
-  return artifact;
-}
-
-async function liveOrDeletedByReference(
-  client: DispatchClient,
-  artifacts: readonly Artifact[],
-  reference: string,
-  owner: Owner,
-  { canonical, deleted, read }: { canonical: boolean; deleted: boolean; read: AsOfRead },
-  withDeleted: () => Promise<readonly Artifact[]>
-): Promise<Artifact> {
-  try {
-    return artifactByReference(artifacts, reference, owner, canonical);
-  } catch (error) {
-    if (!(error instanceof DocumentNotFoundError)) throw error;
-    let listed: readonly Artifact[];
-    try {
-      listed = await withDeleted();
-    } catch (failed) {
-      throw deleted ? failed : error;
-    }
-    let found: Artifact;
-    try {
-      found = artifactByReference(listed, reference, owner, canonical);
-    } catch (unfound) {
-      throw unfound instanceof DocumentNotFoundError ? error : unfound;
-    }
-    return deleted || found.deleted_at === undefined ? found : client.getArtifact(found.id, read);
-  }
 }
 
 export function listWithDeleted(
@@ -130,64 +83,12 @@ async function readOneDocument(
 
 async function documentByWholeId(
   client: DispatchClient,
-  reference: string,
+  id: string,
   read: AsOfRead,
   owns: (artifact: Artifact) => boolean
 ): Promise<FoundDocument | undefined> {
-  if (normalizeUUID(reference) !== reference) return undefined;
-  const found = await readOneDocument(
-    (documentRead) => client.getArtifact(reference, documentRead),
-    read
-  );
-  return found !== undefined && owns(found.artifact) ? found : undefined;
-}
-
-async function issueDocumentToRead(
-  client: DispatchClient,
-  issueKey: string,
-  listed: readonly Artifact[],
-  reference: string,
-  canonical: boolean,
-  read: AsOfRead
-): Promise<FoundDocument> {
-  const owner: Owner = { kind: "issue", issue: issueKey };
-  const byListedSlug = listed.find((candidate) => candidate.slug === reference);
-  const byListedId = listed.find((candidate) => candidate.id === reference);
-  const bySlug = async (): Promise<FoundDocument | undefined> => {
-    const found = await readOneDocument(
-      (documentRead) => client.getIssueArtifact(issueKey, reference, documentRead),
-      read,
-      true
-    );
-    return found?.artifact.slug === reference ? found : undefined;
-  };
-  if (canonical) {
-    if (byListedSlug !== undefined) return listedDocument(byListedSlug);
-    const slugged = await bySlug();
-    if (slugged !== undefined) return slugged;
-  }
-  if (byListedId !== undefined) return listedDocument(byListedId);
-  const identified = await documentByWholeId(
-    client,
-    reference,
-    read,
-    (artifact) => artifact.issue_key === issueKey
-  );
-  if (identified !== undefined) return identified;
-  try {
-    return listedDocument(artifactByReference(listed, reference, owner, canonical));
-  } catch (error) {
-    if (
-      canonical ||
-      normalizeUUID(reference) === reference ||
-      !(error instanceof DocumentNotFoundError)
-    ) {
-      throw error;
-    }
-    const slugged = await bySlug();
-    if (slugged === undefined) throw error;
-    return slugged;
-  }
+  const found = await readOneDocument((opts) => client.getArtifact(id, opts), read);
+  return found?.artifact.id === id && owns(found.artifact) ? found : undefined;
 }
 
 function resolvedDocument(
@@ -203,145 +104,277 @@ function resolvedDocument(
   };
 }
 
-function routeSettlesBareReference(routed: Artifact, reference: string): boolean {
+interface SelectionPolicy {
+  readonly read?: AsOfRead;
+  readonly deleted?: boolean;
+  readonly retired?: boolean;
+}
+
+interface DocumentSelector {
+  readonly label: string;
+  readonly kind: "bare" | "slug" | "spec";
+  readonly reference: string;
+}
+
+interface DocumentCandidate {
+  readonly found: FoundDocument;
+  readonly deletion?: unknown;
+}
+
+class PartialDocumentSelectionError extends DocumentNotFoundError {}
+class AmbiguousDocumentSelectionError extends Error {}
+
+function ownerName(owner: Owner): string {
+  return owner.kind === "issue" ? owner.issue : owner.project;
+}
+
+function sameOwner(a: Owner, b: Owner): boolean {
+  return a.kind === b.kind && ownerName(a) === ownerName(b);
+}
+
+function ownerConflict(
+  tool: string,
+  args: ToolArguments,
+  owner: Owner | null,
+  reference: ParsedDispatchRef | null,
+  refText: string | undefined
+): void {
+  if (
+    owner === null ||
+    reference === null ||
+    refText === undefined ||
+    sameOwner(owner, reference.owner)
+  )
+    return;
+  const given = optionalString(args, owner.kind);
+  if (given === undefined) return;
+  throw new ToolInputError(tool, [
+    `${owner.kind} ${given} and ref ${refText} name two owners; --ref ${refText} alone acts on ${ownerName(reference.owner)}, and --${owner.kind} ${given} alone acts on ${ownerName(owner)}`,
+  ]);
+}
+
+function soleMatch(
+  candidates: readonly Artifact[],
+  selector: DocumentSelector,
+  owner: Owner
+): Artifact | undefined {
+  const first = candidates[0];
+  if (candidates.length > 1) {
+    const names = candidates.map(({ id, name }) => `${name} (${id})`).join(", ");
+    throw new AmbiguousDocumentSelectionError(
+      `"${selector.reference}" names ${candidates.length} documents on ${owner.kind} ${ownerName(owner)}: ${names}. Use a full document ID or a dispatch:// document reference.`
+    );
+  }
+  return first;
+}
+
+function referenceSelector(ref: ParsedDispatchRef, label: string): DocumentSelector | undefined {
+  if (
+    ref.kind === "spec" ||
+    (ref.kind === "block" &&
+      ref.owner.kind === "issue" &&
+      ref.document === `${dispatchIssueRef(ref.owner.issue)}/spec`)
+  ) {
+    return { kind: "spec", reference: "spec", label };
+  }
+  const slug =
+    ref.kind === "artifact" || (ref.kind === "block" && ref.item === undefined)
+      ? ref.id
+      : ref.artifact;
+  return slug === undefined ? undefined : { kind: "slug", reference: slug, label };
+}
+
+async function resolveDocumentSelection(
+  client: DispatchClient,
+  owner: Owner,
+  selectors: readonly DocumentSelector[],
+  { read = {}, deleted = false, retired = false }: SelectionPolicy = {},
+  tool = "dispatch_doc_read"
+): Promise<ResolvedArtifact> {
+  const issue = owner.kind === "issue" ? await client.getIssue(owner.issue, read) : undefined;
+  const listed = issue?.artifacts ?? [];
+  let inventory: Promise<readonly Artifact[]> | undefined;
+  const all = () => (inventory ??= listWithDeleted(client, owner, read));
+  const resolveOne = async (
+    selector: DocumentSelector,
+    wholeId: string | undefined
+  ): Promise<DocumentCandidate> => {
+    const { reference, kind } = selector;
+    if (kind === "spec" || (kind === "bare" && issue !== undefined && reference === "spec")) {
+      const primary = listed.find((row) => row.primary || row.id === issue?.primary_artifact_id);
+      if (primary !== undefined) return { found: listedDocument(primary) };
+      throw new DocumentNotFoundError(documentReferenceProblem(reference, listed, owner));
+    }
+    if (wholeId !== undefined) {
+      const live = listed.find((row) => row.id === wholeId);
+      if (live !== undefined) return { found: listedDocument(live) };
+      try {
+        const identified = await documentByWholeId(client, wholeId, read, (row) =>
+          owner.kind === "issue"
+            ? row.issue_key === owner.issue
+            : (row.issue_key ?? null) === null && row.project === owner.project
+        );
+        if (identified !== undefined) return { found: identified };
+      } catch (error) {
+        if (!dispatchAnswered(error, 410)) throw error;
+        const marked = (await all()).find((row) => row.id === wholeId);
+        if (marked !== undefined) return { found: listedDocument(marked), deletion: error };
+      }
+      throw documentIdNotFound(wholeId, owner);
+    }
+    if (kind === "slug") {
+      const live = soleMatch(
+        listed.filter((row) => row.slug === reference),
+        selector,
+        owner
+      );
+      if (live !== undefined) return { found: listedDocument(live) };
+    }
+    const named = () =>
+      readOneDocument(
+        (opts) =>
+          owner.kind === "issue"
+            ? client.getIssueArtifact(owner.issue, reference, opts)
+            : client.getProjectArtifact(owner.project, reference, opts),
+        read,
+        true
+      );
+    let routed: FoundDocument | undefined;
+    if (kind === "slug") {
+      try {
+        routed = await named();
+        if (routed?.artifact.slug === reference) return { found: routed };
+      } catch (error) {
+        if (!dispatchAnswered(error, 410)) throw error;
+      }
+    }
+    const candidates = await all();
+    const match = soleMatch(
+      candidates.filter(
+        (row) => row.slug === reference || (kind === "bare" && row.name === reference)
+      ),
+      selector,
+      owner
+    );
+    if (match !== undefined) {
+      return { found: listedDocument(match) };
+    }
+    if (kind === "bare") {
+      routed = await named();
+      if (routed?.artifact.slug === reference) return { found: routed };
+    }
+    throw new DocumentNotFoundError(documentReferenceProblem(reference, candidates, owner));
+  };
+
+  const [first] = selectors;
+  if (first === undefined) throw new DocumentNotFoundError("No document selector was supplied.");
+  const target =
+    selectors.length === 1
+      ? await resolveOne(first, bareDocumentId(first))
+      : await agreeOnDocument(selectors, owner, tool, resolveOne);
+  const { artifact } = target.found;
+  if (!deleted && artifact.deleted_at !== undefined) {
+    if (target.deletion !== undefined) throw target.deletion;
+    // A restore could have raced the inventory read; ask Dispatch again by exact ID.
+    const live = await client.getArtifact(artifact.id, read);
+    return resolvedDocument(owner, listedDocument(live), issue);
+  }
+  if (!retired && target.found.retired) {
+    throw new Error(
+      `Dispatch retired ${artifact.name} (${artifact.id}) on ${ownerName(owner)}. It takes no new writes.`
+    );
+  }
+  return resolvedDocument(owner, target.found, issue);
+}
+
+function bareDocumentId({ kind, reference }: DocumentSelector): string | undefined {
+  return kind === "bare" ? normalizeUUID(reference) : undefined;
+}
+
+async function agreeOnDocument(
+  selectors: readonly DocumentSelector[],
+  owner: Owner,
+  tool: string,
+  resolve: (selector: DocumentSelector, wholeId: string | undefined) => Promise<DocumentCandidate>
+): Promise<DocumentCandidate> {
+  const metadata = new Map<string, Promise<DocumentCandidate>>();
+  const results = await Promise.all(
+    selectors.map(async (selector) => {
+      const id = bareDocumentId(selector);
+      const key = `${selector.kind}:${id ?? selector.reference}`;
+      let pending = metadata.get(key);
+      if (pending === undefined) {
+        pending = resolve(selector, id);
+        metadata.set(key, pending);
+      }
+      try {
+        return { selector, candidate: await pending };
+      } catch (error) {
+        if (
+          !(
+            error instanceof DocumentNotFoundError ||
+            error instanceof AmbiguousDocumentSelectionError
+          )
+        )
+          throw error;
+        return { selector, error };
+      }
+    })
+  );
+  const resolved = results.flatMap(({ candidate }) => (candidate === undefined ? [] : [candidate]));
+  const label = () =>
+    results
+      .map(({ selector, candidate, error }) => {
+        if (candidate !== undefined) {
+          const { id, name } = candidate.found.artifact;
+          return `${selector.label} names ${name} (${id}) on ${ownerName(owner)}`;
+        }
+        const outcome =
+          error instanceof AmbiguousDocumentSelectionError
+            ? `is ambiguous: ${error.message}`
+            : "names no document";
+        return `${selector.label} ${outcome}`;
+      })
+      .join("; ");
+  if (results.some(({ error }) => error instanceof AmbiguousDocumentSelectionError)) {
+    throw new ToolInputError(tool, [label()]);
+  }
+  const [first] = resolved;
+  if (first === undefined) throw new DocumentNotFoundError(`Document not found: ${label()}.`);
+  if (resolved.length !== results.length) {
+    throw new PartialDocumentSelectionError(`Document not found: ${label()}.`);
+  }
+  if (resolved.some(({ found }) => found.artifact.id !== first.found.artifact.id)) {
+    throw new ToolInputError(tool, [`${label()}. Use only one selector.`]);
+  }
   return (
-    routed.id === reference || (routed.slug === reference && normalizeUUID(reference) === undefined)
+    resolved.find(({ found }) => found.artifact.deleted_at !== undefined) ??
+    resolved.find(({ found }) => found.retired) ??
+    first
   );
 }
 
-export async function resolveArtifact(
+export function resolveArtifact(
   client: DispatchClient,
   owner: Owner,
   reference: string | undefined,
-  {
-    canonical = false,
-    read = {},
-    deleted = false,
-    retired = false,
-  }: {
-    readonly canonical?: boolean;
-    readonly read?: AsOfRead;
-    readonly deleted?: boolean;
-    readonly retired?: boolean;
-  } = {}
+  { canonical = false, ...policy }: SelectionPolicy & { readonly canonical?: boolean } = {}
 ): Promise<ResolvedArtifact> {
-  const bareId = canonical || reference === undefined ? undefined : normalizeUUID(reference);
-  const artifactReference = bareId ?? reference;
-  if (owner.kind === "project") {
-    if (artifactReference === undefined) {
-      throw new Error("artifact is required for a project document");
-    }
-    if (bareId !== undefined) {
-      const found = await documentByWholeId(
-        client,
-        bareId,
-        read,
-        (artifact) => (artifact.issue_key ?? null) === null && artifact.project === owner.project
-      ).catch(async (error: unknown) => {
-        if (!dispatchAnswered(error, 410)) throw error;
-        const listed = await listWithDeleted(client, owner, read);
-        const exact = artifactByReference(listed, bareId, owner, false);
-        if (!deleted && exact.deleted_at !== undefined) throw error;
-        return listedDocument(exact);
-      });
-      if (found === undefined || (found.retired && !retired)) {
-        throw documentIdNotFound(bareId, owner);
-      }
-      return resolvedDocument(owner, found);
-    }
-    const routed = await readOneDocument(
-      (documentRead) => client.getProjectArtifact(owner.project, artifactReference, documentRead),
-      read
-    ).catch((error: unknown) => {
-      if (deleted && dispatchAnswered(error, 410)) return undefined;
-      throw error;
-    });
-    if (
-      routed !== undefined &&
-      (canonical || routeSettlesBareReference(routed.artifact, artifactReference))
-    ) {
-      return resolvedDocument(owner, routed);
-    }
-    const unlinked = await client.listProjectArtifacts(owner.project, true, read);
-    const artifacts =
-      routed === undefined
-        ? unlinked
-        : [routed.artifact, ...unlinked.filter((candidate) => candidate.id !== routed.artifact.id)];
-    const checkedWholeId =
-      retired &&
-      !artifacts.some((candidate) => candidate.id === artifactReference) &&
-      normalizeUUID(artifactReference) === artifactReference;
-    const identified = checkedWholeId
-      ? await documentByWholeId(
-          client,
-          artifactReference,
-          read,
-          (artifact) => (artifact.issue_key ?? null) === null && artifact.project === owner.project
-        )
-      : undefined;
-    const candidates = identified === undefined ? artifacts : [identified.artifact, ...artifacts];
-    const artifact =
-      checkedWholeId && !deleted
-        ? artifactByReference(candidates, artifactReference, owner, canonical)
-        : await liveOrDeletedByReference(
-            client,
-            candidates,
-            artifactReference,
-            owner,
-            { canonical, deleted, read },
-            () => listWithDeleted(client, owner, read)
-          );
-    const found =
-      [routed, identified].find((candidate) => candidate?.artifact.id === artifact.id) ??
-      listedDocument(artifact);
-    return resolvedDocument(owner, found);
+  if (owner.kind === "project" && reference === undefined) {
+    throw new Error("artifact is required for a project document");
   }
-  const issue = await client.getIssue(owner.issue, read);
-  const issueArtifacts = issue.artifacts ?? [];
-  if (artifactReference === undefined || artifactReference === "spec") {
-    const artifact = issueArtifacts.find(
-      (candidate) => candidate.primary || candidate.id === issue.primary_artifact_id
-    );
-    if (!artifact) {
-      throw new DocumentNotFoundError(
-        documentReferenceProblem(artifactReference ?? "spec", issueArtifacts, {
-          kind: "issue",
-          issue: issue.key,
-        })
-      );
-    }
-    return { owner, issue, artifact };
-  }
-  const issueOwner: Owner = { kind: "issue", issue: issue.key };
-  if (retired) {
-    try {
-      const found = await issueDocumentToRead(
-        client,
-        issue.key,
-        issueArtifacts,
-        artifactReference,
-        canonical,
-        read
-      );
-      return resolvedDocument(owner, found, issue);
-    } catch (error) {
-      if (
-        !(error instanceof DocumentNotFoundError) ||
-        (!deleted && normalizeUUID(artifactReference) === artifactReference)
-      ) {
-        throw error;
-      }
-    }
-  }
-  const artifact = await liveOrDeletedByReference(
+  return resolveDocumentSelection(
     client,
-    issueArtifacts,
-    artifactReference,
-    issueOwner,
-    { canonical, deleted, read },
-    () => listWithDeleted(client, issueOwner, read)
+    owner,
+    [
+      {
+        kind: canonical ? "slug" : "bare",
+        reference: reference ?? "spec",
+        label: reference ?? "spec",
+      },
+    ],
+    policy
   );
-  return { owner, issue, artifact };
 }
 
 export interface DocumentTargets {
@@ -349,42 +382,6 @@ export interface DocumentTargets {
   documentOwner(): Owner;
   resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
   readonly checkDocumentSelectors: (() => Promise<ResolvedArtifact>) | undefined;
-}
-
-function foundSelector(
-  result: PromiseSettledResult<ResolvedArtifact>
-): ResolvedArtifact | undefined {
-  if (result.status === "fulfilled") return result.value;
-  if (result.reason instanceof DocumentNotFoundError) return undefined;
-  throw result.reason;
-}
-
-function selectorOutcome(document: ResolvedArtifact | undefined): string {
-  const artifact = document?.artifact;
-  return artifact === undefined ? "names no document" : `names ${artifact.name} (${artifact.id})`;
-}
-
-async function agreeOnDocument(
-  tool: string,
-  explicit: string,
-  ref: string,
-  bare: Promise<ResolvedArtifact>,
-  canonical: Promise<ResolvedArtifact>
-): Promise<ResolvedArtifact> {
-  const [bareResult, canonicalResult] = await Promise.allSettled([bare, canonical]);
-  const byId = foundSelector(bareResult);
-  const byRef = foundSelector(canonicalResult);
-  if (byId === undefined || byRef === undefined) {
-    throw new DocumentNotFoundError(
-      `Document not found: --artifact ${explicit} ${selectorOutcome(byId)}; --ref ${ref} ${selectorOutcome(byRef)}.`
-    );
-  }
-  if (byId.artifact.id !== byRef.artifact.id) {
-    throw new ToolInputError(tool, [
-      `--artifact ${explicit} ${selectorOutcome(byId)}, but --ref ${ref} ${selectorOutcome(byRef)}. Use only one selector.`,
-    ]);
-  }
-  return byRef;
 }
 
 export async function documentTargets(
@@ -395,41 +392,41 @@ export async function documentTargets(
 ): Promise<DocumentTargets> {
   const read: AsOfRead = reading?.cut ?? {};
   const ref = refForOwner(tool, args, resolution.ref);
-  const refDocument =
-    ref?.kind === "artifact" || (ref?.kind === "block" && ref.item === undefined)
-      ? ref.id
-      : ref?.artifact;
   const owner: Owner | null =
     resolution.owner?.kind === "issue"
       ? { kind: "issue", issue: await resolveExistingIssue(client, resolution.owner.issue, read) }
       : resolution.owner;
-  const refOwner = ref?.owner;
-  const usesRef = (target: Owner, reference: string | undefined) =>
-    reference !== undefined &&
-    reference === refDocument &&
-    (target.kind === "issue"
-      ? refOwner?.kind === "issue" && refOwner.issue === target.issue
-      : refOwner?.kind === "project" && refOwner.project === target.project);
-  const resolve = (target: Owner, reference: string | undefined, canonical: boolean) =>
-    resolveArtifact(client, target, reference, { canonical, read, retired: reading !== undefined });
-  const explicit = optionalString(args, "artifact");
   const refText = optionalString(resolution.args, "ref");
+  ownerConflict(tool, args, owner, ref, refText);
+  const explicit = optionalString(args, "artifact");
+  const anchor = tool === "dispatch_ask" ? asObject(args.anchor) : null;
+  const anchored = anchor === null ? undefined : optionalString(anchor, "artifact");
+  const selectors: DocumentSelector[] = [];
+  if (explicit !== undefined) {
+    selectors.push({ kind: "bare", reference: explicit, label: `--artifact ${explicit}` });
+  }
+  if (ref !== null && refText !== undefined) {
+    const selected = referenceSelector(ref, `--ref ${refText}`);
+    if (selected !== undefined) selectors.push(selected);
+  }
+  if (anchored !== undefined) {
+    selectors.push({ kind: "bare", reference: anchored, label: `anchor.artifact ${anchored}` });
+  }
+  const policy: SelectionPolicy = {
+    read,
+    retired:
+      reading !== undefined || (tool === "dispatch_artifact_rename" && owner?.kind === "project"),
+    deleted:
+      tool === "dispatch_artifact_delete" ||
+      tool === "dispatch_artifact_restore" ||
+      (tool === "dispatch_read" &&
+        (ref?.kind === "ask" || ref?.kind === "comment" || ref?.item !== undefined)),
+  };
   let checked: Promise<ResolvedArtifact> | undefined;
+  const selectedDocument = (target: Owner) =>
+    (checked ??= resolveDocumentSelection(client, target, selectors, policy, tool));
   const checkDocumentSelectors =
-    owner !== null &&
-    explicit !== undefined &&
-    refText !== undefined &&
-    usesRef(owner, explicit) &&
-    normalizeUUID(explicit) !== undefined
-      ? () =>
-          (checked ??= agreeOnDocument(
-            tool,
-            explicit,
-            refText,
-            resolve(owner, explicit, false),
-            resolve(owner, explicit, true)
-          ))
-      : undefined;
+    owner !== null && selectors.length > 1 ? () => selectedDocument(owner) : undefined;
   return {
     owner,
     checkDocumentSelectors,
@@ -437,12 +434,10 @@ export async function documentTargets(
       if (owner === null) throw new Error("issue or project is required");
       return owner;
     },
-    resolveDocument: (documentOwner, reference) => {
-      const canonical = usesRef(documentOwner, reference);
-      return canonical && checkDocumentSelectors !== undefined
-        ? checkDocumentSelectors()
-        : resolve(documentOwner, reference, canonical);
-    },
+    resolveDocument: (target, fallback) =>
+      selectors.length === 0
+        ? resolveArtifact(client, target, fallback, policy)
+        : selectedDocument(target),
   };
 }
 
@@ -451,16 +446,23 @@ export async function resolveIssueDocument(
   issue: string,
   reference: string | ParsedDispatchRef
 ): Promise<ResolvedArtifact> {
-  const owner = { kind: "issue", issue } as const;
+  const owner = { kind: "issue", issue: await resolveExistingIssue(client, issue, {}) } as const;
   if (typeof reference === "string") return resolveArtifact(client, owner, reference);
   if (
-    reference.owner.kind !== "issue" ||
-    reference.owner.issue !== issue ||
+    !sameOwner(owner, reference.owner) ||
     (reference.kind !== "artifact" && reference.kind !== "spec")
   ) {
-    throw new DocumentNotFoundError(`the reference does not name a document of issue ${issue}`);
+    throw new DocumentNotFoundError(
+      `the reference does not name a document of issue ${owner.issue}`
+    );
   }
-  return resolveArtifact(client, owner, reference.id, { canonical: true });
+  return resolveDocumentSelection(client, owner, [
+    {
+      kind: reference.kind === "spec" ? "spec" : "slug",
+      reference: reference.id,
+      label: reference.id,
+    },
+  ]);
 }
 
 export async function resolveIssueDocumentId(
@@ -733,7 +735,12 @@ export async function readDocumentBlocks(
   try {
     resolved = await resolveDocument(documentOwner(), stringArg(resolution.args, "artifact"));
   } catch (error) {
-    if (error instanceof DocumentNotFoundError) return "not-found";
+    if (
+      error instanceof DocumentNotFoundError &&
+      !(error instanceof PartialDocumentSelectionError)
+    ) {
+      return "not-found";
+    }
     throw error;
   }
   const live = await liveBlocks(client, resolved.artifact);

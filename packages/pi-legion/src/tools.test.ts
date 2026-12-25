@@ -922,24 +922,28 @@ function treeDispatch(block?: AskBlock, routes: Readonly<Record<string, unknown>
     primary,
     approval: { state: "draft", latest_version: latest },
   });
+  const rootDocuments = [
+    document(ROOT_SPEC, "spec", "spec.md", true, 4),
+    document(ROOT_VERIFICATION, "verification-md", "verification.md", false, 2),
+  ];
+  const ancestorDocuments = [
+    document(ANCESTOR_SPEC, "spec", "spec.md", true, 3),
+    document(ANCESTOR_VERIFICATION, "verification-md", "verification.md", false, 5),
+  ];
   const board = fakeDispatchFetch({
     routes: {
       "/api/v1/issues/LEGION-208": {
         key: "LEGION-208",
         primary_artifact_id: ROOT_SPEC,
-        artifacts: [
-          document(ROOT_SPEC, "spec", "spec.md", true, 4),
-          document(ROOT_VERIFICATION, "verification-md", "verification.md", false, 2),
-        ],
+        artifacts: rootDocuments,
       },
       "/api/v1/issues/LEGION-100": {
         key: "LEGION-100",
         primary_artifact_id: ANCESTOR_SPEC,
-        artifacts: [
-          document(ANCESTOR_SPEC, "spec", "spec.md", true, 3),
-          document(ANCESTOR_VERIFICATION, "verification-md", "verification.md", false, 5),
-        ],
+        artifacts: ancestorDocuments,
       },
+      "/api/v1/issues/LEGION-208/artifacts": rootDocuments,
+      "/api/v1/issues/LEGION-100/artifacts": ancestorDocuments,
       [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]:
         block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
       [`/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`]: [],
@@ -1039,6 +1043,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
     ROOT_READ,
     ROOT_READ,
     "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
+    "/api/v1/issues/LEGION-208/artifacts/notes",
   ]);
 });
 
@@ -1088,7 +1093,12 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
       "dispatch://LEGION-100/artifact/verification-md@v5",
       5
     )
-  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
+  ).toEqual([
+    ROOT_READ,
+    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
+    `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`,
+    ANCESTOR_READ,
+  ]);
   expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
     ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
@@ -1199,10 +1209,11 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
     ANCESTOR_READ,
+    `/api/v1/issues/LEGION-100/artifacts/${ROOT_SPEC}`,
     "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
   ]);
 
-  await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
+  await expect(register("dispatch://LEGION-100/artifact/spec")).resolves.toMatchObject({
     details: {},
   });
   expect(registrations(calls)).toEqual([
@@ -1629,21 +1640,23 @@ test("register_plan takes the document reference the Dispatch tools take and ans
       ],
     },
   };
+  const planDocuments = [
+    {
+      id: plan,
+      slug: "plan-md",
+      name: "plan.md",
+      kind: "doc",
+      primary: false,
+      approval: { state: "draft", latest_version: 3 },
+    },
+  ];
   const board = fakeDispatchFetch({
     routes: {
       "/api/v1/issues/LEGION-209": {
         key: "LEGION-209",
-        artifacts: [
-          {
-            id: plan,
-            slug: "plan-md",
-            name: "plan.md",
-            kind: "doc",
-            primary: false,
-            approval: { state: "draft", latest_version: 3 },
-          },
-        ],
+        artifacts: planDocuments,
       },
+      "/api/v1/issues/LEGION-209/artifacts": planDocuments,
     },
   });
   const { calls, daemon } = recordingDaemon({ answers: { planRegister: taken } });
@@ -1676,7 +1689,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209")
   ).resolves.toMatchObject({ details: taken });
   const lookups = board.paths.length;
-  expect(lookups).toBeGreaterThan(0);
+  expect(board.paths).toContain("/api/v1/issues/LEGION-209/artifacts?include_deleted=true");
   expect(board.paths.every((path) => path.startsWith("/api/v1/issues/LEGION-209"))).toBe(true);
   const registration = { grantId: "grant-208", issue: "LEGION-209", artifactId: plan, version: 3 };
   expect(calls.filter(([route]) => route === "planRegister")).toEqual([

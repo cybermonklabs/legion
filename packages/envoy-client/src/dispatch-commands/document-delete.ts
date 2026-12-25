@@ -7,7 +7,7 @@ import {
   type ResolvedArtifact,
   stringArg,
 } from "./context";
-import { listWithDeleted, resolveArtifact } from "./document-targets";
+import { listWithDeleted } from "./document-targets";
 import { dispatchAnswered } from "./failures";
 import { withWriteRecipients, writeResultDetails } from "./results";
 
@@ -28,10 +28,8 @@ function documentNames(resolved: ResolvedArtifact): {
 }
 
 export async function artifactDeleteCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, documentOwner } = context;
-  const resolved = await resolveArtifact(client, documentOwner(), stringArg(args, "artifact"), {
-    deleted: true,
-  });
+  const { args, client, actor, documentOwner, resolveDocument } = context;
+  const resolved = await resolveDocument(documentOwner(), stringArg(args, "artifact"));
   const { artifact } = resolved;
   const answer = await client.deleteArtifact(artifact.id, actor);
 
@@ -91,10 +89,8 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
 }
 
 export async function artifactRestoreCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, documentOwner } = context;
-  const named = await resolveArtifact(client, documentOwner(), stringArg(args, "artifact"), {
-    deleted: true,
-  });
+  const { args, client, actor, documentOwner, resolveDocument } = context;
+  const named = await resolveDocument(documentOwner(), stringArg(args, "artifact"));
   const { write_recipients, ...restored } = await client.restoreArtifact(named.artifact.id, actor);
   const resolved: ResolvedArtifact = { ...named, artifact: restored };
   const names = documentNames(resolved);

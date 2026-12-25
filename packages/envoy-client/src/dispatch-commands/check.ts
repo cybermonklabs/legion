@@ -353,21 +353,6 @@ export function ownerConflictProblems(
       );
     }
     if (
-      tool !== "dispatch_ask" &&
-      project === undefined &&
-      artifact !== undefined &&
-      refDocument !== undefined &&
-      artifact !== refDocument
-    ) {
-      const owner =
-        ref.owner.kind === "issue"
-          ? `--issue ${ref.owner.issue}`
-          : `--project ${ref.owner.project}`;
-      problems.push(
-        `artifact ${artifact} and ref ${refText} name two documents; --ref ${refText} alone names ${refDocument}, and ${owner} --artifact ${artifact} names ${artifact}`
-      );
-    }
-    if (
       tool === "dispatch_read" &&
       project === undefined &&
       artifact !== undefined &&
@@ -409,15 +394,9 @@ export function ownerConflictProblems(
   }
   if (tool === "dispatch_ask") {
     const anchor = asObject(args.anchor);
-    const anchorArtifact = anchor === null ? undefined : optionalString(anchor, "artifact");
     if (!projectOwned && artifact !== undefined && anchor === null) {
       problems.push(
         `${command} opens the ask on the issue unless anchor quotes a document, so artifact ${artifact} would be dropped: add --anchor-json '${JSON.stringify({ artifact, quote: "<exact text>" })}' to ask about a passage of it, or drop --artifact`
-      );
-    }
-    if (artifact !== undefined && anchorArtifact !== undefined && anchorArtifact !== artifact) {
-      problems.push(
-        `artifact ${artifact} and anchor.artifact ${anchorArtifact} name two documents; name the document once`
       );
     }
   }
@@ -525,12 +504,10 @@ export async function resolveOwnerArguments(
     }
     const refDocument =
       ownerRef?.owner.kind === "project" ? (ownerRef.artifact ?? ownerRef.id) : undefined;
-    if (
-      ownerRef?.owner.kind === "project" &&
-      (ownerRef.owner.project !== projectArgument ||
-        (artifactArgument !== undefined && artifactArgument !== refDocument))
-    ) {
-      problems.push("project and ref must name the same document");
+    if (ownerRef?.owner.kind === "project" && ownerRef.owner.project !== projectArgument) {
+      problems.push(
+        `project ${projectArgument} and ref ${optionalString(args, "ref")} name two owners; the ref acts on ${ownerRef.owner.project}`
+      );
     }
     return {
       args: {
