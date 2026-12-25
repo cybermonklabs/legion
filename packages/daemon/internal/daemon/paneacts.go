@@ -23,7 +23,6 @@ import (
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
-	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
 	WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error
@@ -105,10 +104,6 @@ func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review revi
 		fetch = workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir)).Trusting(origin.Git)
 	}
 	return workspace.PrepareReviewObjects(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
-}
-
-func (a ownActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
-	return workspace.Remove(ctx, a.runner(), working, store)
 }
 
 func (a ownActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
@@ -200,13 +195,6 @@ func paneGitCA(origin workspace.GitOrigin) (string, error) {
 		return "", nil
 	}
 	return readGitOriginCA(origin.CAFile)
-}
-
-func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
-		PaneAnswers{Store: store, Log: log})
-	return err
 }
 
 func (a paneUserActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
