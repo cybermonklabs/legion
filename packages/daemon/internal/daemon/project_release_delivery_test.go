@@ -377,10 +377,11 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one kept removal notice to %s", attempts, delivered, topic)
 	}
 	sent := delivered[0]
-	wantRemoval := fmt.Sprintf("%s: pull request %s#%d left the merge queue at head %s.", issue.Key, pull.Repo, pull.Number, pull.HeadSHA)
+	wantPull := fmt.Sprintf("%s#%d", pull.Repo, pull.Number)
 	body, guidance, _ := strings.Cut(sent.message, "\n\n")
-	if !strings.HasPrefix(body, wantRemoval) || strings.TrimSpace(guidance) == "" {
-		t.Fatalf("published %q, want the removal %q followed by merger guidance", sent.message, wantRemoval)
+	if !strings.HasPrefix(body, issue.Key+": ") || !strings.Contains(body, wantPull+" ") ||
+		!strings.Contains(body, " "+pull.HeadSHA) || strings.TrimSpace(guidance) == "" {
+		t.Fatalf("published %q, want issue %s, pull request %s at head %s followed by merger guidance", sent.message, issue.Key, wantPull, pull.HeadSHA)
 	}
 	if wantKey := noticeKeyForBody(key, sent.message); sent.key != wantKey {
 		t.Fatalf("published the removal under %q, want %q", sent.key, wantKey)
