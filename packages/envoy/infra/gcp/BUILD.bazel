@@ -187,6 +187,7 @@ go_test(
     embed = [":gcp"],
     tags = ["resources:memory:1300"],  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/natschart",
