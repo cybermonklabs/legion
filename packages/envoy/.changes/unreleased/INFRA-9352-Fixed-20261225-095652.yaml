@@ -1,13 +1,16 @@
 kind: Fixed
 body: |-
   A deregistration (`POST /v1/interests/unsubscribe` naming no topic) that keeps the lane topic of
-  a role whose claim carries a later holder epoch than its `holder_epochs` states now removes every
-  other topic of the session's interest row, and ends without writing the row only when the
-  interest bucket's leader holds nothing else in it. Before, it removed only the topics its first
-  read of the row found, and wrote nothing when that read held the lane alone, so a topic the
-  session subscribed after that read, or through another listener whose write this listener's copy
-  of the row had not yet seen, stayed in the row, and kept routing to the session, after the
-  deregistration answered 200. A deregistration that keeps no lane still empties the row.
+  a role whose claim carries a later holder epoch than its `holder_epochs` states now answers 200
+  only once the session's interest row holds nothing but the lanes it keeps: as of its own
+  conditional write of the row, or, when it writes nothing, as of a read of the row from the
+  interest bucket's leader. Before, it removed only the topics its first read of the row found,
+  and wrote nothing when that read held the lane alone, so a topic the session subscribed after
+  that read, or through another listener whose write this listener's copy of the row had not yet
+  seen, stayed in the row, and kept routing to the session. A row this build cannot decode is
+  the exception: once the leader's copy of it confirms that it cannot be decoded, the
+  deregistration leaves it as it is and logs it at WARN, as before. A deregistration that keeps no
+  lane still empties the row, and deletes a row this build cannot decode.
 time: 2026-12-25T09:56:52Z
 custom:
     Issue: INFRA-9352

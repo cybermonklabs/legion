@@ -538,14 +538,6 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
 func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
-	return r.removeFromInterestRow(ctx, sessionID, topics, nil, sent)
-}
-
-func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) error {
-	return r.removeFromInterestRow(ctx, sessionID, nil, keep, sent)
-}
-
-func (r *Registry) removeFromInterestRow(ctx context.Context, sessionID string, topics []string, keep func(topic string) bool, sent kvchunk.Sent) error {
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
@@ -557,57 +549,88 @@ func (r *Registry) removeFromInterestRow(ctx context.Context, sessionID string, 
 			continue
 		case err == nil && from == readCache && revision == 0:
 			continue
-		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0 && keep == nil:
+		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0:
 			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
 			if err != nil || deleted {
 				return err
 			}
 			continue
 		case errors.Is(err, ErrMalformedInterest):
-			attrs := []any{slog.String("session_id", sessionID)}
-			if len(topics) > 0 {
-				attrs = append(attrs, slog.Any("topics", topics))
-			}
-			r.logger().Warn("registry left an interest record it cannot decode unchanged", attrs...)
+			r.logger().Warn("registry left an interest record it cannot decode unchanged",
+				slog.String("session_id", sessionID),
+				slog.Any("topics", topics),
+			)
 			return nil
 		case err != nil:
 			return err
 		}
-		removing := topics
-		if keep != nil && slices.ContainsFunc(read.Topics, keep) {
-			removing = slices.DeleteFunc(slices.Clone(read.Topics), keep)
-			if len(removing) == 0 && from == readLeader {
-				return nil
-			}
-			if len(removing) == 0 {
-				continue
-			}
-		}
-		item := Remove(read.Interest, removing)
-		roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)
-		if err != nil {
+		if written, err := r.writeRemovedRow(ctx, sessionID, Remove(read.Interest, topics), revision, read.layout, sent); err != nil || written {
 			return err
 		}
-		item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
-		if !item.Stopped {
-			item.UpdatedAt = r.now().UnixMilli()
-		}
-		buf, err := encodeInterest(item)
-		if err != nil {
-			return err
-		}
-		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout, sent)
-		if err != nil {
-			return err
-		}
-		if !written.Stored {
-			continue
-		}
-		r.recordInterest(storedRow{Interest: item, layout: written.Layout}, written.Revision, epoch, nil)
-		return nil
 	}
 	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
+}
+
+func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) error {
+	if keep == nil {
+		return r.removeInterestTopics(ctx, sessionID, nil, sent)
+	}
+	for attempt := range interestWriteAttempts {
+		from := readCache
+		if attempt > 0 {
+			from = readLeader
+		}
+		read, revision, err := r.readRow(ctx, sessionID, from)
+		ends := errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, ErrMalformedInterest)
+		var removing []string
+		switch {
+		case ends:
+		case err != nil:
+			return err
+		case from == readCache && revision == 0:
+			continue
+		case slices.ContainsFunc(read.Topics, keep):
+			removing = slices.DeleteFunc(slices.Clone(read.Topics), keep)
+			ends = len(removing) == 0
+		}
+		if ends {
+			switch {
+			case from != readLeader:
+				continue
+			case errors.Is(err, ErrMalformedInterest):
+				r.logger().Warn("registry left an interest record it cannot decode unchanged", slog.String("session_id", sessionID))
+				return nil
+			}
+			return err
+		}
+		if written, err := r.writeRemovedRow(ctx, sessionID, Remove(read.Interest, removing), revision, read.layout, sent); err != nil || written {
+			return err
+		}
+	}
+	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
+		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
+}
+
+func (r *Registry) writeRemovedRow(ctx context.Context, sessionID string, item Interest, revision uint64, layout kvchunk.Layout, sent kvchunk.Sent) (bool, error) {
+	roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)
+	if err != nil {
+		return false, err
+	}
+	item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
+	if !item.Stopped {
+		item.UpdatedAt = r.now().UnixMilli()
+	}
+	buf, err := encodeInterest(item)
+	if err != nil {
+		return false, err
+	}
+	written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, layout, sent)
+	if err != nil || !written.Stored {
+		return false, err
+	}
+	r.recordInterest(storedRow{Interest: item, layout: written.Layout}, written.Revision, epoch, nil)
+	return true, nil
 }
 
 func first(value string, fallback string) string {
