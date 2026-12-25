@@ -2525,7 +2525,7 @@ func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx) (int64, map[s
 		hold := pending[key]
 		candidates[key] = intake.DispatchHold{
 			Stamp: hold.stamp, AppliedSeq: row.Seq, WorkflowSeq: row.WorkflowSeq, ListedSeq: hold.summary.Seq,
-			Unrecorded: row.Unrecorded,
+			Unrecorded: row.Unrecorded, RootParent: row.RootParent,
 		}
 	}
 	return target, candidates, nil
@@ -2539,24 +2539,33 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 	}
 	verified := proof.Keys
 	var keys []string
+	checkedKeys := make(map[string]struct{}, len(verified))
 	for key, proof := range verified {
 		if proof.SnapshotSeq > 0 && (position.AckFloorStream < target || proof.SnapshotSeq > proof.ListedSeq) {
 			continue
 		}
 		if hold, held := pending[key]; held && hold.stamp == proof.Stamp && hold.summary.Seq == proof.ListedSeq {
 			keys = append(keys, key)
+			checkedKeys[key] = struct{}{}
+			if proof.BacklogParent != nil {
+				checkedKeys[proof.RootParent] = struct{}{}
+			}
 		}
 	}
 	if len(keys) == 0 {
 		return nil, nil, nil
 	}
-	progress, err := a.store.DispatchHoldProgress(ctx, tx, keys)
+	progress, err := a.store.DispatchHoldProgress(ctx, tx, slices.Collect(maps.Keys(checkedKeys)))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read how far the daemon applied the held issues' events: %w", err)
 	}
-	ready := make(map[string]heldSummary, len(progress))
+	ready := make(map[string]heldSummary, len(keys))
 	dependents := make(map[string][]string)
-	for key, row := range progress {
+	for _, key := range keys {
+		row, found := progress[key]
+		if !found {
+			continue
+		}
 		hold := pending[key]
 		proof := verified[key]
 		if row.Unrecorded != proof.Unrecorded || row.Seq < proof.AppliedSeq || row.WorkflowSeq < proof.WorkflowSeq ||
@@ -2585,8 +2594,16 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 			dependencies = append(dependencies, hold.summary.Blockers...)
 			dependencies = append(dependencies, hold.summary.Parent)
 		}
+		backlogParent := ""
+		if checked := proof.BacklogParent; checked != nil && row.RootParent == proof.RootParent {
+			parent, held := pending[row.RootParent]
+			parentProgress := progress[row.RootParent]
+			if held && parent.stamp == checked.Stamp && parentProgress.Unrecorded && parentProgress.KnownSeq <= checked.CheckedSeq {
+				backlogParent = row.RootParent
+			}
+		}
 		for _, dependency := range dependencies {
-			if _, held := pending[dependency]; held && dependency != key {
+			if _, held := pending[dependency]; held && dependency != key && dependency != backlogParent {
 				dependents[dependency] = append(dependents[dependency], key)
 			}
 		}

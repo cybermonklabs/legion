@@ -2202,14 +2202,16 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 	const project, root, epic = "CAPTURE", "CAPTURE-1", "CAPTURE-2"
 	const listedRootSeq = 2
 	for _, tc := range []struct {
-		name        string
-		pending     bool
-		operational bool
-		wantSlots   []string
+		name           string
+		pending        bool
+		operational    bool
+		changedAtGrant bool
+		wantSlots      []string
 	}{
 		{name: "unrecorded_backlog_epic", wantSlots: []string{root}},
 		{name: "pending_epic_eligibility_update", pending: true},
 		{name: "recorded_operational_parent", operational: true, wantSlots: []string{epic}},
+		{name: "epic_changed_during_root_grant", changedAtGrant: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -2256,6 +2258,10 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 				response, err := http.DefaultTransport.RoundTrip(req)
 				if err == nil && response.StatusCode == http.StatusOK && grant.Status == "" {
 					rootGrant.Store(grant.ExpectedSequence)
+					if tc.changedAtGrant {
+						feed.board.show(epic, "todo")
+						feed.board.sequence(epic, "B", 2)
+					}
 				}
 				return response, err
 			}))
@@ -2336,17 +2342,24 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 				t.Fatalf("terminal receipt for epic's creation %s = %t (%v), want none", epicID, epicGiveUp, err)
 			}
 			if tc.pending {
-				feed.board.show(epic, "todo")
+				const blocker = "CAPTURE-3"
+				feed.board.place(blocker, "todo", "", false)
+				feed.board.sequence(blocker, "C", 1)
+				feed.board.block(epic, []string{blocker})
 				feed.board.sequence(epic, "B", 2)
 				change, changeID := feed.board.storeNext(map[string]any{
 					"issue_key": epic, "project": project, "seq": 2, "type": "issue.updated", "notify": true,
 					"actor": map[string]string{"kind": "user", "id": "operator"},
-					"payload": map[string]any{"key": epic, "status": "todo", "title": epic, "rank": "B", "labels": []string{dispatch.LegionLabel},
-						"last_seq": 2, "resolved_repo": liveRepo, "changed": []string{"status", "labels"}},
+					"payload": map[string]any{"key": epic, "status": "backlog", "title": epic, "rank": "B", "labels": []string{},
+						"last_seq": 2, "resolved_repo": liveRepo, "blocked_by": []string{blocker}, "changed": []string{"blocked_by"}},
 				})
 				feed.board.logEvents(epic, change)
 				subject := "notifications.dispatch.issue." + project + "." + epic + ".issue.updated"
 				publishEnvelopeOn(t, feed.js, subject, "dispatch", changeID, string(change))
+				if parent, err := client.IssueRow(ctx, epic); err != nil || parent.Status != "backlog" || parent.LastSeq != 2 ||
+					!slices.Equal(parent.BlockedBy, []string{blocker}) {
+					t.Fatalf("epic with pending blocker change = %+v (%v), want the same backlog status at revision 2", parent, err)
+				}
 				pending, err := feed.stream.GetLastMsgForSubject(ctx, subject)
 				if err != nil {
 					t.Fatalf("read the epic's pending eligibility update: %v", err)
@@ -2374,11 +2387,15 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 			if got := rootGrant.Load(); got != listedRootSeq {
 				t.Fatalf("Dispatch accepted the root's admission check at revision %d, want its current revision %d", got, listedRootSeq)
 			}
-			if got, want := admission.HoldsIssue(root), tc.pending || tc.operational; got != want {
+			if got, want := admission.HoldsIssue(root), tc.pending || tc.operational || tc.changedAtGrant; got != want {
 				t.Errorf("root held after Dispatch confirmed its revision = %t, want %t", got, want)
 			}
 			if !admission.HoldsIssue(epic) {
 				t.Error("the epic's own hold cleared without its event proof")
+			}
+			applied, err = intake.Applied(ctx, pool, "dispatch", []string{epicID})
+			if err != nil || applied[epicID] {
+				t.Errorf("epic event receipt after the root check = %v (%v), want no credit for the epic", applied, err)
 			}
 			if got := readIssue(t, pool, epic); (got != nil) != tc.operational {
 				t.Errorf("epic record after the release check = %+v, want record present=%t", got, tc.operational)

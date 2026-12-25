@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,13 @@ type DispatchHold struct {
 	InitialReceipts []string
 	Parent          string
 	Blockers        []string
+	RootParent      string
+	BacklogParent   *DispatchBacklogParent
+}
+
+type DispatchBacklogParent struct {
+	Stamp      uint64
+	CheckedSeq int64
 }
 
 type DispatchHoldProof struct {
@@ -110,6 +118,14 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 					}
 				}
 			}
+			parent := candidates[hold.RootParent]
+			var parentSeq int64
+			var parentErr error
+			if snapshot == 0 && hold.State == nil && parent.Unrecorded &&
+				hold.RootParent == observed.Parent && projectIssueKey(observed.Parent, c.spec.Project) &&
+				observed.Status == "todo" && observed.HandedOver && !slices.Contains(observed.Blockers, observed.Parent) {
+				parentSeq, parentErr = backlogParentRevision(worker, observed.Parent, parent.ListedSeq, issueRow)
+			}
 			granted, err := confirm(worker, key, through)
 			if err != nil {
 				return fmt.Errorf("confirm admission of %s at Dispatch sequence %d: %w", key, through, err)
@@ -117,17 +133,50 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			if !granted {
 				return nil
 			}
+			if parentSeq > 0 {
+				var grantedParent bool
+				grantedParent, parentErr = c.confirmBacklogParent(worker, floor, hold.RootParent, parentSeq, confirm)
+				if grantedParent {
+					hold.BacklogParent = &DispatchBacklogParent{Stamp: parent.Stamp, CheckedSeq: parentSeq}
+				}
+			}
 			hold.CheckedSeq = through
 			hold.SnapshotSeq = snapshot
 			hold.InitialReceipts = history.initialReceipts
 			mu.Lock()
 			confirmed.Keys[key] = hold
 			mu.Unlock()
+			if parentErr != nil {
+				return fmt.Errorf("confirm backlog parent %s of %s: %w", hold.RootParent, key, parentErr)
+			}
 			return nil
 		})
 	}
 	err := group.Wait()
 	return confirmed, errors.Join(err, read.Err())
+}
+
+func backlogParentRevision(ctx context.Context, key string, listed int64, issueRow func(context.Context, string) (dispatch.Issue, error)) (int64, error) {
+	parent, err := issueRow(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	if parent.Key != key || parent.LastSeq < listed || parent.Status != "backlog" ||
+		parent.HandedOver || parent.Parent != nil || parent.Claim != nil || parent.ClaimUnread {
+		return 0, nil
+	}
+	return parent.LastSeq, nil
+}
+
+func (c *Consumers) confirmBacklogParent(ctx context.Context, floor int64, key string, seq int64,
+	confirm func(context.Context, string, int64) (bool, error)) (bool, error) {
+	pending, err := c.holdEventsPending(ctx, key, uint64(floor))
+	if err != nil || pending {
+		return false, err
+	}
+	// Reading the parent before the root's grant and confirming it afterward
+	// ensures the checked parent revision was still current at the root's grant.
+	return confirm(ctx, key, seq)
 }
 
 func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor uint64) (bool, error) {
