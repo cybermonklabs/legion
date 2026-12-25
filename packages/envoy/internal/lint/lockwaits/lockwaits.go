@@ -869,7 +869,7 @@ func (why reason) problem(at site, statements []string, lockFunctions map[string
 	var fault string
 	switch why {
 	case rowLockReadsItsAnswer:
-		if constantSelect.MatchString(at.statement) || strings.HasPrefix(at.statement, "select pg_advisory_") && !strings.Contains(at.statement, " from ") ||
+		if constantSelect.MatchString(at.statement) || (strings.HasPrefix(at.statement, "select pg_advisory_") || strings.HasPrefix(at.statement, "select pg_catalog.pg_advisory_")) && !strings.Contains(at.statement, " from ") ||
 			lockFunctionCall(at.statement, lockFunctions) {
 			fault = "it returns no data"
 		}

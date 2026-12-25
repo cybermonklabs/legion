@@ -22,7 +22,7 @@ const subscriptionLimit = 20
 // LockWaits orders the sender's comparison and the enrollment snapshot. Both transactions
 // use read committed so their reads see the preceding holder's writes.
 func LockWaits(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`)
+	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('dispatch:push-waits', 0))`)
 }
 
 func lockPerson(ctx context.Context, tx pgx.Tx, login string) error {

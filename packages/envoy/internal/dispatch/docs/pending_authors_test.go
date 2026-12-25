@@ -152,7 +152,7 @@ func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string
 	ctx := context.Background()
 	waitFor(t, roomWait(t), "the room's update to land or wait for the document lock", func() bool {
 		return !service.hasPendingUpdates(artifactID) &&
-			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_advisory_lock(hashtext%") > 0)
+			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_catalog.pg_advisory_lock(pg_catalog.hashtext%") > 0)
 	})
 }
 

@@ -483,8 +483,14 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	}
 
 	t.Run("an abort near the GitHub GraphQL slot's lock leaves no kept connection holding it", func(t *testing.T) {
-		aborttest.ShadowLocks(t, watch)
-		pool := abortPool(t, database, aborttest.ShadowedLocks)
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+		pool := abortPool(t, database, proxy.Carries(1))
+		slots, err := pool.githubGraphQLPool(false)
+		if err != nil {
+			t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
+		}
+		warmConnections(t, slots, 1)
+		gate := proxy.HoldLockResult()
 		request := aborttest.Serve(t, func(ctx context.Context) error {
 			release, err := pool.TakeGraphQLSlot(ctx, 7287, false)
 			if err == nil {
@@ -492,17 +498,19 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			}
 			return err
 		})
-		holder := testwait.Until(t, "the slot's lock to be granted while its statement runs", func() ([]uint32, bool) {
-			holders := aborttest.AdvisoryLockHolders(t, watch)
-			return holders, len(holders) == 1
-		})[0]
+		holder := testwait.Receive(t, "the slot's granted lock result", gate.Granted)
+		if !slices.Contains(aborttest.AdvisoryLockHolders(t, watch), holder) {
+			t.Fatalf("backend %d answered the lock result but holds no advisory lock", holder)
+		}
 		request.End()
+		held := testwait.Receive(t, "the slot lock's held cancel", proxy.Held)
+		if held.PID != holder {
+			t.Fatalf("the held cancel names backend %d, want the lock holder %d", held.PID, holder)
+		}
+		proxy.Forward(t, held)
+		gate.Cut()
 		if err := request.Answer(t, "the slot's aborted wait"); err == nil {
 			t.Fatal("the slot's aborted wait answered no error")
-		}
-		slots, err := pool.githubGraphQLPool(false)
-		if err != nil {
-			t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
 		}
 		for _, holding := range aborttest.KeptLockHolders(t, slots, watch) {
 			t.Errorf("backend %d holds an advisory lock and the pool kept it (the lock was granted to backend %d)", holding, holder)
@@ -510,17 +518,14 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	})
 
 	t.Run("a slot lock granted during a held cancel closes without an unlock warning", func(t *testing.T) {
-		releaseGate := aborttest.HoldFinishingLocks(t, watch)
 		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
-		pool := abortPool(t, database, func(config *pgxpool.Config) {
-			proxy.Carries(1)(config)
-			aborttest.ShadowedLocks(config)
-		})
+		pool := abortPool(t, database, proxy.Carries(1))
 		slots, err := pool.githubGraphQLPool(false)
 		if err != nil {
 			t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
 		}
 		warmConnections(t, slots, 1)
+		gate := proxy.HoldLockResult()
 		before := slots.Stat().NewConnsCount()
 		logs := captureLogs(t)
 		request := aborttest.Serve(t, func(ctx context.Context) error {
@@ -531,22 +536,23 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			release()
 			return nil
 		})
-		const marker = "select pg_advisory_lock(" + graphQLSlotSQLKey + ")"
-		backend := awaitRunning(t, watch, marker, false, 1, request)[0]
-		testwait.Until(t, "the slot's session lock to be granted before the client leaves", func() (bool, bool) {
-			granted := slices.Contains(aborttest.AdvisoryLockHolders(t, watch), backend)
-			return granted, granted
-		})
+		backend := testwait.Receive(t, "the slot's granted lock result", gate.Granted)
+		if !slices.Contains(aborttest.AdvisoryLockHolders(t, watch), backend) {
+			t.Fatalf("backend %d answered the lock result but holds no advisory lock", backend)
+		}
 		request.End()
 		held := testwait.Receive(t, "the slot lock's held cancel", proxy.Held)
 		if held.PID != backend {
 			t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
 		}
-		releaseGate()
-		aborttest.ForwardDuringRelease(t, watch, proxy, held, "select pg_advisory_unlock(")
+		gate.Release()
 		if err := request.Answer(t, "the granted slot's release"); err != nil {
 			t.Fatalf("the slot's lock statement answered %v, want it to finish before its cancel", err)
 		}
+		if idle := slots.Stat().IdleConns(); idle != 0 {
+			t.Fatalf("release left abort-marked backend %d idle in the pool (idle=%d)", backend, idle)
+		}
+		proxy.Forward(t, held)
 		aborttest.RequireBackendGone(t, watch, backend)
 		if lines := logs.Lines("dispatch: release the GitHub GraphQL slot"); lines != "" {
 			t.Errorf("the granted slot's release logged a warning:\n%s", lines)
@@ -561,9 +567,6 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		release, err := pool.TakeGraphQLSlot(ctx, 7288, false)
 		if err != nil {
 			t.Fatalf("take the released local and cross-process slot again: %v", err)
-		}
-		if _, err := watch.Exec(ctx, `drop function lockshadow.pg_advisory_unlock(bigint)`); err != nil {
-			t.Fatalf("restore the ordinary unlock: %v", err)
 		}
 		release()
 		if lines := logs.String()[logStart:]; strings.Contains(lines, "dispatch: release the GitHub GraphQL slot") {

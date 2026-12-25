@@ -105,7 +105,7 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`, name); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('access_group:' OPERATOR(pg_catalog.||) $1, 0))`, name); err != nil {
 		return fmt.Errorf("lock group %s: %w", name, err)
 	}
 	return nil
@@ -409,7 +409,7 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 // project's owner lock (lockProject, which LockForAccessWrite also takes) in the order every access
 // write takes its locks, and a project's row is written only under that project's owner lock.
 func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-slack-channel'), 0)`); err != nil {
 		return fmt.Errorf("lock the Slack channels: %w", err)
 	}
 	return nil
@@ -965,7 +965,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 // lock, so no two writes wait on each other in a cycle. Its errors name no person: an error can
 // reach a log line (TestNoAccessErrorNamesAPerson).
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`, owner); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-group-owner'), pg_catalog.hashtext($1))`, owner); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int

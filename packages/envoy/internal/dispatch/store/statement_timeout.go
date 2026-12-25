@@ -41,13 +41,13 @@ func StatementTimeoutSetting(d time.Duration) string {
 // its statements in one implicit transaction, where `set local` takes effect but draws Postgres's
 // warning on every run (SET LOCAL can only be used in transaction blocks), and set_config does not.
 func StatementTimeoutConfig(d time.Duration) string {
-	return "select set_config('statement_timeout', '" + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10) + "', true)"
+	return "select pg_catalog.set_config('statement_timeout', '" + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10) + "', true)"
 }
 
 // ReadOnlyConfig is the set_config that makes the transaction it runs in read-only,
 // transaction-local as `set transaction read only` is. Postgres takes a move to read-only at any
 // point of a transaction, the implicit one of a pipeline included.
-const ReadOnlyConfig = `select set_config('transaction_read_only', 'on', true)`
+const ReadOnlyConfig = `select pg_catalog.set_config('transaction_read_only', 'on', true)`
 
 // QueueBoundedRead queues on b, ahead of the read the caller queues next, the statements that make
 // the transaction b is sent in read-only (ReadOnlyConfig) and bound its later statements to a
@@ -67,7 +67,7 @@ const defaultStatementTimeout = "dispatch.default_statement_timeout"
 // test that counts what a request sends on the wire (storetest.SentStore) sees it as the first
 // statement of each connection a pool opens (storetest.SentStatement.ConnectionFirst), whichever
 // request opens it, and leaves that one out of the request's count.
-const RecordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false)`
+const RecordDefaultStatementTimeoutQuery = `select pg_catalog.set_config('` + defaultStatementTimeout + `', pg_catalog.current_setting('statement_timeout'), false)`
 
 func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) error {
 	if _, err := conn.Exec(ctx, RecordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
@@ -90,22 +90,22 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 // setting with its reset_val, both in the catalog's milliseconds. Postgres plans that read as an
 // InitPlan, which runs only when the fallback reads it, so a lock wait on a connection that
 // recorded its default reads no pg_settings.
-const LiftDefaultStatementTimeout = `select set_config('statement_timeout', ` +
-	`case when coalesce(current_setting('` + defaultStatementTimeout + `', true), '') <> '' ` +
-	`then case when current_setting('statement_timeout') = current_setting('` + defaultStatementTimeout + `', true) ` +
-	`then '0' else current_setting('statement_timeout') end ` +
-	`else (select case when setting = reset_val then '0' else setting end ` +
-	`from pg_catalog.pg_settings where name = 'statement_timeout') end, true)`
+const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
+	`case when coalesce(pg_catalog.current_setting('` + defaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
+	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + defaultStatementTimeout + `', true) ` +
+	`then '0' else pg_catalog.current_setting('statement_timeout') end ` +
+	`else (select case when setting OPERATOR(pg_catalog.=) reset_val then '0' else setting end ` +
+	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true)`
 
 const statementTimeoutBefore = "dispatch.statement_timeout_before"
 
 const (
 	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
 	// transaction-local, for RestoreStatementTimeout (QueueStatementTimeout).
-	SaveStatementTimeout = `select set_config('` + statementTimeoutBefore + `', current_setting('statement_timeout'), true)`
+	SaveStatementTimeout = `select pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true)`
 	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
 	// transaction-local.
-	RestoreStatementTimeout = `select set_config('statement_timeout', current_setting('` + statementTimeoutBefore + `'), true)`
+	RestoreStatementTimeout = `select pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true)`
 )
 
 // QueueStatementTimeout queues on b the statements that hold the statement b queues next to a
@@ -131,9 +131,10 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 
 // ExecLockWait runs sql with args in tx, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (queueLiftDefaultStatementTimeout), in one round trip where sql names no relation, or two where
-// it names one (SendBatch). A relation-naming lock's save of the bound (SaveStatementTimeout) and
-// lift (LiftDefaultStatementTimeout) run before its prepare. Both forms restore the saved bound
+// (queueLiftDefaultStatementTimeout). Known relation-free SQL needs one round trip; other SQL
+// needs two where its part began without a lift (SendBatch). The conservative recognition
+// boundary is documented on ExecSessionLockWait. The save (SaveStatementTimeout) and lift
+// (LiftDefaultStatementTimeout) then run before its prepare. Both forms restore the saved bound
 // (RestoreStatementTimeout) after sql runs. The lock's holder may
 // rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
 // document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
@@ -165,8 +166,8 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 }
 
 // LockBatch is a batch that queues lock waits (QueueLockWait) beside other statements. Its only
-// send is SendBatch, which splits before a relation-naming lock's prepare where the part began
-// without a lift in force. pgx prepares all statements of a part before running any of them.
+// send is SendBatch, which splits before a lock's prepare where the part began without a lift
+// and its SQL is not known to be relation-free. pgx prepares a part before running any of it.
 type LockBatch struct {
 	batch pgx.Batch
 }
@@ -198,10 +199,10 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 
 // SendBatch sends b in tx in parts and closes their results in queue order, so each queued
 // callback runs. A part ends after a lift only when it began without a lift in force and the
-// immediately following lock names a relation. pgx prepares every statement of a part before
-// executing any of them, so a part that begins lifted needs no further lift end, even after a
-// restore. Each part carries at most sendBound argument bytes, except for one oversized statement.
-// A size end preserves the lift in force for the next part's prepares.
+// immediately following lock is not known to be relation-free (ExecSessionLockWait). pgx prepares
+// every statement of a part before executing any of them, so a part that begins lifted needs no
+// further lift end, even after a restore. Each part carries at most sendBound argument bytes,
+// except for one oversized statement. A size end preserves the lift for the next part's prepares.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
 	measured, bytes := -1, 0
@@ -224,20 +225,38 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 }
 
 // ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
-// session-level lock, with the session's default statement_timeout lifted for it alone. conn holds
-// no transaction and sql names no relation; either violation is refused before sending anything,
-// without closing the session. pgx sends the lift and sql as one extended-protocol batch with one
-// Sync, so their implicit transaction keeps the lift in force while sql runs. pgx prepares a new
-// statement before the batch under the role's default, so sql must name no relation whose table
-// lock could hold its prepare. Where the batch fails, the server may still have granted the lock,
-// as when a cancel races the grant, so ExecSessionLockWait closes conn's session: pgxpool destroys
-// the connection as its caller releases it, and the session's end frees the lock.
+// session-level lock, with the session's default statement_timeout lifted for it alone. conn must
+// hold no transaction and sql must fit the known relation-free boundary below. Either violation
+// is refused before sending anything, without closing the session. pgx sends the lift and sql as
+// one extended-protocol batch with one Sync, so their implicit transaction keeps the lift in
+// force while sql runs. pgx prepares a new statement before that batch under the role's default.
+//
+// Recognized SQL is one SELECT or PERFORM of scalar expressions, with optional aliases, DISTINCT,
+// ORDER BY column names and OFFSET 0. Expressions contain literals, parameters, column names,
+// parentheses, OPERATOR(pg_catalog.||) concatenation and casts to unquoted bigint, integer, int,
+// smallint or boolean, or pg_catalog.int8, int4, int2, text or bool, optionally arrays. Calls are
+// limited to pg_catalog.pg_advisory_lock[_shared], pg_catalog.pg_advisory_xact_lock[_shared],
+// pg_catalog.hashtext, pg_catalog.hashtextextended, pg_catalog.lower, pg_catalog.btrim and
+// pg_catalog.count of a recognized expression.
+// Quoted names must match exactly. FROM holds only public.owner_lock, pg_catalog.unnest of a
+// parameter explicitly cast to a scalar array, ROWS FROM of those unnest calls, parenthesized
+// VALUES of those expressions, or a parenthesized recognized SELECT. Recognition stops at
+// 256 tokens or 16 nested expressions or queries. Unknown functions, types, operators and shapes
+// are not safe, including unqualified catalog names that search_path or an overload could
+// resolve elsewhere.
+// public.owner_lock is the only non-catalog exception: its reviewed call has a literal mode
+// ('exclusive', 'shared' or 'try'), namespace and key-array parameters, a pg_catalog.text[] cast
+// on the keys and two zero window arguments. Its result contains only scalar columns.
+//
+// Where the batch fails, the server may still have granted the lock, as when a cancel races the
+// grant, so ExecSessionLockWait closes conn's session: pgxpool destroys the connection as its
+// caller releases it, and the session's end frees the lock.
 func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) error {
 	if status := conn.Conn().PgConn().TxStatus(); status != 'I' {
 		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
 	}
-	if namesARelation(sql) {
-		return errors.New("a session-level lock wait needs SQL that names no relation: pgx prepares it before the timeout lift")
+	if mayDependOnRelation(sql) {
+		return errors.New("a session-level lock wait needs known relation-free SQL: pgx prepares it before the timeout lift")
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(LiftDefaultStatementTimeout)
@@ -248,187 +267,350 @@ func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, ar
 	return nil
 }
 
-func namesARelation(sql string) bool {
-	var stack [16]relationLevel
-	reader := relationReader{levels: stack[:1]}
-	reader.levels[0].query = true
-	valid := pgmigrate.ScanTokens(sql, true, reader.read)
-	return !valid || reader.names || !reader.started || len(reader.levels) != 1 ||
-		!reader.levels[0].complete()
-}
-
-type relationPlace uint8
-
-const (
-	relationBody relationPlace = iota
-	relationItem
-	relationName
-	relationQualifiedName
-	relationSubquery
-	relationItemEnd
-	relationAlias
-	relationAliasEnd
-	relationColumnsEnd
-)
-
-type relationLevel struct {
-	place   relationPlace
-	from    bool
-	query   bool
-	content bool
-}
-
-func (l relationLevel) complete() bool {
-	return (!l.query || l.content) && (l.place == relationBody || l.place == relationItemEnd ||
-		l.place == relationAliasEnd || l.place == relationColumnsEnd)
-}
-
-type relationReader struct {
-	levels  []relationLevel
-	started bool
-	names   bool
-	ended   bool
-}
-
-func (r *relationReader) read(token pgmigrate.SQLToken) {
-	if r.names || token.Kind == pgmigrate.SQLSpace || token.Kind == pgmigrate.SQLComment {
-		return
+func mayDependOnRelation(sql string) bool {
+	var tokens [256]pgmigrate.SQLToken
+	n, overflow := 0, false
+	valid := pgmigrate.ScanTokens(sql, true, func(token pgmigrate.SQLToken) {
+		if token.Kind == pgmigrate.SQLSpace || token.Kind == pgmigrate.SQLComment {
+			return
+		}
+		if n == len(tokens) {
+			overflow = true
+			return
+		}
+		tokens[n] = token
+		n++
+	})
+	if !valid || overflow {
+		return true
 	}
-	word := ""
+	reader := lockSQLReader{tokens: tokens[:n]}
+	if !reader.selectSQL(0) {
+		return true
+	}
+	reader.take(";")
+	return reader.at != n
+}
+
+type lockSQLReader struct {
+	tokens []pgmigrate.SQLToken
+	at     int
+}
+
+func (r *lockSQLReader) take(text string) bool {
+	if r.at == len(r.tokens) {
+		return false
+	}
+	token := r.tokens[r.at]
 	if token.Kind == pgmigrate.SQLWord {
-		word = strings.ToLower(token.Text)
+		if !lockSQLWord(token, text) {
+			return false
+		}
+	} else if (token.Kind != pgmigrate.SQLOther && token.Kind != pgmigrate.SQLNumber) || token.Text != text {
+		return false
 	}
-	if !r.started {
-		r.started = true
-		r.names = word != "select" && word != "perform"
-		return
+	r.at++
+	return true
+}
+
+func (r *lockSQLReader) identifier() (pgmigrate.SQLToken, bool) {
+	if r.at == len(r.tokens) {
+		return pgmigrate.SQLToken{}, false
 	}
-	if r.ended || word == "with" || word == "table" || word == "into" {
-		r.names = true
-		return
+	token := r.tokens[r.at]
+	if token.Kind != pgmigrate.SQLWord && token.Kind != pgmigrate.SQLQuotedIdentifier {
+		return pgmigrate.SQLToken{}, false
 	}
-	switch word {
-	case "update", "insert", "merge", "delete", "lock", "explain", "copy":
-		r.names = true
-		return
+	r.at++
+	return token, true
+}
+
+func lockSQLWord(token pgmigrate.SQLToken, word string) bool {
+	if token.Kind != pgmigrate.SQLWord || len(token.Text) != len(word) {
+		return false
 	}
-	if token.Kind == pgmigrate.SQLString && strings.HasPrefix(token.Text, "'") && strings.Contains(token.Text, `\`) {
-		r.names = true
-		return
+	for i := range len(word) {
+		c := token.Text[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != word[i] {
+			return false
+		}
 	}
-	level := &r.levels[len(r.levels)-1]
-	if token.Kind == pgmigrate.SQLOther && token.Text == ";" {
-		r.names = len(r.levels) != 1 || !level.complete()
-		r.ended = true
-		return
+	return true
+}
+
+func lockSQLName(token pgmigrate.SQLToken, name string) bool {
+	if token.Kind == pgmigrate.SQLWord {
+		return lockSQLWord(token, name)
 	}
-	if !level.content && level.place == relationBody && (word == "select" || word == "perform" || word == "values") {
-		level.query = true
-		return
+	return token.Kind == pgmigrate.SQLQuotedIdentifier && len(token.Text) == len(name)+2 &&
+		token.Text[0] == '"' && token.Text[len(token.Text)-1] == '"' &&
+		token.Text[1:len(token.Text)-1] == name
+}
+
+func (r *lockSQLReader) name() (schema, name pgmigrate.SQLToken, ok bool) {
+	name, ok = r.identifier()
+	if ok && r.take(".") {
+		schema = name
+		name, ok = r.identifier()
 	}
-	if token.Text != ")" {
-		level.content = true
+	return schema, name, ok
+}
+
+func (r *lockSQLReader) scalarType() (array, ok bool) {
+	schema, name, ok := r.name()
+	if !ok {
+		return false, false
 	}
-	name := token.Kind == pgmigrate.SQLWord || token.Kind == pgmigrate.SQLQuotedIdentifier
-	switch level.place {
-	case relationItem:
+	if schema.Text == "" {
+		ok = lockSQLWord(name, "bigint") || lockSQLWord(name, "integer") ||
+			lockSQLWord(name, "int") || lockSQLWord(name, "smallint") || lockSQLWord(name, "boolean")
+	} else {
+		ok = lockSQLName(schema, "pg_catalog") && (lockSQLName(name, "int8") ||
+			lockSQLName(name, "int4") || lockSQLName(name, "int2") ||
+			lockSQLName(name, "text") || lockSQLName(name, "bool"))
+	}
+	if !ok {
+		return false, false
+	}
+	if r.take("[") {
+		return true, r.take("]")
+	}
+	return false, true
+}
+
+func (r *lockSQLReader) expression(depth int) bool {
+	if depth >= 16 || !r.atom(depth+1) {
+		return false
+	}
+	for {
 		switch {
-		case word == "lateral":
-			return
-		case word == "only":
-			r.names = true
-		case name:
-			level.place = relationName
-		case token.Text == "(":
-			level.place = relationItemEnd
-			r.levels = append(r.levels, relationLevel{place: relationSubquery})
+		case r.take("::"):
+			if _, ok := r.scalarType(); !ok {
+				return false
+			}
+		case r.take("operator"):
+			if !r.take("(") || !r.take("pg_catalog") || !r.take(".") || !r.take("||") ||
+				!r.take(")") || !r.atom(depth+1) {
+				return false
+			}
 		default:
-			r.names = true
-		}
-		return
-	case relationName:
-		switch token.Text {
-		case ".":
-			level.place = relationQualifiedName
-		case "(":
-			level.place = relationItemEnd
-			r.levels = append(r.levels, relationLevel{})
-		default:
-			r.names = true
-		}
-		return
-	case relationQualifiedName:
-		r.names = !name
-		level.place = relationName
-		return
-	case relationSubquery:
-		r.names = word != "select" && word != "values"
-		level.place, level.query, level.content = relationBody, true, false
-		return
-	case relationItemEnd:
-		switch {
-		case word == "as":
-			level.place = relationAlias
-			return
-		case name && !relationClause(word):
-			level.place = relationAliasEnd
-			return
-		}
-	case relationAlias:
-		r.names = !name
-		level.place = relationAliasEnd
-		return
-	case relationAliasEnd:
-		if token.Text == "(" {
-			level.place = relationColumnsEnd
-			r.levels = append(r.levels, relationLevel{})
-			return
+			return true
 		}
 	}
-	if level.place != relationBody {
-		if token.Text != "," && token.Text != ")" && !relationClause(word) {
-			r.names = true
-			return
-		}
-		level.place = relationBody
+}
+
+func (r *lockSQLReader) atom(depth int) bool {
+	if r.at == len(r.tokens) {
+		return false
 	}
-	switch {
-	case word == "from" || word == "join":
-		level.place, level.from = relationItem, true
-	case relationFromEnd(word):
-		level.from = false
-	case token.Text == "," && level.from:
-		level.place = relationItem
-	case token.Text == "(":
-		r.levels = append(r.levels, relationLevel{})
-	case token.Text == ")":
-		if !level.complete() {
-			r.names = true
-			return
+	if r.take("(") {
+		return r.expression(depth) && r.take(")")
+	}
+	token := r.tokens[r.at]
+	switch token.Kind {
+	case pgmigrate.SQLParam, pgmigrate.SQLNumber, pgmigrate.SQLDollarString:
+		r.at++
+		return true
+	case pgmigrate.SQLString, pgmigrate.SQLUnicodeEscape:
+		if token.Kind == pgmigrate.SQLUnicodeEscape && (len(token.Text) < 3 || token.Text[2] != '\'') {
+			return false
 		}
-		if len(r.levels) == 1 {
-			r.names = true
+		if strings.HasPrefix(token.Text, "'") && strings.Contains(token.Text, `\`) {
+			return false
+		}
+		r.at++
+		return true
+	}
+	if lockSQLWord(token, "select") || lockSQLWord(token, "perform") || lockSQLWord(token, "values") {
+		return false
+	}
+	schema, name, ok := r.name()
+	if !ok {
+		return false
+	}
+	if !r.take("(") {
+		return true
+	}
+	if !lockSQLName(schema, "pg_catalog") {
+		return false
+	}
+	if !lockSQLName(name, "pg_advisory_lock") && !lockSQLName(name, "pg_advisory_lock_shared") &&
+		!lockSQLName(name, "pg_advisory_xact_lock") && !lockSQLName(name, "pg_advisory_xact_lock_shared") &&
+		!lockSQLName(name, "hashtext") && !lockSQLName(name, "hashtextextended") &&
+		!lockSQLName(name, "lower") && !lockSQLName(name, "btrim") && !lockSQLName(name, "count") {
+		return false
+	}
+	return r.expressions(depth) && r.take(")")
+}
+
+func (r *lockSQLReader) expressions(depth int) bool {
+	if !r.expression(depth) {
+		return false
+	}
+	for r.take(",") {
+		if !r.expression(depth) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *lockSQLReader) selectSQL(depth int) bool {
+	if depth >= 16 || !r.take("select") && !r.take("perform") {
+		return false
+	}
+	r.take("distinct")
+	for {
+		if !r.expression(depth) {
+			return false
+		}
+		if r.take("as") {
+			if _, ok := r.identifier(); !ok {
+				return false
+			}
+		}
+		if !r.take(",") {
+			break
+		}
+	}
+	if r.take("from") {
+		if !r.fromItem(depth + 1) {
+			return false
+		}
+	}
+	if r.take("order") {
+		if !r.take("by") {
+			return false
+		}
+		for {
+			if _, _, ok := r.name(); !ok {
+				return false
+			}
+			if !r.take(",") {
+				break
+			}
+		}
+	}
+	if r.take("offset") && !r.take("0") {
+		return false
+	}
+	return true
+}
+
+func (r *lockSQLReader) fromItem(depth int) bool {
+	if r.take("(") {
+		if r.take("values") {
+			for {
+				if !r.take("(") || !r.expressions(depth) || !r.take(")") {
+					return false
+				}
+				if !r.take(",") {
+					break
+				}
+			}
+		} else if !r.selectSQL(depth) {
+			return false
+		}
+		if !r.take(")") {
+			return false
+		}
+	} else if r.take("rows") {
+		if !r.take("from") || !r.take("(") {
+			return false
+		}
+		for {
+			if !r.unnest() {
+				return false
+			}
+			if !r.take(",") {
+				break
+			}
+		}
+		if !r.take(")") {
+			return false
+		}
+	} else {
+		before := r.at
+		schema, name, ok := r.name()
+		if ok && lockSQLName(schema, "public") && lockSQLName(name, "owner_lock") {
+			if !r.ownerLockArguments() {
+				return false
+			}
 		} else {
-			r.levels = r.levels[:len(r.levels)-1]
+			r.at = before
+			if !r.unnest() {
+				return false
+			}
 		}
 	}
-}
-
-func relationClause(word string) bool {
-	switch word {
-	case "join", "inner", "left", "right", "full", "cross", "natural", "on", "using":
+	if r.take("as") {
+		if _, ok := r.identifier(); !ok {
+			return false
+		}
+	} else if r.at < len(r.tokens) {
+		token := r.tokens[r.at]
+		if !lockSQLWord(token, "order") && !lockSQLWord(token, "offset") {
+			if _, ok := r.identifier(); !ok {
+				return true
+			}
+		} else {
+			return true
+		}
+	} else {
 		return true
 	}
-	return relationFromEnd(word)
+	if r.take("(") {
+		for {
+			if _, ok := r.identifier(); !ok {
+				return false
+			}
+			if !r.take(",") {
+				break
+			}
+		}
+		return r.take(")")
+	}
+	return true
 }
 
-func relationFromEnd(word string) bool {
-	switch word {
-	case "where", "group", "having", "window", "order", "limit", "offset", "fetch", "for",
-		"union", "intersect", "except":
-		return true
+func (r *lockSQLReader) ownerLockArguments() bool {
+	if !r.take("(") || r.at == len(r.tokens) {
+		return false
 	}
-	return false
+	mode := r.tokens[r.at]
+	if mode.Kind != pgmigrate.SQLString ||
+		mode.Text != "'exclusive'" && mode.Text != "'shared'" && mode.Text != "'try'" {
+		return false
+	}
+	r.at++
+	if !r.take(",") || r.at == len(r.tokens) || r.tokens[r.at].Kind != pgmigrate.SQLParam {
+		return false
+	}
+	r.at++
+	if !r.take(",") || r.at == len(r.tokens) || r.tokens[r.at].Kind != pgmigrate.SQLParam {
+		return false
+	}
+	r.at++
+	return r.take("::") && r.take("pg_catalog") && r.take(".") && r.take("text") &&
+		r.take("[") && r.take("]") && r.take(",") && r.take("0") &&
+		r.take(",") && r.take("0") && r.take(")")
+}
+
+func (r *lockSQLReader) unnest() bool {
+	schema, name, ok := r.name()
+	if !ok || !lockSQLName(schema, "pg_catalog") || !lockSQLName(name, "unnest") ||
+		!r.take("(") || r.at == len(r.tokens) || r.tokens[r.at].Kind != pgmigrate.SQLParam {
+		return false
+	}
+	r.at++
+	if !r.take("::") {
+		return false
+	}
+	array, ok := r.scalarType()
+	return ok && array && r.take(")")
 }
 
 // TrySessionLock runs sql with args on conn, a select of pg_try_advisory_lock, and answers whether

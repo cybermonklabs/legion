@@ -48,10 +48,10 @@ func OwnerOf(issueKey, artifactID *string) *Owner {
 func (o Owner) LockKey() string { return string(o.Kind) + ":" + o.Key }
 
 const (
-	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
-	ownersLock       = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
-	ownersLockShared = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
-	ownersTryLock    = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
+	ownerLock        = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2::pg_catalog.text)) as owner_lock`
+	ownersLock       = `select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`
+	ownersLockShared = `select locked_key from public.owner_lock('shared', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`
+	ownersTryLock    = `select locked_key from public.owner_lock('try', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`
 )
 
 type ownerLockLevel struct {
@@ -130,10 +130,15 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 		return err
 	})
 	readStarted := false
+	var readErr error
 	if read != nil {
 		batch.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
 			readStarted = true
-			return batchRow{rows: rows}.Scan(read.dest...)
+			readErr = (batchRow{rows: rows}).Scan(read.dest...)
+			if readErr == pgx.ErrNoRows {
+				return nil
+			}
+			return readErr
 		})
 	}
 	if err := SendBatch(ctx, tx, batch); err != nil {
@@ -142,7 +147,7 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 		}
 		return held, err
 	}
-	return held, nil
+	return held, readErr
 }
 
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {

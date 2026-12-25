@@ -63,9 +63,17 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
 	database := openTestStore(t)
 	watch := database.Pool
-	releaseGate := aborttest.HoldFinishingLocks(t, watch)
 	ctx := context.Background()
+	gate, err := watch.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the large statement's gate: %v", err)
+	}
+	defer func() { _ = gate.Rollback(ctx) }()
+	if _, err := gate.Exec(ctx, `select pg_catalog.pg_advisory_xact_lock(7287001::bigint)`); err != nil {
+		t.Fatalf("hold the large statement's gate: %v", err)
+	}
 	if _, err := watch.Exec(ctx, `
+		create schema lockshadow;
 		create function lockshadow.cardinality(anyarray) returns integer language plpgsql as $$
 		begin
 			perform pg_catalog.pg_sleep(30);
@@ -77,7 +85,7 @@ func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
 	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
 	pool := abortPool(t, database, func(config *pgxpool.Config) {
 		proxy.Carries(1)(config)
-		aborttest.ShadowedLocks(config)
+		config.ConnConfig.RuntimeParams["search_path"] = "public, lockshadow, pg_catalog"
 	})
 	warmConnections(t, pool.pool, 1)
 	before := pool.pool.Stat().NewConnsCount()
@@ -103,7 +111,9 @@ func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
 	if held.PID != backend {
 		t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
 	}
-	releaseGate()
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatalf("release the large statement's gate: %v", err)
+	}
 	aborttest.ForwardDuringRelease(t, watch, proxy, held, "select cardinality(array[")
 	if err := request.Answer(t, "the large statement's release"); err != nil {
 		t.Fatalf("the statement or replacement acquire answered %v, want no error", err)

@@ -24,7 +24,6 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	aborttest.ShadowLocks(t, database.Pool)
 
 	for _, row := range []struct {
 		name string
@@ -32,18 +31,35 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 	}{{"lockRoom's wait", true}, {"lockRoom's try", false}} {
 		t.Run("an abort of "+row.name+" once the lock is granted", func(t *testing.T) {
 			room := createDocument(t, database, "# First")
-			shadowed := storetest.Reopened(t, database, aborttest.ShadowedLocks)
-			persistence := NewPgVersioned(shadowed)
+			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, store.AbortedStatementBound)
+			proxied := storetest.Reopened(t, database, proxy.Carries(1))
+			persistence := NewPgVersioned(proxied)
+			conn, err := persistence.pool().Acquire(ctx)
+			if err != nil {
+				t.Fatalf("warm the room's connection: %v", err)
+			}
+			conn.Release()
+			gate := proxy.HoldLockResult()
 			before := aborttest.AdvisoryLockHolders(t, database.Pool)
 			request := aborttest.Serve(t, func(ctx context.Context) error {
 				return persistence.lockRoom(ctx, room, row.wait, persistence.pool(), func(*pgxpool.Conn) error { return nil })
 			})
-			granted := newRoomLockHolder(t, database, before, "the room's lock to be granted while its statement runs")
+			granted := testwait.Receive(t, "the room's granted lock result", gate.Granted)
+			if holder := newRoomLockHolder(t, database, before, "the room's real session lock to be granted"); holder != granted {
+				t.Fatalf("the granted result is for backend %d, want lock holder %d", granted, holder)
+			}
 			request.End()
+			held := testwait.Receive(t, "the room lock's held cancel", proxy.Held)
+			if held.PID != granted {
+				t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, granted)
+			}
+			proxy.Forward(t, held)
+			gate.Cut()
 			if err := request.Answer(t, "the aborted room lock"); err == nil {
 				t.Fatal("the aborted room lock answered no error")
 			}
-			requireNoKeptRoomLockHolder(t, database, shadowed, granted)
+			aborttest.RequireBackendGone(t, database.Pool, granted)
+			requireNoKeptRoomLockHolder(t, database, proxied, granted)
 		})
 	}
 
@@ -84,15 +100,17 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 			name = "wait"
 		}
 		t.Run("a "+name+" lock granted during a held cancel closes without an unlock error", func(t *testing.T) {
-			releaseGate := aborttest.HoldFinishingLocks(t, database.Pool)
 			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, store.AbortedStatementBound)
-			shadowed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				proxy.Carries(1)(config)
-				aborttest.ShadowedLocks(config)
-			})
+			proxied := storetest.Reopened(t, database, proxy.Carries(1))
 			logs, logger := testLogger(slog.LevelWarn)
-			persistence := NewPgVersioned(shadowed)
+			persistence := NewPgVersioned(proxied)
 			persistence.logger = logger
+			conn, err := persistence.pool().Acquire(ctx)
+			if err != nil {
+				t.Fatalf("warm the room's connection: %v", err)
+			}
+			conn.Release()
+			gate := proxy.HoldLockResult()
 			room := createDocument(t, database, "# First")
 			before := aborttest.AdvisoryLockHolders(t, database.Pool)
 			var entered atomic.Bool
@@ -102,18 +120,24 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 					return nil
 				})
 			})
-			granted := newRoomLockHolder(t, database, before, "the room's lock to be granted behind the finishing gate")
+			granted := testwait.Receive(t, "the room's granted lock result", gate.Granted)
+			if holder := newRoomLockHolder(t, database, before, "the room's real session lock to be granted"); holder != granted {
+				t.Fatalf("the granted result is for backend %d, want lock holder %d", granted, holder)
+			}
 			request.End()
 			held := testwait.Receive(t, "the room lock's held cancel", proxy.Held)
 			if held.PID != granted {
 				t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, granted)
 			}
-			made := shadowed.Pool.Stat().NewConnsCount()
-			releaseGate()
-			aborttest.ForwardDuringRelease(t, database.Pool, proxy, held, "select pg_advisory_unlock(")
+			made := proxied.Pool.Stat().NewConnsCount()
+			gate.Release()
 			if err := request.Answer(t, "the granted room lock's release"); err != nil {
 				t.Fatalf("the room's lock statement answered %v, want it to finish before its cancel", err)
 			}
+			if idle := proxied.Pool.Stat().IdleConns(); idle != 0 {
+				t.Fatalf("release left abort-marked backend %d idle in the pool (idle=%d)", granted, idle)
+			}
+			proxy.Forward(t, held)
 			if !entered.Load() {
 				t.Error("the room's granted lock never entered its protected operation")
 			}
@@ -122,23 +146,16 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 				t.Errorf("the room's release logged an error:\n%s", lines)
 			}
 			var next uint32
-			if err := shadowed.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&next); err != nil {
+			if err := proxied.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&next); err != nil {
 				t.Fatalf("acquire after the room's release: %v", err)
 			}
-			if next == granted || shadowed.Pool.Stat().NewConnsCount() != made+1 {
-				t.Errorf("the next backend is %d and the pool dialed %d connections, want a replacement for %d", next, shadowed.Pool.Stat().NewConnsCount()-made, granted)
+			if next == granted || proxied.Pool.Stat().NewConnsCount() != made+1 {
+				t.Errorf("the next backend is %d and the pool dialed %d connections, want a replacement for %d", next, proxied.Pool.Stat().NewConnsCount()-made, granted)
 			}
 		})
 	}
 }
 
-// A document load that a request's client ends rolls its transaction back on the store's own
-// context and keeps its connection of the rooms pool: loadStored's read, queued behind a lock
-// that a transaction of the test's holds on doc_updates, is aborted, and the rooms pool dials no
-// connection for the next load.
-//
-// Control: loadStored's `defer tx.Rollback(ctx)`, which on the ended context closes the
-// connection (pgx's dbTx.Rollback), and the rooms pool dials one for the next load.
 func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

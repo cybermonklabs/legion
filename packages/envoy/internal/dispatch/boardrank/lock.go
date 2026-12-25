@@ -12,7 +12,7 @@ import (
 )
 
 func Lock(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) $1))`, project); err != nil {
 		return fmt.Errorf("lock the board rank of project %s: %w", project, err)
 	}
 	return nil
@@ -67,5 +67,5 @@ func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error 
 }
 
 func lockKey(ctx context.Context, tx pgx.Tx, key int64) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1::bigint)`, key)
+	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)`, key)
 }

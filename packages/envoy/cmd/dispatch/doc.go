@@ -603,18 +603,37 @@
 // holder may rightly hold the lock past the default: a block-index pass over a large document holds
 // its owner's lock for tens of seconds.
 //
-// pgx prepares every statement new to a connection before running the part that holds it. A
-// prepare that names a relation can wait for its table lock, so store.SendBatch and
-// store.WriteBatch.Send end a part after a lift only when the part began without a lift in force
-// and the immediately following lock names a relation. A part that begins lifted needs no
-// further lift end, even if a restore runs inside it: all its prepares already ran under the
-// initial lift. Argument-size ends still apply and preserve the lift in force for the next part.
-// Advisory-only waits need no extra part. A statement after a restore runs under the restored
-// bound even where its prepare ran under a lift. A session-level lock's wait sends the lift
-// and the lock in one extended-protocol batch on a connection that holds no transaction. pgx sends
-// both with one Sync, so the implicit transaction keeps the lift in force while the lock runs.
-// pgx prepares a new statement before that batch under the role's default, so the helper refuses
-// SQL that names a relation, whose table lock could hold the prepare (store.ExecSessionLockWait).
+// pgx prepares every statement new to a connection before running the part that holds it. Parse
+// analysis can wait for a table lock through either a relation reference or a composite type's
+// descriptor. store.SendBatch and store.WriteBatch.Send therefore end a part after a lift when
+// the part began without a lift and the following lock's SQL is not known to be relation-free.
+// A part that begins lifted needs no further lift end, even if a restore runs inside it: all its
+// prepares already ran under the initial lift. Argument-size ends still apply and preserve the
+// lift for the next part. Recognized advisory-only waits need no extra part. A statement after
+// a restore runs under the restored bound even where its prepare ran under a lift.
+//
+// The recognized boundary is one SELECT or PERFORM of scalar expressions: literals, parameters,
+// column names, parentheses, OPERATOR(pg_catalog.||), and casts to unquoted bigint, integer, int,
+// smallint or boolean, or pg_catalog.int8, int4, int2, text or bool, including arrays. Calls are
+// limited to pg_catalog.pg_advisory_lock[_shared], pg_catalog.pg_advisory_xact_lock[_shared],
+// pg_catalog.hashtext, pg_catalog.hashtextextended, pg_catalog.lower, pg_catalog.btrim and
+// pg_catalog.count of a recognized expression.
+// FROM holds only the reviewed public.owner_lock function, pg_catalog.unnest of an explicitly
+// scalar-array-cast parameter, ROWS FROM of those unnest calls, parenthesized VALUES, or a
+// parenthesized recognized SELECT. Aliases, DISTINCT, ORDER BY column names and OFFSET 0 are
+// supported. Quoted catalog names must match exactly. Recognition stops at 256 tokens or
+// 16 nested expressions or queries. Other functions, types, operators and shapes are conservative,
+// including unqualified catalog names: a caller's search_path or overload can change resolution.
+// public.owner_lock is accepted only with a literal mode ('exclusive', 'shared' or 'try'),
+// namespace and key-array parameters, a pg_catalog.text[] cast on the keys and two zero windows;
+// its reviewed result has scalar columns only.
+// The timeout-setting statements also qualify their catalog functions and operators.
+//
+// A session-level lock's wait sends the lift and the lock in one extended-protocol batch on a
+// connection that holds no transaction. pgx sends both with one Sync, so the implicit transaction
+// keeps the lift in force while the lock runs. pgx prepares a new statement before that batch
+// under the role's default, so store.ExecSessionLockWait refuses SQL outside the recognized
+// boundary before sending anything. Refusal leaves the original session open and usable.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares

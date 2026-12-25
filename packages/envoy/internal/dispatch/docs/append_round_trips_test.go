@@ -132,7 +132,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 			}
 			run = append(run, later)
 			if slices.ContainsFunc(later.sql, func(sql string) bool {
-				return strings.Contains(sql, "pg_advisory_unlock(hashtext")
+				return strings.Contains(sql, "pg_catalog.pg_advisory_unlock(pg_catalog.hashtext")
 			}) {
 				break
 			}
@@ -144,7 +144,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 
 func takesRoomLock(trip roundTrip) bool {
 	return slices.ContainsFunc(trip.sql, func(sql string) bool {
-		return strings.Contains(sql, "pg_advisory_lock(hashtext")
+		return strings.Contains(sql, "pg_catalog.pg_advisory_lock(pg_catalog.hashtext")
 	})
 }
 
@@ -207,13 +207,13 @@ func statementLabel(sql string) string {
 		return "the append's insert"
 	case sql == oneLineSQL(takePruneCheckpointStatement), sql == oneLineSQL(readPruneCheckpointStatement):
 		return "the prune checkpoint read"
-	case strings.Contains(sql, "pg_advisory_lock(hashtext"):
+	case strings.Contains(sql, "pg_catalog.pg_advisory_lock(pg_catalog.hashtext"):
 		return "pg_advisory_lock"
-	case strings.Contains(sql, "pg_advisory_unlock(hashtext"):
+	case strings.Contains(sql, "pg_catalog.pg_advisory_unlock(pg_catalog.hashtext"):
 		return "pg_advisory_unlock"
-	case strings.Contains(sql, "pg_advisory_xact_lock(hashtext"):
+	case strings.Contains(sql, "pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext"):
 		return "pg_advisory_xact_lock"
-	case strings.Contains(sql, "pg_try_advisory_lock(hashtext"):
+	case strings.Contains(sql, "pg_catalog.pg_try_advisory_lock(pg_catalog.hashtext"):
 		return "pg_try_advisory_lock"
 	}
 	return sql
@@ -308,7 +308,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 		}, storedOrderAgent, nil)
 		written <- err
 	}()
-	writeConn := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", written)
+	writeConn := recorder.connOf(t, artifactID, "pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext", written)
 	if err, early := storetest.WaitForQueuedBehind(t, holder, writeConn.PgConn().PID(), written); early {
 		t.Fatalf("the live write answered %v before it queued behind the room's lock: it waited on no lock of the room", err)
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -65,7 +67,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	writePhase := func(ctx context.Context, tx pgx.Tx) error {
 		return RunWrite(ctx, tx, func(b *WriteBatch) error {
-			b.QueueLockWait("take the test's lock", `select pg_advisory_xact_lock(hashtext('dispatch-test-write-phase'))`)
+			b.QueueLockWait("take the test's lock", `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-write-phase'))`)
 			return nil
 		})
 	}
@@ -165,7 +167,7 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	t.Cleanup(opened.Close)
 	bounded := &Store{Pool: NewPool(opened)}
 
-	const lockSQL = `select pg_advisory_xact_lock(hashtext('dispatch-test-kept-bound'))`
+	const lockSQL = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-kept-bound'))`
 	const (
 		ownBound  = 200 * time.Millisecond
 		pastBound = 500 * time.Millisecond
@@ -294,7 +296,7 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 	const boundInForce = `select setting::bigint from pg_settings where name = 'statement_timeout'`
 	warmHelpers := func(ctx context.Context, tx pgx.Tx) error {
 		lockWaitTimeoutIn(t, tx)
-		if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-test-prepare-warm'))`); err != nil {
+		if err := ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-prepare-warm'))`); err != nil {
 			return err
 		}
 		return LockOwner(ctx, tx, owners.issueB)
@@ -323,16 +325,41 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			QueueLockWait(batch, "take the queued lock", `select 1 from lock_wait_prepare as queued_wait where id = $1 for no key update`, 1)
 			return SendBatch(ctx, tx, batch)
 		}},
+		{name: "a qualified clause word before a comma-table", wait: func(ctx context.Context, tx pgx.Tx) error {
+			return ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(t.id)
+				from (values (1)) v("offset") join (values (1)) w(n)
+					on v.offset = w.n, lock_wait_prepare t`)
+		}},
+		{name: "a record function's composite descriptor", wait: func(ctx context.Context, tx pgx.Tx) error {
+			batch := &LockBatch{}
+			QueueLockWait(batch, "", `select pg_catalog.pg_advisory_xact_lock(id)
+				from pg_catalog.jsonb_populate_record(NULL::lock_wait_prepare, '{"id":1}')`)
+			return SendBatch(ctx, tx, batch)
+		}},
+		{name: "a composite row's field descriptor", wait: func(ctx context.Context, tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(b *WriteBatch) error {
+				b.QueueLockWait("", `select pg_catalog.pg_advisory_xact_lock((ROW(1)::lock_wait_prepare).id)`)
+				return nil
+			})
+		}},
 		{name: "an advisory lock before a write phase's row lock", wait: func(ctx context.Context, tx pgx.Tx) error {
 			return RunWrite(ctx, tx, func(b *WriteBatch) error {
-				b.QueueLockWait("take the advisory lock", `select pg_advisory_xact_lock(hashtext('dispatch-test-advisory-before-row'))`)
+				b.QueueLockWait("take the advisory lock", `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-advisory-before-row'))`)
 				b.QueueLockWait("take the row lock", `select 1 from lock_wait_prepare as after_advisory where id = $1 for no key update`, 1)
 				return nil
 			})
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			holding, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow)
+			holding := lockWaitConnection(t, slow)
+			config := slow.Config()
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			opened, err := pgxpool.NewWithConfig(ctx, config)
+			if err != nil {
+				t.Fatalf("open a fresh pool for a cold prepare: %v", err)
+			}
+			t.Cleanup(opened.Close)
+			waiting := lockWaitConnection(t, NewPool(opened))
 			testdb.Warm(t, holding, func(_ context.Context, tx pgx.Tx) error {
 				lockWaitQueued(t, tx, 0)
 				return nil
@@ -361,7 +388,7 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			return nil
 		})
 		holder := beginLockWaitSide(t, holding, "hold the advisory lock")
-		const lock = `select pg_advisory_lock(hashtext('dispatch-test-session-wait'))`
+		const lock = `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dispatch-test-session-wait'))`
 		const unlock = `select pg_advisory_unlock(hashtext('dispatch-test-session-wait'))`
 		if _, err := holder.Exec(ctx, lock); err != nil {
 			t.Fatalf("hold the session's lock: %v", err)
@@ -503,27 +530,17 @@ func releasePastTheDefault(t *testing.T, holder pgx.Tx, pid uint32, waited <-cha
 	}
 }
 
-// A session-level lock's wait (ExecSessionLockWait) or try (TrySessionLock) whose statement takes
-// its lock and then fails closes its session, so the pool destroys the connection once the caller
-// releases it, and the lock ends with the session: the server can grant a lock while the statement
-// that asked for it still fails, as when a cancel races the grant. Each row's statement calls a
-// function that takes the lock, or tries it, and then raises.
 func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
 	if _, err := s.Pool.Exec(ctx, `
-		create function lock_then_fail(k bigint) returns boolean language plpgsql as $$
-		begin
-			perform pg_advisory_lock(k);
-			raise exception 'failed after taking the lock';
-		end $$;
 		create function try_lock_then_fail(k bigint) returns boolean language plpgsql as $$
 		begin
 			perform pg_try_advisory_lock(k);
 			raise exception 'failed after taking the lock';
 		end $$`); err != nil {
-		t.Fatalf("create the functions that take a lock and then fail: %v", err)
+		t.Fatalf("create the function that tries a lock and then fails: %v", err)
 	}
 	config := s.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
@@ -536,12 +553,45 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		key  int64
-		take func(context.Context, *pgxpool.Conn, int64) error
+		take func(*testing.T, context.Context, *pgxpool.Conn, int64) error
 	}{
-		{name: "a wait (ExecSessionLockWait)", key: 41001, take: func(ctx context.Context, conn *pgxpool.Conn, key int64) error {
-			return ExecSessionLockWait(ctx, conn, `select lock_then_fail($1)`, key)
+		{name: "a wait (ExecSessionLockWait)", key: 41001, take: func(t *testing.T, ctx context.Context, conn *pgxpool.Conn, key int64) error {
+			callCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			holding := lockWaitConnection(t, s.Pool)
+			if _, err := holding.Exec(ctx, `select pg_advisory_lock($1)`, key+1); err != nil {
+				t.Fatalf("hold the second advisory lock: %v", err)
+			}
+			defer func() { _, _ = holding.Exec(ctx, `select pg_advisory_unlock($1)`, key+1) }()
+			waited := make(chan error, 1)
+			go func() {
+				waited <- ExecSessionLockWait(callCtx, conn, `select pg_catalog.pg_advisory_lock($1), pg_catalog.pg_advisory_lock($2)`, key, key+1)
+			}()
+			raw := conn.Conn()
+			t.Cleanup(func() {
+				cancel()
+				_ = raw.Close(context.Background())
+			})
+			testwait.Until(t, "the session to hold the first lock and wait for the second", func() (bool, bool) {
+				select {
+				case err := <-waited:
+					t.Fatalf("the session answered %v before its first lock was granted", err)
+				default:
+				}
+				var granted, queued bool
+				if err := s.Pool.QueryRow(ctx, `select
+					exists (select 1 from pg_locks where pid = $1 and locktype = 'advisory'
+						and classid = 0 and objid = $2 and objsubid = 1 and granted),
+					$3 = any(pg_blocking_pids($1))`,
+					conn.Conn().PgConn().PID(), key, holding.Conn().PgConn().PID()).Scan(&granted, &queued); err != nil {
+					t.Fatalf("read the granted and waiting session locks: %v", err)
+				}
+				return granted && queued, granted && queued
+			})
+			cancel()
+			return testwait.Receive(t, "the granted session lock's statement to fail on cancel", waited)
 		}},
-		{name: "a try (TrySessionLock)", key: 41002, take: func(ctx context.Context, conn *pgxpool.Conn, key int64) error {
+		{name: "a try (TrySessionLock)", key: 41002, take: func(_ *testing.T, ctx context.Context, conn *pgxpool.Conn, key int64) error {
 			_, err := TrySessionLock(ctx, conn, `select try_lock_then_fail($1)`, key)
 			return err
 		}},
@@ -552,9 +602,14 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 				t.Fatalf("take the pool's connection: %v", err)
 			}
 			pid := conn.Conn().PgConn().PID()
-			err = row.take(ctx, conn, row.key)
+			err = row.take(t, ctx, conn, row.key)
 			conn.Release()
-			if err == nil || !strings.Contains(err.Error(), "failed after taking the lock") {
+			var pgErr *pgconn.PgError
+			if row.key == 41001 {
+				if !errors.Is(err, context.Canceled) && (!errors.As(err, &pgErr) || pgErr.Code != "57014") {
+					t.Fatalf("the statement answered %v, want cancellation after its first lock was granted", err)
+				}
+			} else if !errors.As(err, &pgErr) || pgErr.Code != "P0001" || !strings.Contains(pgErr.Message, "failed after taking the lock") {
 				t.Fatalf("the statement answered %v, want the function's own failure", err)
 			}
 			holders := func() []int32 {
@@ -606,7 +661,7 @@ func TestASessionLockWaitRefusesASessionInsideATransaction(t *testing.T) {
 	if _, err := tx.Exec(ctx, before); err != nil {
 		t.Fatalf("leave a known last statement in the transaction: %v", err)
 	}
-	if err := ExecSessionLockWait(ctx, conn, `select pg_advisory_lock($1)`, key); err == nil {
+	if err := ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock($1)`, key); err == nil {
 		t.Fatal("ExecSessionLockWait took a session-level lock inside a transaction, want a refusal")
 	}
 	var last string
@@ -629,38 +684,80 @@ func TestASessionLockWaitRefusesASessionInsideATransaction(t *testing.T) {
 	}
 }
 
-func TestASessionLockWaitRefusesAStatementThatNamesARelation(t *testing.T) {
+func TestASessionLockWaitRefusesAStatementThatMayDependOnARelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
-	if _, err := s.Pool.Exec(ctx, `create table session_lock_relation (id int primary key, k bigint);
-		insert into session_lock_relation values (1, 41008)`); err != nil {
-		t.Fatalf("create the relation the refused statement names: %v", err)
+	if _, err := s.Pool.Exec(ctx, `create table session_lock_relation (k bigint);
+		insert into session_lock_relation values (41008);
+		create function session_lock_key() returns bigint language sql as 'select 41008::bigint'`); err != nil {
+		t.Fatalf("create the relation and function the refused statements name: %v", err)
 	}
-	conn := lockWaitConnection(t, s.Pool)
-	pid := conn.Conn().PgConn().PID()
-	defer func() { _, _ = conn.Exec(ctx, `select pg_advisory_unlock_all()`) }()
-	const before = `select 41008`
-	if _, err := conn.Exec(ctx, before); err != nil {
-		t.Fatalf("leave a known last statement on the session: %v", err)
+	holder, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the table holder's transaction: %v", err)
 	}
-	err := ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(k) from session_lock_relation where id = $1`, 1)
-	if err == nil || !strings.Contains(err.Error(), "names no relation") {
-		t.Errorf("the relation-naming session lock answered %v, want the refusal's rule", err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table session_lock_relation in access exclusive mode`); err != nil {
+		t.Fatalf("hold the relation against cold prepares: %v", err)
 	}
-	var last string
-	var locks int
-	if err := s.Pool.QueryRow(ctx, `select query,
-		(select count(*) from pg_locks where pid = $1 and locktype = 'advisory')
-		from pg_stat_activity where pid = $1`, pid).Scan(&last, &locks); err != nil {
-		t.Fatalf("read what the refused session sent and locked: %v", err)
-	}
-	if last != before || locks != 0 {
-		t.Errorf("the refused session last sent %q and holds %d advisory locks, want %q and none", last, locks, before)
-	}
-	var still uint32
-	if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&still); err != nil || still != pid {
-		t.Fatalf("the refusal closed its session: pid %d, error %v; want backend %d still usable", still, err, pid)
+	for _, row := range []struct {
+		name string
+		sql  string
+	}{
+		{"a named table", `select pg_catalog.pg_advisory_lock(k) from session_lock_relation`},
+		{"a qualified clause word", `select pg_catalog.pg_advisory_lock(t.k)
+			from (values (1)) v("offset") join (values (1)) w(n)
+				on v.offset = w.n, session_lock_relation t`},
+		{"a record function's composite descriptor", `select pg_catalog.pg_advisory_lock(k)
+			from pg_catalog.jsonb_populate_record(NULL::session_lock_relation, '{"k":41008}')`},
+		{"a composite row's field descriptor", `select pg_catalog.pg_advisory_lock((ROW(41008)::session_lock_relation).k)`},
+		{"an unknown function", `select pg_catalog.pg_advisory_lock(session_lock_key())`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			config := s.Pool.Config()
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.RuntimeParams["statement_timeout"] = "200ms"
+			opened, err := pgxpool.NewWithConfig(ctx, config)
+			if err != nil {
+				t.Fatalf("open a fresh pool with a bounded cold prepare: %v", err)
+			}
+			defer opened.Close()
+			conn, err := opened.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("open the cold session: %v", err)
+			}
+			defer conn.Release()
+			pid := conn.Conn().PgConn().PID()
+			const before = `select 41008`
+			if _, err := conn.Exec(ctx, before); err != nil {
+				t.Fatalf("leave a known last statement on the session: %v", err)
+			}
+			var wire bytes.Buffer
+			conn.Conn().PgConn().Frontend().Trace(&wire, pgproto3.TracerOptions{SuppressTimestamps: true})
+			err = ExecSessionLockWait(ctx, conn, row.sql)
+			var pgErr *pgconn.PgError
+			if err == nil || errors.As(err, &pgErr) {
+				t.Errorf("the unsafe session lock answered %v, want a pre-send refusal", err)
+			}
+			if wire.Len() != 0 {
+				t.Errorf("the refused statement sent protocol messages:\n%s", wire.String())
+			}
+			var last string
+			var locks int
+			if err := s.Pool.QueryRow(ctx, `select query,
+				(select count(*) from pg_locks where pid = $1 and locktype = 'advisory')
+				from pg_stat_activity where pid = $1`, pid).Scan(&last, &locks); err != nil {
+				t.Fatalf("read what the refused session sent and locked: %v", err)
+			}
+			if last != before || locks != 0 {
+				t.Errorf("the refused session last sent %q and holds %d advisory locks, want %q and none", last, locks, before)
+			}
+			var still uint32
+			if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&still); err != nil || still != pid {
+				t.Fatalf("the refusal closed its session: pid %d, error %v; want backend %d still usable", still, err, pid)
+			}
+		})
 	}
 }
 
@@ -690,8 +787,38 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
 	trace := &sessionLockBatchTrace{}
+	if _, err := s.Pool.Exec(ctx, `
+		create table public.text (k bigint);
+		create function public.pg_advisory_lock(bigint) returns void language plpgsql as $$
+			begin raise exception 'shadow advisory lock called'; end $$;
+		create function public.hashtext(pg_catalog.text) returns integer language plpgsql as $$
+			begin raise exception 'shadow hashtext called'; end $$;
+		create function public.hashtextextended(pg_catalog.text, bigint) returns bigint language plpgsql as $$
+			begin raise exception 'shadow hashtextextended called'; end $$;
+		create function public.set_config(pg_catalog.text, pg_catalog.text, boolean)
+			returns setof public.text language sql as 'select k from public.text';
+		create function public.current_setting(pg_catalog.text) returns pg_catalog.text language plpgsql as $$
+			begin raise exception 'shadow current_setting called'; end $$;
+		create function public.current_setting(pg_catalog.text, boolean) returns pg_catalog.text language plpgsql as $$
+			begin raise exception 'shadow current_setting called'; end $$;
+		create function public.shadow_concat(pg_catalog.text, pg_catalog.text) returns pg_catalog.text language plpgsql as $$
+			begin raise exception 'shadow concatenation called'; end $$;
+		create operator public.|| (leftarg = pg_catalog.text, rightarg = pg_catalog.text,
+			function = public.shadow_concat)`); err != nil {
+		t.Fatalf("create shadow functions, operator and composite type: %v", err)
+	}
+	holder, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the composite type's table hold: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table public.text in access exclusive mode`); err != nil {
+		t.Fatalf("hold the shadow type's table against cold prepares: %v", err)
+	}
 	config := s.Pool.Config()
 	config.ConnConfig.Tracer = trace
+	config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
+	config.ConnConfig.RuntimeParams["statement_timeout"] = "5s"
 	opened, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("open a pool with the session-lock tracer: %v", err)
@@ -703,9 +830,9 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 		sql  string
 		args []any
 	}{
-		{"the decision step", `select pg_advisory_lock($1)`, []any{int64(41009)}},
-		{"a document room", `select pg_advisory_lock(hashtext($1))`, []any{"dispatch-test-session-room"}},
-		{"a GraphQL slot", `select pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(41010), false}},
+		{"the decision step", `select pg_catalog.pg_advisory_lock($1)`, []any{int64(41009)}},
+		{"a document room", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`, []any{"dispatch-test-session-room"}},
+		{"a GraphQL slot", `select pg_catalog.pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(41010), false}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := lockWaitConnection(t, pool)
@@ -732,6 +859,31 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 			}
 		})
 	}
+	t.Run("shadowed names refuse without sending", func(t *testing.T) {
+		conn := lockWaitConnection(t, pool)
+		pid := conn.Conn().PgConn().PID()
+		for _, sql := range []string{
+			`select pg_advisory_lock(41011::bigint)`,
+			`select pg_catalog.pg_advisory_lock(hashtext($1))`,
+			`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::text))`,
+			`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('key:' || $1::pg_catalog.text))`,
+		} {
+			var wire bytes.Buffer
+			conn.Conn().PgConn().Frontend().Trace(&wire, pgproto3.TracerOptions{SuppressTimestamps: true})
+			var args []any
+			if strings.Contains(sql, "$1") {
+				args = []any{"shadowed"}
+			}
+			err := ExecSessionLockWait(ctx, conn, sql, args...)
+			if err == nil || wire.Len() != 0 {
+				t.Fatalf("shadowed SQL %q answered %v and sent:\n%s", sql, err, wire.String())
+			}
+		}
+		var still uint32
+		if err := conn.QueryRow(ctx, `select pg_catalog.pg_backend_pid()`).Scan(&still); err != nil || still != pid {
+			t.Fatalf("the shadow-name refusal lost backend %d: pid %d, error %v", pid, still, err)
+		}
+	})
 }
 
 func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
@@ -767,7 +919,7 @@ func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing
 	t.Cleanup(opened.Close)
 	slow := &Store{Pool: NewPool(opened)}
 
-	const lockSQL = `select pg_advisory_xact_lock(hashtext('dispatch-test-fallback-lift'))`
+	const lockSQL = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-fallback-lift'))`
 	const (
 		ownBound  = 300 * time.Millisecond
 		pastBound = 600 * time.Millisecond
@@ -863,7 +1015,7 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 		waitPastBoth  = 500 * time.Millisecond
 		ownBound      = 150 * time.Millisecond
 		pastOwnBound  = 500 * time.Millisecond
-		lockSQL       = `select pg_advisory_xact_lock(hashtext('dispatch-test-role-default-change'))`
+		lockSQL       = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-role-default-change'))`
 	)
 	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, beforeDefault)); err != nil {
 		t.Fatalf("give the role its first default statement_timeout of %s: %v", beforeDefault, err)

@@ -93,7 +93,7 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 		current := open[trip.conn]
 		if current == nil {
 			for _, statement := range trip.statements {
-				if strings.Contains(statement.sql, "pg_advisory_lock(hashtext(") && statement.names(room) {
+				if strings.Contains(statement.sql, "pg_catalog.pg_advisory_lock(pg_catalog.hashtext(") && statement.names(room) {
 					current = &span{}
 					open[trip.conn] = current
 					break
@@ -110,7 +110,7 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 			}
 		}
 		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, "pg_advisory_unlock(hashtext(") && statement.names(room) {
+			if strings.Contains(statement.sql, "pg_catalog.pg_advisory_unlock(pg_catalog.hashtext(") && statement.names(room) {
 				if current.appends {
 					appends = append(appends, current.trips)
 				}
@@ -1047,7 +1047,7 @@ func (*endAfterRoomLock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 
 func (e *endAfterRoomLock) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, queued := range data.Batch.QueuedQueries {
-		if strings.Contains(queued.SQL, "pg_advisory_lock(hashtext(") && (tracedStatement{sql: queued.SQL, args: queued.Arguments}).names(e.room) {
+		if strings.Contains(queued.SQL, "pg_catalog.pg_advisory_lock(pg_catalog.hashtext(") && (tracedStatement{sql: queued.SQL, args: queued.Arguments}).names(e.room) {
 			return context.WithValue(ctx, roomLockStatementKey{}, true)
 		}
 	}

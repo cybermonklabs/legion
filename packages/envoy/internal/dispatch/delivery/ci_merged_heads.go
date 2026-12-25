@@ -129,7 +129,7 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 }
 
 func lockMergedHeadCI(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha)
+	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ci-merged-head:' OPERATOR(pg_catalog.||) pg_catalog.lower($1) OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) $2))`, repo, sha)
 }
 
 func MergedHeadCI(ctx context.Context, q store.Queryer, repo, sha string) (cistore.State, bool, error) {

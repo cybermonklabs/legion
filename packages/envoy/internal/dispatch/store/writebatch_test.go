@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,13 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 	t.Parallel()
-	const advisory = `select pg_advisory_xact_lock(1)`
+	const advisory = `select pg_catalog.pg_advisory_xact_lock(1)`
 	const rowLock = `select 1 from part_rows for no key update`
 	for _, test := range []struct {
 		name  string
@@ -40,6 +42,28 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 				SaveStatementTimeout, LiftDefaultStatementTimeout, rowLock, RestoreStatementTimeout,
 			},
 			bound: 16, ends: []int{2, 8},
+		},
+		{
+			name:  "an unknown function lifts before its prepare",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, `select pg_catalog.pg_advisory_xact_lock(k) from custom_lock_keys($1) k`, RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
+			name:  "a composite descriptor lifts before its prepare",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, `select pg_catalog.pg_advisory_xact_lock((row(1)::part_rows).k)`, RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
+			name:  "reviewed owner lock functions share one part",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, ownersLock, RestoreStatementTimeout},
+			bound: 16, ends: []int{4},
+		},
+		{
+			name: "reviewed scalar keys in a derived select share one part",
+			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
+				`select pg_catalog.pg_advisory_xact_lock(key) from (select distinct pg_catalog.hashtextextended('pull-request-link-read:' OPERATOR(pg_catalog.||) pg_catalog.lower($1) OPERATOR(pg_catalog.||) '#' OPERATOR(pg_catalog.||) number::pg_catalog.text, 0) as key from pg_catalog.unnest($2::pg_catalog.int8[]) as pr(number) order by key offset 0) keys`,
+				RestoreStatementTimeout},
+			bound: 16, ends: []int{4},
 		},
 		{
 			name: "a size end before a lift needs the lift in its own part",
@@ -312,15 +336,61 @@ func TestAnOwnerLockBatchPreservesItsLockAndReadFailures(t *testing.T) {
 	database, owners := openOwnerLockStore(t)
 	t.Run("a guarded read that finds no row", func(t *testing.T) {
 		t.Parallel()
+		conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+		if err != nil {
+			t.Fatalf("open the guarded read's connection: %v", err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the guarded read's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		const sql = `select title from issues where key = $1`
+		var title string
+		if err := LockOwnerAndRead(ctx, tx, owners.issueA, sql, []any{owners.issueA.Key}, &title); err != nil {
+			t.Fatalf("warm the guarded read's statements: %v", err)
+		}
+		var wire bytes.Buffer
+		conn.PgConn().Frontend().Trace(&wire, pgproto3.TracerOptions{SuppressTimestamps: true})
+		for _, missing := range []string{"absent", "absent-again"} {
+			wire.Reset()
+			err = LockOwnerAndRead(ctx, tx, owners.issueA, sql, []any{missing}, &title)
+			if err != pgx.ErrNoRows {
+				t.Fatalf("the guarded read answered %v, want pgx.ErrNoRows with no lock-failure wrapper", err)
+			}
+			if strings.Contains(wire.String(), "\tParse\t") || strings.Contains(wire.String(), "\tClose\t") {
+				t.Fatalf("an expected missing row invalidated warmed statements:\n%s", wire.String())
+			}
+		}
+	})
+	t.Run("a guarded read whose scan fails", func(t *testing.T) {
+		t.Parallel()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the guarded read's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var n int
+		err = LockOwnerAndRead(ctx, tx, owners.issueA, `select 'not an integer'::text`, nil, &n)
+		var scanErr pgx.ScanArgError
+		if !errors.As(err, &scanErr) || strings.HasPrefix(err.Error(), "lock ") {
+			t.Fatalf("the guarded read answered %v, want its scan failure with no lock-failure wrapper", err)
+		}
+	})
+	t.Run("a batch error after an absent guarded read", func(t *testing.T) {
+		t.Parallel()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the guarded read's transaction: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		var title string
-		err = LockOwnerAndRead(ctx, tx, owners.issueA, `select title from issues where key = $1`, []any{"absent"}, &title)
-		if err != pgx.ErrNoRows {
-			t.Fatalf("the guarded read answered %v, want pgx.ErrNoRows with no lock-failure wrapper", err)
+		err = LockOwnerAndRead(ctx, failAfterGuardedRead{Tx: tx}, owners.issueA,
+			`select title from issues where key = $1`, []any{"absent"}, &title)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+			t.Fatalf("the failed batch answered %v, want its SQLSTATE 22012 rather than the read's absence", err)
 		}
 	})
 	t.Run("a lock whose context already ended", func(t *testing.T) {
@@ -337,6 +407,13 @@ func TestAnOwnerLockBatchPreservesItsLockAndReadFailures(t *testing.T) {
 			t.Fatalf("the lock answered %v, want its owner-named context cancellation", err)
 		}
 	})
+}
+
+type failAfterGuardedRead struct{ pgx.Tx }
+
+func (tx failAfterGuardedRead) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	batch.Queue(`select 1/0`)
+	return tx.Tx.SendBatch(ctx, batch)
 }
 
 type sentBatches struct{ batches [][]int }

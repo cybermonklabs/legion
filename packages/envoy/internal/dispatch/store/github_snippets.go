@@ -252,5 +252,5 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 }
 
 func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {
-	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`)
+	return ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-github-snippet-cache'), 0)`)
 }

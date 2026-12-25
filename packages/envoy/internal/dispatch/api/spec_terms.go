@@ -40,7 +40,7 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 }
 
 func lockSpecTerms(ctx context.Context, tx pgx.Tx, root string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('spec-terms:' OPERATOR(pg_catalog.||) $1))`, root); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil

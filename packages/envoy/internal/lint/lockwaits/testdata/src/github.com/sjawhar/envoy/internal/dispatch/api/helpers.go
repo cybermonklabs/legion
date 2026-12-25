@@ -33,7 +33,7 @@ func lockLocal(ctx context.Context, tx pgx.Tx, id string) error {
 
 // lockSession waits for a session-level lock on a connection that holds no transaction.
 func lockSession(ctx context.Context, conn store.Conn, room string) error {
-	return store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room) // allowed: through store.ExecSessionLockWait
+	return store.ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`, room) // allowed: through store.ExecSessionLockWait
 }
 
 // setMemberKind waits for a person's row through a lock-wait helper, then reads it with no lock.

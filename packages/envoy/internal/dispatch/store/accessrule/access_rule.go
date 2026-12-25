@@ -35,7 +35,7 @@ func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from pg_catalog.unnest($1::pg_catalog.text[]) as tied (login)`), people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`
@@ -54,7 +54,7 @@ func lostProjectSQL(join, who, projectAlias string) string {
 }
 
 func lockSessionOwnersSQL(people string) string {
-	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
+	return `select pg_catalog.count(pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('` + SessionOwnerLock + `'), pg_catalog.hashtext(lost.login)))
 	from (select distinct tied.login ` + people + `
 		order by tied.login offset 0) as lost`
 }

@@ -88,7 +88,7 @@ type NewArtifact struct {
 // session's default statement_timeout while keeping any bound the transaction set of its own
 // (store.ExecLockWait), since another upload holds the lock through its write.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('project-artifacts:' OPERATOR(pg_catalog.||) $1))`, project); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
 	}
 	return nil

@@ -520,8 +520,8 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
 	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
+		select pg_catalog.pg_advisory_xact_lock(key)
 		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
-			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
+			from rows from (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.int8[])) as pr(repo, number) order by key offset 0) keys`,
 		repos, numbers)
 }

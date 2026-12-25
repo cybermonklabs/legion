@@ -251,7 +251,7 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	resumeUnlock := sync.OnceFunc(func() { close(resume) })
 	t.Cleanup(resumeUnlock)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.HasPrefix(data.SQL, "select pg_advisory_unlock(")
+		return strings.HasPrefix(data.SQL, "select pg_catalog.pg_advisory_unlock(")
 	}, func(context.Context, *pgx.Conn) {
 		close(unlocking)
 		<-resume

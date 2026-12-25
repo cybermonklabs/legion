@@ -93,8 +93,8 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 		conn, err := database.Pool.Acquire(ctx)
 		must("take a connection for a session-level lock", err)
 		if err == nil {
-			must("wait for a session-level lock in a batch of two traced statements", ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(41004)`))
-			_, err = conn.Exec(ctx, `select pg_advisory_unlock(41004)`)
+			must("wait for a session-level lock in a batch of two traced statements", ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock(41004)`))
+			_, err = conn.Exec(ctx, `select pg_catalog.pg_advisory_unlock(41004)`)
 			must("free the session-level lock", err)
 			conn.Release()
 		}

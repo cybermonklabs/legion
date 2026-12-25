@@ -46,7 +46,7 @@ func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx
 }
 
 func boundsAStatement(sql string) bool {
-	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select set_config('statement_timeout', ")
+	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select pg_catalog.set_config('statement_timeout', ")
 }
 
 func copyText(t testing.TB, tx pgx.Tx, table string, columns []string, rows [][]any) {

@@ -200,7 +200,7 @@ func partEnd(queued []*pgx.QueuedQuery, start, bound int, size func(index int) (
 		switch queued[index].SQL {
 		case LiftDefaultStatementTimeout:
 			lifted = true
-			if !beganLifted && index+1 < len(queued) && namesARelation(queued[index+1].SQL) {
+			if !beganLifted && index+1 < len(queued) && mayDependOnRelation(queued[index+1].SQL) {
 				return index + 1, lifted, nil
 			}
 		case RestoreStatementTimeout:

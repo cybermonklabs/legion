@@ -76,6 +76,18 @@ func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	linttest.Expect(t, got)
 }
 
+func TestAnAdvisoryLockCannotClaimToReadARow(t *testing.T) {
+	t.Parallel()
+	for _, statement := range []string{
+		`select pg_advisory_xact_lock(12)`,
+		`select pg_catalog.pg_advisory_xact_lock(12)`,
+	} {
+		if problem := rowLockReadsItsAnswer.problem(site{statement: statement}, nil, nil); problem == "" {
+			t.Errorf("%q was accepted as a row lock whose answer its caller reads", statement)
+		}
+	}
+}
+
 // takesALockThatWaits reads each spelling Postgres takes of a table lock that waits, with or
 // without its table word and its only, its names a gap or a semicolon after them, alone or after
 // another statement, and texts that take no such lock: the words `lock table` alone, English that

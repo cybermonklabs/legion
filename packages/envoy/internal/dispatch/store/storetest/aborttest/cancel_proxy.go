@@ -36,6 +36,32 @@ const (
 	RelayCancelReset
 )
 
+// LockResultGate holds one granted session lock's result before its caller receives it.
+type LockResultGate struct {
+	Granted        <-chan uint32
+	granted        chan uint32
+	released       chan struct{}
+	once           sync.Once
+	mu             sync.Mutex
+	client, server net.Conn
+}
+
+// Release forwards the held result.
+func (g *LockResultGate) Release() {
+	g.once.Do(func() { close(g.released) })
+}
+
+// Cut closes the connection whose granted lock result is held.
+func (g *LockResultGate) Cut() {
+	g.mu.Lock()
+	if g.client != nil {
+		_ = g.client.Close()
+		_ = g.server.Close()
+	}
+	g.mu.Unlock()
+	g.Release()
+}
+
 // CancelProxy holds cancel packets while relaying ordinary PostgreSQL connections.
 type CancelProxy struct {
 	network, address string
@@ -45,12 +71,15 @@ type CancelProxy struct {
 	bound            time.Duration
 	Held             chan HeldCancel
 
-	mu       sync.Mutex
-	listener net.Listener
-	accepted int
-	sockets  []net.Conn
-	closed   bool
-	carrying sync.WaitGroup
+	mu         sync.Mutex
+	listener   net.Listener
+	accepted   int
+	sockets    []net.Conn
+	closed     bool
+	lockResult *LockResultGate
+	stopped    chan struct{}
+	cleanup    func(func())
+	carrying   sync.WaitGroup
 }
 
 // NewCancelProxy starts a proxy for config's PostgreSQL server.
@@ -61,7 +90,7 @@ func NewCancelProxy(t testing.TB, config *pgx.ConnConfig, answer CancelAnswer, s
 	if err != nil {
 		t.Fatalf("listen for the proxy: %v", err)
 	}
-	proxy := &CancelProxy{network: network, address: address, at: listener.Addr().String(), answer: answer, serverTLS: serverTLS, bound: bound, Held: make(chan HeldCancel, 64)}
+	proxy := &CancelProxy{network: network, address: address, at: listener.Addr().String(), answer: answer, serverTLS: serverTLS, bound: bound, Held: make(chan HeldCancel, 64), stopped: make(chan struct{}), cleanup: t.Cleanup}
 	proxy.serve(listener)
 	t.Cleanup(proxy.close)
 	return proxy
@@ -78,6 +107,18 @@ func (p *CancelProxy) Carries(maxConns int32) func(*pgxpool.Config) {
 		config.ConnConfig.TLSConfig = nil
 		config.MaxConns = maxConns
 	}
+}
+
+// HoldLockResult holds the next single-column void or true result after PostgreSQL grants a lock.
+// Arm it after warming the pool and read Granted before ending the request.
+func (p *CancelProxy) HoldLockResult() *LockResultGate {
+	granted := make(chan uint32, 1)
+	gate := &LockResultGate{Granted: granted, granted: granted, released: make(chan struct{})}
+	p.cleanup(gate.Cut)
+	p.mu.Lock()
+	p.lockResult = gate
+	p.mu.Unlock()
+	return gate
 }
 
 func (p *CancelProxy) serve(listener net.Listener) {
@@ -168,9 +209,70 @@ func (p *CancelProxy) carry(client net.Conn) {
 		done <- struct{}{}
 	}
 	go pipe(server, client)
-	go pipe(client, server)
+	go func() {
+		p.relayResults(client, server)
+		_ = client.Close()
+		_ = server.Close()
+		done <- struct{}{}
+	}()
 	<-done
 	<-done
+}
+
+func (p *CancelProxy) relayResults(client, server net.Conn) {
+	var backend uint32
+	for {
+		var header [5]byte
+		if _, err := io.ReadFull(server, header[:]); err != nil {
+			return
+		}
+		length := int64(binary.BigEndian.Uint32(header[1:])) - 4
+		if length < 0 {
+			return
+		}
+		if header[0] == 'K' || header[0] == 'D' && length <= 32 {
+			body := make([]byte, int(length))
+			if _, err := io.ReadFull(server, body); err != nil {
+				return
+			}
+			if header[0] == 'K' && len(body) >= 4 {
+				backend = binary.BigEndian.Uint32(body[:4])
+			}
+			if header[0] == 'D' && len(body) >= 6 && binary.BigEndian.Uint16(body[:2]) == 1 {
+				size := binary.BigEndian.Uint32(body[2:6])
+				if size == 0 || size == 1 && len(body) == 7 && (body[6] == 1 || body[6] == 't') {
+					p.mu.Lock()
+					gate := p.lockResult
+					p.lockResult = nil
+					p.mu.Unlock()
+					if gate != nil {
+						gate.mu.Lock()
+						gate.client, gate.server = client, server
+						gate.mu.Unlock()
+						gate.granted <- backend
+						select {
+						case <-gate.released:
+						case <-p.stopped:
+							return
+						}
+					}
+				}
+			}
+			if _, err := client.Write(header[:]); err != nil {
+				return
+			}
+			if _, err := client.Write(body); err != nil {
+				return
+			}
+			continue
+		}
+		if _, err := client.Write(header[:]); err != nil {
+			return
+		}
+		if _, err := io.CopyN(client, server, length); err != nil {
+			return
+		}
+	}
 }
 
 // Forward delivers a held cancel and waits for PostgreSQL to close its connection.
@@ -241,6 +343,7 @@ func (p *CancelProxy) AcceptedCount() int {
 func (p *CancelProxy) close() {
 	p.mu.Lock()
 	p.closed = true
+	close(p.stopped)
 	if p.listener != nil {
 		_ = p.listener.Close()
 	}
