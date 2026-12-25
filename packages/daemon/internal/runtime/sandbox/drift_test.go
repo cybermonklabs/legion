@@ -3,6 +3,8 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
@@ -968,6 +971,143 @@ func TestTheLaunchAfterAReplacementProvisionsAPodOnTheConfiguredAccount(t *testi
 	}
 	if drifted := driftOf(t, g, r2, resumed); len(drifted) > 0 {
 		t.Fatalf("the pod the launch provisioned has drifted: %q", drifted)
+	}
+}
+
+type replacementTaskStore struct {
+	*fakeStore
+	branches []string
+}
+
+func (s *replacementTaskStore) RunningTaskBranches(_ context.Context, project, issue string) ([]string, error) {
+	if project != testProject || issue != testTree {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.branches), nil
+}
+
+func TestTheLaunchAfterAReplacementRestoresRunningTaskCopies(t *testing.T) {
+	t.Parallel()
+	store := &replacementTaskStore{fakeStore: newFakeStore()}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.Store = store }))
+	local := newInitRigOf(t, buildLegion(t), goldenOptions())
+	agent := local.agent()
+	git, jj := filepath.Join(local.bin, "git"), filepath.Join(local.bin, "jj")
+	seed, origin := filepath.Join(local.root, "seed"), local.github.remote
+	publish := func(branch, file string) string {
+		t.Helper()
+		agent.Run(seed, git, "checkout", "--quiet", "--detach", "main")
+		writeFile(t, filepath.Join(seed, file), file+"\n")
+		agent.Run(seed, git, "add", "--", file)
+		agent.Run(seed, git, "-c", "user.name=Legion test", "-c", "user.email=legion-test@example.invalid", "commit", "--quiet", "-m", file)
+		agent.Run(seed, git, "push", "--quiet", origin, "HEAD:refs/heads/"+branch)
+		return agent.Run(seed, git, "--git-dir="+origin, "rev-parse", "refs/heads/"+branch)
+	}
+	standing := func(dir string) string {
+		t.Helper()
+		return strings.TrimSpace(agent.Out(dir, jj, "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
+	}
+
+	issueBranch := "legion/" + testTree
+	issueHead := publish(issueBranch, "issue.txt")
+	tester, reviewer := workerSpec(t), testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	testerLoc, reviewerLoc := g.spawn(tester), g.spawn(reviewer)
+	name := testerLoc.Sandbox.Name
+	if reviewerLoc.Sandbox.PodUID != testerLoc.Sandbox.PodUID {
+		t.Fatalf("tester and reviewer started in different issue pods: %s and %s", testerLoc.Sandbox.PodUID, reviewerLoc.Sandbox.PodUID)
+	}
+	original, err := local.start(g.pod(name).Spec)
+	if err != nil {
+		t.Fatalf("initialize the original pod's disk: %v", err)
+	}
+	if got := standing(original.workspace(testTree)); got != issueHead {
+		t.Fatalf("the original issue workspace stands on %s, want origin's issue commit %s", got, issueHead)
+	}
+
+	sdkBranch, docsBranch := issueBranch+".sdk", issueBranch+".docs.2"
+	sdkHead := publish(sdkBranch, "sdk.txt")
+	docsHead := publish(docsBranch, "docs.txt")
+	publish(issueBranch+".finished", "finished.txt")
+	store.mu.Lock()
+	store.branches = []string{sdkBranch, docsBranch}
+	store.mu.Unlock()
+
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: tester.Claim, Locator: &testerLoc}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
+	}
+	local.delete(original)
+	g.autoStart.Store(false)
+	g.commandsMu.Lock()
+	clear(g.wanted)
+	g.commandsMu.Unlock()
+	tester = nextGeneration(tester, tester.Generation+1)
+	tester.ResumeSessionFile = resumeSession
+	type resumeResult struct {
+		loc runtime.Locator
+		err error
+	}
+	resumed := make(chan resumeResult, 1)
+	go func() {
+		loc, err := g.r.Resume(g.ctx, &testerLoc, tester)
+		resumed <- resumeResult{loc: loc, err: err}
+	}()
+	g.pendingPod(name, initializing)
+	pod := g.pod(name)
+	if string(pod.UID) == testerLoc.Sandbox.PodUID {
+		t.Fatalf("the launch is still using the original pod %s", pod.UID)
+	}
+	replacement, err := local.start(pod.Spec)
+	if err != nil {
+		t.Fatalf("run the replacement pod's workspace init: %v", err)
+	}
+	issue := replacement.workspace(testTree)
+	listed := agent.Out(issue, git, "worktree", "list", "--porcelain", "-z")
+	locked := make(map[string]bool)
+	for block := range strings.SplitSeq(listed, "\x00\x00") {
+		line, fields, _ := strings.Cut(block, "\x00")
+		if dir, ok := strings.CutPrefix(line, "worktree "); ok {
+			locked[dir] = slices.ContainsFunc(strings.Split(fields, "\x00"), func(field string) bool {
+				return field == "locked" || strings.HasPrefix(field, "locked ")
+			})
+		}
+	}
+	for _, copy := range []struct{ dir, file, head string }{
+		{issue, "issue.txt", issueHead},
+		{issue + ".sdk", "sdk.txt", sdkHead},
+		{issue + ".docs.2", "docs.txt", docsHead},
+	} {
+		if _, err := os.Stat(copy.dir); err != nil {
+			t.Errorf("replacement init did not restore working copy %s: %v", copy.dir, err)
+			continue
+		}
+		if err := fileHolds(filepath.Join(copy.dir, copy.file), copy.file+"\n"); err != nil {
+			t.Errorf("replacement checkout: %v", err)
+		}
+		if _, marked, err := workspace.Created(copy.dir); !marked || err != nil {
+			t.Errorf("replacement working copy %s has creation marker %t, error %v", copy.dir, marked, err)
+		}
+		top := agent.Run(copy.dir, git, "rev-parse", "--show-toplevel")
+		if !locked[top] {
+			t.Errorf("replacement working copy %s is missing a locked Git worktree in %q", copy.dir, listed)
+		}
+		if got := standing(copy.dir); got != copy.head {
+			t.Errorf("handoff from %s reads @- as %s, want the published branch head %s", copy.dir, got, copy.head)
+		}
+	}
+	if _, err := os.Stat(issue + ".finished"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("replacement init left a working copy for the finished task: stat error %v", err)
+	}
+	g.update(pod, func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+	g.connect(tester.Claim)
+	got := testwait.Receive(t, "the tester's resume after workspace init", resumed)
+	if got.err != nil || got.loc.Sandbox == nil || got.loc.Sandbox.PodUID != string(pod.UID) {
+		t.Fatalf("the tester resumed as %+v, error %v, want the replacement pod %s", got.loc, got.err, pod.UID)
+	}
+	g.connect(reviewer.Claim)
+	if loc := g.resumeNext(reviewerLoc, &reviewer); loc.Sandbox.PodUID != string(pod.UID) {
+		t.Fatalf("the reviewer resumed into %s, want the replacement pod %s", loc.Sandbox.PodUID, pod.UID)
 	}
 }
 
