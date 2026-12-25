@@ -15,11 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
 	store.SetTestParallelismForTest()
+	pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
 	os.Exit(storetest.Run(func() int { return store.RunStoreTestsForTest(m) }))
 }
 

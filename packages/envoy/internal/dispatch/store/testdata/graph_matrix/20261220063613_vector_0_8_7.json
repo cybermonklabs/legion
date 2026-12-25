@@ -1,0 +1,4 @@
+{
+  "basis": "One DO block whose only statement beyond reads of pg_extension, pg_available_extensions and pg_extension_update_paths is alter extension vector update to '0.8.7': no table is touched or first-locked.",
+  "mode": "transactional"
+}

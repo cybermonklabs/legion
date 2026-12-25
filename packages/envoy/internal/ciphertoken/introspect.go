@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -33,6 +35,7 @@ const (
 	ProjectScopeNone      = oauthwire.ProjectScopeNone
 	ProjectScopeResults   = oauthwire.ProjectScopeResults
 	ProjectScopePublic    = oauthwire.ProjectScopePublic
+	ProjectScopeDeploys   = oauthwire.ProjectScopeDeploys
 	ProjectScopeConsented = oauthwire.ProjectScopeConsented
 	ProjectScopeDelegated = oauthwire.ProjectScopeDelegated
 )
@@ -40,6 +43,8 @@ const (
 const ScopeRead = oauthwire.ScopeRead
 
 const ScopeResults = oauthwire.ScopeResults
+
+const ScopeDeploys = oauthwire.ScopeDeploys
 
 type CIRun = oauthwire.CIRun
 
@@ -87,12 +92,16 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		ReadOnly:     shape == shapeReadOnly,
 		ResultsOnly:  shape == shapeResults,
 		ApproveOnly:  shape == shapeApproveOnly,
+		DeploysOnly:  shape == shapeDeploys,
 		CI:           run,
 		Cut:          cut,
 		Held:         answer.Held,
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
+		if shape == shapeOrdinary && answer.ProjectScope == ProjectScopePerson && answer.Person != "" && answer.Service == "" && answer.SandboxUID != "" {
+			caller.PriorRegistration = priorRegistrationOf(answer)
+		}
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
@@ -120,6 +129,22 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		}
 	}
 	return caller
+}
+
+func priorRegistrationOf(answer Introspection) *oauthwire.PriorRegistration {
+	prior := answer.PriorRegistration
+	if prior == nil || prior.KeyThumbprint == "" {
+		return nil
+	}
+	account, legacy := strings.CutPrefix(prior.Principal, principalService)
+	if !legacy || !oauthwire.AccountSubject.MatchString(account) {
+		return nil
+	}
+	id, err := uuid.Parse(answer.Session)
+	if err != nil || id == uuid.Nil || id.String() != answer.Session {
+		return nil
+	}
+	return new(*prior)
 }
 
 // ValidFor is how long answer, a live answer of the broker, holds from the moment its

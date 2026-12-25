@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
@@ -151,7 +152,10 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+DISPATCH_CLI = [
+    "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestNodeReadDescendantPlanIntegration",
+]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
@@ -160,6 +164,18 @@ ACCESS_CASES = [
     "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
     "TestTheAccessCasesReadAsTheLedgerSays",
     "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
+]
+
+LIST_PAGES = [
+    "TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost",
+    "TestEveryV2ListPageWalkAnswersTheWholeListOnce",
+    "TestTheRowsReadMeasureCountsRowsAFilterDiscarded",
+    "TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand",
+    "TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount",
+    "TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex",
+    "TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats",
+    "TestTheV2CommentPageReadsAtMostItsPageOfRows",
+    "TestTheV2MarksPageReadsAtMostItsPageOfRows",
 ]
 
 ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
@@ -192,7 +208,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + LIST_PAGES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -220,6 +236,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
+        "//packages/contracts:fixtures/references-sections.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
@@ -262,6 +279,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
@@ -397,6 +415,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -487,13 +506,17 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(ACCESS_CASES),
+        anchored(ACCESS_CASES + LIST_PAGES),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
+    env = dict(
+        _API_ENV,
+        DISPATCH_TEST_LIST_PAGES_TEMPLATE_BEFORE_TESTS = "1",
+    ),
     services = ["postgres"],
     shared = True,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:4000"],
 )
 
 # keep

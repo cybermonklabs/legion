@@ -533,12 +533,30 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "reviewAssign",
     { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
   ]);
+  const sha256Head = `51de${"0".repeat(58)}46`;
+  await expect(run(architect, { ...assignment, head: sha256Head })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "reviewAssign",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-209",
+      repo: "acme/widgets",
+      pullRequest: 42,
+      head: sha256Head,
+    },
+  ]);
   const beforeRefusedAssignments = calls.length;
   for (const [refused, words] of [
     [{ pull_request: 0 }, "assign_review's pull_request is the pull request's number"],
     [{ pull_request: "42" }, "assign_review's pull_request is the pull request's number"],
-    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's full 40-character"],
-    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's full 40-character"],
+    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's whole head commit"],
+    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's whole head commit"],
+    [
+      { head: sha256Head.slice(0, 63) },
+      "assign_review's head is the pull request's whole head commit",
+    ],
     [{ repo: " " }, "assign_review requires repo"],
   ] as const) {
     await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({

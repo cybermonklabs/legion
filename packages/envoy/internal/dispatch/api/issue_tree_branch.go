@@ -24,17 +24,20 @@ type issueTreeQuery struct {
 	Kind           string `query:"kind" enum:"issue"`
 	Cursor         string `query:"cursor"`
 	CommentsBefore string `query:"comments_before"`
+	View           string `query:"view" enum:"plan"`
 }
 
 type treeQuery struct {
-	branch, kind, reader string
-	before               *treeCommentPosition
-	cursor               *treeCursor
+	branch, kind, view, reader string
+	before                     *treeCommentPosition
+	cursor                     *treeCursor
 }
 
 type treeCursor struct {
 	Issue, Branch, Kind, Reader, Source, Before string
 	Window                                      *issuetree.CommentWindow `json:",omitempty"`
+	View, Snapshot                              string                   `json:",omitempty"`
+	Offset                                      int                      `json:",omitempty"`
 }
 
 func (c treeCursor) encode() *string {
@@ -44,13 +47,16 @@ func (c treeCursor) encode() *string {
 }
 
 func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
-	asked := treeQuery{branch: query.Branch, kind: query.Kind}
+	asked := treeQuery{branch: query.Branch, kind: query.Kind, view: query.View}
 	identity, err := json.Marshal(refs.VisibilityArg(who))
 	if err != nil {
 		return treeQuery{}, err
 	}
 	digest := sha256.Sum256(append(append(identity, 0), projectScope...))
 	asked.reader = hex.EncodeToString(digest[:16])
+	if asked.view != "" && (asked.branch != "" || asked.kind != "" || query.CommentsBefore != "") {
+		return treeQuery{}, errorf(apicode.InvalidQuery, "view=plan does not go beside branch, kind or comments_before")
+	}
 	if before := query.CommentsBefore; before != "" {
 		if asked.branch != "" || asked.kind != "" {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "comments_before does not go beside branch or kind")
@@ -69,7 +75,7 @@ func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope str
 		}
 		data, err := base64.RawURLEncoding.DecodeString(text)
 		var cursor treeCursor
-		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.Before != query.CommentsBefore {
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.View != asked.view || cursor.Before != query.CommentsBefore {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		asked.cursor = &cursor
@@ -141,6 +147,10 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
+	if asked.view == "plan" {
+		s.writeIssuePlan(w, r, key, source, asked)
+		return
+	}
 	position := issuetree.Position{Kind: "issue", ID: key}
 	if asked.branch != "" && asked.branch != key {
 		position, err = source.ResolveBranch(ctx, asked.branch)

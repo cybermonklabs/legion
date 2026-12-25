@@ -155,7 +155,7 @@ func (s *Sender) confirm(ctx context.Context, login string) error {
 	if confirmed != nil && confirmed.After(s.cfg.Clock.Now().Add(-membershipAge)) {
 		return nil
 	}
-	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	err := s.cfg.ConfirmMembership(bounded, login)
 	if errors.Is(err, context.DeadlineExceeded) {

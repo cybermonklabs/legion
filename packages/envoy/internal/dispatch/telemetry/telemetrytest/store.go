@@ -60,7 +60,7 @@ type Options struct {
 	NATSURL                                 string
 	ReaderBinary                            string
 	ClickHouseImage, NATSImage, ReaderImage string
-	WithoutCI                               bool
+	WithoutCI, KeepStore                    bool
 	NotificationLanes                       []string
 	Replicas                                int
 	ClickHouseMemory                        int64
@@ -213,18 +213,17 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
-	if !options.prebuilt || started.ID != "" || prebuiltLeased.Swap(true) {
-		if err := ResetStore(ctx, admin, servers); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
-			ready, err := PrebuiltStoreReady(ctx, admin)
+	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
+		prebuiltLeased.Store(true)
+		testwait.Until(t, "the prebuilt store's events database to take statements", func() (error, bool) {
+			retry, err := ProbePrebuiltStore(ctx, admin)
 			if err != nil {
 				t.Fatalf("wait for the prebuilt store's events database: %v", err)
 			}
-			return fmt.Sprint(ready), ready
+			return retry, retry == nil
 		})
+	} else if err := ResetStore(ctx, admin, servers); err != nil {
+		t.Fatal(err)
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
@@ -238,19 +237,24 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 var prebuiltLeased atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
+	retry, err := ProbePrebuiltStore(ctx, admin)
+	return retry == nil && err == nil, err
+}
+
+func ProbePrebuiltStore(ctx context.Context, admin *telemetry.Client) (retry, err error) {
 	for _, statement := range []string{
 		"SYSTEM SYNC DATABASE REPLICA events",
 		"CREATE TABLE IF NOT EXISTS events.legion_schema_versions (version UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY version",
 	} {
 		err := admin.Exec(ctx, statement)
 		if telemetry.IsCode(err, 159) || telemetry.IsCode(err, 529) {
-			return false, nil
+			return err, nil
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 	}
-	return true, nil
+	return nil, nil
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []helper.Server) error {

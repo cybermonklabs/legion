@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -31,13 +32,16 @@ const statusChangeRuleSentence = "Dispatch keeps a parent's status in line with 
 	"issue below it."
 
 type statusChangeInput struct {
-	Status          string       `json:"status" required:"true"`
-	IncludeChildren bool         `json:"include_children,omitempty"`
-	UnlinkChildren  bool         `json:"unlink_children,omitempty"`
-	IncludeParent   bool         `json:"include_parent,omitempty"`
-	DryRun          bool         `json:"dry_run,omitempty"`
-	ExpectedSeq     *int64       `json:"expected_sequence"`
-	Actor           *model.Actor `json:"actor"`
+	Status          string                `json:"status" required:"true"`
+	IncludeChildren bool                  `json:"include_children,omitempty"`
+	UnlinkChildren  bool                  `json:"unlink_children,omitempty"`
+	IncludeParent   bool                  `json:"include_parent,omitempty"`
+	DryRun          bool                  `json:"dry_run,omitempty"`
+	ExternalLinks   *[]model.ExternalLink `json:"external_links,omitempty"`
+	Repo            json.RawMessage       `json:"repo,omitempty"`
+	Parent          json.RawMessage       `json:"parent,omitempty"`
+	ExpectedSeq     *int64                `json:"expected_sequence"`
+	Actor           *model.Actor          `json:"actor"`
 }
 
 type statusChangeAnswer struct {
@@ -75,6 +79,7 @@ type statusChange struct {
 	statusChangeOptions
 	dryRun      bool
 	expectedSeq *int64
+	closeEdit   *closeBasisEdit
 }
 
 func parseStatusChange(input statusChangeInput) (statusChange, error) {
@@ -89,6 +94,10 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		return statusChange{}, errorf(apicode.StatusChangeInput,
 			"include_children and unlink_children cannot both be set: pick what happens to the open issues under the issue")
 	}
+	edit, err := input.proposedCloseBasis(status)
+	if err != nil {
+		return statusChange{}, err
+	}
 	return statusChange{
 		status: status,
 		statusChangeOptions: statusChangeOptions{
@@ -97,6 +106,7 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		},
 		dryRun:      input.DryRun,
 		expectedSeq: input.ExpectedSeq,
+		closeEdit:   edit,
 	}, nil
 }
 
@@ -138,8 +148,14 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		adviceRoute: routeName(r.Context()), recovery: handle,
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
+	if err == nil && change.status == "done" {
+		err = run.readClosingChecks(ctx, plan.steps)
+	}
 	if err == nil && plan.conflict != nil {
 		err = plan.conflict
+	}
+	if err == nil && !change.dryRun && len(run.closeReads) != 0 {
+		err = run.settleClosingChecks(ctx, plan.steps)
 	}
 	if err == nil && change.dryRun {
 		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
@@ -417,6 +433,7 @@ type statusChangeRun struct {
 	named       issueWriteResult
 	namedRan    bool
 	moved       []statusChangeMove
+	closeReads  map[string]*closeCheckRead
 }
 
 func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep) ([]statusChangeEntry, error) {
@@ -617,6 +634,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	call := issueWriteCall{
 		writer:      run.writer,
 		key:         step.key,
+		closeRead:   run.closeReads[step.key],
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{

@@ -1,0 +1,7 @@
+{
+  "basis": "create table core_outage_items, create unique index core_outage_one_open_per_project on core_outage_items, then create table core_outage_effects … foreign key (project, item) references core_outage_items: core_outage_items, whose index the file builds and which the foreign key names, is the touch, taken by the first lock.",
+  "mode": "transactional",
+  "allowed": ["core_outage_items"],
+  "required": ["core_outage_items"],
+  "first": ["core_outage_items"]
+}

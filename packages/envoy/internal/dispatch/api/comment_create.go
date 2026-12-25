@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -553,7 +554,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, handle recoveryHandle[commentRecovery]) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
-		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
+		input.Suggestion.ReplaceWith = lineending.ToLF(input.Suggestion.ReplaceWith)
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -872,7 +873,7 @@ type issueComment struct {
 func (s *server) queueIssueComment(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body = pmdoc.LineFeeds(body)
+	body = lineending.ToLF(body)
 	if strings.TrimSpace(body) == "" {
 		return nil, "", fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
 	}
