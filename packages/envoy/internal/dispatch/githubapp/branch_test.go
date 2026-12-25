@@ -71,6 +71,81 @@ func TestBranchRulesetRequiresTheRequestedBranchRevision(t *testing.T) {
 	}
 }
 
+// TestRulesetRefNameMatchesGitHubPatterns holds the shared matcher to GitHub's
+// pathname glob syntax and distinguishes an unsupported pattern from a non-match.
+func TestRulesetRefNameMatchesGitHubPatterns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		pattern, branch         string
+		isDefault, match, wrong bool
+	}{
+		{"~ALL", "topic/nested", false, true, false},
+		{"~DEFAULT_BRANCH", "trunk", true, true, false},
+		{"~DEFAULT_BRANCH", "main", false, false, false},
+		{"refs/heads/qa/*", "qa/a", false, true, false},
+		{"refs/heads/qa/*", "qa/a/b", false, false, false},
+		{"refs/heads/qa/**", "qa/a/b", false, false, false},
+		{"refs/heads/qa/**/*", "qa/a", false, true, false},
+		{"refs/heads/qa/**/*", "qa/a/b/c", false, true, false},
+		{"refs/heads/qa**/**/*", "quality/a/b", false, false, false},
+		{"refs/heads/qa**/**/*", "qa-team/a/b", false, true, false},
+		{"refs/heads/**/fix/**/x", "nested/fix/a/b/x", false, true, false},
+		{"refs/heads/qa/?", "qa/a/b", false, false, false},
+		{"refs/heads/*??", "€", false, false, false},
+		{"refs/heads/*??", "€a", false, true, false},
+		{"refs/heads/**/*[!a][!b]", "qa/€", false, false, false},
+		{"refs/heads/**/*[!a][!b]", "qa/€c", false, true, false},
+		{"refs/heads/[ab]?", "az", false, true, false},
+		{"refs/heads/[a/]x", "ax", false, true, false},
+		{"refs/heads/[a/]x", "a/x", false, false, false},
+		{"refs/heads/[!a]?", "bz", false, true, false},
+		{"refs/heads/[!a]?", "az", false, false, false},
+		{"refs/heads/[z-m]ain", "main", false, true, false},
+		{"refs/heads/[m[^]ain", "main", true, true, false},
+		{"refs/heads/[]m]ain", "main", true, true, false},
+		{"refs/heads/[]m]ain", "]ain", false, true, false},
+		{"refs/heads/[]m]ain", "xain", false, false, false},
+		{"refs/heads/[!]]*", "!]topic", false, true, false},
+		{"refs/heads/[!]]*", "]topic", false, false, false},
+		{"refs/heads/[]m/]ain", "main", true, true, false},
+		{"refs/heads/[]-a]ain", "_ain", false, false, false},
+		{"refs/heads/[]ain", "main", true, false, true},
+		{"refs/heads/[!]ain", "main", true, false, true},
+		{"refs/heads/{a,b}", "a", false, false, false},
+		{"refs/heads/{a,b}", "{a,b}", false, true, false},
+		{"refs/heads/[^a]", "b", false, false, true},
+		{`refs/heads/\*`, "main", true, false, true},
+		{"refs/heads/[", "main", true, false, true},
+		{"~UNRECOGNIZED", "main", true, false, true},
+	} {
+		c := RulesetRefNameCondition{Include: []string{tc.pattern}}
+		got, err := c.MatchesBranch(tc.branch, tc.isDefault)
+		if got != tc.match || (err != nil) != tc.wrong {
+			t.Errorf("%q against %q: matched = %t, error = %v; want %t, error = %t", tc.pattern, tc.branch, got, err, tc.match, tc.wrong)
+		}
+	}
+}
+
+// TestRulesetRefNameExclusionsCannotHideAnUnreadPattern checks that exclusions
+// override a match, but an unread pattern in either list does not yield a result.
+func TestRulesetRefNameExclusionsCannotHideAnUnreadPattern(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		include, exclude []string
+		wrong            bool
+	}{
+		{[]string{"~ALL"}, []string{"refs/heads/release/*"}, false},
+		{[]string{"~ALL", "~UNKNOWN"}, []string{"refs/heads/release/*"}, true},
+		{[]string{"refs/heads/main"}, []string{"refs/heads/["}, true},
+	} {
+		c := RulesetRefNameCondition{Include: tc.include, Exclude: tc.exclude}
+		got, err := c.MatchesBranch("release/v2", false)
+		if got || (err != nil) != tc.wrong {
+			t.Errorf("%+v: got %t, error = %v; want no match, error = %t", c, got, err, tc.wrong)
+		}
+	}
+}
+
 func TestBranchMissingIsErrNoBranch(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {

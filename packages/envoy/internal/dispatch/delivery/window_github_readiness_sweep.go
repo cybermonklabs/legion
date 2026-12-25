@@ -20,10 +20,14 @@ var errReadinessIncomplete = errors.New("readiness sweep incomplete")
 const (
 	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"
 	windowReadinessSweepInterval = 5 * time.Minute
-	windowReadinessSweepTimeout  = 6*time.Minute + 30*time.Second
-	windowReadinessSweepShare    = 18 * time.Second
-	windowReadinessEventShare    = 6 * time.Second
-	windowReadinessCheckBatch    = 20
+	// 578 candidates took an estimated 95 GitHub seconds. At 18 seconds per minute
+	// that is 5m17s before storage; two complete 6m30s attempts fit the 15-minute limit.
+	windowReadinessSweepTimeout = 6*time.Minute + 30*time.Second
+	// In a 24-hour window of production GitHub receipts, the busiest installation's
+	// active-minute p95 was 18.08 s for ordinary window reads and 4.08 s for CI rollups.
+	windowReadinessSweepShare = 18 * time.Second
+	windowReadinessEventShare = 6 * time.Second // a measured 2.2s batch becomes 22s after pacing
+	windowReadinessCheckBatch = 20
 )
 
 const windowReadinessIdentity = `number state headRefOid baseRefName isDraft mergeable reviewDecision stack{number baseRefName}`

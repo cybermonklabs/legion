@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch's merge window and the verdict-time check now interpret GitHub's branch ruleset patterns alike.
+  A whole `**/` segment can match zero or more branch-name segments, `[!a]` excludes `a`, and an unsupported pattern leaves rule applicability unread.
+time: 2026-12-23T19:21:44Z
+custom:
+    Issue: INFRA-7964

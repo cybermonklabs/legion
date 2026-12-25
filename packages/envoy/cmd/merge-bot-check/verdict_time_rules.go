@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -37,13 +38,15 @@ type rulesetState struct {
 }
 
 type rulesetConditions struct {
-	RefName            *nameCondition  `json:"ref_name,omitempty"`
-	RepositoryName     *nameCondition  `json:"repository_name,omitempty"`
-	RepositoryID       json.RawMessage `json:"repository_id,omitempty"`
-	RepositoryProperty json.RawMessage `json:"repository_property,omitempty"`
+	RefName            *githubapp.RulesetRefNameCondition `json:"ref_name,omitempty"`
+	RepositoryName     *repositoryNameCondition           `json:"repository_name,omitempty"`
+	RepositoryID       json.RawMessage                    `json:"repository_id,omitempty"`
+	RepositoryProperty json.RawMessage                    `json:"repository_property,omitempty"`
 }
 
-type nameCondition struct {
+// repositoryNameCondition is the organization ruleset filter for repository names,
+// not the branch ref condition returned by the branch ruleset.
+type repositoryNameCondition struct {
 	Include []string `json:"include"`
 	Exclude []string `json:"exclude"`
 }
@@ -152,7 +155,7 @@ func (s rulesetState) onMain(repo string) (bool, error) {
 	}
 	if s.Conditions.RepositoryName != nil {
 		_, name, _ := strings.Cut(repo, "/")
-		in, err := s.Conditions.RepositoryName.takes(name, name)
+		in, err := s.Conditions.RepositoryName.matches(name)
 		if err != nil || !in {
 			return false, err
 		}
@@ -160,7 +163,7 @@ func (s rulesetState) onMain(repo string) (bool, error) {
 	if s.Conditions.RefName == nil {
 		return false, nil
 	}
-	in, err := s.Conditions.RefName.takes("refs/heads/main", "~DEFAULT_BRANCH")
+	in, err := s.Conditions.RefName.MatchesBranch("main", true)
 	return in && s.Enforcement == "active" && (s.Target == "" || s.Target == "branch"), err
 }
 
@@ -168,10 +171,10 @@ func present(raw json.RawMessage) bool {
 	return len(raw) > 0 && string(raw) != "null"
 }
 
-func (c nameCondition) takes(name, alias string) (bool, error) {
+func (c repositoryNameCondition) matches(name string) (bool, error) {
 	match := func(patterns []string) (bool, error) {
 		for _, p := range patterns {
-			if p == "~ALL" || p == alias {
+			if p == "~ALL" || p == name {
 				return true, nil
 			}
 			ok, err := path.Match(p, name)
