@@ -23,8 +23,13 @@ body: |-
   and then sequence (`receipt_epoch`), until the repair claims or answers it. Roll Dispatch before
   the listener; activate the lane only
   once every listener that stores copies, and every Dispatch process, runs this release or later,
-  after the roll has finished; suspend it before rolling either back past it or replacing
-  `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`. Two measured losses with an applied copy between them
+  after the roll has finished; before rolling either back past it or replacing `ENVOY_CI_COPIES` or
+  `ENVOY_CI_RECEIPTS`, switch the lane to legacy, suspend it and drain the copy writers. A receipt of
+  `ENVOY_CI_RECEIPTS` without the `receipt_first` mark, stored from 5 minutes before the latest
+  activation on, keeps every range under that activation from covering. A record read takes its
+  facts and receipt debts from one snapshot, and a status's last message time, which the lane gap
+  rule reads, moves only on fresh evidence: an answer, a marker, or a delivery taken as the newest
+  status. Two measured losses with an applied copy between them
   stay two gap rows, and measured and unmeasured gaps never merge. A `ci-backfill --statuses-only` status read whose copy boundary reaches a
   receipt's copy sequence, in the same copy stream incarnation, settles that receipt.
 time: 2026-12-25T05:53:19Z

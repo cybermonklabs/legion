@@ -43,7 +43,8 @@ The record keeps the newest status of each context at a commit (`ci_commit_statu
 It keeps no creator: nothing reads one.
 A newer status replaces the row whole.
 Only statuses from the webhook of the listener's App reach the lane.
-A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while its last message came before the greatest `gap_to` of the recorded lane gaps that no covered loss range holds ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves"); any later message of the context clears that, an older status delivered again or a repair or backfill answer included.
+A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while its last fresh evidence came before the greatest `gap_to` of the recorded lane gaps that no covered loss range holds ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
+Fresh evidence is a repair or backfill answer, a marker, or a delivery the record takes as the context's newest status; an older status, or the held one delivered again, clears nothing.
 A context with a receipt in a covered gap that no answer has covered yet reads `ci_copy_not_applied` instead.
 
 Only one Dispatch process holds the intake lease at a time.

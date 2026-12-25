@@ -74,9 +74,10 @@ type execer interface {
 // changes the durable (delivery's heldDurable.beforeTakeOver); the CI intake once it has bound its
 // durable under its hold, before it applies a message (delivery's CIIntake.tryBind), which covers a
 // settlement a holder before acknowledged with no mark, as a build before these marks does; a lane
-// control that applies (MarkOwed); and a loss range whose receipt coverage starts or stops clearing
-// the lane gaps it holds (RepairStep.recordLossCover). Its cost is one settle of each such issue; a
-// settle that finds a state unchanged publishes nothing.
+// control that applies (MarkOwed); a loss range whose receipt coverage starts or stops clearing
+// the lane gaps it holds (RepairStep.recordLossCover); and the first receipt without the
+// receipt_first mark stored under the latest activation (applyReceipt). Its cost is one settle of
+// each such issue; a settle that finds a state unchanged publishes nothing.
 func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 	if _, err := q.Exec(ctx, `
 		select check_states_owe(owed.issue_key)

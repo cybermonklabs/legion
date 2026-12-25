@@ -38,9 +38,11 @@ func init() { Register(StatusHandler()) }
 //     status; a held one keeps its status. A later delivery of the context, or an answer that holds
 //     a status of it from a read begun at or after the marker, clears the mark; a failed read, or an
 //     answer with no status of the context, leaves it.
-//   - Every message of the context writes its facts: first_stored_at on insert, last_message_at
-//     (which D5's rule for a status older than a lane gap reads), a delivery's last delivery time,
-//     and an answer's read time, status and phase.
+//   - Every message of the context writes its facts: first_stored_at on insert, a delivery's last
+//     delivery time, and an answer's read time, status and phase. last_message_at, which D5's rule
+//     for a status older than a lane gap reads, moves only on fresh evidence: an answer, a marker, or
+//     a delivery the row takes as its newest status; an older status, or the held one delivered
+//     again, leaves it.
 func StatusHandler() Handler {
 	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses}
 }
@@ -327,7 +329,9 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 	if next.RepositoryID == 0 {
 		next.RepositoryID = in.repoID
 	}
+	prior := next.LastMessageAt
 	in.note(&next.rowFacts)
+	fresh := !found || in.read != nil || in.marker
 	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) {
 		next.BodyOmitted = false
 	}
@@ -337,6 +341,7 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		in.observe(&next.rowFacts, !found)
 	case !carries:
 	case next.State == nil:
+		fresh = true
 		next.statusState = newest
 		in.observe(&next.rowFacts, true)
 	default:
@@ -347,6 +352,7 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		}
 		switch order {
 		case cievidence.Newer:
+			fresh = true
 			next.statusState = newest
 			in.observe(&next.rowFacts, !next.BodyOmitted)
 		case cievidence.Equal:
@@ -354,6 +360,9 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 				in.observe(&next.rowFacts, false)
 			}
 		}
+	}
+	if !fresh {
+		next.LastMessageAt = prior
 	}
 	return &next
 }

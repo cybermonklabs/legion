@@ -13,6 +13,8 @@ create table ci_receipt_commits (stream_epoch bigint not null, seq bigint not nu
 alter table ci_event_positions add column ack_unproved_at timestamptz;
 alter table ci_event_positions add column ledger_from bigint;
 
+create table ci_lane_copy_first (one boolean primary key default true check (one), published_at timestamptz not null);
+
 create function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
     select coalesce(l.phase in ('ready', 'finished') and l.receipt_covered_epoch <> 0 and l.receipt_covered_at >= l.observed_at
         and exists (
@@ -20,7 +22,8 @@ create function ci_loss_range_covered(l ci_loss_recovery) returns boolean langua
             where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
                 and c.generation > f.generation and c.published_at > f.migrated_at + interval '5 minutes'
                 and case when l.first_seq <= 1 then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end
-                    > c.recorded_at + interval '5 minutes'), false)
+                    > c.recorded_at + interval '5 minutes'
+                and not exists (select from ci_lane_copy_first s where s.published_at >= c.recorded_at - interval '5 minutes')), false)
 $$;
 
 create function ci_lane_gap_to() returns timestamptz language sql stable as $$

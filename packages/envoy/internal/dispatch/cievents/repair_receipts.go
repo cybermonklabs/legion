@@ -50,6 +50,24 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	if rawStream == "" {
 		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
 	}
+	if rawStream == cievidence.CopiesStream && !r.ReceiptFirst {
+		var tainted bool
+		if err := tx.QueryRow(ctx, `with prior as (select coalesce((select published_at from ci_lane_copy_first), '-infinity') as at),
+			stored as (insert into ci_lane_copy_first (one, published_at) values (true, $1)
+				on conflict (one) do update set published_at = greatest(ci_lane_copy_first.published_at, excluded.published_at)
+				returning published_at)
+			select exists (select from ci_lane_controls c, prior, stored
+				where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
+					and prior.at < c.recorded_at - interval '5 minutes' and stored.published_at >= c.recorded_at - interval '5 minutes')`,
+			msg.PublishedAt).Scan(&tainted); err != nil {
+			return applied, err
+		}
+		if tainted {
+			if err := MarkOpenHeadsOwed(ctx, tx); err != nil {
+				return applied, err
+			}
+		}
+	}
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 			received_at, claimed_through, answered_through, receipt_seq, raw_stream, receipt_epoch, raw_exact)

@@ -121,6 +121,7 @@ func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence
 		Repository: GitHubCIReceiptRepository{FullName: fullName, ID: repoID},
 		HeadSHA:    head, Kind: input.Event, ObjectID: objectID, Context: context, Attempt: runAttempt,
 		DeliveryGUID: input.Delivery, RawStream: rawStream, RawSequence: rawSequence, RawEpoch: rawEpoch, Provisional: provisional,
+		ReceiptFirst: rawStream == cievidence.CopiesStream,
 	}
 	topic := githubCIReceiptSubject(owner, repo)
 	if err := receipt.validate(topic); err != nil {

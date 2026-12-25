@@ -263,7 +263,26 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
+//
+// A q that opens transactions, a pool, is read in one repeatable-read, read-only transaction, so the
+// facts and the receipt debts come from one snapshot; a q that is a transaction reads in it.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
+	pool, ok := q.(interface {
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	})
+	if !ok {
+		return read(ctx, q, repo, sha)
+	}
+	var head Head
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		head, err = read(ctx, tx, repo, sha)
+		return err
+	})
+	return head, err
+}
+
+func read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
 	lane, err := laneOf(ctx, q, repo, sha)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)

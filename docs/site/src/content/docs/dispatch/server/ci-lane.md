@@ -161,21 +161,23 @@ Gather the record this way:
 
 Record the activation only where every replica of every path publishes the copies and none is terminating.
 Record it also only once every listener replica that stores copies, and every Dispatch process, runs a release that stores each receipt before its copy, and after that roll has finished: a lane gap clears only under an activation newer than that release's migration, more than 5 minutes before the gap's copies ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
+Dispatch also checks the writers itself: such a release marks every receipt it stores `receipt_first`, and a receipt without that mark stored from 5 minutes before the activation on keeps every gap under that activation marked, until a new activation after the last such writer has gone.
 Gaps clear only once Dispatch's ledger of committed receipts reaches back past the receipt stream's first retained receipt: create the `dispatch-ci-receipts` durable again from the topology after the Dispatch roll, or wait out the receipt stream's 72-hour retention.
-Suspend the lane before rolling either back past that release.
-Before replacing `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`, turn the copies off as [A planned shutdown of the copies](#a-planned-shutdown-of-the-copies) says, so no listener writes while the stream is replaced; then follow [Recovery](#recovery), whose activation is the one the replacement's gaps clear under.
+Before rolling either the listener or Dispatch back past that release, and before replacing `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`, follow [A planned shutdown of the copies](#a-planned-shutdown-of-the-copies) in order: switch to legacy, suspend, then drain.
+After a stream replacement, follow [Recovery](#recovery), whose activation is the one the replacement's gaps clear under.
 
 ## A planned shutdown of the copies
 
-Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
+Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`, and before a roll back of Dispatch past the release that stores each receipt before its copy or the replacement of `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`:
 
 1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
    This changes serving only; copies still arrive and the intake still stores them.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
-3. Only then turn the copies off, or roll the listener back.
-   Before you replace `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`, also check that every listener pod that started with copies on has exited, so no publish of it is still in flight.
+3. Drain: turn the copies off, and check that every listener pod that started with copies on has exited, so no publish of it is still in flight.
+
+4. Only then roll the listener or Dispatch back, or replace the stream.
 
 ## Recovery
 
