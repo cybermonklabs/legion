@@ -662,13 +662,17 @@ The release that drops it deploys in this order:
 2. Prove that every process of a build before that release has ended.
    Bind each container's evidence to its pod's unique identifier (UID) and the container's image digest.
 
-   - For every attempt (initial start or restart) of each container, match the runtime's exit record and the kubelet's record of its death in the node logs.
-     Both records must name the same runtime container ID.
+   - In the node logs, find the start of every attempt, from the first start through the pod's termination.
+     For each start, match the runtime's exit record and the kubelet's record of the container's death.
+     All three records must name the same runtime container ID.
+     The last death in the available log does not prove there was no later attempt.
      If the attempt history is incomplete, use one of the audit records below instead.
    - In the cluster audit log, find the kubelet status manager's final, successful delete of the same ordinary pod.
      Match the authenticated identity of the node that ran it (`system:node:<node>`), grace period `0`, and the pod UID as the delete precondition.
      This proves that every attempt of every container in the pod ended.
      Exclude mirror pods: the kubelet can delete a mirror with the same fields while its static pod still runs.
+     Use the pod's create record or its owner reference to a ReplicaSet or Job to show that it was an ordinary pod.
+     A complete create record for an ordinary pod has no `kubernetes.io/config.mirror` annotation.
    - In the Compute Engine audit log, find the final entry of the virtual machine deletion operation (`operation.last=true`).
      It must report no error and identify by instance ID the virtual machine that ran the pod.
      A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
@@ -744,7 +748,11 @@ An earlier build can use the covering indexes, so leave them in place unless the
 Use the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script to drop the corresponding covering index.
 These rollback scripts keep the migration versions recorded, so startup does not rebuild a covering index that they dropped.
 Retirement leaves the corresponding narrow index in place until the covering index is usable again.
-Before rolling forward to a release that retires the narrow indexes, rebuild each covering index you dropped from its `.up.sql` outside a transaction and repeat step 1.
+Before rolling forward to a release that retires the narrow indexes, rebuild each covering index you dropped from its `.up.sql`.
+If an interrupted build left an invalid covering index, drop it with `DROP INDEX CONCURRENTLY` before retrying.
+Otherwise `CREATE INDEX CONCURRENTLY IF NOT EXISTS` skips the invalid index.
+Run each drop and build as a separate statement outside a transaction.
+Repeat step 1 before rolling forward.
 
 ## Repacking search_items after a bm25 index build
 

@@ -192,41 +192,43 @@ func requireInboxIndexState(t *testing.T, store *Store, name string, wantPresent
 
 func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t *testing.T) {
 	t.Parallel()
-	store := openTestStore(t)
-	ctx := t.Context()
-	wantDropped := withNarrowInboxIndexes(retiredGraph)
-	covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering"}
-	checkInboxIndexes := func(wantNarrow bool) {
-		t.Helper()
-		for _, name := range narrowInboxIndexes {
-			requireInboxIndexState(t, store, name, wantNarrow, wantNarrow)
+	t.Run("successful retirement", func(t *testing.T) {
+		store := openTestStore(t)
+		ctx := t.Context()
+		wantDropped := withNarrowInboxIndexes(retiredGraph)
+		covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering"}
+		checkInboxIndexes := func(wantNarrow bool) {
+			t.Helper()
+			for _, name := range narrowInboxIndexes {
+				requireInboxIndexState(t, store, name, wantNarrow, wantNarrow)
+			}
+			for _, name := range covering {
+				requireInboxIndexState(t, store, name, true, true)
+			}
 		}
-		for _, name := range covering {
-			requireInboxIndexState(t, store, name, true, true)
+		requireRetiredGraphStands(t, store, "before the retirement")
+		before := embeddingsIndexes(t, store)
+		checkInboxIndexes(true)
+		dropped, err := store.RetireIndexes(ctx)
+		if err != nil {
+			t.Fatalf("RetireIndexes: %v", err)
 		}
-	}
-	requireRetiredGraphStands(t, store, "before the retirement")
-	before := embeddingsIndexes(t, store)
-	checkInboxIndexes(true)
-	dropped, err := store.RetireIndexes(ctx)
-	if err != nil {
-		t.Fatalf("RetireIndexes: %v", err)
-	}
-	checkInboxIndexes(false)
-	if !slices.Equal(dropped, wantDropped) {
-		t.Fatalf("RetireIndexes dropped %q; want %q", dropped, wantDropped)
-	}
-	requireOnlyPerKindGraphs(t, store, before, nil, "after the retirement")
-	holder := connectForTest(t, ctx, store)
-	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", IndexRetirementLockKey); err != nil {
-		t.Fatal(err)
-	}
-	again, err := store.RetireIndexes(ctx)
-	if err != nil || len(again) != 0 {
-		t.Fatalf("RetireIndexes once nothing is owed, while another session holds its key, answered %q, %v; want nothing and no error", again, err)
-	}
-	checkInboxIndexes(false)
-	requireOnlyPerKindGraphs(t, store, before, nil, "after the second retirement")
+		checkInboxIndexes(false)
+		if !slices.Equal(dropped, wantDropped) {
+			t.Fatalf("RetireIndexes dropped %q; want %q", dropped, wantDropped)
+		}
+		requireOnlyPerKindGraphs(t, store, before, nil, "after the retirement")
+		holder := connectForTest(t, ctx, store)
+		if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", IndexRetirementLockKey); err != nil {
+			t.Fatal(err)
+		}
+		again, err := store.RetireIndexes(ctx)
+		if err != nil || len(again) != 0 {
+			t.Fatalf("RetireIndexes once nothing is owed, while another session holds its key, answered %q, %v; want nothing and no error", again, err)
+		}
+		checkInboxIndexes(false)
+		requireOnlyPerKindGraphs(t, store, before, nil, "after the second retirement")
+	})
 
 	for _, failure := range []struct {
 		name        string
