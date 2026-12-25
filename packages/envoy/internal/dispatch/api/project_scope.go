@@ -299,7 +299,6 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
 			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return

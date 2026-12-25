@@ -34,23 +34,22 @@ const IssuePatchApplicationName = "dispatch-issue-patch"
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type updateIssueInput struct {
-	Title         *string               `json:"title"`
-	Status        *string               `json:"status"`
-	Rank          *rankInput            `json:"rank"`
-	Labels        *[]string             `json:"labels"`
-	LabelsAdd     *[]string             `json:"labels_add"`
-	ExpectedSeq   *int64                `json:"expected_sequence"`
-	Priority      json.RawMessage       `json:"priority"`
-	Route         *string               `json:"route"`
-	ExternalLinks *[]model.ExternalLink `json:"external_links"`
-	Assignee      json.RawMessage       `json:"assignee"`
-	Parent        json.RawMessage       `json:"parent"`
-	Needs         json.RawMessage       `json:"needs"`
-	BlockedBy     json.RawMessage       `json:"blocked_by"`
-	waits         issueWaitsInput
-	NeedsAdd      *[]string `json:"needs_add"`
-	NeedsRemove   *[]string `json:"needs_remove"`
-	// may change at most one relation (refuseAdvancesRevision).
+	Title                     *string               `json:"title"`
+	Status                    *string               `json:"status"`
+	Rank                      *rankInput            `json:"rank"`
+	Labels                    *[]string             `json:"labels"`
+	LabelsAdd                 *[]string             `json:"labels_add"`
+	ExpectedSeq               *int64                `json:"expected_sequence"`
+	Priority                  json.RawMessage       `json:"priority"`
+	Route                     *string               `json:"route"`
+	ExternalLinks             *[]model.ExternalLink `json:"external_links"`
+	Assignee                  json.RawMessage       `json:"assignee"`
+	Parent                    json.RawMessage       `json:"parent"`
+	Needs                     json.RawMessage       `json:"needs"`
+	BlockedBy                 json.RawMessage       `json:"blocked_by"`
+	waits                     issueWaitsInput
+	NeedsAdd                  *[]string       `json:"needs_add"`
+	NeedsRemove               *[]string       `json:"needs_remove"`
 	Advances                  *[]string       `json:"advances"`
 	AdvancesRevision          *int64          `json:"advances_revision"`
 	Components                json.RawMessage `json:"components"`

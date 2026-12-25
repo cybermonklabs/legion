@@ -323,7 +323,6 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 }
 
-// the priority, and `own=true` keeps it. No write builds a chain that deep (refuseParentTooDeep),
 func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) (deepest, parent string) {
 	t.Helper()
 	ctx := context.Background()

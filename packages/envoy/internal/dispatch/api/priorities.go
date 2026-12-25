@@ -46,7 +46,6 @@ func priorityIDRefusal(id string) string {
 	return ""
 }
 
-// refusePriorityTitle refuses a title longer than an issue title may be, counted as an issue
 func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) bool {
 	length := text.Units16(title)
 	if length <= contracts.IssueTitleMax {
@@ -631,7 +630,6 @@ func (s *server) refusePriorityWrite(w http.ResponseWriter, r *http.Request, id 
 	}
 }
 
-// title refusePriorityTitle allows derives an id, and the title itself is written whole. The
 func priorityIDFromTitle(title string) string {
 	if !strings.ContainsFunc(title, func(character rune) bool {
 		return ('a' <= character && character <= 'z') ||

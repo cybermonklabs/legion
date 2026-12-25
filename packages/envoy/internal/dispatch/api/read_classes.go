@@ -168,7 +168,6 @@ func asOfPostHistoryAtACut(post string) string {
 const asOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +
 	"The answer goes out under an ETag over the cut and its own bytes. " + asOfDeletedCommentAtACut
 
-// present only, and refuseThreadPageAtCut refuses it at a cut before the list reads anything.
 const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400 " + contracts.DispatchAsOfNotServed + " whatever its value, because a page of threads is answered at the present only."
 
 var readNoHistory = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}

@@ -158,8 +158,6 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	return written, nil
 }
 
-// refuseGoneParents is the 409 NODE_GONE of a write of nodes one of whose parents the store holds
-// (refuseGoneNode). The route found each parent present before it took that lock, and a write that
 func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {

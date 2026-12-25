@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
-// a document holds it to the projects that credential reads (withinSeenDocument).
 type pageCaller struct {
 	caller model.Actor
 	human  bool
@@ -40,7 +38,6 @@ func (page pageCaller) person() model.Actor {
 	return personActor(page.caller, page.caller.Credential.Session)
 }
 
-// refuses on a read of the present (refuseLimitedToken): an approve-only token 403
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
 	page, err := s.pageCallerOf(r)
 	switch {

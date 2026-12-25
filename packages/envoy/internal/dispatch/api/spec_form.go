@@ -276,7 +276,6 @@ func (r specFormResult) summaryFor(ctx context.Context, q queryer, artifactID st
 	return summary, nil
 }
 
-// specFormRefusal is the error refuseSpecForm answers: writeHandlerError writes its body whole,
 type specFormRefusal struct {
 	act       specform.Act
 	findings  []specFormFinding
@@ -414,7 +413,6 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 	return result, nil
 }
 
-// refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
 func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	result, err := f.specFormOf(ctx, tx, documents, act)
 	if err != nil {

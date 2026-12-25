@@ -111,7 +111,6 @@ func (l *takeOverListener) publish(w http.ResponseWriter, send resumeSend) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "takeover-envelope", "recipient": send.target, "duplicate": duplicate})
 }
 
-// refuseConnection drops the connection without an answer, which the client meets as a
 func refuseConnection(_ *takeOverListener, w http.ResponseWriter, _ *http.Request, _ resumeSend) {
 	connection, _, err := http.NewResponseController(w).Hijack()
 	if err != nil {

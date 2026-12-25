@@ -2801,7 +2801,6 @@ func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.
 	return readRetiredDocumentRefusal(ctx, tx, artifact, name)
 }
 
-// refuseDeletedUnderOwnerLock is the refusal of a write of new text to the document artifactID
 func refuseDeletedUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	_, err := liveArtifact(loadArtifactRowByID(ctx, tx, artifactID))
 	return err

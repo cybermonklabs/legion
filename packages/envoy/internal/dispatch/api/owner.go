@@ -71,7 +71,6 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 	return artifact, documentOwner(artifact.ID), nil
 }
 
-// refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
 func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
 		return errorf(

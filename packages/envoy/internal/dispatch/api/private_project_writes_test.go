@@ -1,7 +1,3 @@
-//	the check's issue (refuseUncoveredCheck). The project check of a retraction asks about the
-//	retractCheckResult asks again in its transaction (refuseRetractionOfUncoveredCheck).
-//
-// - withinProjectScope refuses a status change of a private project's issue before the
 package api
 
 import (
@@ -21,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// - withinProjectScope, for a comment on the private project's issue: 403 PROJECT_SCOPE, the
 func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -225,9 +220,6 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	}
 }
 
-// TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne: refuseUncoveredCheck and
-// refuseRetractionOfUncoveredCheck, the checks of a check's issue's project that readResultRequest
-// that no result holds. Through HTTP, resolveCheck and withinProjectScope refuse such a check
 // If this test fails because it is brittle, delete it.
 func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.T) {
 	t.Parallel()
@@ -296,8 +288,6 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	}
 }
 
-// withinProjectScope and reaches the results route's own check of the check's issue.
-// project: both ask a token's list about the check's issue (refuseUncoveredCheck,
 // If this test fails because it is brittle, delete it.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()

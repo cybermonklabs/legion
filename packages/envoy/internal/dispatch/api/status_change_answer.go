@@ -35,7 +35,6 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 	projectIssueKeyFields(ctx, s.deps.Store.Pool, fields...)
 }
 
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	s.projectStatusChangeKeys(r.Context(), nil, changed)
 	if changed == nil {
@@ -59,7 +58,6 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
 	var point statusChangeRecovery
 	if recovery != nil {

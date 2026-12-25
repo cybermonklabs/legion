@@ -879,7 +879,6 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, login)
 	}
 	inSQL := page != nil && routeStatus == ""
-	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
 	_, atCut := asof.CutFrom(r.Context())
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); !atCut && onePriority {
 		if source, served := s.priorityPageSource(r.Context()); served {
@@ -975,7 +974,6 @@ func (s *server) finishIssueListing(
 ) ([]displaymodel.IssueSummary, bool) {
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		// (refuseListingFilterAtCut), so the page is cut in SQL whenever it is paged.
 		prefix := ""
 		if inSQL {
 			prefix = "/issues"

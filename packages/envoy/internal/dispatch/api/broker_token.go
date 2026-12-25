@@ -191,7 +191,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		kept.set(keptUntil)
 	}
 
-	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {

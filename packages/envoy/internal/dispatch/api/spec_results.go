@@ -178,7 +178,6 @@ func jobRefusal(err error) error {
 	return err
 }
 
-// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

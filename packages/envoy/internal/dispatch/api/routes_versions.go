@@ -218,12 +218,11 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	SessionPath         string
-	IDs                 *idRoute
-	Read                readEntry
-	CallerIntrospection bool
-	DelegationRead      bool
+	SessionPath             string
+	IDs                     *idRoute
+	Read                    readEntry
+	CallerIntrospection     bool
+	DelegationRead          bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -256,10 +255,9 @@ func (row routeRow) bodyLimit() routeBodyLimit {
 
 type apiRoute struct {
 	routeRow
-	Version      apiVersion
-	Successor    successor
-	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
+	Version             apiVersion
+	Successor           successor
+	ResultsScope        bool
 	ApproveOnly         bool
 	ApproveStates       []string
 	ApproveApprovalAsks bool

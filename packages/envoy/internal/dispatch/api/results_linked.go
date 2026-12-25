@@ -104,7 +104,6 @@ func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
 	return nil
 }
 
-// request's repository is not among them: refuseUnknownCommit reads it as a linked repository.
 func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []string {
 	var others []string
 	for _, head := range heads {

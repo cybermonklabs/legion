@@ -266,7 +266,6 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
-	// A check CI proves takes no result from a role, refused here, before refuseUnknownCommit,
 	if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
 		return refused(err)
 	}
@@ -844,7 +843,6 @@ func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool 
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
 
-// refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
 func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
 	if !docs.CarriesCICheck(check.Attributes) {
 		return nil

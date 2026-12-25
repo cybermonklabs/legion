@@ -45,7 +45,6 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// delivered the mention, re-takes the claim and reports refuseReason, in the order the
 func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := c.intent
 	tx, err := c.s.begin(ctx)

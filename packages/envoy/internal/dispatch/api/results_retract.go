@@ -133,7 +133,6 @@ func (s *server) retractCheckResultAs(
 	return retraction, true
 }
 
-// refuseRetractionBy refuses every caller but the three a retraction belongs to:
 func (s *server) refuseRetractionBy(
 	ctx context.Context, q queryer, actor model.Actor, person bool, result retractedResult,
 ) error {

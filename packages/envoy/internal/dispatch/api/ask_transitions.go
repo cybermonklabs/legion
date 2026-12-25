@@ -420,7 +420,6 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
-	// recordAnswer refuses it an answer (refusePersonPodDecision).
 	if refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}
