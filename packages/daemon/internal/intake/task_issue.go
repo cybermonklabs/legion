@@ -22,11 +22,11 @@ import (
 )
 
 type IssueHint struct {
-	Issue    string
-	Revision int64
-	Event    int64
-	Kind     string
-	Reload   bool
+	Issue     string
+	Revision  int64
+	Event     int64
+	Kind      string
+	Reload    bool
 	Lifecycle bool
 }
 
@@ -88,7 +88,7 @@ func ReadTaskIssueLifecycle(ctx context.Context, read func(context.Context, stri
 	}
 	personOrController := event.Actor.Kind == "user" && event.Actor.ID != "" || payload.StatusRole == "controller"
 	return TaskIssueLifecycle{
-		Parked: personOrController && taskIssueParked(payload.Status),
+		Parked:  personOrController && taskIssueParked(payload.Status),
 		Resumed: personOrController && payload.Status == "todo",
 	}, nil
 }

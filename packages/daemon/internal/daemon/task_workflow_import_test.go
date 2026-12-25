@@ -23,15 +23,15 @@ import (
 func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	t.Parallel()
 	const (
-		issue = "LEGION-209"
-		project = "LEGION"
-		attempt = "1816ef6e-6fec-404e-a875-0676e003dfb2"
-		importID = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
-		worker = "legion-legion-legion-209-implementer"
-		session = "session-0123456789abcdef"
-		commit = "a4ba76b44b4d357cb77483639d9f411355408968"
-		receipt = "39aab19d-b71c-44cf-9066-44cf30e0538a"
-		originalText = "Read the pinned input.\n\nInclude the exact revision."
+		issue            = "LEGION-209"
+		project          = "LEGION"
+		attempt          = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		importID         = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		worker           = "legion-legion-legion-209-implementer"
+		session          = "session-0123456789abcdef"
+		commit           = "a4ba76b44b4d357cb77483639d9f411355408968"
+		receipt          = "39aab19d-b71c-44cf-9066-44cf30e0538a"
+		originalText     = "Read the pinned input.\n\nInclude the exact revision."
 		originalArtifact = "dc71e194-aeb3-45ee-991c-29a9859e8cc2"
 	)
 	pool := isolatedOutboxPool(t)

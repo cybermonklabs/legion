@@ -99,5 +99,7 @@ func (missingTaskCheckoutSpecs) SpawnSpec(ctx context.Context, _ supervise.Claim
 
 type missingCheckoutRevision string
 
-func (e missingCheckoutRevision) Error() string { return "requested revision is unavailable: " + string(e) }
+func (e missingCheckoutRevision) Error() string {
+	return "requested revision is unavailable: " + string(e)
+}
 func (e missingCheckoutRevision) CheckoutMismatchRevision() string { return string(e) }

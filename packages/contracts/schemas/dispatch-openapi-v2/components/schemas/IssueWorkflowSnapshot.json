@@ -58,6 +58,19 @@
     "open": {
       "type": "boolean"
     },
+    "opening_github_reference": {
+      "$ref": "#/components/schemas/WorkflowOpeningGitHubReference"
+    },
+    "opening_pull_request": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ResultPullRequest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "parent": {
       "anyOf": [
         {
@@ -116,7 +129,8 @@
     "plan",
     "people",
     "asks",
-    "approval"
+    "approval",
+    "opening_pull_request"
   ],
   "type": "object"
 }

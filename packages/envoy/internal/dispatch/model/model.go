@@ -4160,15 +4160,15 @@ type PlanAttester struct {
 // (both null for the source default, the default steps of an issue whose owner gave none, or
 // whose experiment's group takes none from its owner), and its tasks.
 type PlanRecord struct {
-	ID         string     `json:"id"`
-	Issue      string     `json:"issue"`
-	Generation int64      `json:"generation"`
-	Source     string     `json:"source" enum:"default,owner"`
-	PlanGroup  string     `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	ProductionCheckRole string `json:"production_check_role,omitempty"`
-	ArtifactID *string    `json:"artifact_id"`
-	Version    *int       `json:"version"`
-	Tasks      []PlanTask `json:"tasks"`
+	ID                  string     `json:"id"`
+	Issue               string     `json:"issue"`
+	Generation          int64      `json:"generation"`
+	Source              string     `json:"source" enum:"default,owner"`
+	PlanGroup           string     `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	ProductionCheckRole string     `json:"production_check_role,omitempty"`
+	ArtifactID          *string    `json:"artifact_id"`
+	Version             *int       `json:"version"`
+	Tasks               []PlanTask `json:"tasks"`
 }
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It

@@ -15,18 +15,18 @@ type TaskWorkflowImportClient interface {
 }
 
 type TaskWorkflowImport struct {
-	ID          string                `json:"import_id"`
-	Plan        *TaskImportPlan       `json:"plan,omitempty"`
-	Attempts    []TaskImportAttempt   `json:"attempts"`
-	Stopped     []string              `json:"stopped_tasks,omitempty"`
-	PersonWait  *TaskImportPersonWait `json:"person_wait,omitempty"`
-	Waits       []TaskImportWait      `json:"waits,omitempty"`
-	Notices     []WorkflowNotice      `json:"notices,omitempty"`
+	ID         string                `json:"import_id"`
+	Plan       *TaskImportPlan       `json:"plan,omitempty"`
+	Attempts   []TaskImportAttempt   `json:"attempts"`
+	Stopped    []string              `json:"stopped_tasks,omitempty"`
+	PersonWait *TaskImportPersonWait `json:"person_wait,omitempty"`
+	Waits      []TaskImportWait      `json:"waits,omitempty"`
+	Notices    []WorkflowNotice      `json:"notices,omitempty"`
 }
 
 type TaskImportPlan struct {
 	WorkflowPlan
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
+	ProductionCheckRole *string              `json:"production_check_role,omitempty"`
 	Tasks               []TaskImportPlanTask `json:"tasks"`
 }
 

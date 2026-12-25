@@ -366,15 +366,15 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 
 // planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
-	Issue      string     `json:"issue"`
-	Project    string     `json:"project"`
-	Generation int64      `json:"generation"`
-	Source     string     `json:"source"`
-	Group      string     `json:"plan_group"`
-	ProductionCheckRole string `json:"production_check_role"`
-	ArtifactID string     `json:"artifact_id"`
-	Version    int        `json:"version"`
-	Tasks      []PlanTask `json:"tasks"`
+	Issue               string     `json:"issue"`
+	Project             string     `json:"project"`
+	Generation          int64      `json:"generation"`
+	Source              string     `json:"source"`
+	Group               string     `json:"plan_group"`
+	ProductionCheckRole string     `json:"production_check_role"`
+	ArtifactID          string     `json:"artifact_id"`
+	Version             int        `json:"version"`
+	Tasks               []PlanTask `json:"tasks"`
 }
 
 // planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan

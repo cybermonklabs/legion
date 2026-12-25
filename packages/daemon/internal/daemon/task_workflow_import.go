@@ -188,9 +188,9 @@ type legacyTaskWorkflow struct {
 		Generation int64  `json:"generation"`
 		Entry      int64  `json:"entry"`
 	} `json:"deliveries"`
-	Tasks      []legacyTaskState              `json:"tasks"`
-	Phases     []legacyTaskPhaseReport        `json:"phases"`
-	PersonWait *dispatch.TaskImportPersonWait `json:"person_wait"`
+	Tasks        []legacyTaskState              `json:"tasks"`
+	Phases       []legacyTaskPhaseReport        `json:"phases"`
+	PersonWait   *dispatch.TaskImportPersonWait `json:"person_wait"`
 	PlanVersions []struct {
 		Generation int64  `json:"generation"`
 		Version    int    `json:"version"`
@@ -349,8 +349,8 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 }
 
 type legacyTaskPlace struct {
-	Task string
-	Kind string
+	Task  string
+	Kind  string
 	Place int
 }
 
@@ -424,7 +424,7 @@ func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition
 			}
 			if !slices.ContainsFunc(launches, func(l dispatch.TaskImportLaunch) bool { return l.Number == worker.Generation }) {
 				launches = append(launches, dispatch.TaskImportLaunch{
-					BindingID: importUUID(id, fmt.Sprintf("launch/%d", worker.Generation)),
+					BindingID:      importUUID(id, fmt.Sprintf("launch/%d", worker.Generation)),
 					WorkflowLaunch: dispatch.WorkflowLaunch{Number: worker.Generation, Session: worker.Session, Agent: run.Claim, Placement: place},
 				})
 			}
@@ -554,9 +554,9 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 					continue
 				}
 				processes = append(processes, store.ImportedTaskProcess{
-					TaskLaunch: claim.TaskLaunch{Issue: issue, Task: importedTaskKey(input.Plan.Tasks[i].WorkflowTask), Attempt: attempt.ID, Launch: launch.Number},
+					TaskLaunch:      claim.TaskLaunch{Issue: issue, Task: importedTaskKey(input.Plan.Tasks[i].WorkflowTask), Attempt: attempt.ID, Launch: launch.Number},
 					TaskLaunchProof: claim.TaskLaunchProof{TeamRun: attempt.TeamRun, BindingID: launch.BindingID},
-					Claim: worker.Token, Session: worker.Session, Generation: worker.Generation, DeliveryID: deliveryID,
+					Claim:           worker.Token, Session: worker.Session, Generation: worker.Generation, DeliveryID: deliveryID,
 				})
 			}
 		}

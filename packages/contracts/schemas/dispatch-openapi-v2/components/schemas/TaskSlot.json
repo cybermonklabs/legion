@@ -65,13 +65,13 @@
   "required": [
     "id",
     "key",
+    "role",
+    "serves",
+    "merge_occurrence",
     "readiness_revision",
     "cancelled",
     "ready",
     "launch_ready",
-    "role",
-    "serves",
-    "merge_occurrence",
     "child"
   ],
   "type": "object"

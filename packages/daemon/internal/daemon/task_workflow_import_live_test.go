@@ -230,11 +230,11 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if err != nil || !os.SameFile(workspaceIdentity, heldWorkspace) {
 		t.Fatalf("the recovered daemon replaced workspace %q: %v", originalWorkspace, err)
 	}
-	attempt := assertImportedWriterPlacement(t, read(), run, original, wantPlacement)
+	recoveredAttempt := assertImportedWriterPlacement(t, read(), run, original, wantPlacement)
 	if got := taskImportCheckoutHead(r, originalWorkspace); got != checkoutHead {
 		t.Fatalf("importing the report moved the original checkout from %s to %s", checkoutHead, got)
 	}
-	if attempt.Report == nil || attempt.Report.ID != kept.ID || len(r.dispatch.handoffs(r.key)) != 1 {
+	if recoveredAttempt.Report == nil || recoveredAttempt.Report.ID != kept.ID || len(r.dispatch.handoffs(r.key)) != 1 {
 		t.Fatal("the next boot lost or replaced the original report")
 	}
 	evidence := map[string]any{"writer": input.Server.Commit, "candidate": input.Client.Commit,

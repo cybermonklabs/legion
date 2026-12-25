@@ -120,13 +120,13 @@ func (r *RetryLater) Error() string { return r.Err.Error() }
 func (r *RetryLater) Unwrap() error { return r.Err }
 
 type Consumers struct {
-	spec     ConsumerSpec
-	pool     store.TxPool
-	js       jetstream.JetStream
-	stream   jetstream.Stream
-	dispatch jetstream.Consumer
+	spec            ConsumerSpec
+	pool            store.TxPool
+	js              jetstream.JetStream
+	stream          jetstream.Stream
+	dispatch        jetstream.Consumer
 	dispatchStarted jetstream.ConsumeContext
-	github   jetstream.Consumer
+	github          jetstream.Consumer
 
 	wake jetstream.Consumer
 

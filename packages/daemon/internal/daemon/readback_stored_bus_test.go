@@ -435,10 +435,10 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 			answer = map[string]any{
 				"issue": issue, "project": r.cfg.Project, "revision": revision, "repository": liveRepo, "open": true,
 				"status": "in_progress", "labeled": true,
-				"approval": map[string]any{"required": false, "approved": true, "revision": revision, "cited": []any{}},
+				"approval":  map[string]any{"required": false, "approved": true, "revision": revision, "cited": []any{}},
 				"admission": map[string]any{"eligible": true, "rank": nil, "blocked_by": []any{}},
-				"parent": nil, "children": []any{}, "asks": []any{},
-				"plan": map[string]any{"id": planID, "issue": issue, "source": "default", "generation": 1, "tasks": []any{definition}},
+				"parent":    nil, "children": []any{}, "asks": []any{},
+				"plan":  map[string]any{"id": planID, "issue": issue, "source": "default", "generation": 1, "tasks": []any{definition}},
 				"tasks": []any{task}, "attempts": attempts, "failure_rounds": []any{}, "checks": []any{},
 				"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
 			}
