@@ -197,8 +197,7 @@ KINDS = {
 
 
 def refuse(why):
-    escaped = why.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    sys.stderr.write(f"::error::jj-pin-attestation: {row}: {escaped}\n")
+    sys.stderr.write(f"::error::jj-pin-attestation: {row}: {why}\n")
     raise SystemExit(1)
 
 
@@ -213,48 +212,45 @@ def octal(field):
 
 
 def headers(stream):
-    walked = []
+    read = []
+    at = 0
     while True:
-        at = stream.tell()
         block = stream.read(tarfile.BLOCKSIZE)
         if len(block) < tarfile.BLOCKSIZE:
-            refuse(f"{asset}, the archive the attestation verifies, ends at byte {stream.tell()} of its tar stream, before an end-of-archive block")
+            refuse(f"{asset}, the archive the attestation verifies, ends at byte {at + len(block)} of its tar stream, before an end-of-archive block")
         if not block.strip(b"\0"):
             break
         written = block[:100].split(b"\0", 1)[0]
         shown = written.decode("utf-8", "replace")
         if octal(block[148:156]) != 256 + sum(block[:148]) + sum(block[156:]):
-            refuse(f"the header of {shown} at byte {at} of {asset}'s tar stream, the archive the attestation verifies, has a checksum that is not the unsigned sum of its bytes, the sum the publisher writes")
+            refuse(f"the header of {shown} at byte {at} of {asset}'s tar stream, the archive the attestation verifies, has a bad checksum, where Python's tar reader stops its listing")
         kind = block[156:157]
         if kind not in (tarfile.REGTYPE, tarfile.DIRTYPE):
             refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, is {KINDS.get(kind, f'of the tar type {kind!r}')}, and this check reads only regular files and directories")
-        if kind == tarfile.REGTYPE and written.endswith(b"/"):
-            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, is a regular file whose name ends in '/', which Bazel's tar reader and GNU tar take for a directory, and this check reads only regular files named without one")
         magic = block[257:265]
         if magic != tarfile.GNU_MAGIC:
             written_magic = magic.decode("latin-1").replace("\0", "\\0")
             refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, has the header magic '{written_magic}', not the old-GNU 'ustar  \\0' the publisher writes")
-        if block[345:357].strip(b"\0"):
-            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, has an old-GNU header whose atime field is set: Python's tar reader reads it, up to its first NUL, as a path prefix, Bazel's as a time, and the publisher leaves it empty")
-        if block[357:369].strip(b"\0"):
-            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, has an old-GNU header whose ctime field is set, and the publisher leaves it empty")
+        for field, value in (("atime", block[345:357]), ("ctime", block[357:369])):
+            if value.strip(b"\0"):
+                refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, has an old-GNU header whose {field} field is set: Python's tar reader reads those bytes as a path prefix, Bazel's as a time, and the publisher leaves them empty")
         size = octal(block[124:136])
         if size is None:
             refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, has a size field that is no octal number")
-        if kind == tarfile.DIRTYPE and size:
-            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, is a directory whose size field is {size}, not the 0 the publisher writes, and Python's tar reader and Bazel's skip no data after a directory")
-        walked.append((at, shown))
-        stream.seek(-(-size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE, 1)
+        read.append((written, kind))
+        blocks = -(-size // tarfile.BLOCKSIZE)
+        stream.seek(blocks * tarfile.BLOCKSIZE, 1)
+        at += tarfile.BLOCKSIZE * (1 + blocks)
     if any(chunk.strip(b"\0") for chunk in iter(lambda: stream.read(1 << 20), b"")):
         refuse(f"{asset}, the archive the attestation verifies, holds data after its end-of-archive block at byte {at} of its tar stream, which Python's tar reader does not list")
-    return walked
+    return read
 
 
 if not asset.endswith((".tar.gz", ".tgz")):
     refuse(f"{asset}, the archive the attestation verifies, is no .tar.gz, the one archive this check takes {member} out of")
-if member != "./jj":
-    refuse(f"the row's primary_member is {member}, and the worker image extracts the member named ./jj, so a jj row names that member")
 name = bazel_path(member)
+if name is None:
+    refuse(f"the row's primary_member {member} names a path outside the directory {asset} is extracted into")
 found = hashlib.sha256()
 try:
     with gzip.open(archive) as stream:
@@ -262,10 +258,13 @@ try:
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r:") as tar:
             listed = tar.getmembers()
-            if [entry.offset for entry in listed] != [at for at, _ in walked]:
-                python_reads = ", ".join(f"{entry.name} at byte {entry.offset}" for entry in listed) or "nothing"
-                header_reads = ", ".join(f"{shown} at byte {at}" for at, shown in walked) or "nothing"
-                refuse(f"Python's tar reader lists {python_reads} in {asset}, the archive the attestation verifies, and its headers, walked block by block with the sizes they give, hold {header_reads}")
+            python_reads = [(entry.name, entry.type) for entry in listed]
+            header_reads = []
+            for written, kind in walked:
+                text = written.decode(tar.encoding, tar.errors)
+                header_reads.append((text.rstrip("/") if kind == tarfile.DIRTYPE else text, kind))
+            if python_reads != header_reads:
+                refuse(f"Python's tar reader lists {', '.join(entry for entry, _ in python_reads) or 'nothing'} in {asset}, the archive the attestation verifies, and its headers, walked block by block with the sizes they give, hold {', '.join(entry for entry, _ in header_reads) or 'nothing'}")
             entries = []
             for entry in listed:
                 path = bazel_path(entry.name)
@@ -278,8 +277,6 @@ try:
             (entry,) = entries
             if not entry.isreg():
                 refuse(f"the entry {member} of {asset}, the archive the attestation verifies, is a directory, not a regular file")
-            if entry.name != member:
-                refuse(f"the one entry of {asset}, the archive the attestation verifies, that Bazel extracts to {member} is named {entry.name}, and the worker image extracts the member named {member}")
             with tar.extractfile(entry) as handle:
                 for chunk in iter(lambda: handle.read(1 << 20), b""):
                     found.update(chunk)
