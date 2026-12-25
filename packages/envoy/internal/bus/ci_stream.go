@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -85,37 +86,33 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 	}, nil
 }
 
+// FirstStoredAfter is the store time of the first message above seq the notification stream holds
+// under any of filters, and false when it holds none. Each filter is read through the floored
+// reader. When seq+1 lies below the read floor, the first such message may be older than anything
+// a read may reach, so the answer is the floor's store time, which no pending message there is
+// newer than; a floor whose message the stream no longer holds has no store time, which is an
+// error.
 func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {
+	floor, err := c.CachedReadFloor(ctx, c.ciReadFloorBounds)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("bus: read the read floor of %s: %w", Stream, err)
+	}
+	if !floor.Admits(seq + 1) {
+		if floor.At.IsZero() {
+			return time.Time{}, false, fmt.Errorf("bus: the first message of %s above %d lies below the read floor %d, whose store time is unknown", Stream, seq, floor.Seq)
+		}
+		return floor.At, true, nil
+	}
 	for _, filter := range filters {
-		request, err := json.Marshal(struct {
-			Seq      uint64 `json:"seq"`
-			NextFor  string `json:"next_by_subj"`
-			NoHeader bool   `json:"no_hdr"`
-		}{Seq: seq + 1, NextFor: filter, NoHeader: true})
-		if err != nil {
-			return time.Time{}, false, err
-		}
-		reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+Stream, request)
-		if err != nil {
-			return time.Time{}, false, err
-		}
-		var response struct {
-			Message *struct {
-				Time time.Time `json:"time"`
-			} `json:"message"`
-			Error *jetstream.APIError `json:"error"`
-		}
-		if err := json.Unmarshal(reply.Data, &response); err != nil {
-			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
-		}
+		stored, err := c.NextStoredMessageAbove(ctx, floor, filter, seq+1)
 		switch {
-		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
-		case response.Error != nil:
-			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
-		case response.Message == nil || response.Message.Time.IsZero():
+		case errors.Is(err, nats.ErrMsgNotFound):
+		case err != nil:
+			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
+		case stored.Time.IsZero():
 			return time.Time{}, false, fmt.Errorf("bus: first message of %s under %s above %d has no publish time", Stream, filter, seq)
-		case response.Message != nil && (!found || response.Message.Time.Before(published)):
-			published, found = response.Message.Time, true
+		case !found || stored.Time.Before(published):
+			published, found = stored.Time, true
 		}
 	}
 	return published, found, nil
