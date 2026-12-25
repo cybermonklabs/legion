@@ -40,12 +40,9 @@ type ClaimTaskRequest struct {
 	TaskLaunch *claim.TaskLaunch `json:"taskLaunch,omitempty"`
 }
 
-// UnmarshalJSON reads the body strictly, a member the request does not name refused, and refuses
-// a body whose claimToken, sessionId or secret is absent or empty, by the field's name: the request
-// schema requires the three, non-empty (LegionClaimTaskRequest in
-// packages/contracts/src/legion-api.ts), so the route's own reading of its body (readBody) refuses
-// such a body with the 400 every undecodable body gets (refuseBadBody), and the route's handler
-// checks no field.
+// UnmarshalJSON rejects unknown fields. A worker plugin must identify its claim,
+// session and registration secret. A launcher must identify the exact delivery,
+// its task launch and the boot that requested authorization.
 func (r *ClaimTaskRequest) UnmarshalJSON(data []byte) error {
 	type wire ClaimTaskRequest
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -72,10 +69,8 @@ func (r *ClaimTaskRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ClaimTaskResponse is the body POST /legion/v1/claims/task answers: Task, the text of the task
-// the claim's agent should start now, as the Legion plugin hands it to the agent, empty where there
-// is nothing to start; and DeliveryID, present only where Task is the claim's pending task
-// delivery, the id of that delivery.
+// ClaimTaskResponse carries pending task text for a worker plugin. A launcher
+// authorization answers with the authorized delivery ID and no task text.
 type ClaimTaskResponse struct {
 	Task       string `json:"task"`
 	DeliveryID string `json:"deliveryId,omitempty"`
