@@ -7,7 +7,7 @@ import subprocess
 from collections import defaultdict
 
 from bazel_patterns import path_of
-from casecap.graph import compact, route, transitive_readers
+from casecap.graph import DEFAULT, compact, route, transitive_readers
 from casecap.seed import go_request
 
 
@@ -31,8 +31,20 @@ def changed_go_actions(graph, actions, changes):
     return selected
 
 
-def stale_names(expected, found):
-    return sorted(expected - set(found))
+def base_go_names(root, base, label):
+    package = label[2:].partition(":")[0]
+    path = f"{package}/*_test.go" if package else "*_test.go"
+    pattern = r"^func[[:space:]]+((Test|Fuzz|Example)[[:alnum:]_]*)[[:space:]]*\("
+    result = subprocess.run(
+        ["git", "grep", "-h", "-E", "-o", pattern, base, "--", f":(top,glob){path}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return set()
+    return {line.removesuffix("(").split()[1] for line in result.stdout.splitlines()}
 
 
 def go_census_request(graph, root, label):
@@ -65,7 +77,8 @@ def go_census_request(graph, root, label):
     return req
 
 
-def check_go(graph, root, rows, changes, additional, owners, problems):
+def check_go(graph, root, rows, changes, additional, owners, problems, warnings, *,
+             base=None, before=None):
     expected = defaultdict(set)
     for label, runner, case in rows:
         if runner == "go":
@@ -106,6 +119,25 @@ def check_go(graph, root, rows, changes, additional, owners, problems):
     by_action = defaultdict(set)
     for (owner, _), line in zip(requests, output.splitlines(), strict=True):
         by_action[owner].update(json.loads(line))
+    base_names = {}
     for label, seen in by_action.items():
-        for missing in stale_names(expected[label], seen):
-            problems.append(f"{label} go {compact([missing])}: stale row: remove it")
+        for missing in sorted(expected[label] - seen):
+            warnings.append(f"{label} go {compact([missing])}: stale row: remove it")
+        if base is None:
+            continue
+        for name in sorted(expected[label] & seen):
+            key = (label, "go", compact([name]))
+            row = rows[key]
+            if row.cap <= DEFAULT:
+                continue
+            source = key if key in before else row.source
+            if source is None or source not in before:
+                continue
+            source_label, _, source_case = source
+            if source_label not in base_names:
+                base_names[source_label] = base_go_names(root, base, source_label)
+            if json.loads(source_case)[0] not in base_names[source_label]:
+                problems.append(
+                    f"{label} go {key[2]}: no case at the change base for cap {row.cap}; "
+                    f"use at most {DEFAULT} seconds"
+                )
