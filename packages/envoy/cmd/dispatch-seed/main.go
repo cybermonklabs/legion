@@ -9,7 +9,7 @@
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
+// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn),
 // the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
 // keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
@@ -32,6 +32,13 @@
 // sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
 // least production INFRA's (sizes.admissionPage).
 //
+// Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
+// carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
+// default, and every pool the store opens copies it. The role that migrates the database gets a
+// 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
+// statements, while the seed is a one-off bulk load of a database it alone writes, whose
+// statements grow with --scale.
+//
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
@@ -47,6 +54,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -177,7 +185,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := store.Open(ctx, options.DatabaseURL)
+	database, err := openSeedStore(ctx, options.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -221,6 +229,28 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 }
 
 var seedTables = []string{"projects", "issues"}
+
+func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
+	unbounded, err := withNoStatementTimeout(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return store.Open(ctx, unbounded)
+}
+
+func withNoStatementTimeout(databaseURL string) (string, error) {
+	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
+		return databaseURL + " statement_timeout=0", nil
+	}
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return "", errors.New("--database-url does not parse as a postgres:// URL")
+	}
+	query := parsed.Query()
+	query.Set("statement_timeout", "0")
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 	found := make([]string, 0, len(seedTables))
