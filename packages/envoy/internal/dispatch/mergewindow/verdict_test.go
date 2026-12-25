@@ -101,8 +101,12 @@ func newVerdictRig(t *testing.T) *verdictRig {
 
 func (r *verdictRig) issue(key, project string, priority int, rank string) {
 	r.h.Issue(key, project, priority, rank)
-	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present) values ($1, now(), true, true)
-		on conflict (issue) do update set open = true, open_present = true`, key)
+}
+
+// requireApproval has project gate its root issues' specs, which none of the rig's issues holds,
+// so no Legion pull request of the project is ready by design.
+func (r *verdictRig) requireApproval(project string) {
+	r.h.Exec(`update projects set gated_steps = array['spec'] where key = $1`, project)
 }
 
 func (r *verdictRig) namePullRequestByDaemon(t *testing.T, n int, issue, project string) {
@@ -356,11 +360,11 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 	}
 	pr := snapshot.PullRequests[index]
 	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
-		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
+		t.Fatalf("with no approval required, would take #2 = %t, unread = %q; want true and fully read", take, unread)
 	}
-	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
+	r.requireApproval("ACME")
 	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
-		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
+		t.Fatalf("with its required approval missing, would take #2 = %t, unread = %q; want false and fully read", take, unread)
 	}
 }
 
@@ -430,8 +434,8 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 
 	t.Run("a pull request that fails a fact of R1 at its head holds nothing", func(t *testing.T) {
 		t.Parallel()
-		closeGate := func(r *verdictRig) {
-			r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
+		missingApproval := func(r *verdictRig) {
+			r.requireApproval("ACME")
 		}
 		for _, row := range []struct {
 			name   string
@@ -440,8 +444,8 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 			fail   func(r *verdictRig)
 		}{
 			{name: "its issue's before_merge results fail", fail: func(r *verdictRig) { r.results.fail("ACME-1") }},
-			{name: "its issue's design gate is not open", legion: true, fail: closeGate},
-			{name: "its issue's design gate is not open on a pull request no daemon names", holds: true, fail: closeGate},
+			{name: "its issue's required approval is missing", legion: true, fail: missingApproval},
+			{name: "its issue's required approval is missing on a pull request no daemon names", holds: true, fail: missingApproval},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -762,17 +766,12 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.requireHeld(t, "after a comment", 2, 1)
 	})
 
-	t.Run("only a design gate changes", func(t *testing.T) {
+	t.Run("only the issue's approval changes", func(t *testing.T) {
 		t.Parallel()
 		r, _ := holderAndHeld(t)
-		var change int64
-		if err := r.h.Store.Pool.QueryRow(t.Context(), `with closed as (update design_gate_publications set open = false where issue = 'ACME-1')
-			insert into design_gate_changes (issue) values ('ACME-1') returning id`).Scan(&change); err != nil {
-			t.Fatal(err)
-		}
+		r.requireApproval("ACME")
 		r.pass(false)
-		r.requireFree(t, "after #1's design gate closed", 2)
-		requireJournalled(t, r, "design_gate", fmt.Sprint(change), 1)
+		r.requireFree(t, "after #1's issue came to require an approval it does not hold", 2)
 	})
 
 	t.Run("only an exclusion is added at the current head", func(t *testing.T) {

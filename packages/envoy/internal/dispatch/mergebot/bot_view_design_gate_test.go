@@ -12,26 +12,24 @@ import (
 
 type designGateReads struct {
 	mergebot.StagingStore
-	open *bool
-	err  error
+	approved bool
+	err      error
 }
 
 func (designGateReads) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
 	return true, nil
 }
 
-func (s designGateReads) DesignGate(context.Context, string) (*bool, bool, bool, error) {
-	if s.err != nil {
-		return nil, false, false, s.err
-	}
-	return s.open, true, true, nil
+func (s designGateReads) IssueApproved(context.Context, string) (bool, error) {
+	return s.approved, s.err
 }
 
-// In stage mode the bot reads a pull request's design gate before its issue's results, and a gate
-// read that fails is no closed gate: whether the bot would take the pull request is not known, so
-// WouldTake answers it unread, naming the pull request, and the window frees no lower pull request
-// that conflicts with it. The controls are a gate that reads closed, which the bot would not take,
-// and one that reads open, which it would.
+// In stage mode the bot reads a pull request's issue's approval before its issue's results, and
+// an approval read that fails is no missing approval: whether the bot would take the pull request
+// is not known, so WouldTake answers it unread, naming the pull request, and the window frees no
+// lower pull request that conflicts with it. The controls are a required approval Dispatch does
+// not record, which the bot would not take, and an approval that lets the work merge, which it
+// would.
 func TestMergeBotWouldTakeAnswersUnreadWhereTheDesignGateReadFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -40,9 +38,9 @@ func TestMergeBotWouldTakeAnswersUnreadWhereTheDesignGateReadFails(t *testing.T)
 		take   bool
 		unread bool
 	}{
-		{"a gate read that fails", designGateReads{err: errors.New("the database did not answer")}, false, true},
-		{"control: a gate that reads closed", designGateReads{open: new(false)}, false, false},
-		{"control: a gate that reads open", designGateReads{open: new(true)}, true, false},
+		{"an approval read that fails", designGateReads{err: errors.New("the database did not answer")}, false, true},
+		{"control: a required approval that is missing", designGateReads{}, false, false},
+		{"control: an approval that lets the work merge", designGateReads{approved: true}, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

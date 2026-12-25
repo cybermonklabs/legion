@@ -170,20 +170,23 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	return results, err
 }
 
+// designGateReady is whether a pull request of issue is ready by design: one that names no issue
+// is not, one that is no Legion pull request is, and a Legion pull request is where Dispatch's
+// record of its issue's approval lets its work merge (StagingStore.IssueApproved).
 func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error) {
 	if issue == "" {
 		return false, nil
 	}
 	legion, err := b.Stagings.IsLegionPR(ctx, issue, repo, number, headBranch)
 	if err != nil {
-		return false, fmt.Errorf("classify %s#%d for its design gate: %w", repo, number, err)
+		return false, fmt.Errorf("classify %s#%d for its design readiness: %w", repo, number, err)
 	}
 	if !legion {
 		return true, nil
 	}
-	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
+	approved, err := b.Stagings.IssueApproved(ctx, issue)
 	if err != nil {
-		return false, fmt.Errorf("read the design gate of %s: %w", issue, err)
+		return false, fmt.Errorf("read the approval of %s: %w", issue, err)
 	}
-	return published && openPresent && open != nil && *open, nil
+	return approved, nil
 }

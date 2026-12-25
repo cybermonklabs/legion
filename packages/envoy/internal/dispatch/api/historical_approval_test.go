@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -39,7 +40,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	type snapshot struct {
 		name     string
 		cut      asof.Cut
-		requests map[string]openApprovalRequest
+		requests map[string]workflowstore.ApprovalRequest
 		answers  []asOfAnswer
 	}
 	reads := []struct{ route, target string }{
@@ -53,7 +54,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 		t.Helper()
 		world.settle(t)
 		requests := historicalApprovalRequests(t, database, openApprovalAsksStatement, ids)
-		if got := requests[issue.PrimaryArtifactID]; got.id == "" || got.waitingOn != turn || len(got.documents) != documents {
+		if got := requests[issue.PrimaryArtifactID]; got.ID == "" || got.WaitingOn != turn || len(got.Documents) != documents {
 			t.Fatalf("%s: spec request = %#v, want turn %s and %d named documents", name, got, turn, documents)
 		}
 		if _, found := requests[verification.ID]; found != (documents == 2) {
@@ -136,7 +137,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 		t.Errorf("before opening: requests = %#v, want none", got)
 	}
 	legacy := historicalApprovalRequests(t, database, boundAtCut(t, openApprovalAsksAtCutStatement, legacyCut), ids)
-	if got := legacy[issue.PrimaryArtifactID]; len(legacy) != 1 || got.id != opened.ID || !got.documentsUnknown {
+	if got := legacy[issue.PrimaryArtifactID]; len(legacy) != 1 || got.ID != opened.ID || !got.DocumentsUnknown {
 		t.Errorf("legacy cut: requests = %#v, want the first document with unknown documents", legacy)
 	}
 
@@ -165,15 +166,15 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	}
 }
 
-func historicalApprovalRequests(t testing.TB, database *store.Store, statement string, arguments []string) map[string]openApprovalRequest {
+func historicalApprovalRequests(t testing.TB, database *store.Store, statement string, arguments []string) map[string]workflowstore.ApprovalRequest {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, arguments)
 	if err != nil {
 		t.Fatalf("read approval requests: %v", err)
 	}
 	defer rows.Close()
-	requests := map[string]openApprovalRequest{}
-	if err := scanOpenApprovalRequests(rows, requests); err != nil {
+	requests := map[string]workflowstore.ApprovalRequest{}
+	if err := workflowstore.ScanOpenApprovalRequests(rows, requests); err != nil {
 		t.Fatalf("scan approval requests: %v", err)
 	}
 	return requests
@@ -337,14 +338,14 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 				{"gate secondary", inboxsql.GateOpenAsks, []string{issue.Key, issue.Key, "ACME-999999"}, []string{verification.Artifact.ID}},
 				{"gate missing", inboxsql.GateOpenAsks, []string{"ACME-999999"}, nil},
 			} {
-				want := map[string]openApprovalRequest{}
+				want := map[string]workflowstore.ApprovalRequest{}
 				if open {
 					for _, id := range targets.matches {
 						for _, document := range documents {
 							if document.ArtifactID == id {
-								expected := openApprovalRequest{id: ask.ID, author: ask.Author, waitingOn: turn}
+								expected := workflowstore.ApprovalRequest{ID: ask.ID, Author: ask.Author, WaitingOn: turn}
 								if len(documents) > 1 {
-									expected.documents = documents
+									expected.Documents = documents
 								}
 								want[id] = expected
 							}

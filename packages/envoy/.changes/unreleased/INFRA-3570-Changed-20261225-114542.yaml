@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The merge bot reads Dispatch's own approval record for a Legion pull request's design readiness,
+  where it read the design-gate publication of the issue's Legion daemon. A Legion pull request
+  is ready by design where its issue requires no approval, or where each document the required
+  approval cites is live and approved at its latest version: the same answer the issue's workflow
+  snapshot gives as `approval.approved`. A head that is not ready stays out as
+  `design_gate_not_open`, as before. The merge bot's view of an issue moves when that answer
+  changes, so a change of a project's gated steps reaches the merge window at its next pass.
+  Dispatch still stores the publications that deployed daemons write.
+time: 2026-12-25T11:45:42Z
+custom:
+  Issue: INFRA-3570

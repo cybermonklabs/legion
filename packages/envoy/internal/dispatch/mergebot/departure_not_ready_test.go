@@ -40,7 +40,7 @@ func departures(t *testing.T, r *stagingRig, id uuid.UUID) map[int]departure {
 }
 
 func TestMergeBotTellsAMemberThatLeavesNotReadyAtItsStagingsEnd(t *testing.T) {
-	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 1)
+	r := gatedLandingRig(t, missingCase, 1)
 	r.step(t)
 	staging := r.first(t)
 	if staging.Verdict != mergebot.StagingNotReady || len(staging.Pushes) == 0 {
@@ -57,7 +57,7 @@ func TestMergeBotTellsAMemberThatLeavesNotReadyAtItsStagingsEnd(t *testing.T) {
 
 func TestMergeBotTellsTheMemberWhoseChangeEndsALanding(t *testing.T) {
 	r, g := newLandingRig(t)
-	linkGate(t, r, gateCase{"closed", true, true, new(false)}, 2)
+	linkGate(t, r, missingCase, 2)
 	r.step(t)
 	staging := r.first(t)
 	if staging.Verdict != mergebot.StagingNotReady || len(g.merges()) != 0 {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type inboxIssue struct {
@@ -198,7 +199,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	}
 	batch := &pgx.Batch{}
 	applyAskDetails := queueAskReadDetails(ctx, batch, caller, askPointers)
-	gates := queueApprovalGates(ctx, batch, issueKeys)
+	gates := workflowstore.QueueApprovalGates(ctx, batch, issueKeys)
 	if batch.Len() != 0 {
 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return nil, err

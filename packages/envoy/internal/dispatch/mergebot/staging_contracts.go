@@ -30,7 +30,10 @@ type StagingStore interface {
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
-	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
+	// IssueApproved is whether Dispatch's record of issue's approval lets its work merge: the
+	// issue requires no approval, or each document the required approval cites is live and
+	// approved at its latest version (workflowstore.WorkflowApprovalBasis.Approved).
+	IssueApproved(ctx context.Context, issue string) (bool, error)
 	// StagingEvidenceNumbers is the number of each member of every in-flight staging and of every
 	// pending (unconsumed) half of repo, in order: the pull requests whose window evidence a group
 	// keeps (Input.EvidenceFor).

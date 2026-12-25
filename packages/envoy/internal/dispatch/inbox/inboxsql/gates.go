@@ -91,8 +91,8 @@ var GateOpenAsks = GateArtifactsTerms + OpenApprovalAsksFor(gateDocumentTextIDs)
 var GateOpenAsksAtCut = GateArtifactsTerms + OpenApprovalAsksAtCutFor(gateDocumentTextIDs)
 
 // GateVersions reads each selected document's latest version number and whether it is
-// retired, the two facts applyApprovals takes beside the reviews and requests. The retirement is
-// read as docs.ArtifactColumns reads it for an artifact read (model.Artifact.Retired).
+// retired, the two facts workflowstore.ApplyApprovals takes beside the reviews and requests. The
+// retirement is read as docs.ArtifactColumns reads it for an artifact read (model.Artifact.Retired).
 var GateVersions = GateArtifactsTerms + `
 	select i.key, i.steps, d.id::text, coalesce(d.is_primary, false), coalesce(d.is_verification, false),
 	       case when d.kind = 'doc' then greatest(0,
@@ -102,13 +102,13 @@ var GateVersions = GateArtifactsTerms + `
 `
 
 // openApprovalAsksSelect is the select list shared by the present and historical request reads,
-// in scanOpenApprovalRequests order.
+// in workflowstore.ScanOpenApprovalRequests order.
 const openApprovalAsksSelect = `
 		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + WaitingOnExpression
 
 // OpenApprovalAsksFor reads the open approval requests naming any document in ids, an SQL array of
-// document ids, with the turn WaitingOnExpression gives each; scanOpenApprovalRequests reads its
-// rows. One row per document of each open request naming one of these documents, so a request
+// document ids, with the turn WaitingOnExpression gives each; workflowstore.ScanOpenApprovalRequests
+// reads its rows. One row per document of each open request naming one of these documents, so a request
 // that covers a spec and its Verification document is found by either and reported on both. A
 // request is open as the Inbox picks an ask (AskOpenOf): the row's state keeps the read on the
 // indexes of open asks, and the node's decides.
@@ -143,7 +143,7 @@ func OpenApprovalAsksFor(ids string) string {
 // whose newest event at the cut is older than the documents of approval requests (event 186,599)
 // holds no documents there: migration 20261102110100 filled them in the row with no event. Such a
 // request named one document, its approval.artifact_id, and the statement finds the request by
-// that document, with null documents (scanOpenApprovalRequests). Candidate ids come from matching
+// that document, with null documents (workflowstore.ScanOpenApprovalRequests). Candidate ids come from matching
 // historical events before the asks shadow reconstructs their state. The fenced lateral keeps that
 // reconstruction per candidate, as issueCandidateChildren does for issues. The shadow's state and
 // membership still decide the answer.

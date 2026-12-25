@@ -91,7 +91,8 @@ type Readiness struct {
 //     it no more. A newer run of its name by another App hides no run of that App: the CI record
 //     keeps the newest run of each check name per App (cistore.State.ChecksByApp), and the
 //     window's view of the head carries them (mergewindow.PullRequest.CheckRuns).
-//   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
+//   - Where the bot reads a Legion pull request's design readiness, Dispatch's record of its
+//     issue's approval must let its work merge (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
 //     step also passed (LeftOutIssueAcceptanceNotPassed otherwise). Each accepted commit is

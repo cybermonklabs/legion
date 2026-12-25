@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -485,30 +486,28 @@ func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGa
 	if len(records.Versions) == 0 {
 		return nil, nil
 	}
-	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
+	facts := workflowstore.ApprovalFacts{Reviews: map[string]model.ArtifactReview{}, Requests: map[string]workflowstore.ApprovalRequest{}}
 	for _, record := range records.Reviews {
 		review, err := docs.ScanReview(record)
 		if err != nil {
 			return nil, err
 		}
-		facts.reviews[review.ArtifactID] = review
+		facts.Reviews[review.ArtifactID] = review
 	}
 	for _, record := range records.Requests {
-		artifactID, request, err := scanOpenApprovalRequest(record)
+		artifactID, request, err := workflowstore.ScanOpenApprovalRequest(record)
 		if err != nil {
 			return nil, err
 		}
-		facts.requests[artifactID] = request
+		facts.Requests[artifactID] = request
 	}
-	inputs := map[string]*gateInput{}
+	inputs := workflowstore.ApprovalGateInputs{}
 	for _, record := range records.Versions {
-		if err := addGateVersion(record, facts, inputs); err != nil {
+		if err := inputs.Add(record, facts); err != nil {
 			return nil, err
 		}
 	}
-	gates := make(map[string][]displaymodel.ApprovalGateLine, len(inputs))
-	fillGates(gates, inputs)
-	return gates, nil
+	return inputs.Gates(), nil
 }
 
 func decodeInboxTitles(records []inbox.Record) (map[string]string, error) {

@@ -218,13 +218,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("decode the merge bot's Verification document %s: %v", created, err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		with heads as (
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-			values ('acme/results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now()),
-				('acme/bot-issue-results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now()),
-				($3, 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now())
-		)
-		insert into design_gate_publications(issue,published_at,open,open_present) values($2,now(),true,true)
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
+		values ('acme/results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now()),
+			('acme/bot-issue-results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now()),
+			($3, 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now())
 	`, botHead, botIssue.Key, stagingRepo); err != nil {
 		t.Fatalf("store the head of the merge bot's pull request: %v", err)
 	}

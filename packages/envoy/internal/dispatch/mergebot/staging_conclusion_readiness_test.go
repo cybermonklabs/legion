@@ -23,7 +23,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
-			publishOpenGate(t, r, "TEST-1")
+			recordUngatedIssue(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
 			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				reads++
@@ -86,8 +86,8 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	publishOpenGate(t, r, "CLAIM-1")
-	publishOpenGate(t, r, "BROAD-1")
+	recordUngatedIssue(t, r, "CLAIM-1")
+	recordUngatedIssue(t, r, "BROAD-1")
 	now := time.Now()
 	broad := "BROAD-1"
 	pr := &r.readiness.Snapshot.PullRequests[0]

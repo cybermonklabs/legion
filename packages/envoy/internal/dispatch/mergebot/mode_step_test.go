@@ -33,8 +33,8 @@ func (s *modeStepStore) StagingEvidenceNumbers(context.Context, string) ([]int, 
 func (*modeStepStore) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
 	return true, nil
 }
-func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, error) {
-	return new(true), true, true, nil
+func (s *modeStepStore) IssueApproved(context.Context, string) (bool, error) {
+	return true, nil
 }
 func (s *modeStepStore) ClaimOutcomeStep(context.Context, string, time.Duration) (bool, error) {
 	return false, nil

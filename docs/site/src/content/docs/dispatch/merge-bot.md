@@ -201,15 +201,17 @@ the pull request's stored open head, and a check whose `ci_repo` Dispatch cannot
 `owner/repo`. The interim ends for an issue once any of its checks names branches. The results
 routes still answer such a check.
 
-In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
-The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
-The bot reads the published verdict when it builds a group, when a staging run ends and before
-each merge. A head whose required gate does not read open stays out of the group as
-`design_gate_not_open`. An absent or unknown publication holds the head too. If the
-bot cannot read the gate, it leaves the issue's facts unread and holds the head.
-Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
-holds `legion-status` and proves the daemon's session), and stores any other publication as
-absent, a shared token that names the daemon's session included.
+In stage, drain and land mode the bot reads a Legion pull request's design readiness from
+Dispatch's own record of its issue's approval. It reads it even when the ruleset requires
+`Legion verification` or `Dispatch verification`, when it builds a group, when a staging run
+ends and before each merge. A Legion pull request is ready by design where its issue requires no
+approval: a child issue, or a root issue whose project gates no step. Otherwise each document a
+gated step names, the spec, the Verification document or both, must exist, must not be deleted
+or retired, and must be approved at its latest version: the answer the issue's workflow
+snapshot (`GET /api/v2/issues/{key}/workflow`) gives as `approval.approved`. A head that is not
+ready stays out of the group as `design_gate_not_open`. If the bot cannot read the approval, it
+leaves the issue's facts unread and holds the head. The bot reads no design-gate publication of a
+Legion daemon.
 
 The same [Ready](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/ready.go)
 facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/group.go)
