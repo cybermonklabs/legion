@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `envoy-infra` plugin refuses `aws:Dispatch` before it registers anything, at preview as at update, with a message naming the Postgres extension `pg_textsearch`: Dispatch's search needs it, and neither Aurora nor RDS offers it, so a Dispatch the component deployed would fail its first migration. `envoy-infra render dispatch-containers` still prints Dispatch's containers.
+time: 2026-12-25T06:15:00Z
+custom:
+    Issue: INFRA-9913

@@ -20,7 +20,7 @@ func main() {
 }
 
 func run() error {
-	prov, err := provider.New()
+	prov, err := provider.Plugin()
 	if err != nil {
 		return err
 	}

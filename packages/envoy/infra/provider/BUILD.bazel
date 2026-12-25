@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "provider",
     srcs = [
+        "dispatch_refusal.go",
         "integers.go",
         "lists.go",
         "provider.go",
@@ -26,6 +27,7 @@ go_test(
     name = "provider_test",
     size = "small",  # keep
     srcs = [
+        "dispatch_refusal_test.go",
         "integers_test.go",
         "provider_test.go",
     ],
@@ -39,6 +41,7 @@ go_test(
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//integration",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
         "@com_github_stretchr_testify//require",
     ],
