@@ -2761,6 +2761,7 @@ describe("DispatchClient's uploads on a real connection", () => {
 });
 
 describe("DispatchClient's upload silence on a clock whose reading has a fraction", () => {
+  const silenceMs = 20_000;
   test.each([25344.94959094047, 25206.478327955305])(
     "an upload's progress at clock reading %p, which plus the bound is no exact sum, re-arms the whole bound",
     async (reading) => {
@@ -2773,33 +2774,28 @@ describe("DispatchClient's upload silence on a clock whose reading has a fractio
         took.resolve();
         return hang(init.signal);
       }) as typeof fetch;
-      const sending = new DispatchClient(
-        "http://dispatch.test",
-        bearerCredential("secret"),
+      const sending = client(
         fetchImpl,
-        {
-          signal: stop.signal,
-          writeRetry: {
-            ...DISPATCH_WRITE_RETRY,
-            armSilence: silence.armSilence,
-            now: () => reading,
-          },
-        }
+        { ...DISPATCH_WRITE_RETRY, silenceMs, armSilence: silence.armSilence, now: () => reading },
+        stop.signal
       )
         .artifact("DSP-1", { name: "build.tar", file: new Blob([new Uint8Array(2 << 20)]), actor })
         .then(
           () => undefined,
           () => undefined
         );
-      await settled("the stand-in to read the upload's first chunks", took.promise);
+      try {
+        await settled("the stand-in to read the upload's first chunks", took.promise);
 
-      const standing = silence.cuts.filter((cut) => !cut.disarmed);
-      expect({
-        standing: standing.map((cut) => cut.ms),
-        renewed: standing[0] !== silence.cuts[0],
-      }).toEqual({ standing: [DISPATCH_WRITE_RETRY.silenceMs], renewed: true });
-      stop.abort();
-      await settled("the upload to end once stopped", sending);
+        const standing = silence.cuts.filter((cut) => !cut.disarmed);
+        expect({
+          standing: standing.map((cut) => cut.ms),
+          renewed: standing[0] !== silence.cuts[0],
+        }).toEqual({ standing: [silenceMs], renewed: true });
+      } finally {
+        stop.abort();
+        await settled("the upload to end once stopped", sending);
+      }
     }
   );
 });
