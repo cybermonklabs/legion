@@ -25,6 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Dispatch-Trees: 1 adds text_tree and attribute_trees for known prose attributes; " +
 			"the serialized trees and continuation cursors count inside the 1,000,000-byte page limit. " +
 			"A deferred document index answers BLOCK_INDEX_OWED until its authored order is available. " +
+			"view=plan lists tasks in dependency order using each task's issue and plan document, " +
+			"and names cycles and issue start and done positions. It holds at most 50 rows per page " +
+			"and cannot go with branch, kind or comments_before. " +
 			"An invisible node answers as missing.",
 		Handler:  s.getIssueTreeV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",

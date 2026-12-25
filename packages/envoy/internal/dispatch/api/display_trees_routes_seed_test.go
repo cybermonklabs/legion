@@ -91,6 +91,9 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		return response
 	}
 
+	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "plan.md",
+		":::plan_task{#tree-task}\nRead the **stored** plan.\n:::\n\n"+
+			":::plan_role{#tree-role type=\"testing\" model=\"test-model\"}\nProbe the **stored** plan.\n:::\n")
 	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "notes.md", notesWithAnAskBlock)
 	notesAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "notes-ask")
 	write("the answer the notes' ask block carries", http.MethodPost, "/api/v1/asks/"+notesAsk+"/answer",

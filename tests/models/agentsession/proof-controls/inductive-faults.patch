@@ -1,0 +1,12 @@
+# gwCrash writes a crash count beyond the model bound.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -187,7 +187,7 @@
+   action gwCrash: bool = all {
+     crashes < MAX_CRASHES,
+     pending != Set() or toAck != Set(),
+-    pending' = Set(), toAck' = Set(), crashes' = crashes + 1,
++    pending' = Set(), toAck' = Set(), crashes' = MAX_CRASHES + 1,
+     acked' = acked, sends' = sends, cancelSent' = cancelSent,
+     keepLease, keepDrivers, keepEx, keepLog, keepGhost,
+   }

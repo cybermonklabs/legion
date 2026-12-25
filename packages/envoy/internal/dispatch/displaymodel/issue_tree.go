@@ -38,6 +38,7 @@ import (
 // no other node of the tree.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
+	View           string                  `json:"view,omitempty" enum:"plan"`
 	Converted      bool                    `json:"converted"`
 	Documents      *IssueTreeDocuments     `json:"documents"`
 	Nodes          []IssueTreeNode         `json:"nodes" nullable:"false"`
@@ -72,8 +73,8 @@ type IssueTreeDocumentNode struct {
 // message's uuid, a document's ref_key, and a block's address in its document, `<ref_key>#<block
 // id>` (refs.BlockAddress); BlockID is a block's id within its document alone, which another
 // document's block may share. Supertag is a typed block's type, and every other node's kind. Role
-// is `tree` for a node of the tree and `context` for a node the page answers because a node of
-// the page names it, as its parent or at a tuple's far end.
+// is `tree` for a node of the tree, `query` for a Plan task or role, and `context` for a node the
+// page answers because a node of the page names it, as its parent or at a tuple's far end.
 //
 // Parent is the node it stands under, its store kind and id, its supertag and the first line of
 // its words, null on the issue's own node and on a context node. A message stands under the
@@ -114,7 +115,7 @@ type IssueTreeNode struct {
 	ID             string                 `json:"id"`
 	BlockID        string                 `json:"block_id,omitempty"`
 	Supertag       string                 `json:"supertag"`
-	Role           string                 `json:"role" enum:"tree,context"`
+	Role           string                 `json:"role" enum:"tree,context,query"`
 	Parent         *IssueTreeParent       `json:"parent"`
 	RepliesToBlock *IssueTreeEnd          `json:"replies_to_block,omitempty"`
 	Rank           *string                `json:"rank"`
@@ -131,6 +132,11 @@ type IssueTreeNode struct {
 	Text           string                 `json:"text"`
 	TextTree       DisplayTree            `json:"text_tree,omitempty"`
 	Document       *IssueTreeDocument     `json:"document,omitempty"`
+	Issue          string                 `json:"issue,omitempty"`
+	PlanPosition   *int                   `json:"plan_position,omitempty"`
+	PlanStart      *int                   `json:"plan_start,omitempty"`
+	PlanDone       *int                   `json:"plan_done,omitempty"`
+	PlanCycle      []string               `json:"plan_cycle,omitempty"`
 	Converted      *bool                  `json:"converted,omitempty"`
 	Documents      *IssueTreeDocuments    `json:"documents,omitempty"`
 }
@@ -163,4 +169,5 @@ type IssueTreeDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Slug       string `json:"slug"`
 	Position   int    `json:"position"`
+	Version    int    `json:"version,omitempty"`
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -29,35 +30,47 @@ func (s *issueTreeTextSource) Children(ctx context.Context, positions []issuetre
 	if err != nil {
 		return nil, err
 	}
-	reader := s.server.readDisplayTrees(ctx, s.trees)
-	var blocks []*displaymodel.IssueTreeNode
-	for i := range children {
-		for j := range children[i].Rows {
-			node := &children[i].Rows[j].Node
-			if node.Kind == "comment" {
-				for _, author := range node.Author {
-					node.Text = projectStatusComment(ctx, author, node.Text)
+	if err := s.enrich(ctx, func(yield func(*displaymodel.IssueTreeNode) bool) {
+		for i := range children {
+			for j := range children[i].Rows {
+				if !yield(&children[i].Rows[j].Node) {
+					return
 				}
 			}
-			if reader == nil {
-				continue
-			}
-			registerIssueTreeAttributes(reader, node)
-			if node.Text == "" {
-				continue
-			}
-			if node.Document != nil {
-				blocks = append(blocks, node)
-				continue
-			}
-			reader.textIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
 		}
-	}
-	if err := s.blockTrees(ctx, reader, blocks); err != nil {
+	}); err != nil {
 		return nil, err
 	}
-	reader.resolve()
 	return children, nil
+}
+
+func (s *issueTreeTextSource) enrich(ctx context.Context, nodes iter.Seq[*displaymodel.IssueTreeNode]) error {
+	reader := s.server.readDisplayTrees(ctx, s.trees)
+	var blocks []*displaymodel.IssueTreeNode
+	for node := range nodes {
+		if node.Kind == "comment" {
+			for _, author := range node.Author {
+				node.Text = projectStatusComment(ctx, author, node.Text)
+			}
+		}
+		if reader == nil {
+			continue
+		}
+		registerIssueTreeAttributes(reader, node)
+		if node.Text == "" {
+			continue
+		}
+		if node.Document != nil {
+			blocks = append(blocks, node)
+			continue
+		}
+		reader.textIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
+	}
+	if err := s.blockTrees(ctx, reader, blocks); err != nil {
+		return err
+	}
+	reader.resolve()
+	return nil
 }
 
 func registerIssueTreeAttributes(reader *displayTreeReader, node *displaymodel.IssueTreeNode) {

@@ -439,8 +439,8 @@ var storedTextReads = map[string]storedTextRead{
 		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
 	},
 	"GET /api/v2/issues/{key}/tree": {
-		also: []string{"/api/v2/issues/$issue/tree?kind=issue"},
-		why:  "the issue-child branch answers stored titles through its own read",
+		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan"},
+		why:  "issue children and the Plan view answer stored titles and plan blocks through their own reads",
 	},
 	"GET /api/v1/projects/{key}/related": {
 		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
