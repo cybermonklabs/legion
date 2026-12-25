@@ -186,8 +186,6 @@ const workerEventsFenceMigration = 20261223023410
 
 const flowRunsMigration = 20261223063823
 
-const flowMemberRestartsMigration = 20261223181831
-
 const bootFixtureLastMigration = 20261223125516
 
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
@@ -214,21 +212,14 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	if cut < 0 {
 		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	restarts := slices.IndexFunc(all, func(migration migrations.Migration) bool {
-		return migration.Version == flowMemberRestartsMigration
-	})
-	if restarts < 0 {
-		t.Fatalf("no embedded migration has version %d", flowMemberRestartsMigration)
-	}
-	readerColumn := all[restarts]
-	applyMigrationsByHand(t, st, append(slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
 		switch migration.Version {
 		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
 			return true
 		default:
 			return slices.Contains(versions, migration.Version)
 		}
-	}), readerColumn))
+	}))
 }
 
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {

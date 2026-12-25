@@ -44,7 +44,6 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	for _, migration := range all {
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != attestationBlockIdentityStamp &&
 			migration.Version != dismissedReviewsStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") &&
-			!strings.HasSuffix(migration.Name, "_flow_member_restarts.up.sql") &&
 			!strings.HasSuffix(migration.Name, "_pull_request_merge_read_fence.up.sql") {
 			continue
 		}

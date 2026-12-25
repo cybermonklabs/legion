@@ -51,7 +51,6 @@ The daemon reports why the reading is unknown, for example when a merge may fall
 ## Which runs wait
 
 At the flow limit, ordinary new runs wait in rank order.
-Where the flow limit is on, a tree root that comes back and needs a new run waits with the runs that have not started, not with the work that came back.
 A lower-ranked run in another repository can start if its repository has room and the other admission rules allow it.
 Priority does not exempt a new run from the flow limit, even at Dispatch's highest priority (P0).
 A run with no repository is not held by flow.
