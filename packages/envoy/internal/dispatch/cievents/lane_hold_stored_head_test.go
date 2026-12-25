@@ -35,14 +35,15 @@ func rowText(t *testing.T, pool *store.Pool, sql string, args ...any) string {
 
 // renamedSuites applies, in one batch, answers under a repository's old name to the reads of check
 // suites 9502 and 9501 of head A, whose bodies do not parse, so the batch parks them and records
-// each read on the suite's stored row; the record holds both suites under the old name with the
-// repository id repoID, and no check run that names that name. The batch parks 9502 and stops; a
-// live batch of both suites under the repository's new name, with GitHub's id of the repository,
-// begins. Once the live batch waits on a lock, the parked batch goes on. Both commit. The control
-// applies the answers in their order with no lock of the batch's: it holds 9502 and waits for 9501,
-// which the live batch locked before it waited for 9502, and Postgres ends one of them with its
-// deadlock (SQLSTATE 40P01).
-func renamedSuites(t *testing.T, repoID int64) {
+// each read on the suite's row, or on a stub where the record lacks it; where seeded, the record
+// holds both suites under the old name with the repository id repoID, and no check run that names
+// that name, and otherwise it holds neither. The batch parks 9502 and stops; a live batch of both
+// suites under the repository's new name, with GitHub's id of the repository, begins. Once the live
+// batch waits on a lock, the parked batch goes on. Both commit. The control applies the answers in
+// their order with no lock of the batch's: it holds 9502, its row or its new stub, and waits for
+// 9501, which the live batch locked or inserted before it waited for 9502, and Postgres ends one of
+// them with its deadlock (SQLSTATE 40P01).
+func renamedSuites(t *testing.T, repoID int64, seeded bool) {
 	for _, tc := range []struct {
 		name    string
 		control bool
@@ -55,8 +56,10 @@ func renamedSuites(t *testing.T, repoID int64) {
 			pool, ctx := testPool(t)
 			a := headSHA(104)
 			const oldName, newName = "octo-org/octo-old", "octo-org/octo-new"
-			seedSuite(t, pool, 9501, oldName, repoID, a)
-			seedSuite(t, pool, 9502, oldName, repoID, a)
+			if seeded {
+				seedSuite(t, pool, 9501, oldName, repoID, a)
+				seedSuite(t, pool, 9502, oldName, repoID, a)
+			}
 			malformed := func(id int64, seq uint64) Raw {
 				return rawOf(t, repairOf(t, contracts.RepairInput{
 					Kind: contracts.GithubCheckSuite, Repo: oldName, ObjectID: id, HeadSHA: a, Need: "4",
@@ -134,7 +137,7 @@ func renamedSuites(t *testing.T, repoID int64) {
 // Mutant (fails): head locks only of what a message names (the first case deadlocks).
 func TestMalformedAnswersUnderARepositorysOldNameNeverDeadlockWithALiveBatchUnderItsNewName(t *testing.T) {
 	t.Parallel()
-	renamedSuites(t, testRepoID)
+	renamedSuites(t, testRepoID, true)
 }
 
 // An answer that names no commit still changes the run its id names, so its batch takes the hold

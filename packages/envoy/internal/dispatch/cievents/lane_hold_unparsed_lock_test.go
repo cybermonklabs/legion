@@ -33,19 +33,24 @@ func runRowExists(t *testing.T, pool *store.Pool, id int64) bool {
 
 func applyWhileHeadHeld(t *testing.T, pool *store.Pool, repo, sha string, raw Raw, whileHeld func()) error {
 	t.Helper()
+	return applyWhileHeld(t, pool, headKeyLock, []any{repo, sha}, raw, whileHeld)
+}
+
+func applyWhileHeld(t *testing.T, pool *store.Pool, lock string, args []any, raw Raw, whileHeld func()) error {
+	t.Helper()
 	ctx := t.Context()
 	holder, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, headKeyLock, repo, sha); err != nil {
+	if _, err := holder.Exec(ctx, lock, args...); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() {
 		done <- commitIn(context.Background(), pool, func(tx pgx.Tx) error {
-			_, err := ApplyBatch(context.Background(), tx, NewRegistry(CheckRunHandler(), StatusHandler()), []Raw{raw})
+			_, err := ApplyBatch(context.Background(), tx, NewRegistry(CheckRunHandler(), CheckSuiteHandler(), StatusHandler()), []Raw{raw})
 			return err
 		})
 	}()

@@ -12,5 +12,5 @@ import "testing"
 // deadlocks).
 func TestMalformedAnswersOfSuitesWithNoRepositoryIDLockTheirRowsInOrder(t *testing.T) {
 	t.Parallel()
-	renamedSuites(t, 0)
+	renamedSuites(t, 0, true)
 }
