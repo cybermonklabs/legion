@@ -148,6 +148,7 @@ fi
 declare -A repos=() versions=() workflows=() refs=() members=() digests=()
 missing=0
 for row in "${changed[@]}"; do
+  ci_tools_row "$row"
   repos[$row]=$(github_repo "$row")
   versions[$row]=$(ci_tools_field "$row" version)
   workflows[$row]=$(field_of "$row" signer_workflow)
