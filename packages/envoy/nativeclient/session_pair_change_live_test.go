@@ -151,12 +151,22 @@ func TestGoVPairChangeCase1ANewPairIsTakenFromCatchupAndTheViewIsReadAgain(t *te
 		t.Fatal(err)
 	}
 	waiting := x.writer.SessionCopy(catchuptest.SessionCopy{SessionID: liveSession, ContextID: sibling, SourceSeq: 37, Data: x.envelope(37)})
+	previous, err := mailboxes.GetMsg(testwait.Context(t), x.marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownTail := x.writer.TermMarker(liveSession, x.ctx, native.MailboxPredecessor{Seq: x.marker, UnixMs: previous.Time.UnixMilli()})
 	x.storePosition(native.NativePosition{MailboxSeq: x.marker, ReadSeq: x.marker, AccountedSeq: gone, Outcome: native.OutcomeAccounted, Activated: true})
 	restored := "restored-notifications-" + id.New()
 	newPair := pairOf(t, restored, 40)
 	s := x.start(t, "s", nil, heldIssue)
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
-	x.awaitView(s, "the connect read up to the waiting copy", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading && v.ReadSeq >= waiting })
+	connected := x.awaitView(s, "the own-mailbox connect read through its term marker", func(v nativeclient.ContextView) bool {
+		return v.Held != "" && !v.Reading && v.ReadSeq >= ownTail
+	})
+	if !connected.Activated || connected.ReadSeq != ownTail || connected.MailboxSeq != ownTail || connected.AccountedSeq != gone || len(x.h.calls.all()) != 0 {
+		t.Fatalf("before the pair change view %+v and host %q, want the own term marker %d passed above unread sibling copy %d with watermark %d kept", connected, shown(x.h.calls.all()), ownTail, waiting, gone)
+	}
 	marker := storeRegistrationMarkerUnder(t, x.liveRig, restored, newPair.Seq)
 	accountedAt := time.Now().Add(-time.Minute).UTC()
 	// Both the new pair's marker and the old one that the read from 0 meets again start a tail
@@ -172,7 +182,7 @@ func TestGoVPairChangeCase1ANewPairIsTakenFromCatchupAndTheViewIsReadAgain(t *te
 	}
 	writes := x.awaitRegisteredWrites(t, x.tap)
 	if len(writes) != 1 || writes[0].RegistrationSeq != newPair.Seq || writes[0].RegistrationStream != newPair.Stream || writes[0].ReadSeq != 0 ||
-		writes[0].AccountedSeq != gone-1 || !writes[0].AccountedAt.Equal(accountedAt) || writes[0].MailboxSeq != x.marker || writes[0].Activated {
+		writes[0].AccountedSeq != gone-1 || !writes[0].AccountedAt.Equal(accountedAt) || writes[0].MailboxSeq != ownTail || writes[0].Activated {
 		t.Fatalf("the session wrote registered positions %+v, want one of the new pair at read_seq 0 with the answer's first watermark and mailbox_seq kept", writes)
 	}
 	if x.s.mergedFromZero() == 0 {

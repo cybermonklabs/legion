@@ -396,6 +396,33 @@
         "frames": 100,
         "gaps": []
       }
+    },
+    {
+      "name": "unavailable with retry_after_ms 1",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":1}",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 1
+      }
+    },
+    {
+      "name": "unavailable with retry_after_ms 1000",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":1000}",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "name": "unavailable with retry_after_ms JSON_SEQUENCE_MAX",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":9007199254740991}",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 9007199254740991
+      }
     }
   ],
   "answer_refusals": [
@@ -487,6 +514,190 @@
       "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdeSPLICE\",\"last_seq\":27,\"frames\":2,\"gaps\":[]}",
       "splice": { "at": "SPLICE", "bytes": [255] },
       "reason": "not UTF-8"
+    },
+    {
+      "name": "an unknown outcome",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"busy\",\"retry_after_ms\":1}"
+    },
+    {
+      "name": "an empty outcome",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"\",\"retry_after_ms\":1}"
+    },
+    {
+      "name": "a null outcome",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":null,\"retry_after_ms\":1}"
+    },
+    {
+      "name": "a non-string outcome",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":7,\"retry_after_ms\":1}"
+    },
+    {
+      "name": "unavailable without retry_after_ms",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\"}",
+      "reason": "missing field retry_after_ms"
+    },
+    {
+      "name": "unavailable with retry_after_ms 0",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":0}",
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with a negative interval",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":-1}",
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with a fractional interval",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":1.5}",
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with an interval above JSON_SEQUENCE_MAX",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":9007199254740992}",
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with a null interval",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":null}",
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with a string interval",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":\"1\"}",
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable answering another request",
+      "encoded": "{\"v\":1,\"request\":\"1a2b3c4d5e6f708192a3b4c5d6e7f809\",\"outcome\":\"unavailable\",\"retry_after_ms\":1}",
+      "reason": "request is not the request's id 8c7b6a5948372615f4e3d2c1b0a99887"
+    },
+    {
+      "name": "unavailable with another version",
+      "encoded": "{\"v\":2,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":1}",
+      "reason": "unknown version 2"
+    },
+    {
+      "name": "unavailable without its request",
+      "encoded": "{\"v\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1}",
+      "reason": "missing field request"
+    },
+    {
+      "name": "unavailable beside mailbox_stream_id",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":1,\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\"}",
+      "reason": "unknown field mailbox_stream_id"
+    },
+    {
+      "name": "unavailable beside last_seq 0",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":1,\"last_seq\":0}",
+      "reason": "unknown field last_seq"
+    },
+    {
+      "name": "unavailable beside frames 0",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":1,\"frames\":0}",
+      "reason": "unknown field frames"
+    },
+    {
+      "name": "unavailable beside empty gaps",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"outcome\":\"unavailable\",\"retry_after_ms\":1,\"gaps\":[]}",
+      "reason": "unknown field gaps"
+    },
+    {
+      "name": "a successful page with an unavailable outcome",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"frames\":3,\"gaps\":[],\"outcome\":\"unavailable\",\"retry_after_ms\":1}"
+    },
+    {
+      "name": "a successful page with a retry interval",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"frames\":3,\"gaps\":[],\"retry_after_ms\":0}",
+      "reason": "unknown field retry_after_ms"
+    },
+    {
+      "name": "a successful page with an explicit success outcome",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"frames\":3,\"gaps\":[],\"outcome\":\"success\"}"
+    }
+  ],
+  "encoder_refusals": [
+    {
+      "name": "unavailable beside mailbox_stream_id",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 1,
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "name": "unavailable beside last_seq",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 1,
+        "last_seq": "30"
+      }
+    },
+    {
+      "name": "unavailable beside frames",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 1,
+        "frames": 1
+      }
+    },
+    {
+      "name": "unavailable beside gaps",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 1,
+        "gaps": [{ "kind": "lost", "form": "scalar" }]
+      }
+    },
+    {
+      "name": "a successful page beside a retry interval",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+        "last_seq": "30",
+        "frames": 0,
+        "gaps": [],
+        "retry_after_ms": 1
+      }
+    },
+    {
+      "name": "an unknown outcome",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "busy",
+        "retry_after_ms": 1
+      }
+    },
+    {
+      "name": "unavailable with a zero interval",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 0
+      }
+    },
+    {
+      "name": "unavailable with an interval above JSON_SEQUENCE_MAX",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "outcome": "unavailable",
+        "retry_after_ms": 9007199254740992
+      }
+    },
+    {
+      "name": "unavailable answering another request",
+      "answer": {
+        "request": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+        "outcome": "unavailable",
+        "retry_after_ms": 1
+      }
+    },
+    {
+      "name": "unavailable without an interval",
+      "answer": { "request": "8c7b6a5948372615f4e3d2c1b0a99887", "outcome": "unavailable" }
     }
   ],
   "page_bounds": {

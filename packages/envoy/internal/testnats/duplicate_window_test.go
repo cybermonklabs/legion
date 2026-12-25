@@ -1,6 +1,8 @@
 package testnats_test
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheDuplicateWindowHoldsAcrossASnapshotRestore(t *testing.T) {
@@ -37,12 +40,16 @@ func TestTheDuplicateWindowHoldsAcrossASnapshotRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := js.DeleteStream(ctx, stream); err != nil {
-		t.Fatal(err)
-	}
-	if err := testnats.RestoreStream(ctx, conn, stream, snap); err != nil {
-		t.Fatal(err)
-	}
+	testwait.Until(t, "the restore of "+stream, func() (error, bool) {
+		if err := js.DeleteStream(ctx, stream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			t.Fatal(err)
+		}
+		err := testnats.RestoreStream(ctx, conn, stream, snap)
+		if err != nil && (!errors.Is(err, natsgo.ErrNoResponders) || !strings.HasPrefix(err.Error(), "restore "+stream+": chunk 0: ")) {
+			t.Fatal(err)
+		}
+		return err, err == nil
+	})
 	legacy, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)

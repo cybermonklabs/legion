@@ -419,10 +419,11 @@ type SendRegistration struct {
 }
 
 // SendDeadLetter sends a permanent refusal to the catch-up service's dead-letter intake,
-// envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy's mailbox sequence and the
-// mailbox_stream_id of its frame, by which the service reads the copy itself, and why. The refused
-// copy is passed only once a DeadLetterAnswer says the dead letter is durable, or refuses it with an
-// answer no retry can change (DeadLetterRefused); each attempt has a request id of its own.
+// envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy's mailbox sequence, and the
+// mailbox_stream_id and stored time of its frame, by which the service reads the copy itself, and
+// why. The refused copy is passed only once a DeadLetterAnswer says the dead letter is durable, or
+// refuses it with an answer no retry can change (DeadLetterRefused); each attempt has a request id
+// of its own.
 type SendDeadLetter struct {
 	Context string
 	Request listenerwire.CatchupDeadLetterRequest
@@ -824,8 +825,8 @@ const (
 	TimerRetirement TimerKind = "retirement"
 	// TimerChange is the deadline or retry of a context's first pending follow or unfollow.
 	TimerChange TimerKind = "change"
-	// TimerInherited is the deadline of an inherited read's answer (Periods.CatchupAnswer), or the
-	// retry of a refused or failed one.
+	// TimerInherited is the deadline of an inherited read's answer (Periods.CatchupAnswer), the retry
+	// of a refused or failed one, or Periods.Retry before a page that moved no progress goes again.
 	TimerInherited TimerKind = "inherited"
 )
 

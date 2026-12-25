@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -1248,13 +1249,9 @@ func (r *roleLive) storedWhileDown(items ...stored) {
 	r.clock.Advance(liveReconnect)
 }
 
-// refuse answers role read read unavailable, in the form of the session catch-up read's refusal:
-// the contracts hold no form in which the role service answers an ordered role read unavailable.
-func (svc *roleService) refuse(read roleCall[native.RoleCatchupRequest]) {
+func (svc *roleService) refuse(read roleCall[native.RoleCatchupRequest], ms uint64) {
 	svc.t.Helper()
-	wait := uint64(1000)
-	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupCatchupAnswer{RequestID: read.req.Request,
-		Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait}})
+	data, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.req.Request, Outcome: "unavailable", RetryAfterMs: ms}, read.req)
 	if err != nil {
 		svc.t.Fatal(err)
 	}
@@ -1310,24 +1307,277 @@ func (r *roleLive) wantOwedRead(first int, shown []string, want ...uint64) {
 	}
 }
 
-// libs-v-role-retention-go case 10 on real NATS: 250 copies, 11 to 260, are stored while the
-// connection is down, the session reconnects, no message comes after, and the reconnect's first
-// role read is answered unavailable. The library asks from 10 again once that answer's wait and the
-// retry period have passed, then from 110, 210 and 260, and the host gets every copy once in stored
-// order. Catches: a library that sends no role read after a reconnect, one that ends the read after
-// its first page, which shows 100 copies, and one that ends it at the unavailable answer.
 func TestLibsVRoleRetentionCase10AReconnectsReadGoesOnPastAnUnavailableAnswerToTheTail(t *testing.T) {
 	t.Parallel()
-	r := startPaidHold(t, nil)
-	r.svc.set(func(svc *roleService) { svc.holdReads = true })
-	r.storedWhileDown(copyChain(11, 260, 10)...)
-	r.idle("the reconnect's own read ended", r.svc.stream)
-	first := r.svc.read(2)
-	r.svc.set(func(svc *roleService) { svc.holdReads = false })
-	r.svc.refuse(first)
-	r.countOf(nativeclient.CountReplyRefused, 1)
-	r.clock.Advance(sessionPeriods.CatchupAnswer)
-	r.wantOwedRead(2, copyLines(11, 260), 10, 10, 110, 210, 260)
+	t.Run("250 copies on real NATS", func(t *testing.T) {
+		t.Parallel()
+		inputs, effects := &recorded[nativeclient.Input]{}, &recorded[nativeclient.Effect]{}
+		r := startPaidHold(t, observeRoleCase10(inputs, effects))
+		inject := roleCase10ReplyInjector(r)
+		older := r.svc.read(1)
+		r.svc.set(func(svc *roleService) { svc.holdReads = true })
+		r.storedWhileDown(copyChain(11, 260, 10)...)
+		r.idle("the reconnect's own read ended", r.svc.stream)
+		first := r.svc.read(2)
+		originalDeadline := roleCase10AnswerDeadline(t, effects.all(), first.req.Request)
+		sent := len(effects.all())
+		for i, body := range []string{
+			fmt.Sprintf(`{"v":1,"request":%q,"outcome":"unknown","retry_after_ms":1}`, first.req.Request),
+			fmt.Sprintf(`{"v":1,"request":%q,"outcome":"unavailable","retry_after_ms":0}`, first.req.Request),
+		} {
+			inject(first.req.Request, []byte(body))
+			r.countOf(nativeclient.CountReplyRefused, i+1)
+		}
+		inject(first.req.Request, roleCase10Unavailable(t, older.req, 1))
+		r.countOf(nativeclient.CountReplyRefused, 3)
+		r.flushed(r.s)
+		if n := len(r.svc.reads.all()); n != 2 {
+			t.Fatalf("stale unavailable caused %d role reads, want the pending second read alone", n)
+		}
+		r.nothingShown("after stale unavailable")
+		for _, e := range all[nativeclient.Arm](effects.all()[sent:]) {
+			if e.Timer.Kind == nativeclient.TimerRoleRead {
+				t.Fatalf("a refused wire answer replaced the original answer timer with %+v", e)
+			}
+		}
+		r.svc.refuse(first, 3500)
+		answerAt := awaitRoleUnavailable(t, inputs, first.req.Request)
+		at := answerAt.Add(3500 * time.Millisecond)
+		r.clock.AwaitArmedWhere(t, "the full unavailable retry interval", func(armed []time.Time) bool {
+			return len(armedBetween(armed, at, at.Add(time.Second))) == 1
+		})
+		r.advanceTo(at.Add(-500 * time.Millisecond))
+		r.flushed(r.s)
+		assertRoleCase10Held(t, r, effects.all()[sent:], 2)
+		r.svc.set(func(svc *roleService) { svc.holdReads = false })
+		r.fireWithin("the unavailable retry", at, at.Add(time.Second))
+		retry := r.svc.read(3)
+		if retry.req.Position != 10 || retry.req.Request == first.req.Request || !r.clock.Now().Before(originalDeadline) {
+			t.Fatalf("retry %+v at %s, want a new request from 10 before the original answer timeout %s", retry.req, r.clock.Now(), originalDeadline)
+		}
+		r.wantOwedRead(2, copyLines(11, 260), 10, 10, 110, 210, 260)
+		r.advanceTo(originalDeadline.Add(time.Second))
+		r.flushed(r.s)
+		if n := len(r.svc.reads.all()); n != 6 {
+			t.Fatalf("ended answer timer left %d role reads, want exactly 6 including the start's paid read", n)
+		}
+	})
+	t.Run("the full integer interval on a controlled clock", func(t *testing.T) {
+		t.Parallel()
+		const ceiling = uint64(math.MaxInt64 / int64(time.Millisecond))
+		r := newRoleRig(t, 10)
+		r.items, r.holdReads = copyChain(11, 260, 10), true
+		read := one[nativeclient.SendRoleCatchup](t, r.connect())
+		effects := r.unavailable(read, ceiling+3500)
+		at := r.armedAt(effects, nativeclient.TimerRoleRead)
+		if !at.Equal(r.now.Add(time.Duration(ceiling) * time.Millisecond)) {
+			t.Fatalf("first arm %s, want the largest whole-millisecond runtime interval", at)
+		}
+		effects = r.fireRole(nativeclient.TimerRoleRead, at)
+		none[nativeclient.SendRoleCatchup](t, effects)
+		none[nativeclient.SendTail](t, effects)
+		r.wantShown()
+		at = r.armedAt(effects, nativeclient.TimerRoleRead)
+		if !at.Equal(r.now.Add(3500 * time.Millisecond)) {
+			t.Fatalf("remaining arm %s, want another 3500 ms", at)
+		}
+		none[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at.Add(-time.Nanosecond)))
+		again := one[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at))
+		if again.Request.Position != 10 || again.Request.Request == read.Request.Request {
+			t.Fatalf("retry %+v, want a new request from 10 after both arms", again.Request)
+		}
+		r.holdReads = false
+		r.run(r.serve(again))
+		r.wantShown(copyLines(11, 260)...)
+		none[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, r.now.Add(nativeclient.DefaultCatchupAnswer)))
+	})
+	t.Run("a failed second page on real NATS", func(t *testing.T) {
+		t.Parallel()
+		inputs, effects := &recorded[nativeclient.Input]{}, &recorded[nativeclient.Effect]{}
+		r := startPaidHold(t, observeRoleCase10(inputs, effects))
+		inject := roleCase10ReplyInjector(r)
+		r.svc.set(func(svc *roleService) { svc.holdReads = true })
+		r.storedWhileDown()
+		r.idle("the reconnect's own read ended", r.svc.stream)
+		first := r.svc.read(2)
+		answerRoleCase10(t, first, native.RoleCatchupAnswer{Request: first.req.Request, MailboxStreamID: r.svc.stream, LastSeq: 20, Gaps: []native.FrameGap{scalarGap(native.GapKindExpired, 20)}})
+		second := r.svc.read(3)
+		originalDeadline := roleCase10AnswerDeadline(t, effects.all(), second.req.Request)
+		r.wantShown("gap expired 20")
+		if v := r.roleView(); v.Committed != 10 || v.Passed != 20 || second.req.Position != 20 {
+			t.Fatalf("role view %+v and second page %+v, want committed 10 and released 20", v, second.req)
+		}
+		items := []stored{roleGap(21, 20, native.GapKindExpired, 19), roleCopy(22, 21)}
+		for i, item := range items {
+			msg, err := r.svc.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: second.req.Request, LastSequence: uint64(20 + i)}, item, r.svc.stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.svc.send(msg)
+		}
+		sent := len(effects.all())
+		r.svc.refuse(second, 3500)
+		answerAt := awaitRoleUnavailable(t, inputs, second.req.Request)
+		at := answerAt.Add(3500 * time.Millisecond)
+		r.clock.AwaitArmedWhere(t, "the failed second page's full retry interval", func(armed []time.Time) bool {
+			return len(armedBetween(armed, at, at.Add(time.Second))) == 1
+		})
+		if v := r.roleView(); v.Committed != 10 || v.Passed != 20 || !v.Reading {
+			t.Fatalf("role view %+v after unavailable, want the read still owed from released 20", v)
+		}
+		r.advanceTo(at.Add(-500 * time.Millisecond))
+		r.flushed(r.s)
+		assertRoleCase10Held(t, r, effects.all()[sent:], 3, "gap expired 20")
+		r.fireWithin("the failed second page's retry", at, at.Add(time.Second))
+		retry := r.svc.read(4)
+		if retry.req.Position != 20 || retry.req.Request == second.req.Request {
+			t.Fatalf("retry %+v, want a new request from released 20, not committed 10", retry.req)
+		}
+		inject(second.req.Request, roleCase10Unavailable(t, second.req, 1))
+		r.countOf(nativeclient.CountReplyUnmatched, 1)
+		inject(retry.req.Request, roleCase10Unavailable(t, second.req, 1))
+		r.countOf(nativeclient.CountReplyRefused, 1)
+		msg, err := r.svc.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: second.req.Request, LastSequence: 20}, items[0], r.svc.stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.svc.send(msg)
+		r.countOf(nativeclient.CountStaleFrame, 1)
+		r.flushed(r.s)
+		assertRoleCase10Held(t, r, nil, 4, "gap expired 20")
+		r.svc.set(func(svc *roleService) {
+			svc.items = items
+			svc.holdReads = false
+		})
+		r.svc.serve(retry)
+		r.wantOwedRead(2, []string{"gap expired 20", "gap expired 19", "copy 22"}, 10, 20, 20, 22)
+		r.noRecordNames(19, 20, 21)
+		if v := r.roleView(); v.Committed != 10 || v.Passed != 22 {
+			t.Fatalf("role view %+v, want released 22 with no committed move before a receipt", v)
+		}
+		r.advanceTo(originalDeadline.Add(time.Second))
+		r.flushed(r.s)
+		if n := len(r.svc.reads.all()); n != 5 {
+			t.Fatalf("ended second-page answer timer left %d role reads, want exactly 5", n)
+		}
+	})
+}
+
+func roleCase10ReplyInjector(r *roleLive) func(string, []byte) {
+	t := r.t
+	t.Helper()
+	peerCtx, err := liveToken.ContextID(peerSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := native.RoleCatchupSubject(peerSession, peerCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.conn.Subscribe(subject, func(msg *nats.Msg) {
+		if err := msg.Respond(msg.Data); err != nil {
+			t.Errorf("inject the role answer through a fresh service route: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, subject)
+	peer := r.cluster.Connect(t, 1, r.cluster.Session(t, peerSession, peerCtx))
+	roleSubject, err := native.RoleCatchupSubject(liveSession, r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(request string, body []byte) {
+		t.Helper()
+		sent := awaitRecorded(t, "the role request's original client reply token", r.rules.tap.carried, func(all []carried) (wireMessage, bool) {
+			for _, msg := range sentOn(all, roleSubject) {
+				req, err := native.DecodeRoleCatchupRequest(msg.body)
+				if err == nil && req.Request == request {
+					return msg, true
+				}
+			}
+			return wireMessage{}, false
+		})
+		if err := peer.PublishMsg(&nats.Msg{Subject: subject, Reply: sent.reply, Data: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func roleCase10Unavailable(t *testing.T, req native.RoleCatchupRequest, ms uint64) []byte {
+	t.Helper()
+	body, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: req.Request, Outcome: "unavailable", RetryAfterMs: ms}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func observeRoleCase10(inputs *recorded[nativeclient.Input], effects *recorded[nativeclient.Effect]) func(*nativeclient.SessionConfig) {
+	return func(cfg *nativeclient.SessionConfig) {
+		cfg.Periods.RoleAnswer = time.Hour
+		nativeclient.StepWith(cfg, func(m *nativeclient.Machine, in nativeclient.Input) []nativeclient.Effect {
+			out := m.Step(in)
+			for _, e := range out {
+				effects.add(e)
+			}
+			inputs.add(in)
+			return out
+		})
+	}
+}
+
+func awaitRoleUnavailable(t *testing.T, inputs *recorded[nativeclient.Input], request string) time.Time {
+	t.Helper()
+	return awaitRecorded(t, "the matching unavailable answer on the session loop", inputs, func(all []nativeclient.Input) (time.Time, bool) {
+		for _, in := range all {
+			if in, ok := in.(nativeclient.RoleCatchupAnswer); ok && in.Answer.Request == request && in.Answer.Outcome == "unavailable" {
+				return in.Now, true
+			}
+		}
+		return time.Time{}, false
+	})
+}
+
+func assertRoleCase10Held(t *testing.T, r *roleLive, effects []nativeclient.Effect, reads int, shown ...string) {
+	t.Helper()
+	none[nativeclient.SendTail](t, effects)
+	none[nativeclient.SendRoleCatchup](t, effects)
+	if n := len(r.svc.reads.all()); n != reads {
+		t.Fatalf("role service took %d reads before the retry deadline, want %d", n, reads)
+	}
+	if got := r.lines(false); !slices.Equal(got, shown) {
+		t.Fatalf("host saw %q before a successful whole page, want %q", got, shown)
+	}
+	r.wantRepeats()
+}
+
+func answerRoleCase10(t *testing.T, read roleCall[native.RoleCatchupRequest], answer native.RoleCatchupAnswer) {
+	t.Helper()
+	data, err := native.EncodeRoleCatchupAnswer(answer, read.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := read.msg.Respond(data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func roleCase10AnswerDeadline(t *testing.T, effects []nativeclient.Effect, request string) time.Time {
+	t.Helper()
+	sent := false
+	for _, e := range effects {
+		switch e := e.(type) {
+		case nativeclient.SendRoleCatchup:
+			sent = e.Request.Request == request
+		case nativeclient.Arm:
+			if sent && e.Timer.Kind == nativeclient.TimerRoleRead {
+				return e.At
+			}
+		}
+	}
+	t.Fatalf("request %s has no original answer deadline", request)
+	return time.Time{}
 }
 
 // libs-v-role-retention-go case 11 on real NATS: case 10's 250 copies are stored before the

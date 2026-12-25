@@ -203,6 +203,34 @@ func TestLibsVMergedViewAQuietRestoredMailboxTakesItsIdentityBeforeItsNewMarker(
 				t.Fatalf("before a new marker the restored view is %+v and the agent saw %v", before, x.h.agentShown())
 			}
 			x.settled(t, s, x.tap)
+			var reset *native.NativePosition
+			for _, p := range positionsWritten(t, x.tap.carried.all(), x.ctx) {
+				if p.MailboxStreamID == identity {
+					reset = &p
+					break
+				}
+			}
+			if reset == nil || reset.MailboxSeq != 0 || reset.ReadSeq != 0 || reset.AccountedSeq != 0 || !reset.AccountedAt.IsZero() || reset.Activated {
+				t.Fatalf("the first position under restored identity %s is %+v, want zero cursors, no watermark and no activation before reading the retained mailbox", identity, reset)
+			}
+			accounted := false
+			for _, p := range positionsWritten(t, x.tap.carried.all(), x.ctx) {
+				if p.MailboxStreamID != identity {
+					continue
+				}
+				if p.MailboxSeq != 0 || p.Activated || p.SourceStreamID != "" || p.SourceSeq != 0 {
+					t.Fatalf("preactivation position under restored identity %s is %+v, want mailbox_seq 0, no activation and no source pair", identity, p)
+				}
+				if kept && p.ReadSeq == 40 && p.Outcome != native.OutcomeAccounted {
+					t.Fatalf("retained marker's position %+v, want outcome accounted", p)
+				}
+				if p.ReadSeq == wantTail && p.AccountedSeq == wantTail && !p.AccountedAt.IsZero() && p.Outcome == native.OutcomeAccounted {
+					accounted = true
+				}
+			}
+			if !accounted {
+				t.Fatalf("no accounted position under restored identity %s reached read_seq and accounted_seq %d with mailbox_seq 0", identity, wantTail)
+			}
 			marker := storeRestoreMarker(t, x.liveRig, x.pair.Seq)
 			if marker != 5001 {
 				t.Fatalf("rebuilt marker %d, want 5001", marker)

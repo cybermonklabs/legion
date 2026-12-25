@@ -52,6 +52,8 @@ type RoleCatchupRequest struct {
 
 type RoleCatchupAnswer struct {
 	Request         string
+	Outcome         string
+	RetryAfterMs    uint64
 	MailboxStreamID string
 	// LastSeq is the end of the range that the page read, its markers and its expired copies
 	// included, so it can be above the page's last frame.
@@ -444,6 +446,19 @@ func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAns
 		return RoleCatchupAnswer{}, fmt.Errorf("native: role catch-up answer: the request names no role mailbox: %w", err)
 	}
 	r := readRecord("role catch-up answer", raw, 0)
+	if r.has("outcome") {
+		answer := RoleCatchupAnswer{
+			Outcome: r.matching("outcome", func(outcome string) bool { return outcome == "unavailable" }, "unavailable"),
+		}
+		r.keys([]string{"v", "request", "outcome", "retry_after_ms"})
+		r.version(CatchupFormVersion)
+		answer.Request = r.matching("request", func(id string) bool { return id == req.Request }, "the request's id "+req.Request)
+		answer.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
+		if err := r.failed(); err != nil {
+			return RoleCatchupAnswer{}, err
+		}
+		return answer, nil
+	}
 	r.keys([]string{"v", "request", "mailbox_stream_id", "last_seq", "frames", "gaps"})
 	r.version(CatchupFormVersion)
 	answer := RoleCatchupAnswer{
@@ -477,6 +492,24 @@ func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAns
 }
 
 func EncodeRoleCatchupAnswer(a RoleCatchupAnswer, req RoleCatchupRequest) ([]byte, error) {
+	if a.Outcome != "" {
+		if a.Outcome != "unavailable" {
+			return nil, fmt.Errorf("native: role catch-up answer: unknown outcome %q", a.Outcome)
+		}
+		if a.MailboxStreamID != "" || a.LastSeq != 0 || a.Frames != 0 || len(a.Gaps) != 0 {
+			return nil, fmt.Errorf("native: role catch-up answer: success fields beside unavailable")
+		}
+		out := append(appendFormHead(a.Request), `,"outcome":"unavailable","retry_after_ms":`...)
+		out = strconv.AppendUint(out, a.RetryAfterMs, 10)
+		out = append(out, '}')
+		if _, err := DecodeRoleCatchupAnswer(out, req); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	if a.RetryAfterMs != 0 {
+		return nil, fmt.Errorf("native: role catch-up answer: retry_after_ms beside success")
+	}
 	out := append(appendFormHead(a.Request), `,"mailbox_stream_id":`...)
 	out = AppendJSONString(out, a.MailboxStreamID)
 	out = append(out, `,"last_seq":`...)

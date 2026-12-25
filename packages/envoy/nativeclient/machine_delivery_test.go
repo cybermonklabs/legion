@@ -143,21 +143,21 @@ func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) 
 	effects = r.inForce(r.live(r.catchRegistration(id, r.mailbox, 15, 0, 4)), pair, 20, r.now)
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.ReportGap](t, effects)
-	if v := r.view(); v.Activated || v.ReadSeq != 15 || v.MailboxSeq != 15 {
-		t.Fatalf("view %+v, want registration 4's marker 15 passed and no activation", v)
+	if v := r.view(); v.Activated || v.ReadSeq != 15 || v.MailboxSeq != 0 {
+		t.Fatalf("view %+v, want registration 4's marker 15 passed with mailbox_seq 0 and no activation", v)
 	}
 	w, _ := r.accounted(effects)
-	if p := w.Position; p.RegistrationSeq != 9 || p.ReadSeq != 15 || p.MailboxSeq != 15 || p.SourceStreamID != "" || p.SourceSeq != 0 {
-		t.Fatalf("marker 15's write %+v, want registration 9 at read_seq and mailbox_seq 15 with the empty source pair", p)
+	if p := w.Position; p.RegistrationSeq != 9 || p.ReadSeq != 15 || p.MailboxSeq != 0 || p.SourceStreamID != "" || p.SourceSeq != 0 {
+		t.Fatalf("marker 15's write %+v, want registration 9 at read_seq 15 with mailbox_seq 0 and the empty source pair", p)
 	}
 	w, _ = r.handled(r.live(r.catchCopy(id, r.siblingMailbox, 21, 15)))
-	if w.Position.RegistrationSeq != 9 || w.Position.ReadSeq != 21 || w.Position.MailboxSeq != 15 {
-		t.Fatalf("position %+v, want registration 9 with read_seq 21", w.Position)
+	if w.Position.RegistrationSeq != 9 || w.Position.ReadSeq != 21 || w.Position.MailboxSeq != 0 {
+		t.Fatalf("position %+v, want registration 9 with read_seq 21 and mailbox_seq 0", w.Position)
 	}
 	// The marker of registration 7, another earlier one, which fan-out wrote after the captured tail.
 	effects = r.inForce(r.live(r.catchRegistration(id, r.mailbox, 22, 21, 7)), pair, 20, r.now)
-	if v := r.view(); v.Activated || v.ReadSeq != 22 || v.MailboxSeq != 22 {
-		t.Fatalf("view %+v, want registration 7's marker 22 passed and no activation", v)
+	if v := r.view(); v.Activated || v.ReadSeq != 22 || v.MailboxSeq != 0 {
+		t.Fatalf("view %+v, want registration 7's marker 22 passed with mailbox_seq 0 and no activation", v)
 	}
 	r.accounted(effects)
 	effects = r.live(r.catchRegistration(id, r.mailbox, 23, 22, 9))
@@ -202,13 +202,13 @@ func TestARestoredContextActivatesOnTheMarkerOfItsPositionsRegistration(t *testi
 	effects := r.inForce(r.live(r.catchRegistration(id, r.mailbox, 4, 3, 2)), native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, 3, t0)
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.ReportGap](t, effects)
-	if v := r.view(); v.Activated || v.ReadSeq != 4 || v.MailboxSeq != 4 {
-		t.Fatalf("view %+v, want registration 2's marker 4 passed and no activation", v)
+	if v := r.view(); v.Activated || v.ReadSeq != 4 || v.MailboxSeq != 3 {
+		t.Fatalf("view %+v, want registration 2's marker 4 passed with mailbox_seq 3 and no activation", v)
 	}
 	r.accounted(effects)
 	w, _ := r.handled(r.live(r.catchCopy(id, r.siblingMailbox, 5, 4)))
-	if w.Position.RegistrationSeq != registrationSeq || w.Position.ReadSeq != 5 || w.Position.MailboxSeq != 4 {
-		t.Fatalf("position %+v, want registration %d with read_seq 5", w.Position, registrationSeq)
+	if w.Position.RegistrationSeq != registrationSeq || w.Position.ReadSeq != 5 || w.Position.MailboxSeq != 3 {
+		t.Fatalf("position %+v, want registration %d with read_seq 5 and mailbox_seq 3", w.Position, registrationSeq)
 	}
 	effects = r.live(r.catchRegistration(id, r.mailbox, 6, 5, registrationSeq))
 	if v := r.view(); !v.Activated || v.ReadSeq != 6 || v.MailboxSeq != 6 {
@@ -276,6 +276,40 @@ func TestAnAlreadyAppliedCopyAdvancesPastItAsARepeat(t *testing.T) {
 	}
 }
 
+func TestAnOwnCopyHandledBeforeActivationMovesTheMailboxAndSourcePositions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		outcome nativeclient.HostOutcome
+		want    native.PositionOutcome
+		repeats uint64
+	}{
+		{nativeclient.HostApplied, native.OutcomeHandled, 0},
+		{nativeclient.HostAlreadyApplied, native.OutcomeRepeat, 1},
+	} {
+		t.Run(string(tc.outcome), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, withPosition(3, 3))
+			id := r.connect(3).Request.RequestID
+			d := one[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 4, 3)))
+			if v := r.view(); v.MailboxSeq != 3 || v.ReadSeq != 3 || v.SourceSeq != 3 || v.Activated {
+				t.Fatalf("view %+v, want no progress before the host answers", v)
+			}
+			w := one[nativeclient.WritePosition](t, r.host(d.Ticket, tc.outcome))
+			want := *positionAt(r.ctx, 4, 4)
+			want.AccountedSeq, want.Outcome, want.Repeats = 3, tc.want, tc.repeats
+			if w.Position != want {
+				t.Fatalf("host answer wrote %+v, want %+v before activation", w.Position, want)
+			}
+			r.written(w.Write)
+			w, _ = r.accounted(r.live(r.catchRegistration(id, r.mailbox, 5, 4, registrationSeq)))
+			want.MailboxSeq, want.ReadSeq, want.Activated, want.Outcome = 5, 5, true, native.OutcomeAccounted
+			if w.Position != want {
+				t.Fatalf("activation marker wrote %+v, want %+v with the handled copy's source pair", w.Position, want)
+			}
+		})
+	}
+}
+
 // Rule 6, host delivery: a host that answers wait or error moves nothing; the same copy goes to
 // the host again after Periods.Retry, under a new ticket, and an answer to the old ticket changes
 // nothing. The bug it catches is a client that advances the position past a copy the host could
@@ -323,63 +357,141 @@ func TestACopyOfAnotherMailboxAdvancesReadSeqOnly(t *testing.T) {
 	}
 }
 
-// Rule 7, markers and gaps: a gap marker is shown to the host as a gap, never as a message, and
-// passes with outcome gap once the host holds it; a rebuild_complete marker passes with no host at
-// all. The bug it catches is a client that hands the host a gap as a message, or that moves past
-// a gap the host never saw.
 func TestAGapMarkerIsReportedAsAGapAndPassesWithOutcomeGap(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, activatedAt(3))
-	id := r.connect(3).Request.RequestID
-	effects := r.live(serviceFrame(t, gapHeader(streamA, native.GapKindRepositoryWithheld), r.mailbox, 4, streamA, id, 3, nil))
-	none[nativeclient.Deliver](t, effects)
-	g := one[nativeclient.ReportGap](t, effects)
-	want := nativeclient.Gap{Kind: native.GapKindRepositoryWithheld, MailboxStreamID: streamA, MailboxSubject: r.mailbox, MailboxSeq: 4}
-	if !reflect.DeepEqual(g.Gap, want) {
-		t.Fatalf("gap %+v, want %+v", g.Gap, want)
-	}
-	if v := r.view(); v.MailboxSeq != 3 {
-		t.Fatalf("view %+v, want the position unmoved until the host holds the gap", v)
-	}
-	w := one[nativeclient.WritePosition](t, r.host(g.Ticket, nativeclient.HostApplied))
-	if p := w.Position; p.Outcome != native.OutcomeGap || p.MailboxSeq != 4 || p.ReadSeq != 4 {
-		t.Fatalf("position %+v, want the gap passed at 4 with outcome gap", p)
-	}
-
-	effects = r.written(w.Write)
-	effects = append(effects, r.live(serviceFrame(t, rebuildMarkerHeader(streamA), r.mailbox, 5, streamA, id, 4, nil))...)
-	none[nativeclient.Deliver](t, effects)
-	none[nativeclient.ReportGap](t, effects)
-	if v := r.view(); v.ReadSeq != 5 || v.MailboxSeq != 5 {
-		t.Fatalf("view %+v, want the rebuild_complete marker passed at 5", v)
+	for _, tc := range []struct {
+		name       string
+		active     bool
+		mailboxSeq uint64
+	}{
+		{"before activation", false, 4},
+		{"after activation", true, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			configure := withPosition(3, 3)
+			if tc.active {
+				configure = activatedAt(3)
+			}
+			r := newRig(t, configure)
+			id := r.connect(3).Request.RequestID
+			effects := r.live(serviceFrame(t, gapHeader(streamA, native.GapKindRepositoryWithheld), r.mailbox, 4, streamA, id, 3, nil))
+			none[nativeclient.Deliver](t, effects)
+			g := one[nativeclient.ReportGap](t, effects)
+			want := nativeclient.Gap{Kind: native.GapKindRepositoryWithheld, MailboxStreamID: streamA, MailboxSubject: r.mailbox, MailboxSeq: 4}
+			if !reflect.DeepEqual(g.Gap, want) {
+				t.Fatalf("gap %+v, want %+v", g.Gap, want)
+			}
+			if v := r.view(); v.MailboxSeq != 3 || v.ReadSeq != 3 || v.Activated != tc.active {
+				t.Fatalf("view %+v, want the position unmoved until the host holds the gap", v)
+			}
+			w := one[nativeclient.WritePosition](t, r.host(g.Ticket, nativeclient.HostApplied))
+			wantPosition := *positionAt(r.ctx, 4, 4)
+			wantPosition.SourceSeq, wantPosition.AccountedSeq, wantPosition.Activated, wantPosition.Outcome = 3, 3, tc.active, native.OutcomeGap
+			if w.Position != wantPosition {
+				t.Fatalf("recorded gap wrote %+v, want %+v", w.Position, wantPosition)
+			}
+			effects = r.written(w.Write)
+			effects = append(effects, r.live(serviceFrame(t, rebuildMarkerHeader(streamA), r.mailbox, 5, streamA, id, 4, nil))...)
+			none[nativeclient.Deliver](t, effects)
+			none[nativeclient.ReportGap](t, effects)
+			w = one[nativeclient.WritePosition](t, effects)
+			wantPosition.MailboxSeq, wantPosition.ReadSeq, wantPosition.Outcome = tc.mailboxSeq, 5, native.OutcomeAccounted
+			if w.Position != wantPosition {
+				t.Fatalf("no-host marker after the recorded gap wrote %+v, want %+v", w.Position, wantPosition)
+			}
+			r.written(w.Write)
+		})
 	}
 }
 
-// Rule 7, markers and gaps: a marker that carries nothing for the host, here a rebuild_complete
-// after activation, passes with no host at all and is written at once with outcome accounted:
-// read_seq and mailbox_seq at the marker, and the source pair and watermark of the
-// record before it kept. The next frame waits for that write, as it waits for any other. The bugs
-// it catches are a client that holds the marker's move until the next copy's write, so the stored
-// position stays behind a marker it passed for as long as no copy follows; one that writes it as
-// handled, a receipt for no copy; one that drops the source pair, the highest source the context
-// handled; and one that hands the host the next copy before the marker's write is durable.
 func TestAMarkerIsWrittenWithOutcomeAccountedAndKeepsTheSourcePair(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, activatedAt(3))
-	id := r.connect(3).Request.RequestID
-	effects := r.live(serviceFrame(t, rebuildMarkerHeader(streamA), r.mailbox, 4, streamA, id, 3, nil))
-	none[nativeclient.Deliver](t, effects)
-	none[nativeclient.ReportGap](t, effects)
-	w := one[nativeclient.WritePosition](t, effects)
-	want := *activatedPosition(r.ctx, 3)
-	want.MailboxSeq, want.ReadSeq, want.Outcome = 4, 4, native.OutcomeAccounted
-	if w.Position != want {
-		t.Fatalf("marker 4's write %+v, want %+v: read_seq and mailbox_seq at the marker, the source pair and watermark kept, outcome accounted", w.Position, want)
+	for _, tc := range []struct {
+		name       string
+		active     bool
+		sibling    bool
+		mailboxSeq uint64
+	}{
+		{"own before activation", false, false, 3},
+		{"own after activation", true, false, 4},
+		{"sibling before activation", false, true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			configure := withPosition(3, 3)
+			if tc.active {
+				configure = activatedAt(3)
+			}
+			r := newRig(t, configure)
+			id := r.connect(3).Request.RequestID
+			mailbox := r.mailbox
+			if tc.sibling {
+				mailbox = r.siblingMailbox
+			}
+			effects := r.live(serviceFrame(t, rebuildMarkerHeader(streamA), mailbox, 4, streamA, id, 3, nil))
+			none[nativeclient.Deliver](t, effects)
+			none[nativeclient.ReportGap](t, effects)
+			w := one[nativeclient.WritePosition](t, effects)
+			want := *positionAt(r.ctx, tc.mailboxSeq, 4)
+			want.SourceSeq, want.AccountedSeq, want.Activated, want.Outcome = 3, 3, tc.active, native.OutcomeAccounted
+			if w.Position != want {
+				t.Fatalf("marker 4's write %+v, want %+v with the source pair and watermark kept", w.Position, want)
+			}
+			none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 5, 4)))
+			d := one[nativeclient.Deliver](t, r.written(w.Write))
+			if d.Copy.MailboxSeq != 5 {
+				t.Fatalf("delivered %+v, want copy 5 once the marker's write is durable", d.Copy)
+			}
+			w = one[nativeclient.WritePosition](t, r.host(d.Ticket, nativeclient.HostApplied))
+			want.MailboxSeq, want.ReadSeq, want.SourceSeq, want.Outcome = 5, 5, 5, native.OutcomeHandled
+			if w.Position != want {
+				t.Fatalf("copy 5's write %+v, want %+v after host handling", w.Position, want)
+			}
+			r.written(w.Write)
+		})
 	}
+}
 
-	none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 5, 4)))
-	if d := one[nativeclient.Deliver](t, r.written(w.Write)); d.Copy.MailboxSeq != 5 {
-		t.Fatalf("delivered %+v, want copy 5 once the marker's write is durable", d.Copy)
+func TestAWithheldCopyMovesTheOwnMailboxOnlyAfterActivation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		active     bool
+		mailboxSeq uint64
+	}{
+		{"before", false, 3},
+		{"after", true, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			configure := withPosition(3, 3)
+			if tc.active {
+				configure = activatedAt(3)
+			}
+			r := newRig(t, configure)
+			id := r.connect(4).Request.RequestID
+			effects := r.live(cellWithheld(t, r, id, 4, 3))
+			none[nativeclient.Deliver](t, effects)
+			none[nativeclient.ReportGap](t, effects)
+			w := one[nativeclient.WritePosition](t, effects)
+			want := *positionAt(r.ctx, tc.mailboxSeq, 4)
+			want.SourceSeq, want.AccountedSeq, want.Activated, want.Outcome = 3, 3, tc.active, native.OutcomeGap
+			if w.Position != want {
+				t.Fatalf("withheld copy wrote %+v, want %+v without host handling", w.Position, want)
+			}
+			r.written(w.Write)
+			r.now = t0.Add(time.Hour)
+			effects = r.readDone(id, 4, 4)
+			if got := one[nativeclient.WithheldCopies](t, effects); got.Context != r.ctx || got.Count != 1 {
+				t.Fatalf("withheld notice %+v, want one withheld copy for request %s", got, id)
+			}
+			w, _ = r.accounted(effects)
+			want.AccountedSeq, want.AccountedAt, want.Outcome = 4, r.now, native.OutcomeAccounted
+			if w.Position != want {
+				t.Fatalf("completed read wrote %+v, want %+v with the own mailbox floor kept", w.Position, want)
+			}
+		})
 	}
 }
 
@@ -409,22 +521,22 @@ func (r *rig) replacedRead(through *uint64) string {
 	return read.RequestID
 }
 
-// restoredMarker passes the marker with header stored at seq of the context's own mailbox under
-// streamB, a frame of read id chained to last, and requires it passed with nothing counted, the
-// context activated after it or not, and its write, outcome accounted at read_seq and mailbox_seq
-// seq with the source pair kept, confirmed.
 func (r *rig) restoredMarker(id string, stored map[string][]string, seq, last uint64, activated bool) {
 	r.t.Helper()
 	before := r.view()
 	effects := r.live(serviceFrame(r.t, stored, r.mailbox, seq, streamB, id, last, nil))
+	mailboxSeq := before.MailboxSeq
+	if activated {
+		mailboxSeq = seq
+	}
 	none[nativeclient.Deliver](r.t, effects)
 	wantCounts(r.t, effects)
-	if v := r.view(); v.ReadSeq != seq || v.MailboxSeq != seq || v.Activated != activated {
-		r.t.Fatalf("view %+v after marker %d, want it passed and the context activated %t", v, seq, activated)
+	if v := r.view(); v.ReadSeq != seq || v.MailboxSeq != mailboxSeq || v.Activated != activated {
+		r.t.Fatalf("view %+v after marker %d, want read_seq %d, mailbox_seq %d and activated %t", v, seq, seq, mailboxSeq, activated)
 	}
 	w, _ := r.accounted(effects)
-	if p := w.Position; p.ReadSeq != seq || p.MailboxSeq != seq || p.SourceStreamID != before.SourceStreamID || p.SourceSeq != before.SourceSeq {
-		r.t.Fatalf("marker %d's write %+v, want read_seq and mailbox_seq %d with the source pair %s/%d kept", seq, p, seq, before.SourceStreamID, before.SourceSeq)
+	if p := w.Position; p.ReadSeq != seq || p.MailboxSeq != mailboxSeq || p.SourceStreamID != before.SourceStreamID || p.SourceSeq != before.SourceSeq {
+		r.t.Fatalf("marker %d's write %+v, want read_seq %d, mailbox_seq %d with the source pair %s/%d kept", seq, p, seq, mailboxSeq, before.SourceStreamID, before.SourceSeq)
 	}
 }
 
@@ -586,5 +698,49 @@ func TestARetentionGapAReadNamesGoesBeforeItsCopiesFromFirstSeq(t *testing.T) {
 	none[nativeclient.WritePosition](t, effects)
 	if next := one[nativeclient.Deliver](t, effects); next.Copy.MailboxSeq != 5 {
 		t.Fatalf("delivered %+v, want copy 5 after the gap", next.Copy)
+	}
+}
+
+func TestARetentionGapOnAnExcludedSiblingSurvivesActivation(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, withPosition(3, 3))
+	id := r.connect(6).Request.RequestID
+	marker := one[nativeclient.WritePosition](t, r.live(r.catchRegistration(id, r.mailbox, 4, 3, registrationSeq)))
+	sibling := r.catchCopy(id, r.siblingMailbox, 5, 4)
+	sibling.header[native.HeaderGapKind] = []string{native.GapKindRetention}
+	sibling.header[native.HeaderGapFirstSeq] = []string{"5"}
+	none[nativeclient.ReportGap](t, r.live(sibling))
+	none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 6, 5)))
+	r.readDone(id, 6, 6)
+
+	effects := r.written(marker.Write)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	gap := one[nativeclient.ReportGap](t, effects)
+	want := nativeclient.Gap{Kind: native.GapKindRetention, MailboxStreamID: streamA, FirstSeq: 5}
+	if !reflect.DeepEqual(gap.Gap, want) {
+		t.Fatalf("gap %+v, want the merged attempt's retention gap %+v", gap.Gap, want)
+	}
+	if v := r.view(); !v.Activated || v.MailboxSeq != 4 || v.ReadSeq != 4 || v.SourceSeq != 3 {
+		t.Fatalf("position changed before the retention report succeeded: %+v", v)
+	}
+	effects = r.host(gap.Ticket, nativeclient.HostWait)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	retry := one[nativeclient.ReportGap](t, r.fire(nativeclient.TimerHost, r.armedAt(effects, nativeclient.TimerHost)))
+	if !reflect.DeepEqual(retry.Gap, want) {
+		t.Fatalf("retried gap %+v, want %+v", retry.Gap, want)
+	}
+	effects = r.host(retry.Ticket, nativeclient.HostApplied)
+	none[nativeclient.ReportGap](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	wantCounts(t, effects, nativeclient.CountNotInView)
+	copy := one[nativeclient.Deliver](t, effects)
+	if copy.Copy.MailboxSubject != r.mailbox || copy.Copy.MailboxSeq != 6 {
+		t.Fatalf("delivered %+v, want own copy 6 and no sibling copy", copy.Copy)
+	}
+	w, _ := r.handled(effects)
+	if p := w.Position; p.MailboxSeq != 6 || p.ReadSeq != 6 || p.SourceSeq != 6 || p.Outcome != native.OutcomeHandled {
+		t.Fatalf("position %+v, want only the host-handled own copy's progress", p)
 	}
 }

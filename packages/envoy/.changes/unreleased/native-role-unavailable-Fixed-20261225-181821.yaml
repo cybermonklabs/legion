@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Native Go role reads accept unavailable answers without a mailbox identity check or releasing
+  the failed page. The owed read retries under a new request id from its current released head.
+  Retry intervals retain their full integer length across bounded timer arms, including intervals
+  longer than time.Duration can hold. A reconnect keeps a known unavailable wait until it elapses.
+time: 2026-12-25T18:18:21Z

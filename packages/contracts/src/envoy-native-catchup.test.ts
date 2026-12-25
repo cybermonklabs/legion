@@ -23,6 +23,7 @@ import {
   inheritedReadPageTake,
   type PredecessorSeq,
   progressReportWithin,
+  type RoleCatchupAnswer,
   type RoleCatchupRequest,
 } from "./envoy-native-catchup";
 import { gapRangeDigest, SEQUENCE_MAX } from "./envoy-native-digest";
@@ -166,6 +167,7 @@ const role = read<{
     request: RoleRequestVector;
     encoded: string;
   }[];
+  encoder_refusals: { name: string; answer: unknown }[];
   request_refusals: RefusalVector[];
   frames: FrameVector[];
   answers: { name: string; request?: RoleRequestVector; encoded: string; answer: unknown }[];
@@ -459,8 +461,12 @@ describe("TestRoleCatchupVectors", () => {
     }
     const last = role.answers[0];
     if (last === undefined) throw new Error("no role answer");
-    const { frames, last_seq } = decodeRoleCatchupAnswer(last.encoded, roleRequest(first.request));
-    expect({ frames, last_seq }).toEqual({ frames: role.frames.length, last_seq: previous });
+    const decoded = decodeRoleCatchupAnswer(last.encoded, roleRequest(first.request));
+    if (decoded.outcome === "unavailable") throw new Error("no role page");
+    expect({ frames: decoded.frames, last_seq: decoded.last_seq }).toEqual({
+      frames: role.frames.length,
+      last_seq: previous,
+    });
   });
   for (const vector of role.answers) {
     test(vector.name, () => {
@@ -473,6 +479,7 @@ describe("TestRoleCatchupVectors", () => {
         vector.answer
       );
       expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
+      if (decoded.outcome === "unavailable") return;
       for (const gap of decoded.gaps) {
         expect(gap).not.toHaveProperty("copy");
         expect(gap).not.toHaveProperty("publication_digest");
@@ -505,6 +512,18 @@ describe("TestRoleCatchupVectors", () => {
       expect(refusalOf(() => decodeRoleCatchupAnswer(body, roleRequest(first.request)))).toEndWith(
         vector.reason ?? ""
       );
+    });
+  }
+  for (const vector of role.encoder_refusals) {
+    test(`refuses encoding ${vector.name}`, () => {
+      const first = role.requests[0];
+      if (first === undefined) throw new Error("no role request");
+      const value = vector.answer as Record<string, unknown>;
+      const answer = {
+        ...value,
+        ...("last_seq" in value ? { last_seq: BigInt(value.last_seq as string) } : {}),
+      } as unknown as RoleCatchupAnswer;
+      expect(() => encodeRoleCatchupAnswer(answer, roleRequest(first.request))).toThrow();
     });
   }
 });
@@ -551,6 +570,7 @@ describe("TestRoleCatchupPageBoundVectors", () => {
       const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
       expect(asVector(decoded)).toEqual(vector.answer);
       expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
+      if (decoded.outcome === "unavailable") throw new Error("no bounded role page");
       const page = role.frames.slice(0, req.max_frames);
       const tail = role.frames[role.frames.length - 1];
       if (tail === undefined) throw new Error("no role frame");
