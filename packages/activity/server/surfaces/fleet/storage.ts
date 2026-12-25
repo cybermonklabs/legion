@@ -11,9 +11,9 @@ import {
   spendBucketMs,
 } from "./transcripts";
 
-// A host's data is behind when its newest import started longer ago than this before the cut, or
-// when its newest record is this much older than that start.
-export const behindMs = 60 * 60_000;
+// A host's data is stale when its newest import started longer ago than this before the cut, or
+// when its newest imported record is this much older than that start. Quiet agents look the same.
+export const staleMs = 60 * 60_000;
 const unranked = Number.MAX_SAFE_INTEGER;
 
 // fleet_member_spend and fleet_spend_members outlive a generation: a refresh replaces only the
@@ -23,8 +23,8 @@ export const migrations: readonly Migration[] = [
     id: "fleet.001",
     sql: `
     CREATE TABLE fleet_snapshot (generation TEXT PRIMARY KEY, observed_at INTEGER NOT NULL,
-      coverage TEXT NOT NULL, imports TEXT NOT NULL, call_from INTEGER NOT NULL,
-      call_to INTEGER NOT NULL) STRICT;
+      roster_state TEXT NOT NULL, coverage TEXT NOT NULL, imports TEXT NOT NULL,
+      call_from INTEGER NOT NULL, call_to INTEGER NOT NULL) STRICT;
     CREATE TABLE fleet_nodes (
       host TEXT NOT NULL, id TEXT NOT NULL, batch INTEGER NOT NULL,
       parent_host TEXT, parent_id TEXT, root_host TEXT NOT NULL, root_id TEXT NOT NULL,
@@ -74,8 +74,10 @@ const titleOf = ({ title, id }: { title: string | null; id: string }) =>
   title?.trim() || `Session …${id.slice(-6)}`;
 const reference = ({ record: { host, id }, title }: Node) => ({ host, id, title });
 function starter(first: FleetTranscript["first"]): FleetRow["starter"] {
-  return first?.starter ? { at: atIso(first.at), by: first.starter } : null;
+  return first?.starter ? { at: atIso(first.at), kind: first.starter } : null;
 }
+const firstEvent = (first: FleetTranscript["first"]) =>
+  first && { at: atIso(first.at), kind: first.kind };
 
 function connect(sessions: FleetTranscript[]): Map<string, Node> {
   const nodes = new Map<string, Node>();
@@ -131,25 +133,35 @@ export function prepareFleetWrite(
   const newestByHost = new Map(
     transcripts.imports.map(({ host, newestRecord }) => [host, newestRecord])
   );
+  const unlinked = new Set(transcripts.unlinked.map(key));
   const roster = runtime.placements.map((placement) => {
     const node = nodes.get(key(placement)) ?? mapped.get(key(placement)) ?? null;
     const record = node?.record;
+    const reads = record?.reads ?? { records: true, calls: true };
     const recorded = record?.activity;
     const call = record?.call;
-    const latest = Math.max(recorded?.at ?? -Infinity, call?.at ?? -Infinity);
+    const latest = reads.records
+      ? Math.max(recorded?.at ?? -Infinity, call?.at ?? -Infinity)
+      : -Infinity;
     const newest = record ? (newestByHost.get(record.host) ?? null) : null;
     const { startedAt: _started, ...fields } = placement;
-    const first = record?.first ?? null;
     const row: Omit<FleetRow, "issueKeys"> = {
       ...fields,
-      title: placement.title?.trim() || node?.title || titleOf(placement),
+      title:
+        placement.title?.trim() ||
+        node?.title ||
+        (placement.registration === "none"
+          ? "Session pod with no live session"
+          : titleOf(placement)),
+      transcript: record ? "matched" : unlinked.has(key(placement)) ? "unlinked" : "none",
+      reads,
       activity:
         latest === -Infinity
           ? null
           : { at: atIso(latest), kind: recorded?.at === latest ? recorded.kind : "tool_call" },
       call: call ? { ...call, at: atIso(call.at), firstAt: iso(call.firstAt) } : null,
-      firstEvent: first && { at: atIso(first.at), kind: first.kind },
-      starter: starter(first),
+      firstEvent: firstEvent(record?.first ?? null),
+      starter: starter(record?.first ?? null),
       parent: node?.parent ? reference(node.parent) : null,
       importHost: record?.host ?? null,
       tree: node !== null,
@@ -164,7 +176,8 @@ export function prepareFleetWrite(
       latestRank: known ? -latest : unranked,
     };
   });
-  const spend = transcripts.spend;
+  // With no roster read, an empty roster would reset every prepared price on a full pass.
+  const spend = runtime.state === "unknown" ? null : transcripts.spend;
   return (db, generation) => {
     db.exec(`DELETE FROM fleet_placements; DELETE FROM fleet_issue_links; DELETE FROM fleet_nodes;
       DELETE FROM fleet_snapshot;`);
@@ -176,6 +189,7 @@ export function prepareFleetWrite(
         id: record.id,
         title,
         parent: parent && reference(parent),
+        firstEvent: firstEvent(record.first),
         starter: starter(record.first),
         hasChildren,
       };
@@ -222,9 +236,10 @@ export function prepareFleetWrite(
           Math.floor(cut.from / spendBucketMs)
         );
     }
-    db.query("INSERT INTO fleet_snapshot VALUES (?, ?, ?, ?, ?, ?)").run(
+    db.query("INSERT INTO fleet_snapshot VALUES (?, ?, ?, ?, ?, ?, ?)").run(
       generation,
       runtime.observedAt,
+      runtime.state,
       JSON.stringify([...runtime.coverage, ...transcripts.coverage]),
       JSON.stringify(transcripts.imports),
       cut.from,
@@ -233,13 +248,13 @@ export function prepareFleetWrite(
   };
 }
 
-// Spend counts whole buckets, so the window widens to the bucket grid. No response is later than the cut.
+// Spend counts whole buckets, so the window widens to the bucket grid, inside what the refresh read.
 export function readTreeSpend(
   db: Database,
   root: Key,
   from: number,
   to: number,
-  cutTo: number
+  read: { from: number; to: number }
 ): FleetTree["spend"] {
   const first = Math.floor(from / spendBucketMs);
   const last = Math.ceil(to / spendBucketMs);
@@ -272,8 +287,8 @@ export function readTreeSpend(
     ...totals,
     usd: totals.pricedMembers > 0 ? totals.usd : null,
     window: {
-      from: atIso(first * spendBucketMs),
-      to: atIso(Math.min(last * spendBucketMs, cutTo)),
+      from: atIso(Math.max(first * spendBucketMs, read.from)),
+      to: atIso(Math.min(last * spendBucketMs, read.to)),
     },
   };
 }

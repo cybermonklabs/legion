@@ -7,8 +7,24 @@ const cut = { from: 10_000, to: 20_000, observedAt: 21_000, previous: null };
 const readSignal = new AbortController().signal;
 const nativePath = "/native/session.jsonl";
 
-function placement(id: string, host = "box", kind: FleetPlacement["kind"] = "box"): FleetPlacement {
-  return { host, id, kind, title: null, startedAt: null, node: null, cpu: null, memory: null };
+function placement(
+  id: string,
+  host = "box",
+  kind: FleetPlacement["kind"] = "box",
+  fields: Partial<FleetPlacement> = {}
+): FleetPlacement {
+  return {
+    host,
+    id,
+    kind,
+    registration: "live",
+    title: null,
+    startedAt: null,
+    node: null,
+    cpu: null,
+    memory: null,
+    ...fields,
+  };
 }
 
 function session(id: string, fields: Record<string, unknown> = {}) {
@@ -36,8 +52,10 @@ function member(id: string, root: string, fields: Record<string, unknown> = {}) 
     title: null,
     parentId: null,
     startedAt: "1000",
-    endedAt: "9000",
+    endedAt: "19000",
     batch: 1,
+    inWindow: 1,
+    capped: 0,
     changed: 1,
     ...fields,
   };
@@ -64,13 +82,14 @@ function source(
 
 const ids = (params: Params, name: string) =>
   (Array.isArray(params[name]) ? params[name] : []) as readonly unknown[];
+const live = (params: Params, id: string) => ids(params, "ids").includes(id);
 
-test("keeps the first event apart from the recorded parent and reads activity only for live sessions", async () => {
+test("reads the tree's first events for every member, and records and calls only for live sessions", async () => {
   const files: unknown[] = [];
   const store = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("session"))
+    if (read === "sessions" && live(params, "session"))
       return [session("session", { parentId: "parent" })];
-    if (read === "sessions" && ids(params, "ids").includes("parent"))
+    if (read === "sessions" && live(params, "parent"))
       return [session("parent", { path: "/native/parent.jsonl" })];
     if (read === "members") {
       expect(params).toMatchObject({
@@ -84,16 +103,24 @@ test("keeps the first event apart from the recorded parent and reads activity on
         member("child", "parent", { parentId: "session" }),
       ];
     }
+    if (read === "firsts")
+      return [
+        {
+          host: "box",
+          id: "session",
+          firstAt: "3000",
+          firstKind: "thinking",
+          firstRole: "assistant",
+        },
+        { host: "box", id: "child", firstAt: "4000", firstKind: "user", firstRole: "user:agent" },
+        { host: "box", id: "parent", firstAt: "2000", firstKind: "user", firstRole: "user" },
+      ];
     if (read === "events") {
       files.push(...ids(params, "files"));
       return [
         {
           host: "box",
           id: "session",
-          rawLine: "3",
-          firstAt: "3000",
-          firstKind: "assistant",
-          firstRole: "assistant",
           activityAt: "15000",
           activityKind: "tool_result",
           untimedActivity: "0",
@@ -105,23 +132,78 @@ test("keeps the first event apart from the recorded parent and reads activity on
   const { sessions } = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
   expect(sessions.map(({ id }) => id).sort()).toEqual(["child", "parent", "session"]);
   expect(files).toEqual([["box", "session", nativePath]]);
-  expect(sessions.find(({ id }) => id === "session")).toMatchObject({
-    host: "box",
+  const byId = new Map(sessions.map((row) => [row.id, row]));
+  expect(byId.get("session")).toMatchObject({
     parentId: "parent",
-    first: { at: 3000, kind: "assistant", starter: null },
+    first: { at: 3000, kind: "thinking", starter: null },
     activity: { at: 15000, kind: "tool_result" },
+    reads: { records: true, calls: true },
   });
-  expect(sessions.find(({ id }) => id === "parent")?.first).toBeNull();
-  expect(sessions.find(({ id }) => id === "child")).toMatchObject({
-    parentId: "session",
+  expect(byId.get("child")).toMatchObject({
     activity: null,
-    first: null,
+    first: { at: 4000, kind: "user", starter: "agent" },
   });
+  expect(byId.get("parent")?.first).toEqual({ at: 2000, kind: "user", starter: null });
+});
+
+test("keeps a member that ended before the window only as the way to a member inside it", async () => {
+  const store = source((read, params) => {
+    if (read === "sessions" && live(params, "root")) return [session("root")];
+    if (read === "members")
+      return [
+        member("root", "root"),
+        member("ended", "root", { parentId: "root", endedAt: "5000", inWindow: 0 }),
+        member("inside", "root", { parentId: "ended" }),
+        member("ended-leaf", "root", { parentId: "root", endedAt: "4000", inWindow: 0 }),
+      ];
+    return [];
+  });
+  const result = await readFleetTranscripts(store, cut, [placement("root")], readSignal);
+  expect(result.sessions.map(({ id }) => id).sort()).toEqual(["ended", "inside", "root"]);
+});
+
+test("says when a launch tree is deeper than the walk", async () => {
+  const store = source((read, params) => {
+    if (read === "sessions" && live(params, "root")) return [session("root")];
+    if (read === "members")
+      return [member("root", "root"), member("deep", "root", { parentId: "root", capped: 1 })];
+    return [];
+  });
+  const result = await readFleetTranscripts(store, cut, [placement("root")], readSignal);
+  expect(result.coverage).toContainEqual(
+    expect.objectContaining({ source: "Fleet launch trees", host: null, state: "partial" })
+  );
+});
+
+test("follows a parent on the child's own host when the id has copies on two hosts", async () => {
+  const store = source((read, params) => {
+    if (read === "sessions" && live(params, "child"))
+      return [session("child", { parentId: "shared" })];
+    if (read === "sessions" && live(params, "shared"))
+      return [
+        session("shared", { host: "other", parentId: "wrong-root" }),
+        session("shared", { parentId: "right-root" }),
+      ];
+    if (read === "sessions" && live(params, "right-root")) return [session("right-root")];
+    if (read === "sessions" && live(params, "wrong-root"))
+      throw new Error("followed the other host's copy");
+    if (read === "members") {
+      expect(params.roots).toEqual(["right-root", "right-root", "right-root"]);
+      return [];
+    }
+    return [];
+  });
+  const result = await readFleetTranscripts(store, cut, [placement("child")], readSignal);
+  expect(result.sessions.map(({ host, id }) => `${host}/${id}`).sort()).toEqual([
+    "box/child",
+    "box/right-root",
+    "box/shared",
+  ]);
 });
 
 test("reports each host's newest import start and newest record, and dates coverage by the record", async () => {
   const store = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
+    if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "imports") {
       expect(params.hosts).toEqual(["box"]);
       return [{ host: "box", through: "18000", newestRecord: "9000" }];
@@ -145,11 +227,12 @@ test("reports each host's newest import start and newest record, and dates cover
   );
 });
 
-test("a pod takes the store copy its machine names, or the only copy of its session id", async () => {
+test("a pod takes the store copy its machine names, or the only copy of its session id, and says when none links", async () => {
   const store = source((read, params) =>
-    read === "sessions" && ids(params, "ids").includes("named")
+    read === "sessions" && live(params, "named")
       ? [
           session("named", { host: "archive", machine: "pod-a" }),
+          session("still-writing", { host: "archive", machine: "pod-a", endedAt: null }),
           session("only-copy", { host: "archive" }),
           session("other-machine", { host: "archive", machine: "pod-b" }),
           session("two-copies", { host: "archive" }),
@@ -157,23 +240,43 @@ test("a pod takes the store copy its machine names, or the only copy of its sess
         ]
       : []
   );
-  const { sessions } = await readFleetTranscripts(
+  const result = await readFleetTranscripts(
     store,
     cut,
-    ["named", "only-copy", "other-machine", "two-copies"].map((id) =>
-      placement(id, "pod-a", "pod")
+    ["named", "still-writing", "only-copy", "other-machine", "two-copies", "no-copy"].map((id) =>
+      placement(id, "pod-a", "pod", { startedAt: 5_000 })
     ),
     readSignal
   );
-  expect(sessions.map(({ id, host, placementHost }) => [id, host, placementHost]).sort()).toEqual([
+  expect(
+    result.sessions.map(({ id, host, placementHost }) => [id, host, placementHost]).sort()
+  ).toEqual([
     ["named", "archive", "pod-a"],
     ["only-copy", "archive", "pod-a"],
+    ["still-writing", "archive", "pod-a"],
   ]);
+  expect(result.unlinked.map(({ id }) => id).sort()).toEqual(["other-machine", "two-copies"]);
 });
 
-test("summarizes the last call without its arguments and returns spend for the members read", async () => {
+test("a pod with no registered session is not matched to any copy", async () => {
+  const statements: string[] = [];
+  const store = source(
+    (read) => (read === "sessions" ? [session("pod-a", { host: "archive" })] : []),
+    statements
+  );
+  const result = await readFleetTranscripts(
+    store,
+    cut,
+    [placement("pod-a", "pod-a", "pod", { registration: "none" })],
+    readSignal
+  );
+  expect(result.sessions).toEqual([]);
+  expect(statements).not.toContain("sessions");
+});
+
+test("keeps the last call's argument shape and returns spend for the members read", async () => {
   const store = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
+    if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "members")
       return [
         member("session", "session"),
@@ -188,8 +291,8 @@ test("summarizes the last call without its arguments and returns spend for the m
           tool: "bash",
           firstAt: "10000",
           repeats: "1",
-          argumentKind: "text",
-          fields: "0",
+          argumentKind: "object",
+          fields: "2",
         },
       ];
     if (read === "spend")
@@ -205,7 +308,7 @@ test("summarizes the last call without its arguments and returns spend for the m
     tool: "bash",
     firstAt: 10000,
     repeats: 1,
-    arguments: "Stored command text; not shown here",
+    arguments: { kind: "object", fields: 2 },
   });
   expect(result.spend).toEqual({
     pass: "full",
@@ -229,7 +332,7 @@ test("between full passes reads spend only for members a new batch touched", asy
   expect(spendPass(cut)).toBe("full");
   const statements: string[] = [];
   const unchanged = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
+    if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "members") {
       expect(params.since).toBe(20_500);
       return [member("session", "session", { changed: 0 })];
@@ -238,13 +341,17 @@ test("between full passes reads spend only for members a new batch touched", asy
   }, statements);
   expect(
     (await readFleetTranscripts(unchanged, delta, [placement("session")], readSignal)).spend
-  ).toEqual({ pass: "delta", members: [], buckets: [] });
+  ).toEqual({
+    pass: "delta",
+    members: [],
+    buckets: [],
+  });
   expect(statements).not.toContain("spend");
 });
 
 test("a failed spend read keeps the roster and marks spend partial", async () => {
   const store = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
+    if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "members") return [member("session", "session")];
     if (read === "spend") throw new Error("Spend source unavailable");
     return [];
@@ -259,7 +366,7 @@ test("a failed spend read keeps the roster and marks spend partial", async () =>
 
 test("rejects unsafe store data instead of publishing it under a valid cut", async () => {
   const store = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
+    if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "imports") return [{ host: "box", through: "-1", newestRecord: null }];
     return [];
   });
@@ -268,52 +375,43 @@ test("rejects unsafe store data instead of publishing it under a valid cut", asy
   ).rejects.toThrow("invalid Fleet import row");
 });
 
-test("retains explicit first-input attribution but does not upgrade an untimed first event", async () => {
+test("names a starter only from an explicit attribution of a timed first input", async () => {
   const store = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("initial"))
-      return [session("initial"), session("untimed")];
-    if (read === "events")
+    if (read === "sessions" && live(params, "agent"))
+      return ["agent", "scheduled", "person", "untimed"].map((id) => session(id));
+    if (read === "members")
+      return ["agent", "scheduled", "person", "untimed"].map((id) => member(id, id));
+    if (read === "firsts")
       return [
+        { host: "box", id: "agent", firstAt: "3000", firstKind: "user", firstRole: "user:agent" },
         {
           host: "box",
-          id: "initial",
-          rawLine: "1",
+          id: "scheduled",
           firstAt: "3000",
           firstKind: "user",
-          firstRole: "user:agent",
-          activityAt: "3000",
-          activityKind: "user",
-          untimedActivity: "0",
+          firstRole: "user:scheduled",
         },
-        {
-          host: "box",
-          id: "untimed",
-          rawLine: "1",
-          firstAt: null,
-          firstKind: "user",
-          firstRole: "user:agent",
-          activityAt: "3900",
-          activityKind: "user",
-          untimedActivity: "0",
-        },
+        { host: "box", id: "person", firstAt: "3000", firstKind: "user", firstRole: "user" },
+        { host: "box", id: "untimed", firstAt: null, firstKind: "user", firstRole: "user:agent" },
       ];
     return [];
   });
   const { sessions } = await readFleetTranscripts(
     store,
     cut,
-    [placement("initial"), placement("untimed")],
+    ["agent", "scheduled", "person", "untimed"].map((id) => placement(id)),
     readSignal
   );
-  expect(sessions.find(({ id }) => id === "initial")?.first?.starter).toBe(
-    "Agent-attributed input"
+  const starters = Object.fromEntries(
+    sessions.map(({ id, first }) => [id, first?.starter ?? null])
   );
+  expect(starters).toEqual({ agent: "agent", scheduled: "scheduled", person: null, untimed: null });
   expect(sessions.find(({ id }) => id === "untimed")?.first).toBeNull();
 });
 
-test("a failed activity read keeps the call evidence and marks the host's activity partial", async () => {
+test("a failed record or call read marks the session's read as failed, not as an older value", async () => {
   const store = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
+    if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "events") throw new Error("Activity source unavailable");
     if (read === "calls")
       return [
@@ -331,9 +429,23 @@ test("a failed activity read keeps the call evidence and marks the host's activi
     return [];
   });
   const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
-  expect(result.sessions[0]?.call).toMatchObject({ at: 12001, repeats: 0 });
-  expect(result.sessions[0]?.activity).toBeNull();
+  expect(result.sessions[0]).toMatchObject({
+    activity: null,
+    call: { at: 12001, repeats: 0 },
+    reads: { records: false, calls: true },
+  });
   expect(result.coverage).toContainEqual(
     expect.objectContaining({ source: "Fleet transcript activity", host: "box", state: "partial" })
   );
+  const calls = source((read, params) => {
+    if (read === "sessions" && live(params, "session")) return [session("session")];
+    if (read === "calls") throw new Error("Call source unavailable");
+    return [];
+  });
+  expect(
+    (await readFleetTranscripts(calls, cut, [placement("session")], readSignal)).sessions[0]
+  ).toMatchObject({
+    call: null,
+    reads: { records: true, calls: false },
+  });
 });

@@ -57,7 +57,7 @@ function TreeMember({
         <div className="fleet-evidence">
           {node.host} · <abbr title={node.id}>…{node.id.slice(-6)}</abbr>
         </div>
-        <LaunchEvidence parent={node.parent} starter={node.starter} />
+        <LaunchEvidence parent={null} starter={node.starter} firstEvent={node.firstEvent} />
       </div>
       {open && <TreeLevel tree={tree} branch={node} depth={depth + 1} />}
     </li>

@@ -13,7 +13,7 @@ import {
   rosterOrders,
   treeSchema,
 } from "./contract";
-import { behindMs, readTreeSpend } from "./storage";
+import { readTreeSpend, staleMs } from "./storage";
 import type { FleetImport } from "./transcripts";
 
 export { migrations, refresh } from "./storage";
@@ -22,7 +22,7 @@ const order = z.tuple([z.int(), identifier, identifier]);
 const orderParameter = {
   name: "order",
   description:
-    "silence (default): the longest gap between the last record and the host's read time first. latest: the newest record first.",
+    "silence (default): the longest gap between the last record and the host's newest imported record first. latest: the newest record first.",
 };
 const childOrder = z.tuple([identifier, identifier]);
 const generationParameter = {
@@ -46,6 +46,7 @@ const treeParameters = [
 
 interface Snapshot {
   observedAt: number;
+  rosterState: Fleet["rosterState"];
   coverage: Coverage[];
   imports: FleetImport[];
   callFrom: number;
@@ -68,6 +69,7 @@ interface PreparedRow extends PlacementKey {
 interface Counts {
   total: number;
   noTranscript: number;
+  noSession: number;
 }
 
 function snapshotFor(db: Database, read: SelectionRead): Snapshot {
@@ -75,7 +77,7 @@ function snapshotFor(db: Database, read: SelectionRead): Snapshot {
     .query<
       Omit<Snapshot, "coverage" | "imports"> & { coverage: string; imports: string },
       [string]
-    >(`SELECT observed_at AS observedAt, coverage, imports,
+    >(`SELECT observed_at AS observedAt, roster_state AS rosterState, coverage, imports,
     call_from AS callFrom, call_to AS callTo FROM fleet_snapshot WHERE generation = ?`)
     .get(read.receipt.generation);
   if (!snapshot)
@@ -99,20 +101,28 @@ function scopedRoster(read: SelectionRead) {
   ), roster AS (SELECT * FROM fleet_placements p ${filter})`;
 }
 
+// The page reads the read model's generation, and issue links only to scope the roster.
+const scopeSources = new Set(["issue links", "issue snapshots", "memberships"]);
+
 function receiptFor(read: SelectionRead, coverage: Coverage[], participating: ReadonlySet<string>) {
+  const scoped = read.receipt.scope.kind !== "all";
   return {
     ...read.receipt,
     coverage: [
-      ...read.receipt.coverage,
+      ...read.receipt.coverage.filter(
+        ({ source }) => source === "read model" || (scoped && scopeSources.has(source))
+      ),
       ...coverage.filter(
         ({ host, source }) =>
-          host === null || source === "fleet-box-roster" || participating.has(host)
+          host === null ||
+          source === "fleet-box-roster" ||
+          source === "fleet-pod-roster" ||
+          participating.has(host)
       ),
     ],
   };
 }
 
-// One entry per host the roster's records come from, with how far that host's data was read.
 function hostRows(
   db: Database,
   roster: string,
@@ -125,22 +135,20 @@ function hostRows(
     SELECT source_host AS host, count(*) AS sessions FROM roster
     WHERE source_host IS NOT NULL GROUP BY source_host ORDER BY source_host`)
     .all(read.bindings)
-    .flatMap(({ host, sessions }) => {
-      const entry = imports.get(host);
-      if (!entry) return [];
-      const { importStarted, newestRecord } = entry;
-      const behind =
-        snapshot.callTo - importStarted > behindMs ||
-        (newestRecord !== null && importStarted - newestRecord > behindMs);
-      return [
-        {
-          host,
-          importStarted: iso(importStarted),
-          newestRecord: newestRecord === null ? null : iso(newestRecord),
-          behind,
-          sessions,
-        },
-      ];
+    .map(({ host, sessions }) => {
+      const importStarted = imports.get(host)?.importStarted ?? null;
+      const newestRecord = imports.get(host)?.newestRecord ?? null;
+      const stale =
+        importStarted === null ||
+        snapshot.callTo - importStarted > staleMs ||
+        (newestRecord !== null && importStarted - newestRecord > staleMs);
+      return {
+        host,
+        importStarted: importStarted === null ? null : iso(importStarted),
+        newestRecord: newestRecord === null ? null : iso(newestRecord),
+        stale,
+        sessions,
+      };
     });
 }
 
@@ -161,7 +169,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
       parameters: [cursorParameter, generationParameter, orderParameter],
       schema: fleetSchema,
       summary:
-        "Read the live roster: each session's last record, how far its host's data was read, and its last tool call. Launch tree detail is separate.",
+        "Read the live roster: each session's last imported record, each host's newest imported record, and each session's last tool call. Launch tree detail is separate.",
       handle(context) {
         const rosterOrder = param(context.url, "order", z.enum(rosterOrders)) ?? "silence";
         const rank = rosterOrder === "silence" ? "silence_rank" : "latest_rank";
@@ -175,7 +183,9 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
             const roster = scopedRoster(read);
             const counts = db
               .query<Counts, Bindings>(`${roster} SELECT count(*) AS total,
-            count(*) FILTER (WHERE source_host IS NULL) AS noTranscript FROM roster`)
+            count(*) FILTER (WHERE source_host IS NULL) AS noTranscript,
+            count(*) FILTER (WHERE json_extract(display, '$.registration') = 'none') AS noSession
+            FROM roster`)
               .get(read.bindings)!;
             const hosts = hostRows(db, roster, read, snapshot);
             const participating = new Set(
@@ -199,6 +209,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
             return {
               receipt: receiptFor(read, snapshot.coverage, participating),
               observedAt: iso(snapshot.observedAt),
+              rosterState: snapshot.rosterState,
               order: rosterOrder,
               repeatWindow: { from: iso(snapshot.callFrom), to: iso(snapshot.callTo) },
               counts,
@@ -284,7 +295,10 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
             return {
               receipt: receiptFor(read, snapshot.coverage, participating),
               root: JSON.parse(root.display) as FleetTreeRow,
-              spend: readTreeSpend(db, root, read.from, read.to, snapshot.callTo),
+              spend: readTreeSpend(db, root, read.from, read.to, {
+                from: snapshot.callFrom,
+                to: snapshot.callTo,
+              }),
               children: page(
                 children,
                 ({ host, id }) => [host, id],
