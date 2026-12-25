@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Failed build-service parts gather attribution evidence with the pinned release of
+  `merge-bot-check`. Dispatch can recognize a matching failure at the exact base
+  even when the two builds assigned that target to different parts.
+time: 2026-12-25T15:17:07Z
+custom:
+  Issue: INFRA-7964

@@ -33,6 +33,7 @@ type mergeBotStagingV2 struct {
 	Cancels   []mergeBotStagingCancelV2 `json:"cancels" nullable:"false"`
 	Retried   []string                  `json:"retried" nullable:"false"`
 	Left      []mergeBotStagingLeftV2   `json:"left" nullable:"false"`
+	Tester    string                    `json:"tester" enum:"github,build"`
 }
 
 type mergeBotStagingPushV2 struct {
@@ -45,6 +46,53 @@ type mergeBotStagingPushV2 struct {
 	RunURL     string                `json:"run_url"`
 	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
 	BaseRuns   []mergebot.BaseRun    `json:"base_runs" nullable:"false"`
+	Build      *mergeBotBuildRunV2   `json:"build,omitempty"`
+}
+
+type mergeBotBuildRunV2 struct {
+	Jobs   []mergeBotBuildJobV2   `json:"jobs" nullable:"false"`
+	Result *mergeBotBuildResultV2 `json:"result"`
+}
+
+type mergeBotBuildJobV2 struct {
+	// Name is the name the API server gave the Job, empty before its create's answer; Run is its
+	// run key: its generateName prefix, its RT_RUN and its objects' directory.
+	Name           string                    `json:"name"`
+	Run            string                    `json:"run"`
+	Role           string                    `json:"role" enum:"plan,part"`
+	Part           int                       `json:"part"`
+	Arch           string                    `json:"arch"`
+	Token          string                    `json:"token"`
+	ManagerUID     string                    `json:"manager_uid"`
+	Worker         string                    `json:"worker"`
+	WorkerUID      string                    `json:"worker_uid"`
+	End            string                    `json:"end" enum:"running,complete,lost"`
+	LostReason     string                    `json:"lost_reason"`
+	Pods           []mergeBotBuildPodV2      `json:"pods" nullable:"false"`
+	ManifestDigest string                    `json:"manifest_digest"`
+	GroupExit      string                    `json:"group_exit"`
+	Objects        []mergebot.BuildObjectRef `json:"objects" nullable:"false"`
+}
+
+type mergeBotBuildPodV2 struct {
+	Name     string                       `json:"name"`
+	UID      string                       `json:"uid"`
+	OwnerUID string                       `json:"owner_uid"`
+	Phase    string                       `json:"phase"`
+	Ended    []mergebot.BuildContainerEnd `json:"ended" nullable:"false"`
+	EndedAt  *time.Time                   `json:"ended_at"`
+}
+
+type mergeBotBuildResultV2 struct {
+	Outcome    string                   `json:"outcome" enum:"passed,failed,none"`
+	Reason     string                   `json:"reason"`
+	RecordedAt time.Time                `json:"recorded_at"`
+	BaseRuns   []mergeBotBuildBaseRunV2 `json:"base_runs,omitempty"`
+}
+
+type mergeBotBuildBaseRunV2 struct {
+	Staging string `json:"staging"`
+	Push    int    `json:"push"`
 }
 
 type mergeBotRetryPairV2 struct {
@@ -72,6 +120,7 @@ type mergeBotStagingReads interface {
 	DayStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
 	DayEndedStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
 	DayEndedStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
+	BuildEvents(context.Context, string, uuid.UUID, int) ([]mergebot.BuildEvent, error)
 }
 
 type mergeBotStagingQuery struct {
@@ -156,6 +205,10 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 			Cancels: make([]mergeBotStagingCancelV2, 0, len(staging.Cancels)),
 			Retried: staging.Retried,
 			Left:    make([]mergeBotStagingLeftV2, 0, len(byStaging[staging.ID])),
+			Tester:  staging.Tester,
+		}
+		if row.Tester == "" {
+			row.Tester = mergebot.TesterGitHub
 		}
 		if row.Retried == nil {
 			row.Retried = []string{}
@@ -174,6 +227,13 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 			}
 			for k, pair := range push.Retry {
 				p.Retry[k] = mergeBotRetryPairV2{Target: pair.Target, Key: pair.Key}
+			}
+			if staging.Tester == mergebot.TesterBuild {
+				events, err := reads.BuildEvents(ctx, repo, staging.ID, push.N)
+				if err != nil {
+					return mergeBotStagingsV2{}, err
+				}
+				p.Build = mergeBotBuildRunOf(events)
 			}
 			row.Pushes[j] = p
 		}
@@ -216,4 +276,76 @@ func mergeBotID(id uuid.UUID) *string {
 	}
 	value := id.String()
 	return &value
+}
+
+func mergeBotBuildRunOf(events []mergebot.BuildEvent) *mergeBotBuildRunV2 {
+	run := &mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
+	jobs := map[string]int{}
+	pods := map[string]map[string]int{}
+	var cause *mergebot.Cause
+	for _, e := range events {
+		if e.Kind == mergebot.BuildResult {
+			if run.Result == nil {
+				run.Result = &mergeBotBuildResultV2{Outcome: e.Result, Reason: e.Reason, RecordedAt: e.RecordedAt.UTC()}
+			}
+			continue
+		}
+		if e.Kind == mergebot.BuildEvidence && e.Job == "" {
+			if cause == nil {
+				cause = e.Cause
+			}
+			continue
+		}
+		i, ok := jobs[e.Job]
+		if !ok {
+			if e.Kind != mergebot.BuildJobIntent {
+				continue
+			}
+			i = len(run.Jobs)
+			jobs[e.Job] = i
+			pods[e.Job] = map[string]int{}
+			run.Jobs = append(run.Jobs, mergeBotBuildJobV2{Run: e.Job, Role: e.Role, Part: e.Part, Arch: e.Arch, Token: e.Token, End: "running",
+				Pods: []mergeBotBuildPodV2{}, Objects: []mergebot.BuildObjectRef{}})
+		}
+		j := &run.Jobs[i]
+		switch e.Kind {
+		case mergebot.BuildJobCreated:
+			j.Name, j.ManagerUID = e.Name, e.UID
+		case mergebot.BuildJobAdmitted:
+			j.Worker = e.Worker
+		case mergebot.BuildJobWorker:
+			j.WorkerUID = e.UID
+		case mergebot.BuildJobUnknown:
+			j.End, j.LostReason = "lost", e.Reason
+		case mergebot.BuildJobLost:
+			if j.LostReason == "" {
+				j.End, j.LostReason = "lost", e.Reason
+			}
+		case mergebot.BuildEvidence:
+			j.End, j.ManifestDigest, j.GroupExit, j.Objects = "complete", e.Digest, e.GroupExit, e.Objects
+		case mergebot.BuildPodSeen, mergebot.BuildPodEnd:
+			if e.Pod == nil {
+				continue
+			}
+			pod := mergeBotBuildPodV2{Name: e.Pod.Name, UID: e.Pod.UID, OwnerUID: e.Pod.OwnerUID, Phase: e.Pod.Phase, Ended: e.Pod.Ended}
+			if pod.Ended == nil {
+				pod.Ended = []mergebot.BuildContainerEnd{}
+			}
+			if e.Kind == mergebot.BuildPodEnd {
+				pod.EndedAt = mergeBotTime(e.RecordedAt)
+			}
+			if k, seen := pods[e.Job][e.Pod.UID]; seen {
+				j.Pods[k] = pod
+			} else {
+				pods[e.Job][e.Pod.UID] = len(j.Pods)
+				j.Pods = append(j.Pods, pod)
+			}
+		}
+	}
+	if run.Result != nil && cause != nil {
+		for _, ref := range cause.BaseBuilds {
+			run.Result.BaseRuns = append(run.Result.BaseRuns, mergeBotBuildBaseRunV2{Staging: ref.Staging.String(), Push: ref.Push})
+		}
+	}
+	return run
 }

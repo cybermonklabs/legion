@@ -40,8 +40,8 @@ as a reason. A target whose own build failed keeps the verdict's failure class, 
 spawn's exit and whether its class is infrastructure, from which the reader names no member,
 as from a spawn a signal ended. The recorded out-of-memory kill counts (--oom-kills, from
 oom-kills.json) go in as oom_kills. A count it could not read is null; a rise in either marks the file.
-Optional evidence: --outputs identifies each failed target's own test log, and --tree lists
-the targets that depend on //:tree. The file keeps comparable failure records, named paths
+The optional --outputs directory holds separate logs for each failed test attempt.
+The optional --tree file lists targets that depend on //:tree. The file keeps comparable failure records, named paths
 for whole-tree targets, the leg's canonical Bazel options and separate leg and target defects.
 The JSON writer drops records and named paths first, then other optional evidence, to fit the
 reader's FailedTargetsLimit. If that is not enough, it leaves out the largest target entries.
@@ -103,7 +103,7 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&in.verdict, "verdict", "", "the verdict step's judgment of the ordinary run (bazel-cache verdict's verdict.json)")
 	fs.StringVar(&in.inputs, "inputs", "", "the directory of one bazel query file for each failed target")
 	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools ci.yaml executes")
-	fs.StringVar(&in.executed, "executed", "", "ci.yaml's executed files (ci-executed.json)")
+	fs.StringVar(&in.executed, "executed", "", "the files the run executes outside Bazel (ci-executed.json, from executed-inputs)")
 	fs.StringVar(&in.rules, "rules", "", "the failed targets' own rules (bazel query --output=streamed_jsonproto), for their tags and local attribute")
 	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run")
 	fs.StringVar(&in.outputs, "outputs", "", "directory of <n>.label and <n>.log pairs, with <n>.cut for a truncated log")
@@ -224,7 +224,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			}
 		}
 		if t.Status == "FAILED" {
-			records, paths := readFailureRecords(outputs[label], in.workspace, label, rule.class)
+			records, paths := readTargetFailureRecords(outputs[label], in.workspace, label, rule.class)
 			target.Records = records
 			if target.WholeTree {
 				target.NamedPaths = paths
