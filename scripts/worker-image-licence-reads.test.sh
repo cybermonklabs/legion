@@ -130,7 +130,7 @@ echo "a host that never recovers still fails the read"
 run reachable always503 r LICENSE
 check "it fails" "$(is "$((status != 0))" 1)"
 check "it names the URL" "$(contains "$out_text" "http://127.0.0.1:$port/always503/r/LICENSE did not read")"
-check "it spends at least five attempts" "$(is "$(($(requests_for /always503/r/LICENSE) >= 5))" 1)"
+check "it spends the whole budget of eight attempts" "$(is "$(requests_for /always503/r/LICENSE)" 8)"
 
 # A real 404 rides curl's full doubling wait (about two minutes), past the 60 seconds a Bazel test
 # of this repository gets (CONTRIBUTING.md), so --full runs it and the Bazel target does not.
