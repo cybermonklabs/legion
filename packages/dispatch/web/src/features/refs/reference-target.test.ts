@@ -439,6 +439,23 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
 });
 
 // If this test fails because it is brittle, delete it.
+test("hovering an issue a page already holds whole warms its spec from that read, sending none", async () => {
+  const reads = spyReads();
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(["issue", "CORE-1", "full"], {
+    artifacts: [{ id: "spec-1", kind: "doc" }],
+    key: "CORE-1",
+    primary_artifact_id: "spec-1",
+  });
+  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await expectKeys(queryClient, [
+    ["issue", "CORE-1", "full"],
+    ["artifact", "spec-1", "text"],
+  ]);
+  expect(reads.getIssue).not.toHaveBeenCalled();
+});
+
+// If this test fails because it is brittle, delete it.
 test("hovering an issue's document warms its issue summary and its text, not the full issue", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();

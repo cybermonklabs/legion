@@ -553,6 +553,13 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       void queryClient.prefetchQuery(architectureQuery(route.project));
       return;
     default: {
+      // The new issue page holds the issue whole, and warming its spec is no reason to read the
+      // same issue again in the other shape.
+      const whole = queryClient.getQueryData(issueQuery(route.key, true).queryKey);
+      if (whole !== undefined) {
+        warmText(primarySpec(whole), undefined);
+        return;
+      }
       const query = issueQuery(route.key);
       void queryClient
         .prefetchQuery(query)
