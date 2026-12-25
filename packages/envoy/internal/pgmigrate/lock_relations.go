@@ -144,7 +144,8 @@ func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
 
 func relationSafeSetting(name string) bool {
 	name = strings.ToLower(name)
-	return name == "lock_timeout" || name == "statement_timeout" || name == "synchronous_commit"
+	return name == "lock_timeout" || name == "statement_timeout" || name == "synchronous_commit" ||
+		name == "dispatch.statement_timeout_before"
 }
 
 func (w *relationWalk) statement(s statement, entry *StatementLock, bound *EffectiveLockTimeout, called bool) error {
@@ -383,7 +384,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	if request.name == "" {
 		return w.fallback(entry, bound, "empty relation name")
 	}
-	name, kind, hasChildren, partitionOf := request.name, "", false, ""
+	name, kind, hasChildren, partitionOf, ruled := request.name, "", false, "", false
 	if request.index {
 		if table := w.indexes[name]; table != "" && entry.ConcurrentDrop.Name != name {
 			name = table
@@ -420,8 +421,9 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	}
 	if !w.created[name] && w.r.q != nil {
 		err := w.r.q.QueryRow(w.ctx, `select c.oid::regclass::text, c.relkind::text, c.relhassubclass,
-			coalesce((select i.inhparent::regclass::text from pg_inherits i where i.inhrelid = c.oid and c.relispartition), '')
-			from pg_class c where c.oid = to_regclass($1)`, name).Scan(&name, &kind, &hasChildren, &partitionOf)
+			coalesce((select i.inhparent::regclass::text from pg_inherits i where i.inhrelid = c.oid and c.relispartition), ''),
+			c.relkind = 'v' and exists (select from pg_rewrite r where r.ev_class = c.oid and r.ev_type <> '1')
+			from pg_class c where c.oid = to_regclass($1)`, name).Scan(&name, &kind, &hasChildren, &partitionOf, &ruled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return w.fallback(entry, bound, "unresolved relation "+request.name)
 		}
@@ -440,7 +442,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	}
 	if request.write&(insertsRows|updatesRows|deletesRows|truncatesRows) != 0 {
 		entry.Writes = append(entry.Writes, name)
-		if !w.rowEffectsInactive {
+		if !w.rowEffectsInactive && (kind != "v" || ruled) {
 			entry.RowEffects.Writes = append(entry.RowEffects.Writes, name)
 			if w.priorWrites == nil {
 				w.priorWrites = make(map[string]bool)
@@ -450,7 +452,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	}
 	if request.rowLock {
 		entry.RowLocks = append(entry.RowLocks, name)
-		if !w.rowEffectsInactive {
+		if !w.rowEffectsInactive && kind != "v" {
 			entry.RowEffects.RowLocks = append(entry.RowEffects.RowLocks, name)
 		}
 	}

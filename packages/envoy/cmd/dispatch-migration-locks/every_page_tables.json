@@ -1,6 +1,14 @@
 {
   "relations": [
     {
+      "relation": "access_group_members",
+      "source": "the web shell's every-page requests GET /api/v1/credential-requests?approver=me, GET /api/v1/issues?pinned=true, GET /api/v1/me/agents/state, GET /api/v1/me/asks/waiting-count, GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, GET /api/v1/priorities?summary=true, GET /api/v1/projects, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "artifact_deletions",
+      "source": "the web shell's every-page request GET /api/v1/projects, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
       "relation": "artifact_retirements",
       "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
     },
@@ -71,6 +79,14 @@
     {
       "relation": "dashboard_builds",
       "source": "the web shell's every-page request GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "delivery_rank_issue_revisions",
+      "source": "the web shell's every-page request GET /api/v1/issues?pinned=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "delivery_rank_project_revisions",
+      "source": "the web shell's every-page request GET /api/v1/projects, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
     },
     {
       "relation": "document_blocks",
@@ -163,6 +179,10 @@
     {
       "relation": "priority_tuples",
       "source": "the web shell's every-page request GET /api/v1/issues?pinned=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "project_access",
+      "source": "the web shell's every-page requests GET /api/v1/credential-requests?approver=me, GET /api/v1/issues?pinned=true, GET /api/v1/me/agents/state, GET /api/v1/me/asks/waiting-count, GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, GET /api/v1/priorities?summary=true, GET /api/v1/projects, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
     },
     {
       "relation": "project_rank_orders",
