@@ -650,6 +650,10 @@ func (socket *relaySocket) end(code int, reason string) {
 			_ = socket.conn.Close()
 			return
 		}
+		if code == websocket.CloseUnsupportedData && socket.session == "ses_edge_binary" {
+			println("FORCED K6: end() waits 6 s before its 1003 close write")
+			time.Sleep(6 * time.Second)
+		}
 		socket.sockets.logger.Info("listener: relay socket closed",
 			slog.String("session_id", socket.session), slog.Int("code", code), slog.String("reason", reason))
 		deadline := time.Now().Add(socket.sockets.closeGrace)
