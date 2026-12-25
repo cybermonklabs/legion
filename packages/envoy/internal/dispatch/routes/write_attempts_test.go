@@ -115,8 +115,12 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 		case "/api/v2/results/{id}/state":
 			state = "retracted"
 		}
+		body := fmt.Sprintf(`{"state":%q}`, state)
+		if pattern == "/api/v2/issues/{key}/parent-approvals" {
+			body = `{"spec_version":1}`
+		}
 		numbers = nil
-		w := send(method, path, fmt.Sprintf(`{"state":%q}`, state), true)
+		w := send(method, path, body, true)
 		if !slices.Equal(numbers, []int{1, 2}) {
 			t.Errorf("%s had attempts %v: %d %s", mount, numbers, w.Code, w.Body.String())
 		}

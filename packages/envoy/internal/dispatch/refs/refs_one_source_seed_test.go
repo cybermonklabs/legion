@@ -299,10 +299,15 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, oneSourceSeedSample); err != nil {
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, oneSourceSeedSample); err != nil {
 		t.Fatalf("run the sample file whole: %v", err)
 	}
-	_, err := database.Pool.Exec(ctx, `begin transaction read only; insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()); rollback;`)
+	_, err = conn.Exec(ctx, `begin transaction read only; insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()); rollback;`)
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) || refused.Code != "25006" {
 		t.Fatalf("a write in a read-only transaction answered %v, want it refused (25006)", err)
