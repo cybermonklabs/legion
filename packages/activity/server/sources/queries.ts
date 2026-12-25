@@ -114,6 +114,12 @@ function intervalRevisions(selected: string, scanned = "") {
 // A root claim row keeps its session's transcript span in `started_at` and
 // `ended_at`, and each claim of the issue in `claim_periods`. The column arrives with that
 // migration, so the reader asks for it only when `claimPeriodsColumn` finds it.
+// A link gets one word per kind it holds: `title` and `folder` from the session's own title and
+// working directory, `parent` and `claim` from the store's kind or its claims, and `other` for a
+// kind this version does not name, so a new kind never leaves a link without a word.
+// A kind this version does not name is a tie of its own, so such a link keeps its whole span; a
+// row whose claims name it is a claim row, even with no kind, and belongs during its claim
+// periods.
 function members(claimPeriods: boolean) {
   return `WITH members AS (
     SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role${claimPeriods ? ", claim_periods" : ""}
@@ -143,7 +149,9 @@ function members(claimPeriods: boolean) {
         '^/legion/workspaces/[^/]+/[^/]+/([a-z][a-z0-9]*-[0-9]+)(?:/|$)')) = m.issue_key
         OR upper(extract(ifNull(s.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
       if(m.found_by = 'parent', 'parent', ''),
-      if(m.found_by = 'claim' OR arrayExists(t -> t >= m.started_at AND (isNull(m.ended_at) OR t < m.ended_at), c.claim_times), 'claim', '')
+      if(m.found_by = 'claim'${claimPeriods ? " OR length(m.claim_periods) > 0" : ""}
+        OR arrayExists(t -> t >= m.started_at AND (isNull(m.ended_at) OR t < m.ended_at), c.claim_times), 'claim', ''),
+      if(m.found_by NOT IN ('title', 'cwd', 'parent', 'claim')${claimPeriods ? " AND length(m.claim_periods) = 0" : ""}, 'other', '')
     ]) AS evidence${
       claimPeriods
         ? `,

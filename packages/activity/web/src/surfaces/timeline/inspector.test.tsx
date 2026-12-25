@@ -114,6 +114,20 @@ test("Ask about this session opens Ask on the issue tree with a question about t
   ]);
 });
 
+// Fails if a kind the page does not name prints its own word, or hides the kinds beside it.
+test("a link kind the page does not name reads as another kind", () => {
+  const page = renderInspector(
+    {
+      kind: "session",
+      role,
+      session: { ...session, evidence: ["claim", "other"] },
+      group: { kind: "issue", key: issue.key, row: issue },
+    },
+    () => undefined
+  );
+  expect(page.getByText("Claim, Another kind")).toBeDefined();
+});
+
 const experiment = {
   kind: "experiment",
   key: "exp-alpha",

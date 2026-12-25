@@ -480,6 +480,23 @@ test("claim periods count only for the generation whose writer wrote them, and a
       { from_at: 10, to_at: 20 },
       { from_at: 40, to_at: 100 },
     ]);
+    // A kind this version does not name is a tie of its own: that link keeps its whole span, and
+    // its claim periods are not read. A claim with no other word still narrows.
+    model.db.run(
+      `INSERT INTO memberships VALUES ('DEMO-2', 'h', 's', NULL, 'worker', 0, 100, '["claim","other"]')`
+    );
+    model.db.run(
+      "INSERT INTO membership_claims VALUES ('DEMO-2', 'h', 's', 10, 20), ('DEMO-2', 'h', 's', 40, NULL)"
+    );
+    expect(
+      model.db
+        .query(
+          `SELECT issue_key, from_at, to_at FROM (${belongingPeriods(model.db, "g1", "SELECT * FROM memberships WHERE issue_key = 'DEMO-2'", "issue")}) ORDER BY from_at`
+        )
+        .all()
+    ).toEqual([{ issue_key: "DEMO-2", from_at: 0, to_at: 100 }]);
+    model.db.run("DELETE FROM memberships WHERE issue_key = 'DEMO-2'");
+    model.db.run("DELETE FROM membership_claims WHERE issue_key = 'DEMO-2'");
     expect(model.hasCertifiedGeneration()).toBe(true);
     // An earlier writer publishes the next generation: it stamps its work sums and spans but knows
     // no claims table.
