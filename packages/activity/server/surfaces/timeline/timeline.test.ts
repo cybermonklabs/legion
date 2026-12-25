@@ -570,13 +570,13 @@ test("the effort order stored at publish for each rolling window is the order th
     const handle = createHandler(routes({ model, sources: rankedFixture() }));
     const day = () => rowOrder(handle, "root=DEMO-1&hours=24");
     const week = () => rowOrder(handle, "root=DEMO-1&hours=168");
-    const liveDay = [
+    const liveDay: [string, number][] = [
       ["DEMO-3", 3 * hour],
       ["DEMO-4", 2 * hour],
       ["DEMO-2", hour],
       ["DEMO-1", 0],
     ];
-    const liveWeek = [
+    const liveWeek: [string, number][] = [
       ["DEMO-2", 11 * hour],
       ["DEMO-4", 8 * hour],
       ["DEMO-3", 3 * hour],
@@ -614,7 +614,7 @@ test("experiment rows come by their own stored effort, and a ranking of another 
     const day = () => rowOrder(handle, `${scope}&hours=24`);
     // Neither the key order nor the issues' ranking (no issue has these keys, so each would
     // rank 0 and come by key): the experiments' own effort in the window.
-    const liveDay = [
+    const liveDay: [string, number][] = [
       ["trial-b", 4 * hour],
       ["trial-c", 2 * hour],
       ["trial-a", hour],
