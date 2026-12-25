@@ -1,7 +1,9 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  createReadStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -24,6 +26,7 @@ const execFileAsync = promisify(execFile);
 export const pgImageVariable = "DISPATCH_E2E_PG_IMAGE";
 export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
 export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
+export const previousPgDigestVariable = "DISPATCH_E2E_PREVIOUS_PG_DIGEST";
 export const previousPgKeyVariable = "DISPATCH_E2E_PREVIOUS_PG_KEY";
 
 const databaseName = "dispatch_e2e";
@@ -99,19 +102,43 @@ export interface StackPostgres {
   start(index: number, signal?: AbortSignal): Promise<StackDatabase>;
 }
 
+interface PreviousArchive {
+  readonly path: string;
+  readonly key: string;
+  readonly digest: string;
+  readonly commit: string;
+}
+
+async function fileSha256(path: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 async function restorePreviousPostgres(
   bin: string,
   data: string,
-  archive: string,
-  key: string,
+  archive: PreviousArchive,
   signal?: AbortSignal
 ): Promise<void> {
   const since = Date.now();
   try {
+    const expected = readFileSync(archive.key, "utf8");
+    const [commit, postgresHash] = expected.split("\n", 2);
+    if (commit !== archive.commit) {
+      throw new Error(`the archive key names Dispatch B ${commit}, expected ${archive.commit}`);
+    }
+    const actualPostgresHash = await fileSha256(join(bin, "postgres"), signal);
+    if (postgresHash !== `${actualPostgresHash}  -`) {
+      throw new Error("the archive key names a different PostgreSQL binary");
+    }
+    const actualArchiveHash = await fileSha256(archive.path, signal);
+    if (readFileSync(archive.digest, "utf8") !== `${actualArchiveHash}  -\n`) {
+      throw new Error("the previous Dispatch PostgreSQL archive digest does not match");
+    }
     mkdirSync(data);
-    await execFileAsync("tar", ["-xzf", archive, "-C", data], { signal });
-    const expected = readFileSync(key, "utf8");
-    if (!expected || readFileSync(join(data, "dispatch-e2e-template-key"), "utf8") !== expected) {
+    await execFileAsync("tar", ["-xzf", archive.path, "-C", data], { signal });
+    if (readFileSync(join(data, "dispatch-e2e-template-key"), "utf8") !== expected) {
       throw new Error("the previous Dispatch PostgreSQL archive key does not match");
     }
     const { stdout, stderr } = await execFileAsync(join(bin, "pg_controldata"), [data], {
@@ -123,14 +150,21 @@ async function restorePreviousPostgres(
       existsSync(join(data, "postmaster.pid")) ||
       !/^Database cluster state:\s+shut down$/m.test(stdout)
     ) {
-      throw new Error(`the database was not cleanly shut down${stderr ? `: ${stderr.trim()}` : ""}`);
+      throw new Error(
+        `the database was not cleanly shut down${stderr ? `: ${stderr.trim()}` : ""}`
+      );
     }
   } catch (error) {
-    throw new Error(`Cannot restore the previous Dispatch PostgreSQL archive ${archive}: ${error}`, {
-      cause: error,
-    });
+    throw new Error(
+      `Cannot restore the previous Dispatch PostgreSQL archive ${archive.path}: ${error}`,
+      {
+        cause: error,
+      }
+    );
   }
-  console.error(`e2e/harness-postgres.ts: restored a private B database in ${Date.now() - since} ms`);
+  console.error(
+    `e2e/harness-postgres.ts: restored a private B database in ${Date.now() - since} ms`
+  );
 }
 
 function socketUrl(user: string, database: string, socketDirectory: string): string {
@@ -414,6 +448,15 @@ function binariesProvider(
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
   const previousKey = env[previousPgKeyVariable];
+  const previousDigest = env[previousPgDigestVariable];
+  let previousArchive: PreviousArchive | undefined;
+  if (previousKey || previousDigest) {
+    const commit = env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
+    if (!previousKey || !previousDigest || !templateArchive || !commit) {
+      throw new Error("the previous Dispatch PostgreSQL archive needs its key, digest and release");
+    }
+    previousArchive = { path: templateArchive, key: previousKey, digest: previousDigest, commit };
+  }
   let template: Promise<string> | undefined;
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
@@ -472,8 +515,8 @@ function binariesProvider(
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
-        if (templateArchive && previousKey) {
-          await restorePreviousPostgres(bin, data, templateArchive, previousKey, signal);
+        if (previousArchive) {
+          await restorePreviousPostgres(bin, data, previousArchive, signal);
         } else {
           template ??= makeTemplate(signal);
           await execFileAsync("cp", ["-a", await template, data]);

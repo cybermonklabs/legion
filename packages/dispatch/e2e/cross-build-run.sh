@@ -37,6 +37,7 @@ PY
 printf 'startup phase %s Chromium network shim checked\n' "$EPOCHREALTIME" >&2
 export DISPATCH_E2E_PREVIOUS_PG_TEMPLATE="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE:?the target must declare its previous PostgreSQL archive}"
 export DISPATCH_E2E_PREVIOUS_PG_KEY="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY:?the target must declare its previous PostgreSQL key}"
+export DISPATCH_E2E_PREVIOUS_PG_DIGEST="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST:?the target must declare its previous PostgreSQL digest}"
 exec bun run e2e:multiprocess:run -- \
   --project=chromium --output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results" \
   e2e/cross-build.multiprocess.e2e.ts "$@"

@@ -3,38 +3,56 @@ set -euo pipefail
 export LC_ALL=C TZ=UTC
 
 pgbin=$(dirname "$1")
-mode=$2
-case "$mode" in
-key)
+template_key() {
   # Relative names keep the key the same in each Bazel execution root.
-  printf '%s\n' "$3" 'shutdown=shut down'
+  printf '%s\n' "$1"
+  sha256sum < "$pgbin/postgres"
+  "$pgbin/postgres" --version
+  printf '%s\n' 'shutdown=shut down'
   sha256sum < "$0"
-  sha256sum < "$4"
+  sha256sum < "$2"
   (cd "$pgbin/.." && find -L . -type f -print0 | sort -z | xargs -0 sha256sum) | sha256sum
-  exit
-  ;;
+}
+
+case "$2" in
+key) template_key "$3" "$4"; exit ;;
 build) ;;
-*) echo "build-cross-build-postgres: expected key or build, got $mode" >&2; exit 2 ;;
+*) echo "build-cross-build-postgres: expected key or build, got $2" >&2; exit 2 ;;
 esac
 release=$(realpath "$3")
 key=$4
 held_port=$5
 output=$6
+digest=$7
 commit=$(<"$release/COMMIT")
-read -r expected < "$key"
-if [[ ! $commit =~ ^[0-9a-f]{40}$ || $commit != "$expected" ]]; then
-  echo "build-cross-build-postgres: release $commit does not match expected $expected" >&2
+if [[ ! $commit =~ ^[0-9a-f]{40}$ ]]; then
+  echo "build-cross-build-postgres: invalid earlier release commit $commit" >&2
   exit 1
 fi
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-pg-b.XXXXXXXX")
 data=$scratch/pgdata
 pid=
+stop_dispatch() {
+  local end=$((SECONDS + 15)) status=0
+  kill -TERM "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((SECONDS >= end)); then
+      echo "build-cross-build-postgres: Dispatch B ($commit) would not stop" >&2
+      kill -KILL "$pid" 2>/dev/null || true
+      status=1
+      break
+    fi
+    sleep 0.1
+  done
+  wait "$pid" || status=1
+  pid=
+  return "$status"
+}
 cleanup() {
-  status=$?
+  local status=$?
   if [[ -n $pid ]]; then
-    kill -TERM "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
+    stop_dispatch || true
   fi
   if ((status != 0)); then
     for log in "$scratch"/*.log; do
@@ -48,6 +66,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+
+template_key "$commit" "$held_port" > "$scratch/expected.key"
+if ! cmp -s "$scratch/expected.key" "$key"; then
+  echo "build-cross-build-postgres: key does not match Dispatch B ($commit) and PostgreSQL inputs" >&2
+  exit 1
+fi
 
 "$pgbin/initdb" -D "$data" -U postgres --auth=trust --no-sync -E UTF8 --locale=C.UTF-8
 "$pgbin/pg_ctl" -D "$data" -l "$scratch/postgres.log" -w start \
@@ -80,9 +104,7 @@ if [[ ! $schema =~ ^[1-9][0-9]*$ ]]; then
   echo "build-cross-build-postgres: Dispatch B ($commit) did not install a schema" >&2
   exit 1
 fi
-kill -TERM "$pid"
-wait "$pid"
-pid=
+stop_dispatch
 if [[ $("${psql[@]}" -d dispatch_e2e -c 'select count(*) from server_processes') != 0 ]]; then
   echo "build-cross-build-postgres: Dispatch B left a process registration behind" >&2
   exit 1
@@ -90,4 +112,5 @@ fi
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
 cp -- "$key" "$data/dispatch-e2e-template-key"
 tar -C "$data" --exclude=./postmaster.opts -czf "$output" .
+sha256sum < "$output" > "$digest"
 printf 'Prepared PostgreSQL for Dispatch B %s at schema %s and stopped both servers\n' "$commit" "$schema"

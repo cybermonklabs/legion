@@ -9,7 +9,7 @@ import { busRunOf, stubProjectNames } from "./configurations";
 import { githubEventsRun } from "./harness-github-events";
 import { type Stack, startStacks } from "./harness-pool";
 import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
-import { previousPgKeyVariable } from "./harness-postgres";
+import { previousPgDigestVariable, previousPgKeyVariable } from "./harness-postgres";
 import {
   type DispatchProcess,
   dispatchProcesses,
@@ -136,7 +136,16 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const count = config.workers;
   const bus = busRunOf(config.filteredProjects.map((project) => project.name));
   if (count > 1) refuseStackConflicts(count);
-  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return;
+  const previousDatabase = process.env.DISPATCH_E2E_PREVIOUS_PG_TEMPLATE;
+  const previousKey = process.env[previousPgKeyVariable];
+  const previousDigest = process.env[previousPgDigestVariable];
+  const hasPreviousFixture = previousDatabase || previousKey || previousDigest;
+  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") {
+    if (hasPreviousFixture) {
+      throw new Error("the previous Dispatch PostgreSQL archive requires starting a private stack");
+    }
+    return;
+  }
   await refuseMissingBrowsers(config.filteredProjects);
   const databaseTemplate = prepareLayoutAfterSharding
     ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
@@ -144,10 +153,13 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   if (prepareLayoutAfterSharding && !databaseTemplate) {
     throw new Error("the layout shard needs the prebuilt PostgreSQL template");
   }
-  const previousDatabase = process.env.DISPATCH_E2E_PREVIOUS_PG_TEMPLATE;
-  const previousKey = process.env[previousPgKeyVariable];
-  if ((previousDatabase || previousKey) && (!previousDatabase || !previousKey || databaseTemplate)) {
-    throw new Error("the previous Dispatch PostgreSQL archive needs its own template and key");
+  if (
+    hasPreviousFixture &&
+    (!previousDatabase || !previousKey || !previousDigest || databaseTemplate)
+  ) {
+    throw new Error(
+      "the previous Dispatch PostgreSQL archive needs its own template, key and digest"
+    );
   }
   if (previousDatabase) {
     console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);

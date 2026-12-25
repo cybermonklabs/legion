@@ -1557,6 +1557,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
   const context = await splitContext(browser, "a", "a");
   try {
     const page = await context.newPage();
+    await page.clock.install();
     page.on("dialog", (dialog) => void dialog.accept());
     const entry = page.locator('head > script[type="module"][src^="/assets/"]');
     const saves = watchBodySaves(page, bodyPath);
@@ -1583,6 +1584,8 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await expect(save).toBeVisible();
     await field.fill(commentBodies.edit);
     await save.click();
+    await expect.poll(() => saves.length, "the page tried its blocked save").toBeGreaterThan(0);
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     const stop = card.getByRole("button", { name: "Stop trying" });
     await expect(stop).toBeVisible({ timeout: SEND_DEADLINE_MS + expectTimeout });
     await stop.click();
@@ -3617,7 +3620,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       const mark = (await proxiedRequests()).length;
       const eventsAt = Date.now();
       await onlineAndFocused(page);
-      for (const end = Date.now() + 45_000; Date.now() < end; await sleep(250)) {
+      for (const end = Date.now() + 6_000; Date.now() < end; await sleep(250)) {
         if ((listReadsAt.at(-1) ?? 0) >= eventsAt) break;
       }
       readsAfter.push(
