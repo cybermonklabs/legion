@@ -129,14 +129,16 @@ def preload_paths(directory, words, files, exports):
     return tuple(dict.fromkeys(paths))
 
 
-def inherited_default(words, limit, preloads, ids, scanned, *, historical=False):
+def inherited_default(words, limit, preloads, ids, scanned, *, historical=False, base_preload_ids=None):
     # In serial mode Bun resets setDefaultTimeout between files, so do not assume
     # all registrations share that preload's limit. Parallel workers load it anew.
     if not any(word == "--parallel" or word.startswith("--parallel=") for word in words):
         return limit
-    field = "resolved" if historical else "literal"
     for path in preloads:
-        for call in scanned.get(ids.get(path), {}).get("calls", ()):
+        source = ids.get(path)
+        unchanged = source is not None and base_preload_ids is not None and base_preload_ids.get(path) == source
+        field = "resolved" if historical or unchanged else "literal"
+        for call in scanned.get(source, {}).get("calls", ()):
             if call.get("preloadMode") in ("always", "parallel") and call[field] is not None:
                 limit = call[field]
     return limit
@@ -624,6 +626,7 @@ def check(graph, scratch, base):
         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
         introduced = has_trusted_base and _CHECK_PATH in old_files
         scope = registration_scope(changed, introduced=introduced)
+        same_launch_inputs = scope is not None
         if scope is not None and not scope:
             print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
             return
@@ -692,7 +695,11 @@ def check(graph, scratch, base):
         effective = []
         for target, directory, words, old_dir, old_words, before, after, members, old_preloads, new_preloads in file_commands:
             old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, historical=True)
-            new_limit = inherited_default(words, after, new_preloads, after_ids, scanned)
+            base_preload_ids = (
+                {path: before_ids[path] for path in old_preloads if path in before_ids and path not in changed}
+                if same_launch_inputs or target in old_commands else {}
+            )
+            new_limit = inherited_default(words, after, new_preloads, after_ids, scanned, base_preload_ids=base_preload_ids)
             if new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
