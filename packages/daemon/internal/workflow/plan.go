@@ -29,6 +29,13 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 		version := walks[0].Version
 		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
 	}
+	if stored != nil {
+		mergingTasks := stored.MergingTasks()
+		if mergingTasks == nil {
+			mergingTasks = []string{}
+		}
+		node.MergingTasks = &mergingTasks
+	}
 	var attestersByTask map[string][]record.PlanAttester
 	var attesterLists [][]record.PlanAttester
 	if stored != nil && stored.TaskAttestations {

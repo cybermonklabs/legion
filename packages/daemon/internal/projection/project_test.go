@@ -49,8 +49,20 @@ func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.Rank
 	return s.rank, nil
 }
 
-func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
-	return s.planTasks, nil
+func (s projectionStore) PlansOf(_ context.Context, _ pgx.Tx, keys []string) (map[string]*record.StoredPlan, error) {
+	plans := make(map[string]*record.StoredPlan)
+	for _, task := range s.planTasks {
+		if !slices.Contains(keys, task.Issue) {
+			continue
+		}
+		stored := plans[task.Issue]
+		if stored == nil {
+			stored = &record.StoredPlan{}
+			plans[task.Issue] = stored
+		}
+		stored.Tasks = append(stored.Tasks, task)
+	}
+	return plans, nil
 }
 
 func (s projectionStore) TaskActsOf(context.Context, pgx.Tx, string) (map[string]map[string]record.RunningStep, error) {

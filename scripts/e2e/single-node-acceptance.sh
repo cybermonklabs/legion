@@ -1206,15 +1206,15 @@ run_two_merges() {
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
       [ -z "$run_open" ] || note "$issue did not reach done within 90 minutes"
       judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json")
-      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
       control=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}" --drop-merge left) ||
         control_status=$?
-      printf '%s\n' "$judged" >"$run_dir/judge.txt"
       printf '%s\n' "$control" >"$run_dir/judge-one-merge-control.txt"
-      while IFS= read -r line; do note "judge: $line"; done <<<"$judged"
       note "judge without left's merge, the one-merge control: $(tail -n1 <<<"$control")"
       [ "$control_status" = 1 ] && [[ $(tail -n1 <<<"$control") == "FAIL: expected two merges into "*"; observed 1" ]] ||
         fail "the one-merge control did not reject exactly one observed merge: $(tail -n1 <<<"$control")"
+      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
+      printf '%s\n' "$judged" >"$run_dir/judge.txt"
+      while IFS= read -r line; do note "judge: $line"; done <<<"$judged"
       [ "$judge_status" = 0 ] && [[ $(tail -n1 <<<"$judged") == PASS:* ]] ||
         fail "the judge says: $(tail -n1 <<<"$judged")"
       [ -z "$run_open" ] || fail "$issue did not reach done during the bounded watch"

@@ -41,3 +41,34 @@ func TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeDefaultsDistinguishChecksFromProducers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		consumerSteps string
+		deliveryMark  string
+		want          []string
+	}{
+		{"check-only consumer", "tester reviewer", "", []string{"delivery"}},
+		{"producing consumer", "implementer tester reviewer", "", []string{"consumer"}},
+		{"legacy consumer without named steps", "", "", []string{"consumer"}},
+		{"explicit merge despite a producing consumer", "implementer tester reviewer", "true", []string{"consumer", "delivery"}},
+		{"explicit opt-out despite a check-only consumer", "tester reviewer", "false", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			delivery := stepsNeeding("delivery", "implementer")
+			if tc.deliveryMark != "" {
+				delivery.Attributes["merges"] = tc.deliveryMark
+			}
+			consumer := stepsNeeding("consumer", tc.consumerSteps, "delivery")
+			if tc.consumerSteps == "" {
+				delete(consumer.Attributes, "steps")
+			}
+			p := planOf(t, 1, delivery, consumer)
+			if got := Merging(p.Tasks); !slices.Equal(got, tc.want) {
+				t.Errorf("merging tasks = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

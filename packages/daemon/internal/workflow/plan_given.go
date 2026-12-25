@@ -230,7 +230,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 }
 
 func (e *Engine) adjustChangedMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, before *record.StoredPlan, next plan.Plan, diff plan.TaskChanges, steps []record.PlanStep) (string, error) {
-	merging := plan.Merging(next.Tasks)
+	merging := next.Merging()
 	var reselected string
 	for _, task := range before.Tasks {
 		if diff.Removes(task.Task) || diff.Replaces(task.Task) || task.State == record.TaskLeft {

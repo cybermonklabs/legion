@@ -48,8 +48,12 @@ func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 }
 
 func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string,
-	retro []claim.Token, running, checking claim.Token) error {
-	kept := slices.DeleteFunc(spareClaim(slices.Clone(retro), checking), func(token claim.Token) bool {
+	retro []claim.Token, running claim.Token, checking ...claim.Token) error {
+	kept := slices.Clone(retro)
+	for _, worker := range checking {
+		kept = spareClaim(kept, worker)
+	}
+	kept = slices.DeleteFunc(kept, func(token claim.Token) bool {
 		return token == running
 	})
 	if len(kept) == 0 {

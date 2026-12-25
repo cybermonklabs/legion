@@ -1597,7 +1597,7 @@ func TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain(t *testing.
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, merges: true, state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "c", record.StepWaitAttestation, &since)

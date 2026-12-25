@@ -498,6 +498,58 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 	}
 }
 
+func TestTaskMergeCheckStartsReachSeparateClaims(t *testing.T) {
+	t.Parallel()
+	r := newBuilderRig(t)
+	issue := checkRoot()
+	r.put(issue)
+	r.openTree(issue.Key)
+	answers := &workflowRuntime{pool: r.pool, records: r.records}
+	r.sup.deps.LookHolds = answers.lookHolds
+
+	first, second := openCheck(issue, "a1b2c3d4"), openCheck(issue, "b2c3d4e5")
+	second.Number = first.Number + 1
+	second.OpenedAt = first.OpenedAt.Add(time.Second)
+	second.LookIDOpenedAt = second.OpenedAt
+	first.Task, second.Task = "left", "right"
+	want := map[supervise.CheckLook]bool{}
+	for _, check := range []record.ProductionCheck{first, second} {
+		check.Role, check.Generation, check.OpenedGeneration = claim.RoleTester, issue.Generation, issue.Generation
+		putProductionCheck(t, r.pool, r.records, check)
+		want[supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}] = true
+		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+			Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(),
+			Task: "Production check at " + check.MergeSHA}, check.OpenedAt)
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.Enqueue(ctx, tx, row)
+		}); err != nil {
+			t.Fatalf("queue the production check of %s: %v", check.Task, err)
+		}
+	}
+	slots, err := (sandboxAgentStore{r.st}).PlanAgents(r.ctx, "legion", issue.Key)
+	if err != nil || len(slots) != 2 {
+		t.Fatalf("launcher slots before either check starts = %v, %v, want two", slots, err)
+	}
+	r.run()
+	claims, err := r.st.IssueClaims(r.ctx, "legion", issue.Key)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("claims after the two check starts = %d, %v, want two", len(claims), err)
+	}
+	for _, held := range claims {
+		slot, _ := held.Token.Slot()
+		if held.Role != claim.RoleTester || slots[slot] != claim.RoleTester || held.Pending == nil {
+			t.Fatalf("claim %s has role %s and pending delivery %+v in slot %q (%s), want a tester holding one check",
+				held.Token, held.Role, held.Pending, slot, slots[slot])
+		}
+		look := held.Pending.CheckLook
+		look.OpenedAt = look.OpenedAt.UTC()
+		if !want[look] {
+			t.Fatalf("claim %s serves look %+v, want one of %v", held.Token, look, want)
+		}
+		delete(want, look)
+	}
+}
+
 func TestProductionLookHoldsWhenNothingCanReplaceItsPod(t *testing.T) {
 	t.Parallel()
 	t.Run("idle release is off", func(t *testing.T) { productionLookHoldsOnItsPod(t, workflow.IdleHoldNone) })

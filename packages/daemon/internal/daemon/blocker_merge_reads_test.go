@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,9 +13,91 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+func TestForeignBlockerReleasesItsWaiterByTheRecordedMergeTasks(t *testing.T) {
+	t.Parallel()
+	const dependent, repo, number = "CAPTURE-50", "acme/widgets", 12
+	for _, tc := range []struct {
+		name, mergeField, mergedTask string
+		wantSlot                     bool
+	}{
+		{"recorded producer merge releases the waiter", `,"merging_tasks":["build"]`, "build", true},
+		{"omitted list keeps the waiter blocked after the producer merges", "", "build", false},
+		{"omitted list falls back to the legacy merge task", "", "check", true},
+		{"empty list does not fall back to the legacy merge task", `,"merging_tasks":[]`, "check", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool := t.Context(), isolatedOutboxPool(t)
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			started := at.Add(-time.Second)
+			blocker := dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "in_progress",
+				LastSeq: 5, LinksKnown: true, HandedOver: true, ResolvedRepo: repo}
+			client := &tickDispatch{issues: map[string]dispatch.Issue{foreignBlocker: blocker}}
+			now := func() time.Time { return at }
+			records := record.NewStoreWithBlockerMerges("CAPTURE", time.Minute, now)
+			w := tickRuntimeWithStore(t, pool, client, "CAPTURE", records)
+			w.now = now
+
+			var planned dispatch.BlockerPlan
+			raw := fmt.Sprintf(`{"generation":1,"made_at":%q,"tasks":[
+				{"id":"build","needs":[]},{"id":"check","needs":["build"]}
+			]%s}`, started.Format(time.RFC3339Nano), tc.mergeField)
+			if err := json.Unmarshal([]byte(raw), &planned); err != nil {
+				t.Fatal(err)
+			}
+			w.blockerEvidence = func(context.Context, string) (dispatch.BlockerEvidence, error) {
+				return dispatch.BlockerEvidence{
+					Issue: blocker, CreatedAt: started, GenerationObserved: true,
+					Plans:  []dispatch.BlockerPlan{planned},
+					Merges: []dispatch.BlockerMerge{{Generation: 1, Task: tc.mergedTask, Repo: repo, Number: number, StartedAt: started}},
+				}, nil
+			}
+			github := &cutoverGitHub{t: t, pulls: make(map[int]githubrest.PullRequest)}
+			github.open(number, foreignBlocker, started)
+			w.tokens = roleTokens{}
+			w.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: github.serveHTTP})
+			w.defaultBranches = newDefaultBranches(w.tokens, nil, w.githubAPI, defaultBranchTTL, now)
+
+			seedWaitingRoot(t, pool, dependent, "A")
+			seedTickMirror(t, pool, dependent, "todo", 1, foreignBlocker)
+			seedForeignMirror(t, pool, foreignBlocker, "in_progress", blocker.LastSeq)
+			seedFixtureRank(t, pool, "CAPTURE", nil, []string{dependent}, nil)
+			w.applyControllerTick(ctx, at)
+			if slots := tickSlotted(t, pool); len(slots) != 0 {
+				t.Fatalf("slots before the pull request merged = %v, want no slot", slots)
+			}
+
+			github.merge(number, at)
+			at = at.Add(time.Second)
+			seedFixtureRank(t, pool, "CAPTURE", nil, []string{dependent}, nil)
+			w.applyControllerTick(ctx, at)
+			rows, err := store.ReadOnly(ctx, pool, "read foreign blocker merge evidence", func(ctx context.Context, tx pgx.Tx) ([]record.DispatchIssueRow, error) {
+				return records.DispatchIssuesOf(ctx, tx, []string{foreignBlocker})
+			})
+			if err != nil || len(rows) != 1 || rows[0].Key != foreignBlocker {
+				t.Fatalf("read %s's mirror row = %+v, %v, want one blocker row", foreignBlocker, rows, err)
+			}
+			read := rows[0].Merge
+			if read == nil || !read.Known || !read.ReadAt.Equal(at) || !slices.ContainsFunc(read.Pulls, func(pull record.BlockerPull) bool {
+				return pull.Number == number && pull.State == record.PullRequestMerged
+			}) {
+				t.Fatalf("recorded blocker evidence = %+v, want %s's merged pull request read on the second tick", read, tc.mergedTask)
+			}
+			var want []string
+			if tc.wantSlot {
+				want = []string{dependent}
+			}
+			if slots := tickSlotted(t, pool); !slices.Equal(slots, want) {
+				t.Errorf("slots after %s's pull request merged = %v, want %v; blocker plan = %+v", tc.mergedTask, slots, want, read.Plans)
+			}
+		})
+	}
+}
 
 func TestBlockerMergeReadsShareOneTickDeadline(t *testing.T) {
 	ctx, pool := t.Context(), isolatedOutboxPool(t)

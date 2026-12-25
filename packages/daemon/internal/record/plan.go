@@ -347,8 +347,10 @@ func (p *StoredPlan) TaskMerges(id string) bool {
 	}
 	task := &p.Tasks[i]
 	needed := !task.Merges && !task.DoesNotMerge &&
-		slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return slices.Contains(other.Needs, id) })
-	return plan.TaskMerges(task.Block(), needed)
+		slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
+			return slices.Contains(other.Needs, id) && !p.checkOnly(other.Task)
+		})
+	return plan.TaskMerges(task.Block(), needed, p.checkOnly(id))
 }
 
 func (p *StoredPlan) MergingTasks() []string {
@@ -357,6 +359,9 @@ func (p *StoredPlan) MergingTasks() []string {
 	}
 	needed := make(map[string]bool, len(p.Tasks))
 	for i := range p.Tasks {
+		if p.checkOnly(p.Tasks[i].Task) {
+			continue
+		}
 		for _, id := range p.Tasks[i].Needs {
 			needed[id] = true
 		}
@@ -364,12 +369,16 @@ func (p *StoredPlan) MergingTasks() []string {
 	var merges []string
 	for i := range p.Tasks {
 		task := &p.Tasks[i]
-		if plan.TaskMerges(task.Block(), needed[task.Task]) {
+		if plan.TaskMerges(task.Block(), needed[task.Task], p.checkOnly(task.Task)) {
 			merges = append(merges, task.Task)
 		}
 	}
 	slices.Sort(merges)
 	return merges
+}
+
+func (p *StoredPlan) checkOnly(id string) bool {
+	return plan.CheckOnly(p.Steps[id], func(step PlanStep) plan.Type { return step.Type })
 }
 
 func (p *StoredPlan) MergingTask() (string, bool) {

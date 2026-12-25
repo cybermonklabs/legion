@@ -1744,7 +1744,7 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 		}
 	}
 	plan := dispatch.PlanWrite{Generation: payload.Generation, Source: payload.Source,
-		PlanDocument: (*dispatch.PlanDocument)(payload.PlanDocument), Tasks: tasks}
+		PlanDocument: (*dispatch.PlanDocument)(payload.PlanDocument), Tasks: tasks, MergingTasks: payload.MergingTasks}
 	if err := r.dispatch.PutPlan(ctx, row.Issue, payload.ID, plan); err != nil {
 		return fmt.Errorf("write the plan record %s of %s: %w", payload.ID, row.Issue, err)
 	}

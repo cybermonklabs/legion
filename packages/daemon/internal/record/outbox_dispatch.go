@@ -125,7 +125,8 @@ type PlanRecord struct {
 	Generation uint64 `json:"generation"`
 	Source     string `json:"source"`
 	*PlanDocument
-	Tasks []PlanRecordTask `json:"tasks"`
+	Tasks        []PlanRecordTask `json:"tasks"`
+	MergingTasks *[]string        `json:"merging_tasks,omitempty"`
 }
 
 type PlanDocument struct {

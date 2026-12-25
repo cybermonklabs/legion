@@ -671,10 +671,10 @@ func Supported(p Plan, d Deployment) []Refusal {
 
 func supported(p Plan, d Deployment, recorded bool) []Refusal {
 	var found reasons
-	merging := Merging(p.Tasks)
 	roles := RolesOf(p, d)
+	merges := merging(p.Tasks, roles)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, slices.Contains(merging, task.ID), recorded, &found)
+		taskReasons(task, roles, slices.Contains(merges, task.ID), recorded, &found)
 	}
 	return found.refusals()
 }

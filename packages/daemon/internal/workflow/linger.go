@@ -129,59 +129,51 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	podFree := len(retro) == 0
-	var checking claim.Token
-	if len(merges) > 0 && e.checkRole() != "" {
+	var checking []claim.Token
+	if e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		task, err := e.mergingTask(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
-		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
-			return err
-		}
-		if checking != "" {
-			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
-			for _, pr := range merges {
-				merge := e.mergeOf(issue, *pr)
-				podFree = podFree && slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
-					return e.checkStands(issue, check, merge)
-				})
+		for _, check := range checks {
+			if !check.Open() || !check.CanRunIn(issue) {
+				continue
 			}
-		}
-	}
-	if status != "done" && e.checkRole() != "" {
-		merged := pr != nil && pr.State == record.PullRequestMerged
-		if !merged {
-			set, err := e.pullRequestSet(ctx, tx, issue.Key)
+			worker, err := checkWorker(ctx, e.store, tx, issue, check)
 			if err != nil {
 				return err
 			}
-			merged = slices.ContainsFunc(set, func(row record.PullRequest) bool { return row.State == record.PullRequestMerged })
+			checking = spareClaim(checking, worker)
 		}
-		if merged {
-			open, err := e.store.NewestOpenProductionCheck(ctx, tx, issue.Key)
-			if err != nil {
-				return err
+		podFree = podFree && len(checking) == 0
+		for _, pr := range merges {
+			merge := e.mergeOf(issue, *pr)
+			if slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, merge) }) {
+				continue
 			}
-			if open != nil {
-				if checking, err = checkWorker(ctx, e.store, tx, issue, *open); err != nil {
+			podFree = false
+			task := pr.Task
+			if task == "" {
+				if task, err = e.mergingTask(ctx, tx, issue); err != nil {
 					return err
 				}
-				if checking != "" {
-					podFree = false
-				}
 			}
+			next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
+			worker, err := checkWorker(ctx, e.store, tx, issue, next)
+			if err != nil {
+				return err
+			}
+			checking = spareClaim(checking, worker)
 		}
 	}
-	spared := spareClaim(slices.Clone(retro), checking)
+	spared := slices.Clone(retro)
+	for _, worker := range checking {
+		spared = spareClaim(spared, worker)
+	}
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking...); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {

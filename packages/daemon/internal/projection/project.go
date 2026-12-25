@@ -59,10 +59,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
+	var planKeys []string
 	lingering := make(map[string]bool)
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}
 		keys = append(keys, issue.Key)
+		if issue.Project == in.Project && showIssue(issue.Key) {
+			planKeys = append(planKeys, issue.Key)
+		}
 		if issue.Lingers() {
 			lingering[issue.Key] = true
 		}
@@ -71,22 +75,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	planTasks, err := in.Store.PlanTasksOf(ctx, in.Tx, in.Project)
+	plans, err := in.Store.PlansOf(ctx, in.Tx, planKeys)
 	if err != nil {
 		return api.State{}, err
 	}
-	tasksOf := make(map[string][]record.PlanTask)
-	for start := 0; start < len(planTasks); {
-		key := planTasks[start].Issue
-		end := start + 1
-		for end < len(planTasks) && planTasks[end].Issue == key {
-			end++
-		}
-		tasksOf[key] = planTasks[start:end]
-		start = end
-	}
 	var acts map[string]map[string]record.RunningStep
-	if len(planTasks) != 0 {
+	if len(plans) != 0 {
 		acts, err = in.Store.TaskActsOf(ctx, in.Tx, in.Project)
 		if err != nil {
 			return api.State{}, err
@@ -226,7 +220,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		view.ClaimLeft = api.ClaimLeftViewOf(issue.ClaimLeft)
 		entry.putListed(&view, claimViews)
-		tasks := tasksOf[issue.Key]
+		stored := plans[issue.Key]
+		var tasks []record.PlanTask
+		if stored != nil {
+			tasks = stored.Tasks
+		}
 		if shown, live := entry.workers[claim.RoleImplementer]; live && shown.row != nil {
 			if planned := countedTask(issue.Key, issue.Generation, tasks, shown); planned != nil {
 				worker := view.Workers[claim.RoleImplementer]
@@ -329,9 +327,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
 				if !mergeRead && (view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying)) {
-					if merging := (&record.StoredPlan{Tasks: tasks}).MergingTasks(); len(merging) == 1 {
-						singleMerge = merging[0]
-					}
+					singleMerge, _ = stored.MergingTask()
 					mergeRead = true
 				}
 				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && singleMerge != "" {

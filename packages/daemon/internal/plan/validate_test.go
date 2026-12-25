@@ -675,15 +675,33 @@ func TestAPullRequestReaderNeedsAnImplementerInItsDependentTask(t *testing.T) {
 	}
 }
 
+func TestRegistrationAcceptsAnUnmarkedCustomCheckOfOneProducer(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []Type{TypeTesting, TypeReview} {
+		t.Run(string(typ), func(t *testing.T) {
+			p := planOf(t, 1, stepsNeeding("delivery", "implementer"), stepsNeeding("inspect", "checker", "delivery"),
+				Block{ID: "checker", Type: RoleBlockType, Attributes: map[string]string{"type": string(typ)}, Text: "Check the input."})
+			if refused := Refusals(p, builtin); len(refused) != 0 {
+				t.Errorf("validation refused the unmarked check: %v", refused)
+			}
+			if refused := PreparationRefusals(p, nil, nil); len(refused) != 0 {
+				t.Errorf("first-plan comparison refused the unmarked check: %v", refused)
+			}
+		})
+	}
+}
+
 func TestACustomCheckNeedsPreparationWhenItMergesOrAttestsSeveralInputs(t *testing.T) {
 	t.Parallel()
 	inputA := stepsNeeding("a", "implementer reviewer")
 	inputB := stepsNeeding("b", "implementer reviewer")
+	marked := stepsNeeding("check", "checker", "a")
+	marked.Attributes["merges"] = "true"
 	for _, tc := range []struct {
 		name  string
 		tasks []Block
 	}{
-		{"merges one input", []Block{inputA, stepsNeeding("check", "checker", "a")}},
+		{"explicitly merges one input", []Block{inputA, marked}},
 		{"attests two inputs without merging", []Block{inputA, inputB, stepsNeeding("check", "checker", "a", "b"),
 			stepsNeeding("merge", "implementer reviewer", "check")}},
 	} {

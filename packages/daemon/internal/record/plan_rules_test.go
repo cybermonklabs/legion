@@ -3,11 +3,13 @@ package record_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -46,6 +48,93 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	if got, ok := none.TaskOf("a"); ok || !reflect.DeepEqual(got, PlanTask{}) {
 		t.Fatalf("TaskOf(a) of no plan = %+v, %v, want none", got, ok)
 	}
+}
+
+func TestStoredMergeDefaultsDistinguishChecksFromProducers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	implementation := PlanStep{Role: planStepOne, Type: plan.TypeImplementation}
+	checks := []PlanStep{
+		{Role: "probe", Type: plan.TypeTesting},
+		{Role: "inspect", Type: plan.TypeReview},
+	}
+	producer := slices.Concat(checks, []PlanStep{implementation})
+	for i, tc := range []struct {
+		name            string
+		consumerSteps   []PlanStep
+		deliveryMerges  bool
+		deliveryOptsOut bool
+		want            []string
+	}{
+		{"check-only consumer", checks, false, false, []string{"delivery"}},
+		{"producing consumer", producer, false, false, []string{"consumer"}},
+		{"legacy consumer with no stored steps", nil, false, false, []string{"consumer"}},
+		{"explicit merge despite a producing consumer", producer, true, false, []string{"consumer", "delivery"}},
+		{"explicit opt-out despite a check-only consumer", checks, false, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			generation := uint64(i + 1)
+			v := PlanVersion{Issue: planIssue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+				GivenBy: planOwner, GivenAt: planGivenAt}
+			tasks := []PlanTask{
+				{Issue: planIssue, Generation: generation, Task: "delivery", PlanVersion: 1, State: TaskWaiting,
+					Merges: tc.deliveryMerges, DoesNotMerge: tc.deliveryOptsOut},
+				{Issue: planIssue, Generation: generation, Task: "consumer", PlanVersion: 1, State: TaskWaiting,
+					Needs: []string{"delivery"}, StepsByDefault: len(tc.consumerSteps) == 0},
+			}
+			steps := []PlanStep{{Issue: planIssue, Generation: generation, Task: "delivery", Position: 1,
+				Role: implementation.Role, Type: implementation.Type}}
+			for i, step := range tc.consumerSteps {
+				step.Issue, step.Generation, step.Task, step.Position = planIssue, generation, "consumer", i+1
+				steps = append(steps, step)
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutPlan(ctx, tx, v, tasks, steps))
+				must(t, records.PutPlanRoles(ctx, tx, planIssue, generation, v.Version, []PlanRole{
+					{Issue: planIssue, Generation: generation, PlanVersion: v.Version, Role: "probe", Type: plan.TypeTesting},
+					{Issue: planIssue, Generation: generation, PlanVersion: v.Version, Role: "inspect", Type: plan.TypeReview},
+				}))
+				stored := readPlan(t, tx, planIssue, generation)
+				if got := stored.MergingTasks(); !slices.Equal(got, tc.want) {
+					t.Errorf("stored merging tasks = %q, want %q", got, tc.want)
+				}
+				for _, id := range []string{"delivery", "consumer"} {
+					line := Line(stored.Steps[id], stored.TaskMerges(id))
+					if got, want := slices.Contains(line, phase.Merging), slices.Contains(tc.want, id); got != want {
+						t.Errorf("stored workflow for %s = %v, want merge present = %t", id, line, want)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestMergePullRequestReadUsesStoredStepTypes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	issue := issueFixture(planIssue)
+	v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+	tasks[0].Needs, tasks[0].Merges = nil, false
+	tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "check", PlanVersion: 1,
+		Needs: []string{"a"}, State: TaskWaiting})
+	steps = append(steps, PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "check", Position: 1,
+		Role: "probe", Type: plan.TypeTesting})
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		putPlan(t, tx, v, tasks, steps)
+		branch, err := records.AssignTaskBranch(ctx, tx, tasks[0].ID)
+		must(t, err)
+		pr := taskPullRequest(issue.Key, "a", branch, 41)
+		must(t, records.PutPullRequest(ctx, tx, pr))
+
+		got, err := records.MergeRunPullRequestRows(ctx, tx, issue.Key)
+		must(t, err)
+		if len(got) != 1 || got[0].Task != "a" || got[0].Number != pr.Number {
+			t.Fatalf("the merge pull requests = %+v, want task a's pull request #%d", got, pr.Number)
+		}
+	})
 }
 
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {

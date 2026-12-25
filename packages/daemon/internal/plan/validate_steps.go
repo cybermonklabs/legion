@@ -52,7 +52,7 @@ func MissingPreparation[S any](task string, steps []S, merges bool, needs int, s
 
 func PreparationRefusals(p Plan, changed, previousMerges []string) []Refusal {
 	var found reasons
-	merging := Merging(p.Tasks)
+	merging := p.Merging()
 	for _, task := range p.Tasks {
 		merges := slices.Contains(merging, task.ID)
 		if changed != nil && (!merges || slices.Contains(previousMerges, task.ID)) {
