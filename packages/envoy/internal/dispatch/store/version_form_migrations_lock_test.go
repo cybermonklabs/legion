@@ -85,9 +85,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
 		requireMigrateAppliesTheSetBesideTheHeldLocks(t, set, store)
 	})
-	for i, c := range set.controls {
+	for _, c := range set.controls {
 		t.Run("control: "+c.statement, func(t *testing.T) {
-			requireTheRunnerGivesUpOnTheControl(t, set, store, i)
+			requireTheRunnerGivesUpOnTheControl(t, set, store, c)
 		})
 	}
 }
@@ -95,7 +95,6 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 var versionPassLockSet = migrationLockSet{
 	migrations: versionPassMigrations,
 	findings:   heldTableAnyLockFindings,
-	controls:   []lockControl{addColumnControl("artifact_versions"), addColumnControl("server_processes"), createTriggerControl},
 }
 
 func TestTheVersionPassMigrationsTakeNoLockOnATableOfThePreviousRelease(t *testing.T) {
@@ -110,17 +109,17 @@ func TestTheVersionPassMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 
 func TestTheLockReadAndTheRunnerRefuseAColumnAddedToArtifactVersions(t *testing.T) {
 	t.Parallel()
-	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), 0)
+	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), addColumnControl("artifact_versions"))
 }
 
 func TestTheLockReadAndTheRunnerRefuseAColumnAddedToServerProcesses(t *testing.T) {
 	t.Parallel()
-	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), 1)
+	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), addColumnControl("server_processes"))
 }
 
 func TestTheLockReadAndTheRunnerRefuseATriggerCreatedOnArtifactVersions(t *testing.T) {
 	t.Parallel()
-	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), 2)
+	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), createTriggerControl)
 }
 
 func (set migrationLockSet) leftOut() []string {
@@ -184,14 +183,12 @@ func seededHeadStore(t *testing.T) *Store {
 	return store
 }
 
-func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, store *Store, i int) {
+func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, store *Store, c lockControl) {
 	t.Helper()
 	ctx := context.Background()
 	migrations := embeddedSet(t, set.migrations)
-	controlVersions := freeVersionsBelow(t, migrations[0].Version, len(set.controls))
 	const controlLockTimeout = time.Second
-	c := set.controls[i]
-	name := fmt.Sprintf("%d_control_%s.up.sql", controlVersions[i], c.name)
+	name := fmt.Sprintf("%d_control_%s.up.sql", freeVersionsBelow(t, migrations[0].Version, 1)[0], c.name)
 	control := controlMigration(t, name, c.statement)
 	store.locking = threeAttempts
 	fake := underLocking(store, controlLockTimeout)

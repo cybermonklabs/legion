@@ -174,6 +174,9 @@ func copyFromSource(ctx context.Context, connect func(context.Context) (*pgx.Con
 	if err := copyRepackDocuments(ctx, source, scratch, selected, options.BatchBytes); err != nil {
 		return nil, err
 	}
+	if report.Versions < options.MinVersions {
+		return nil, fmt.Errorf("the copy holds %d versions of the %d documents it selected, fewer than the %d the check needs", report.Versions, len(selected), options.MinVersions)
+	}
 	return selected, nil
 }
 
@@ -286,7 +289,7 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		 where v.artifact_id = $1::uuid order by v.number`
 	batchStatement := `select ` + versionList + `, f.version_id is not null, ` + formList + `
 		  from public.artifact_versions t left join public.artifact_version_forms f on f.version_id = t.id
-		 where t.artifact_id = $1::uuid and t.number >= $2 and ($3::integer is null or t.number <= $3)
+		 where t.artifact_id = $1::uuid and t.number between $2 and $3
 		 order by t.number`
 	for _, document := range documents {
 		artifact, err := sourceRows(ctx, source, rowValues, artifactStatement, document.id)
@@ -318,12 +321,11 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 			batch += s.bytes
 		}
 		for i, start := range starts {
-			var end *int
+			last := sizes[len(sizes)-1].number
 			if i+1 < len(starts) {
-				last := starts[i+1] - 1
-				end = &last
+				last = starts[i+1] - 1
 			}
-			read, err := sourceRows(ctx, source, rowValues, batchStatement, document.id, start, end)
+			read, err := sourceRows(ctx, source, rowValues, batchStatement, document.id, start, last)
 			if err != nil {
 				return fmt.Errorf("read the artifact_versions rows of document %s from version %d: %w", document.id, start, err)
 			}
