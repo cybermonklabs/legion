@@ -81,6 +81,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
