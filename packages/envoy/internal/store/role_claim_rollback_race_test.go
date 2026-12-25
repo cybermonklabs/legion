@@ -62,7 +62,17 @@ func (kv *cleanupReadKeyValue) RevisionFromLeader(ctx context.Context, key strin
 	return kv.leader.GetRevisionFromLeader(ctx, key, revision)
 }
 
-// If this test fails because it is brittle, delete it.
+type beforeCleanupWrite struct {
+	before func()
+}
+
+func (s *beforeCleanupWrite) Inc(...[2]string) {
+	if before := s.before; before != nil {
+		s.before = nil
+		before()
+	}
+}
+
 func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{

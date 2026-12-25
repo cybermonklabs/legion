@@ -264,22 +264,28 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 					reg.subjectGuard.Requests = fixture
 					original := errors.New("the claim stopped before writing")
 					var winner RoleClaim
+					var winnerInterestRevision uint64
+					sent := &beforeCleanupWrite{}
 					req := RoleClaimRequest{
 						SessionID: claimant, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimInstance,
 						IfClaimRevision: new(uint64),
+						Sent:            sent,
 						BeforeTry: func(ctx context.Context, read RoleClaim) error {
 							if read.HolderSessionID != "" || read.Revision != 0 {
 								t.Fatalf("the refused attempt initially read %+v, want absence", read)
 							}
 							commit := func() {
-								wrapped.after = nil
-								reg.subjectGuard.Requests = fixture
 								var err error
 								_, winner, err = outside.SetRoleWithPrevious(ctx, RoleClaimRequest{
 									SessionID: claimant, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimSecondInstance,
 								})
 								if err != nil {
-									t.Fatalf("commit the distinct same-session grant: %v", err)
+									t.Errorf("commit the distinct same-session grant: %v", err)
+								}
+								if _, revision, err := outside.RefreshAt(ctx, claimant); err != nil {
+									t.Errorf("read the winner's interest revision: %v", err)
+								} else {
+									winnerInterestRevision = revision
 								}
 								wrapped.readErr = natsgo.ErrKeyNotFound
 								switch fault {
@@ -291,8 +297,7 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 								}
 							}
 							if entry == "restoration after removal" {
-								wrapped.after = commit
-								reg.subjectGuard.Requests = &afterClaimGuardAnswer{Requester: fixture, at: 1, after: commit}
+								sent.before = commit
 								return original
 							}
 							commit()
@@ -319,8 +324,12 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 						standing.GrantID == "" || standing.GrantID != winner.GrantID || standing.Revision != winner.Revision {
 						t.Fatalf("the stored grant after clearing the fault is %+v, %v; want %+v unchanged", standing, err, winner)
 					}
-					if row := registeredRow(t, outside, claimant); !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
-						t.Errorf("cleanup removed the possible same-session holder's role topic: %+v", row)
+					row, interestRevision, err := outside.RefreshAt(testwait.Context(t), claimant)
+					if err != nil || !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+						t.Errorf("cleanup removed the possible same-session holder's role topic: %+v, %v", row, err)
+					}
+					if entry != "restoration after removal" && interestRevision != winnerInterestRevision {
+						t.Errorf("uncertain cleanup rewrote the winner's interests at revision %d, want unchanged revision %d", interestRevision, winnerInterestRevision)
 					}
 				})
 			}
@@ -353,7 +362,7 @@ func TestARefusedClaimsCleanupRemovesOnlyAProvenNonholdersTopic(t *testing.T) {
 								SessionID: holder, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimSecondInstance,
 							})
 							if err != nil {
-								t.Fatalf("commit the readable winner: %v", err)
+								t.Errorf("commit the readable winner: %v", err)
 							}
 						}
 					}
