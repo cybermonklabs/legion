@@ -29,7 +29,13 @@ export interface FleetTranscript {
   checkedThrough: number | null;
 }
 
-export interface FleetSpendBucket { host: string; id: string; bucket: number; usd: number; responses: number }
+export interface FleetSpendBucket {
+  host: string;
+  id: string;
+  bucket: number;
+  usd: number;
+  responses: number;
+}
 export interface FleetSpend {
   pass: "full" | "delta";
   // Members whose window spend these buckets replace, at the batch they were read from.
@@ -44,31 +50,74 @@ export interface FleetTranscripts {
 
 const key = z.string().min(1);
 const nullableKey = key.nullable();
-const count = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
+const count = z
+  .union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
   .pipe(z.int().nonnegative());
-const signed = z.union([z.number(), z.string().regex(/^-?\d+$/).transform(Number)]).pipe(z.int());
+const signed = z
+  .union([
+    z.number(),
+    z
+      .string()
+      .regex(/^-?\d+$/)
+      .transform(Number),
+  ])
+  .pipe(z.int());
 const time = count.pipe(z.number().max(8_640_000_000_000_000));
 const identity = { host: key, id: key };
 const sessionRow = z.strictObject({
-  ...identity, path: key, format: key, machine: nullableKey, title: z.string().nullable(),
-  parentId: nullableKey, startedAt: time, endedAt: time.nullable(), batch: count, lines: count,
+  ...identity,
+  path: key,
+  format: key,
+  machine: nullableKey,
+  title: z.string().nullable(),
+  parentId: nullableKey,
+  startedAt: time,
+  endedAt: time.nullable(),
+  batch: count,
+  lines: count,
 });
 const memberRow = z.strictObject({
-  ...identity, root: key, title: z.string().nullable(), parentId: nullableKey,
-  startedAt: time, endedAt: time.nullable(), batch: count, changed: z.union([z.boolean(), z.literal(0), z.literal(1)]),
+  ...identity,
+  root: key,
+  title: z.string().nullable(),
+  parentId: nullableKey,
+  startedAt: time,
+  endedAt: time.nullable(),
+  batch: count,
+  changed: z.union([z.boolean(), z.literal(0), z.literal(1)]),
 });
 const eventRow = z.strictObject({
-  ...identity, rawLine: count, firstAt: time.nullable(), firstKind: nullableKey, firstRole: nullableKey,
-  activityAt: time.nullable(), activityKind: nullableKey, untimedActivity: count,
+  ...identity,
+  rawLine: count,
+  firstAt: time.nullable(),
+  firstKind: nullableKey,
+  firstRole: nullableKey,
+  activityAt: time.nullable(),
+  activityKind: nullableKey,
+  untimedActivity: count,
 });
 const callRow = z.strictObject({
-  ...identity, at: time, tool: key, firstAt: time.nullable(), repeats: count.nullable(),
-  argumentKind: z.enum(["none", "empty", "object", "text"]), fields: count,
+  ...identity,
+  at: time,
+  tool: key,
+  firstAt: time.nullable(),
+  repeats: count.nullable(),
+  argumentKind: z.enum(["none", "empty", "object", "text"]),
+  fields: count,
 });
 const tailRow = z.strictObject({
-  ...identity, path: key, offset: count, length: count, sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  ...identity,
+  path: key,
+  offset: count,
+  length: count,
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
-const spendRow = z.strictObject({ ...identity, bucket: signed, usd: z.number().nonnegative(), responses: count });
+const spendRow = z.strictObject({
+  ...identity,
+  bucket: signed,
+  usd: z.number().nonnegative(),
+  responses: count,
+});
 const importRow = z.strictObject({ host: key, through: time });
 
 type Session = z.infer<typeof sessionRow>;
@@ -84,7 +133,8 @@ const files = `files AS (
 )`;
 // An IN list built with arrayMap is not used for index analysis. A subquery set is.
 const inFile = `(host, session_id, raw_file) IN (SELECT host, session_id, raw_file FROM files) AND ${isCommitted}`;
-const activityKinds = "('assistant', 'thinking', 'user', 'tool_call', 'tool_result', 'error', 'compaction')";
+const activityKinds =
+  "('assistant', 'thinking', 'user', 'tool_call', 'tool_result', 'error', 'compaction')";
 // Harness notices come before the conversation and do not say who started it.
 const conversationKinds = "('user', 'assistant', 'thinking', 'tool_call')";
 
@@ -280,57 +330,93 @@ function* chunks<T>(items: Iterable<T>, size: number) {
 
 function argumentSummary(row: z.infer<typeof callRow>) {
   switch (row.argumentKind) {
-    case "none": return null;
-    case "empty": return "No arguments";
-    case "object": return row.fields === 0 ? "No arguments" : `${row.fields} argument ${row.fields === 1 ? "field" : "fields"}`;
-    case "text": return "Stored command text; not shown here";
+    case "none":
+      return null;
+    case "empty":
+      return "No arguments";
+    case "object":
+      return row.fields === 0
+        ? "No arguments"
+        : `${row.fields} argument ${row.fields === 1 ? "field" : "fields"}`;
+    case "text":
+      return "Stored command text; not shown here";
   }
 }
 
 function firstEvent(row: z.infer<typeof eventRow>): FleetTranscript["first"] {
   if (row.rawLine === 0 || row.firstAt === null || row.firstKind === null) return null;
-  const starter = row.firstKind === "user" ?
-    row.firstRole === "user:agent" ? "Agent-attributed input" :
-    row.firstRole === "user:scheduled" ? "Scheduled input" : null : null;
+  const starter =
+    row.firstKind === "user"
+      ? row.firstRole === "user:agent"
+        ? "Agent-attributed input"
+        : row.firstRole === "user:scheduled"
+          ? "Scheduled input"
+          : null
+      : null;
   return { at: row.firstAt, kind: row.firstKind, starter };
 }
 
 // A full pass rebuilds every member's spend. Between passes, only members a new batch touched change.
 export function spendPass({ previous, observedAt, to }: ReadCut): FleetSpend["pass"] {
   const now = observedAt ?? to;
-  return previous === null || Math.floor(previous / 3_600_000) !== Math.floor(now / 3_600_000) ? "full" : "delta";
+  return previous === null || Math.floor(previous / 3_600_000) !== Math.floor(now / 3_600_000)
+    ? "full"
+    : "delta";
 }
 
 const membersPerSpendRead = 8_000;
 
 export async function readFleetTranscripts(
-  store: StoreReader, cut: ReadCut, live: FleetPlacement[], signal: AbortSignal
+  store: StoreReader,
+  cut: ReadCut,
+  live: FleetPlacement[],
+  signal: AbortSignal
 ): Promise<FleetTranscripts> {
   const observedAt = cut.observedAt ?? cut.to;
-  if (![cut.from, cut.to, observedAt].every(Number.isSafeInteger) || cut.from >= cut.to || cut.to > observedAt)
+  if (
+    ![cut.from, cut.to, observedAt].every(Number.isSafeInteger) ||
+    cut.from >= cut.to ||
+    cut.to > observedAt
+  )
     throw new RangeError("Invalid Fleet transcript cut.");
   signal.throwIfAborted();
-  const read = <S extends z.ZodType>(sql: string, params: Params, schema: S, source: string, seconds?: number) =>
-    store(sql, { from: cut.from, to: cut.to, observedAt, ...params }, (raw) => {
-      const row = schema.safeParse(raw);
-      if (!row.success) throw new Error(`The activity store returned an invalid Fleet ${source} row.`);
-      return row.data;
-    }, signal, seconds);
+  const read = <S extends z.ZodType>(
+    sql: string,
+    params: Params,
+    schema: S,
+    source: string,
+    seconds?: number
+  ) =>
+    store(
+      sql,
+      { from: cut.from, to: cut.to, observedAt, ...params },
+      (raw) => {
+        const row = schema.safeParse(raw);
+        if (!row.success)
+          throw new Error(`The activity store returned an invalid Fleet ${source} row.`);
+        return row.data;
+      },
+      signal,
+      seconds
+    );
 
   const liveById = new Map<string, Map<string, FleetPlacement>>();
   const hosts = new Set<string>();
   for (const placement of live) {
     hosts.add(placement.host);
-    let placements = liveById.get(placement.id);
-    if (!placements) liveById.set(placement.id, placements = new Map());
+    const placements = liveById.get(placement.id) ?? new Map<string, FleetPlacement>();
     placements.set(placement.host, placement);
+    liveById.set(placement.id, placements);
   }
   const sessions = new Map<string, FleetTranscript>();
   const liveFiles = new Map<string, Session>();
   function witnessedPod(row: Session) {
     if (row.machine === null || row.machine === row.host) return undefined;
     const pod = liveById.get(row.id)?.get(row.machine);
-    if (pod?.kind === "pod" && (pod.startedAt === null || (row.endedAt ?? -Infinity) >= pod.startedAt))
+    if (
+      pod?.kind === "pod" &&
+      (pod.startedAt === null || (row.endedAt ?? -Infinity) >= pod.startedAt)
+    )
       return pod.host;
     return undefined;
   }
@@ -344,9 +430,13 @@ export async function readFleetTranscripts(
   // Live matches and their recorded ancestors, at any age.
   const byId = new Map<string, Session[]>();
   async function lookup(ids: Iterable<string>) {
-    for (const batch of chunks([...ids].filter((id) => !byId.has(id)), 2_000)) {
+    for (const batch of chunks(
+      [...ids].filter((id) => !byId.has(id)),
+      2_000
+    )) {
       for (const id of batch) byId.set(id, []);
-      for await (const row of read(sessionsSql, { ids: batch }, sessionRow, "session")) byId.get(row.id)?.push(row);
+      for await (const row of read(sessionsSql, { ids: batch }, sessionRow, "session"))
+        byId.get(row.id)?.push(row);
     }
   }
   await lookup(liveById.keys());
@@ -357,7 +447,16 @@ export async function readFleetTranscripts(
       const placementHost = liveById.get(id)?.has(row.host) ? undefined : witnessedPod(row);
       if (!liveById.get(id)?.has(row.host) && placementHost === undefined) continue;
       const { host, title, parentId, startedAt, endedAt, batch } = row;
-      admit({ host, id, title, parentId, startedAt, endedAt, batch, ...(placementHost ? { placementHost } : {}) });
+      admit({
+        host,
+        id,
+        title,
+        parentId,
+        startedAt,
+        endedAt,
+        batch,
+        ...(placementHost ? { placementHost } : {}),
+      });
       liveFiles.set(sessionKey(row), row);
       hosts.add(row.host);
       parentOf.set(id, parentId);
@@ -383,7 +482,11 @@ export async function readFleetTranscripts(
   const rootOf = (id: string) => {
     const seen = new Set<string>();
     let current = id;
-    for (let parent = parentOf.get(current); parent && byId.get(parent)?.length && !seen.has(parent); parent = parentOf.get(current)) {
+    for (
+      let parent = parentOf.get(current);
+      parent && byId.get(parent)?.length && !seen.has(parent);
+      parent = parentOf.get(current)
+    ) {
       seen.add(current);
       current = parent;
     }
@@ -392,7 +495,7 @@ export async function readFleetTranscripts(
   const seeds = [...parentOf.keys()].filter((id) => byId.get(id)?.length);
   const roots = seeds.map(rootOf);
   const pass = spendPass(cut);
-  const since = pass === "full" ? 0 : cut.previous ?? 0;
+  const since = pass === "full" ? 0 : (cut.previous ?? 0);
 
   // Every recorded descendant, read in one statement. Members are keyed by host and session.
   const membersByRoot = new Map<string, number>();
@@ -435,23 +538,38 @@ export async function readFleetTranscripts(
       for await (const row of read(callsSql, params, callRow, "call", 60)) {
         const session = sessions.get(sessionKey(row));
         if (!session || row.at >= cut.to) continue;
-        session.call = { at: row.at, tool: row.tool, firstAt: row.firstAt,
-          repeats: row.repeats, arguments: argumentSummary(row) };
+        session.call = {
+          at: row.at,
+          tool: row.tool,
+          firstAt: row.firstAt,
+          repeats: row.repeats,
+          arguments: argumentSummary(row),
+        };
       }
     } catch {
       signal.throwIfAborted();
       for (const row of batch) activityIncomplete(row);
     }
   }
-  const versions = [...liveFiles.values()].filter((row) =>
-    row.format === "omp" && row.path.endsWith(".jsonl") && !incompleteActivity.has(sessionKey(row)))
+  const versions = [...liveFiles.values()]
+    .filter(
+      (row) =>
+        row.format === "omp" &&
+        row.path.endsWith(".jsonl") &&
+        !incompleteActivity.has(sessionKey(row))
+    )
     .map(({ host, id, path, batch, lines }) => [host, id, path, String(batch), String(lines)]);
   for (const batch of chunks(versions, 200)) {
     for await (const row of read(tailsSql, { versions: batch }, tailRow, "receipt")) {
       const k = sessionKey(row);
       const saved = liveFiles.get(k);
       if (saved?.path === row.path && !incompleteActivity.has(k))
-        sessions.get(k)!.file = { path: row.path, offset: row.offset, length: row.length, sha256: row.sha256 };
+        sessions.get(k)!.file = {
+          path: row.path,
+          offset: row.offset,
+          length: row.length,
+          sha256: row.sha256,
+        };
     }
   }
 
@@ -464,7 +582,10 @@ export async function readFleetTranscripts(
       const groups: { seeds: string[]; roots: string[] }[] = [];
       let group = { seeds: [] as string[], roots: [] as string[] };
       let size = 0;
-      const seedsByRoot = Map.groupBy(seeds.map((seed, i) => [seed, roots[i]!] as const), ([, root]) => root);
+      const seedsByRoot = Map.groupBy(
+        seeds.map((seed, i) => [seed, roots[i]!] as const),
+        ([, root]) => root
+      );
       for (const [root, members] of seedsByRoot) {
         const weight = changedByRoot.get(root) ?? 0;
         if (weight === 0) continue;
@@ -488,8 +609,14 @@ export async function readFleetTranscripts(
       spend = { pass, members: changed, buckets };
     } catch {
       signal.throwIfAborted();
-      coverage.push({ source: "Fleet recorded spend", host: null, through: null, state: "partial",
-        detail: "The recorded price read failed. Sessions read before this refresh keep their earlier estimate." });
+      coverage.push({
+        source: "Fleet recorded spend",
+        host: null,
+        through: null,
+        state: "partial",
+        detail:
+          "The recorded price read failed. Sessions read before this refresh keep their earlier estimate.",
+      });
     }
   }
 
@@ -501,15 +628,25 @@ export async function readFleetTranscripts(
   }
   for (const host of hosts) {
     const through = imports.get(host);
-    coverage.push({ source: "Fleet transcript imports", host, through: through === undefined ? null : new Date(through).toISOString(),
+    coverage.push({
+      source: "Fleet transcript imports",
+      host,
+      through: through === undefined ? null : new Date(through).toISOString(),
       state: through === undefined ? "unknown" : through >= cut.to ? "complete" : "partial",
-      detail: through === undefined ? "No committed host import before this observation." :
-        "Latest committed host import. It does not certify a file." });
+      detail:
+        through === undefined
+          ? "No committed host import before this observation."
+          : "Latest committed host import. It does not certify a file.",
+    });
   }
-  for (const host of partialHosts) coverage.push({
-    source: "Fleet transcript activity", host, through: null, state: "partial",
-    detail: "Some transcript activity could not be read or had no event time.",
-  });
+  for (const host of partialHosts)
+    coverage.push({
+      source: "Fleet transcript activity",
+      host,
+      through: null,
+      state: "partial",
+      detail: "Some transcript activity could not be read or had no event time.",
+    });
   signal.throwIfAborted();
   return { sessions: [...sessions.values()], spend, coverage };
 }

@@ -54,12 +54,14 @@ const pod = z.object({
   }),
   status: z.object({
     phase: z.enum(["Pending", "Running", "Succeeded", "Failed", "Unknown"]),
-    containerStatuses: z.array(
-      z.object({
-        name: nonblank,
-        state: z.object({ running: z.object({ startedAt: z.unknown() }).optional() }),
-      })
-    ).optional(),
+    containerStatuses: z
+      .array(
+        z.object({
+          name: nonblank,
+          state: z.object({ running: z.object({ startedAt: z.unknown() }).optional() }),
+        })
+      )
+      .optional(),
   }),
 });
 const containerStart = z.iso.datetime();
@@ -80,7 +82,14 @@ const readCommand: ReadCommand = async (argv, signal) => {
 };
 
 function csv(value: string | undefined): string[] {
-  return [...new Set(value?.split(",").map((item) => item.trim()).filter(Boolean))];
+  return [
+    ...new Set(
+      value
+        ?.split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    ),
+  ];
 }
 
 export function readFleetRuntime(signal: AbortSignal): Promise<FleetRuntime> {
@@ -167,21 +176,28 @@ export async function readFleetRuntimeFrom(
       });
     }
     const incomplete = unreadableHosts.has(null) || unreadableHosts.has(host);
-    const state = registry.status === "rejected" || (incomplete && !sessions?.size)
-      ? "unknown"
-      : incomplete ? "partial" : "complete";
+    const state =
+      registry.status === "rejected" || (incomplete && !sessions?.size)
+        ? "unknown"
+        : incomplete
+          ? "partial"
+          : "complete";
     coverage.push({
       source: "fleet-box-roster",
       host,
       state,
-      through: state !== "unknown" && registry.status === "fulfilled"
-        ? new Date(registry.value.at).toISOString()
-        : null,
-      detail: registry.status === "rejected"
-        ? registry.reason instanceof DOMException && registry.reason.name === "TimeoutError"
-          ? "Reading the Envoy session registry timed out."
-          : "Could not read the Envoy session registry."
-        : incomplete ? "The Envoy session registry returned unreadable records." : null,
+      through:
+        state !== "unknown" && registry.status === "fulfilled"
+          ? new Date(registry.value.at).toISOString()
+          : null,
+      detail:
+        registry.status === "rejected"
+          ? registry.reason instanceof DOMException && registry.reason.name === "TimeoutError"
+            ? "Reading the Envoy session registry timed out."
+            : "Could not read the Envoy session registry."
+          : incomplete
+            ? "The Envoy session registry returned unreadable records."
+            : null,
     });
   }
 
@@ -202,9 +218,10 @@ export async function readFleetRuntimeFrom(
         host: null,
         state: "unknown",
         through: null,
-        detail: cluster.reason instanceof DOMException && cluster.reason.name === "TimeoutError"
-          ? `${population}: reading the Kubernetes pod list timed out.`
-          : `${population}: could not read the Kubernetes pod list.`,
+        detail:
+          cluster.reason instanceof DOMException && cluster.reason.name === "TimeoutError"
+            ? `${population}: reading the Kubernetes pod list timed out.`
+            : `${population}: could not read the Kubernetes pod list.`,
       });
       continue;
     }
@@ -218,10 +235,12 @@ export async function readFleetRuntimeFrom(
         continue;
       }
       const { metadata, spec, status } = decoded.data;
-      if (metadata.labels?.["agent-session/type"] !== "session" || metadata.deletionTimestamp) continue;
+      if (metadata.labels?.["agent-session/type"] !== "session" || metadata.deletionTimestamp)
+        continue;
       if (status.phase === "Unknown") missing++;
       if (status.phase !== "Running") continue;
-      const running = status.containerStatuses?.find(({ name }) => name === "session")?.state.running;
+      const running = status.containerStatuses?.find(({ name }) => name === "session")?.state
+        .running;
       if (!running) continue;
       const host = metadata.name;
       // The pod's session label names the launch slot, not the live conversation.
@@ -231,7 +250,8 @@ export async function readFleetRuntimeFrom(
       included++;
       const start = containerStart.safeParse(running.startedAt);
       const startedAt = start.success ? Date.parse(start.data) : null;
-      const reservation = spec.containers.find(({ name }) => name === "session")?.resources?.requests;
+      const reservation = spec.containers.find(({ name }) => name === "session")?.resources
+        ?.requests;
       for (const [id, title] of sessions) {
         placements.set(JSON.stringify([host, id]), {
           host,
@@ -246,8 +266,10 @@ export async function readFleetRuntimeFrom(
       }
     }
     const state = missing ? (included ? "partial" : "unknown") : "complete";
-    const through = included && registry.status === "fulfilled"
-      ? Math.min(registry.value.at, cluster.value.at) : cluster.value.at;
+    const through =
+      included && registry.status === "fulfilled"
+        ? Math.min(registry.value.at, cluster.value.at)
+        : cluster.value.at;
     coverage.push({
       source: "fleet-pod-roster",
       host: null,

@@ -82,29 +82,47 @@
 }
 
 .fleet-roster {
-  --fleet-columns: minmax(0, 21fr) minmax(0, 30fr) minmax(0, 25fr) minmax(0, 24fr);
+  width: 100%;
   margin-block-start: 11px;
   border: 1px solid var(--color-border);
   border-radius: 8px;
+  border-collapse: separate;
+  border-spacing: 0;
   background: var(--color-surface);
+  table-layout: fixed;
 }
 
-.fleet-column-head,
-.fleet-row {
-  display: grid;
-  grid-template-columns: var(--fleet-columns);
-}
-
-.fleet-column-head {
-  border-radius: 8px 8px 0 0;
+.fleet-column-head > th {
+  padding: 8px 14px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-bg);
   color: var(--color-text-muted);
   font-size: 12px;
   font-weight: 650;
+  text-align: start;
 }
 
-.fleet-roster:not([data-tree-open]) .fleet-column-head {
+.fleet-column-head > th:first-child {
+  border-start-start-radius: 8px;
+}
+
+.fleet-column-head > th:last-child {
+  border-start-end-radius: 8px;
+}
+
+.fleet-column-activity {
+  width: 21%;
+}
+
+.fleet-column-session {
+  width: 30%;
+}
+
+.fleet-column-tool {
+  width: 25%;
+}
+
+.fleet-roster:not([data-tree-open]) .fleet-column-head > th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -114,24 +132,16 @@
   scroll-margin-block-start: 48px;
 }
 
-.fleet-column-head > div {
-  padding: 8px 14px;
+.fleet-spacer > td {
+  padding: 0;
 }
 
-.fleet-virtual-body {
-  position: relative;
-}
-
-.fleet-virtual-item {
-  position: absolute;
-  inset: 0 0 auto;
-}
-
-.fleet-row {
+.fleet-row > td {
   border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
 }
 
-.fleet-row[data-open] {
+.fleet-row[data-open] > td {
   background: var(--color-surface-hover);
 }
 
@@ -210,7 +220,7 @@
   display: none;
 }
 
-.fleet-detail-row {
+.fleet-detail-row > td {
   padding: 12px 16px 16px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-bg);
@@ -265,11 +275,33 @@
     padding: 10px 12px;
   }
 
-  .fleet-roster {
-    --fleet-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  .fleet-roster,
+  .fleet-roster > :is(thead, tbody) {
+    display: block;
   }
 
-  .fleet-column-head :is(.fleet-column-tool, .fleet-column-launch) {
+  .fleet-column-head,
+  .fleet-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  }
+
+  .fleet-spacer,
+  .fleet-detail-row {
+    display: block;
+  }
+
+  .fleet-spacer > td,
+  .fleet-detail-row > td {
+    display: block;
+  }
+
+  .fleet-column-head > th,
+  .fleet-row > td {
+    width: auto;
+  }
+
+  .fleet-column-head > :is(.fleet-column-tool, .fleet-column-launch) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -279,9 +311,13 @@
     white-space: nowrap;
   }
 
-  .fleet-column-head > div,
+  .fleet-column-head > th,
   .fleet-cell {
     padding-inline: 10px;
+  }
+
+  .fleet-row > td:is(.fleet-column-activity, .fleet-column-session) {
+    border-bottom: 0;
   }
 
   .fleet-cell:is(.fleet-column-tool, .fleet-column-launch) {
@@ -302,7 +338,7 @@
     white-space: normal;
   }
 
-  .fleet-detail-row {
+  .fleet-detail-row > td {
     padding-inline: 8px;
   }
 }
