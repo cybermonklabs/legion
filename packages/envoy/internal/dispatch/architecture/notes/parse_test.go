@@ -178,10 +178,10 @@ func TestParseRejectsTheSetWholeNamingEveryProblem(t *testing.T) {
 		},
 		"several problems reported together": {
 			files: map[string][]byte{
-				"a.md":  []byte("---\nparent: ghost\n---\n"),
+				"a.md":  []byte("---\nparent: b!\n---\n"),
 				"b!.md": []byte("x\n"),
 			},
-			wants: []string{`unknown parent "ghost"`, "b!.md: file name must be <slug>.md"},
+			wants: []string{`unknown parent "b!"`, "b!.md: file name must be <slug>.md"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
