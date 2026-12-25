@@ -109,8 +109,6 @@ type ConsumerSpec struct {
 
 	Connect func(ctx context.Context, name string) (*nats.Conn, error)
 
-	// ReadFloor are the bounds of the read floor of the consumers' stored-message reads by subject,
-	// streamfloor.Default when zero.
 	ReadFloor streamfloor.Bounds
 }
 
@@ -498,10 +496,8 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 }
 
 type GitHubCatchUp struct {
-	CaughtUp bool
-	Waiting  uint64
-	// BelowFloor is an answer of not caught up because the first message after the GitHub
-	// consumer's ack floor lies below the read floor, where no read may reach.
+	CaughtUp   bool
+	Waiting    uint64
 	BelowFloor bool
 }
 

@@ -82,9 +82,6 @@ var readers = []reader{
 	{intake, "", "sequenceAt", byStartTime},
 }
 
-// outboxReaders read with no floor. Dispatch's readers of the listeners' notices
-// (internal/dispatch/outbox) are the only callers allowed; a use of either from any other package
-// is reported.
 var outboxReaders = []reader{
 	{bus, "Client", "NextStoredMessage", bySubject},
 	{bus, "Client", "ReadFloor", byStartTime},
@@ -194,7 +191,6 @@ func baseTypeName(expr ast.Expr) string {
 	return ""
 }
 
-// outboxReaderOf is the entry of outboxReaders that id uses, if any.
 func outboxReaderOf(pass *analysis.Pass, id *ast.Ident) (reader, bool) {
 	fn, ok := pass.TypesInfo.Uses[id].(*types.Func)
 	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != bus || fn.Signature().Recv() == nil {
