@@ -116,10 +116,10 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","requires the controller capability in the interactive session environment"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","subscribes no claim to an issue's notice topic"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","/legion-claim-controller without the Envoy plugin answers the sentence, claims nothing, and never exits"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a person's own session is untouched: no Legion environment, no check, no exit"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a worker beside an Envoy plugin at another interface version logs one line naming both versions and exits"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a worker beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a worker refuses the future Envoy interface before claiming a role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a worker whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","an ordinary session handles an Envoy card from the released interface without starting Legion"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","the launched controller is checked too"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a first report the daemon takes with every row present is the only one the session sends"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a measurement that fails outright at every attempt is spent three times in all, and no later tick measures again"]	300

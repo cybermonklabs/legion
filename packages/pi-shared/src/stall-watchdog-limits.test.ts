@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { LEGION_ROLES } from "@legion/contracts";
 import type { ToolExecutionStartEvent } from "./pi-types";
 import { createStallWatchdog } from "./stall-watchdog";
@@ -6,7 +7,21 @@ import { type StallLimits, stallLimits, stallSweepMs } from "./stall-watchdog-li
 
 const ROLE_WORDS: readonly (string | undefined)[] = [...LEGION_ROLES, "controller", undefined];
 const minute = 60 * 1_000;
-const hour = 60 * minute;
+
+function daemonWatchdogDefaults(): {
+  readonly callGraceMs: number;
+  readonly callBoundMs: number;
+  readonly stepMs: number;
+  readonly declaredDeadlineMostMs: number;
+  readonly callBoundMsByRole: Record<string, number>;
+} {
+  return JSON.parse(
+    readFileSync(
+      new URL("../../contracts/fixtures/daemon-api/stall-defaults.json", import.meta.url),
+      "utf8"
+    )
+  );
+}
 
 function log(): { readonly warn: (message: string) => void; readonly warnings: string[] } {
   const warnings: string[] = [];
@@ -46,14 +61,18 @@ function watchCall(limits: StallLimits, call: ToolExecutionStartEvent) {
   };
 }
 
-test("an unset environment gives the documented watchdog limits to each role", () => {
+test("an unset environment uses the daemon's watchdog defaults for each role", () => {
+  const daemon = daemonWatchdogDefaults();
+  expect(Object.keys(daemon.callBoundMsByRole).sort()).toEqual(
+    [...LEGION_ROLES, "controller"].sort()
+  );
   for (const role of ROLE_WORDS) {
     const warn = log();
     const limits = stallLimits({}, warn, role);
     expect(limits, `${role ?? "no role"} on an empty environment`).toEqual({
-      callGraceMs: 5 * minute,
-      callBoundMs: role === "implementer" || role === "reviewer" ? 4 * hour : hour,
-      stepMs: 2 * minute,
+      callGraceMs: daemon.callGraceMs,
+      callBoundMs: role === undefined ? daemon.callBoundMs : daemon.callBoundMsByRole[role],
+      stepMs: daemon.stepMs,
     });
     expect(warn.warnings).toEqual([]);
   }
@@ -136,14 +155,15 @@ test("a bound of 0 switches the watch off for that worker", async () => {
 });
 
 test("the watchdog acts just after the daemon's cap on declared tool deadlines and grace", async () => {
+  const capMs = daemonWatchdogDefaults().declaredDeadlineMostMs;
   const graceMs = 2_750;
   const configured = stallLimits({ LEGION_STALL_CALL_GRACE_MS: String(graceMs) }, log(), "tester");
   const call = watchCall(configured, {
     toolCallId: "long-bash",
     toolName: "bash",
-    args: { timeout: (2 * hour) / 1_000 },
+    args: { timeout: Math.ceil((2 * capMs) / 1_000) },
   });
-  const allowedMs = hour + graceMs;
+  const allowedMs = capMs + graceMs;
 
   await call.sweepAt(allowedMs);
   expect(call.ended).toEqual([]);

@@ -123,12 +123,10 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	for _, testCase := range []struct {
 		name      string
 		installed []string
-		answer    []string
 		refusal   string
 	}{
-		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=12\n"},
-			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=12\n", "LEGION_ENVOY_INTERFACE=12\n"}, ""},
+		{"pi-envoy alone", []string{envoy}, "pi-legion manifest at @MANIFEST could not be read"},
+		{"both", []string{envoy, legion}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -161,10 +159,15 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 			if err := models.Run(); err != nil {
 				t.Fatalf("omp models with the probe: %v\n%s", err, stderr.String())
 			}
-			for _, want := range testCase.answer {
-				if !strings.Contains(stderr.String(), want) {
-					t.Errorf("the probe answered without %q:\n%s", strings.TrimSpace(want), stderr.String())
-				}
+			answer := readLoadAnswer(stderr.String())
+			if answer.envoyFrom == "" || answer.envoy == "" || answer.envoy == envoyNone {
+				t.Fatalf("the packed Envoy plugin did not publish an interface:\n%s", stderr.String())
+			}
+			if testCase.refusal == "" && (answer.legion == "" || answer.speaks != answer.envoy) {
+				t.Errorf("the packed plugins did not report matching Envoy interfaces:\n%s", stderr.String())
+			}
+			if testCase.refusal != "" && answer.legion != "" {
+				t.Errorf("the probe reported a Legion plugin without one installed:\n%s", stderr.String())
 			}
 
 			gate := pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,

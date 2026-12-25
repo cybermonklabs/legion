@@ -1,11 +1,17 @@
-import { type EnvoyCardInput, envoyPluginInterface } from "./interface";
+import { type EnvoyCardInput, readEnvoyPluginInterface } from "./interface";
+
+function cardInputs() {
+  const reading = readEnvoyPluginInterface();
+  return reading.kind === "present" ? reading.iface.cardInputs : undefined;
+}
 
 export function rememberEnvoyCardInput(
   session: string,
   eventId: string,
   input: EnvoyCardInput
-): () => void {
-  const inputs = envoyPluginInterface().cardInputs;
+): (() => void) | undefined {
+  const inputs = cardInputs();
+  if (inputs === undefined) return undefined;
   let pending = inputs.get(session);
   if (pending === undefined) {
     pending = new Map();
@@ -13,14 +19,15 @@ export function rememberEnvoyCardInput(
   }
   pending.set(eventId, input);
   return () => {
-    if (envoyPluginInterface().cardInputs.get(session)?.get(eventId) === input) {
+    if (cardInputs()?.get(session)?.get(eventId) === input) {
       takeEnvoyCardInput(session, eventId);
     }
   };
 }
 
 export function takeEnvoyCardInput(session: string, eventId: string): EnvoyCardInput | undefined {
-  const inputs = envoyPluginInterface().cardInputs;
+  const inputs = cardInputs();
+  if (inputs === undefined) return undefined;
   const pending = inputs.get(session);
   if (pending === undefined) return undefined;
   const input = pending.get(eventId);
@@ -30,5 +37,5 @@ export function takeEnvoyCardInput(session: string, eventId: string): EnvoyCardI
 }
 
 export function forgetEnvoyCardInputs(session: string): void {
-  envoyPluginInterface().cardInputs.delete(session);
+  cardInputs()?.delete(session);
 }

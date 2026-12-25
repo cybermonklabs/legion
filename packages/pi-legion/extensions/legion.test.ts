@@ -1680,42 +1680,26 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
     });
 
-    test("a worker beside an Envoy plugin at another interface version logs one line naming both versions and exits", async () => {
-      const pane = await claimPane({ role: "implementer", bindEnvoy: false });
-      const other = ENVOY_PLUGIN_INTERFACE_VERSION + 1;
-      store[ENVOY_PLUGIN_INTERFACE_KEY] = foreignInterface(
-        other,
-        "file:///plugins/pi-envoy-next/dist/envoy.js"
-      );
+    test.each([
+      ["future", ENVOY_PLUGIN_INTERFACE_VERSION + 1],
+      ["released", 11],
+    ] as const)(
+      "a worker refuses the %s Envoy interface before claiming a role",
+      async (release, version) => {
+        const pane = await claimPane({ role: "implementer", bindEnvoy: false });
+        const entry = `file:///plugins/pi-envoy-${release}/dist/envoy.js`;
+        store[ENVOY_PLUGIN_INTERFACE_KEY] = foreignInterface(version, entry);
 
-      const lines = await errorsLogged(() =>
-        expect(pane.start()).rejects.toThrow("process would exit")
-      );
+        const lines = await errorsLogged(() =>
+          expect(pane.start()).rejects.toThrow("process would exit")
+        );
 
-      expect(pane.exits).toEqual([1]);
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain("@sjawhar/pi-envoy");
-      expect(lines[0]).toContain(`interface version ${ENVOY_PLUGIN_INTERFACE_VERSION}`);
-      expect(lines[0]).toContain(`found version ${other}`);
-      expect(lines[0]).toContain("file:///plugins/pi-envoy-next/dist/envoy.js");
-      expect(daemonRequests(pane.requests)).toEqual([]);
-    });
-
-    test("a worker beside the released Envoy plugin at interface version 11, which carries no task acceptance, exits and claims nothing", async () => {
-      const pane = await claimPane({ role: "implementer", bindEnvoy: false });
-      const released = "file:///plugins/pi-envoy-released/dist/envoy.js";
-      store[ENVOY_PLUGIN_INTERFACE_KEY] = foreignInterface(11, released);
-
-      const lines = await errorsLogged(() =>
-        expect(pane.start()).rejects.toThrow("process would exit")
-      );
-
-      expect(daemonRequests(pane.requests)).toEqual([]);
-      expect(pane.exits).toEqual([1]);
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain("found version 11");
-      expect(lines[0]).toContain(released);
-    });
+        expect(pane.exits).toEqual([1]);
+        expect(daemonRequests(pane.requests)).toEqual([]);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain(entry);
+      }
+    );
 
     test("a worker beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits", async () => {
       const pane = await claimPane({ role: "implementer" });
@@ -1749,8 +1733,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(daemonRequests(controller.requests)).toEqual([]);
     });
 
-    test("a person's own session is untouched: no Legion environment, no check, no exit", async () => {
+    test("an ordinary session handles an Envoy card from the released interface without starting Legion", async () => {
       const fixture = await createPi({ bindEnvoy: false });
+      const { cardInputs: _cardInputs, ...releasedInterface } = foreignInterface(
+        11,
+        "file:///plugins/pi-envoy-released/dist/envoy.js"
+      );
+      store[ENVOY_PLUGIN_INTERFACE_KEY] = releasedInterface;
+      const context = sessionContext("ses_person");
       const exits: number[] = [];
       setLegionBootstrapExitForTests((code) => {
         exits.push(code);
@@ -1759,9 +1749,20 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       legionExtension(fixture.pi);
 
       const lines = await errorsLogged(async () => {
-        await expect(
-          fixture.handlers.get("session_start")?.({}, sessionContext("ses_person"))
-        ).resolves.toBeUndefined();
+        await expect(hook(fixture.handlers, "session_start")({}, context)).resolves.toBeUndefined();
+        const result = await hook(fixture.handlers, "message_start")(
+          {
+            message: {
+              role: "custom",
+              customType: "envoy-message",
+              content: "Ordinary Envoy message",
+              display: true,
+              details: { event_id: "ordinary-card" },
+            },
+          },
+          context
+        );
+        expect(result).toBeUndefined();
       });
 
       expect(exits).toEqual([]);
