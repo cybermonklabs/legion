@@ -1,4 +1,4 @@
--- 20261223201205_agent_roster.up.sql
+-- 20261225070005_agent_roster.up.sql
 --
 -- The stored roster's sessions as rows (dispatch://INFRA-7293): agent_roster holds one row for
 -- each session of the newest answered roster route_roster (0159) stored, its id, last_seen, state
@@ -135,3 +135,18 @@ create trigger agent_roster_cleared after delete on route_roster
 
 create trigger agent_roster_truncated after truncate on route_roster
   for each statement execute function agent_roster_cleared();
+
+-- The read role dispatch_reader reads a table a migration adds only once that migration grants it
+-- the table's columns by name, and never a credential (store's dispatch_reader_test.go); a
+-- deployment whose migration login cannot make roles makes the role first.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    create role dispatch_reader nologin;
+  end if;
+exception when duplicate_object or unique_violation then
+  null;
+end
+$$;
+grant select (session_id, last_seen, state, session) on agent_roster to dispatch_reader;
+grant select (singleton, sent_at, sessions) on agent_roster_state to dispatch_reader;
