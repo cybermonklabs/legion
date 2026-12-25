@@ -528,10 +528,6 @@ func (r *lateCompletionLive) reviewerCompletes() {
 	t := r.t
 	reviewer := r.token(claim.RoleReviewer)
 	session := r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval).Session
-	rollbackReviewer := r.rollbackSubcase == "rollback-reviewer"
-	if rollbackReviewer {
-		r.rollbackLatePaneAtSupport(claim.RoleReviewer)
-	}
 	r.reviewerApproval.release()
 	approved := r.reviewerApproval.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.reviewerApproval), approved.isError, approved.text)
@@ -539,20 +535,26 @@ func (r *lateCompletionLive) reviewerCompletes() {
 		t.Fatalf("the reviewer's submit_review was refused: %s", approved.text)
 	}
 	inputs := r.twoTreeInputs
-	historical := rollbackReviewer || r.oldSubcase != "" ||
+	olderServer := r.oldSubcase != "" ||
 		(r.rollbackSubcase == "" && inputs != nil && inputs.Server.Commit != inputs.Client.Commit)
-	if historical {
+	if !olderServer {
+		if got := r.issue(r.key); got.Phase != phase.Reviewing {
+			t.Fatalf("%s is in %s after approval and before the reviewer's report, want reviewing", r.key, got.Phase)
+		}
+		r.note("read back: %s is still reviewing after the approval, with the reviewer's completion held", r.key)
+	}
+	rollbackReviewer := r.rollbackSubcase == "rollback-reviewer"
+	if rollbackReviewer {
+		r.rollbackLatePaneAtSupport(claim.RoleReviewer)
+		r.publishSettlementOf(r.number, r.head, 1, []string{"unit"}, nil)
+	}
+	if olderServer || rollbackReviewer {
 		moved := r.waitPhase(phase.Accepting)
 		r.note("read back: the reviewer's own approval moved %s to %s while its turn holds its completion; the reviewer's phases row holds record %s",
 			r.key, moved.Phase, heldRecord(moved, claim.RoleReviewer))
 		if rollbackReviewer {
 			r.rollbackRecord(claim.RoleReviewer, phase.Reviewing, "support-reviewer-record")
 		}
-	} else {
-		if got := r.issue(r.key); got.Phase != phase.Reviewing {
-			t.Fatalf("%s is in %s after approval and before the reviewer's report, want reviewing", r.key, got.Phase)
-		}
-		r.note("read back: %s is still reviewing after the approval, with the reviewer's completion held", r.key)
 	}
 	mark := time.Now()
 	r.reviewerCall.release()

@@ -116,10 +116,10 @@ The completed H implementation and failed tester records are compared by id and 
 
 ### Retained reviewer
 
-`rollback-reviewer` holds an actual H reviewer in its reviewing turn before it submits an approval.
+`rollback-reviewer` lets an actual H reviewer submit its approval on H and holds the reviewer's completion while the issue is still reviewing.
 The proof runs the documented downgrade and boots R with R's own launch bundle.
-It requires the original H reviewer identity, then lets that turn submit its approval on R.
-On R, the approval moves the issue to accepting while the reviewer still holds its completion.
+It requires the original H reviewer identity and sends a GitHub check settlement for the approved head.
+On R, the resulting mergeability read moves the issue to accepting while the reviewer still holds its completion.
 The proof requires a real R-served record with `completionPhase=reviewing` and that claim's ended default review run.
 The held H tool makes one completion request under R, naming its actual review handoff id, version and head.
 R must take it with 200, retain that handoff on the reviewer's state row and leave the issue in accepting.
