@@ -7,14 +7,18 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges, and the title becomes the commit's subject.
-  Do not merge directly into `main`; the merge train tests each group before it merges.
+  Merge through a pull request.
+  `ci` is the required check for `main`.
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
-  Bazel-diff selects the affected targets; it can miss package-level defaults such as `package(features = ...)`, which the full suite checks after merge.
+  Bazel-diff selects the affected targets.
+  It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
+  The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
-  The `main-cache` job does the same for a push to `main`, comparing the old and new tips.
+  For a push to `main`, `main-cache` compares the new tip with the latest successful main push in its first-parent history that has the inventory inputs.
+  If none is found, it checks the inventory against the previous tip and selects all targets.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
@@ -28,6 +32,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
   Remove or lower exceptions as tests get smaller.
+  An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
+  A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.
   The replacement stays within the row's limits and the budget its runnable test had at the base.
