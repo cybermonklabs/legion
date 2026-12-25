@@ -138,10 +138,29 @@ check_dir=$scratch/leak-check
 must mkdir -p "$check_dir"
 clears=$check_dir/public-leak-check.sh
 internal_error=$check_dir/public-leak-check-internal-error.sh
+refuses_host=$check_dir/public-leak-check-refuses-host.sh
 cat > "$clears" <<'SH'
 #!/usr/bin/env bash
-# Clears every call: the private-name rules are what decide each verdict that keeps this check.
+# Clears every call.
 exit 0
+SH
+cat > "$refuses_host" <<SH
+#!/usr/bin/env bash
+# Refuses a push that names the invented host, naming each record that holds it.
+host='$refusable_host'
+class='$rule_class'
+found=''
+while read -r lref lsha rref rsha; do
+  case "\$rref" in *"\$host"*) found+="the ref name: \$class"\$'\n' ;; esac
+  case "\$lsha" in *[!0]*) ;; *) continue ;; esac
+  case "\$rsha" in *[!0]*) range=("\$rsha..\$lsha") ;; *) range=("\$lsha" --not --remotes) ;; esac
+  git log --format=%B "\${range[@]}" 2> /dev/null | grep -qF "\$host" && found+="message: \$class"\$'\n'
+  git log --format='%an <%ae>' "\${range[@]}" 2> /dev/null | grep -qF "\$host" && found+="author: \$class"\$'\n'
+  git log -p --format= "\${range[@]}" 2> /dev/null | grep '^+' | grep -qF "\$host" && found+="probe.txt: \$class"\$'\n'
+done
+[ -z "\$found" ] && exit 0
+printf 'LEAK CHECK: refusing: %s' "\$found"
+exit 3
 SH
 cat > "$internal_error" <<'SH'
 #!/usr/bin/env bash
@@ -149,35 +168,11 @@ cat > "$internal_error" <<'SH'
 echo "LEAK CHECK ERROR: this stand-in could not finish" >&2
 exit 2
 SH
-must chmod +x "$clears" "$internal_error"
+must chmod +x "$clears" "$refuses_host" "$internal_error"
 check "no check on PATH" "$(command -v public-leak-check.sh > /dev/null 2>&1 && echo found || echo none)" none
 echo "the clearing stand-in: $clears"
+echo "the stand-in that refuses the invented host: $refuses_host"
 echo "the internal-error stand-in: $internal_error"
-
-echo
-echo "== the private-name rule files this Job writes for itself"
-rules_var=LEGION_PRIVATE_NAME_RULES_FILE
-rules_dir=$scratch/rules
-must mkdir -p "$rules_dir"
-rule_file=$rules_dir/private-name-rules.toml
-missing_rule_file=$rules_dir/no-such-rule-file.toml
-unparseable_rule_file=$rules_dir/unparseable-rules.toml
-refusable_pattern=${refusable_host//./[.]}
-cat > "$rule_file" <<TOML
-title = "the leak-guard image probe's own rules"
-
-[[rules]]
-id = "probe_host_rule"
-description = "$rule_class"
-regex = '''$refusable_pattern'''
-TOML
-printf '%s\n' 'this is = = no TOML [' > "$unparseable_rule_file"
-must test -s "$rule_file"
-must test -s "$unparseable_rule_file"
-check "no file at the missing rule file's path" "$([ -e "$missing_rule_file" ] && echo present || echo absent)" absent
-sed 's/^/      the rule file | /' "$rule_file"
-echo "the missing rule file: $missing_rule_file"
-echo "the unparseable rule file: $unparseable_rule_file"
 
 echo
 echo "== the shapes jj's own help enumerates"
@@ -220,24 +215,10 @@ fragment_of() {
   esac
 }
 
-match_line_of() {
-  local record n line
-  case "$1" in
-    message) record=message n=1 line=$refusable_message ;;
-    author) record=author n=1 line="$refusable_name <$refusable_email>" ;;
-    line) record=probe.txt n=2 line=$refusable_line ;;
-    branch) record='the ref name' n=1 line="refs/heads/$(branch_of branch)" ;;
-    *) return 0 ;;
-  esac
-  printf '%s: %s: matched "%s" on line %s: "%s"' "$record" "$rule_class" "$refusable_host" "$n" "$line"
-}
-
 failure_of() {
   case "$1" in
     no-check) printf 'the shared public leak check could not be found' ;;
     internal-error) printf 'the shared public leak check could not finish (exit 2)' ;;
-    rules-missing) printf 'the private-name rule file %s, which %s names, could not be opened' "$missing_rule_file" "$rules_var" ;;
-    rules-unparseable) printf 'the private-name rule file %s, which %s names, is no rule file the guard can run' "$unparseable_rule_file" "$rules_var" ;;
     *) printf '' ;;
   esac
 }
@@ -391,14 +372,12 @@ run_case() {
   esac
 
   case "$variant" in
-    clears) push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$rule_file") ;;
-    no-rules) push_env=(-u "$rules_var" "PUBLIC_LEAK_CHECK=$clears") ;;
+    scans) push_env=("PUBLIC_LEAK_CHECK=$refuses_host") ;;
+    clears) push_env=("PUBLIC_LEAK_CHECK=$clears") ;;
     no-check) push_env=(-u PUBLIC_LEAK_CHECK "HOME=$scratch/empty" "XDG_CONFIG_HOME=$scratch/empty"
-      "LEGION_LEAK_CHECKER_MANIFEST_SHA256=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" "$rules_var=$rule_file") ;;
-    internal-error) push_env=("PUBLIC_LEAK_CHECK=$internal_error" "$rules_var=$rule_file") ;;
-    rules-missing) push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$missing_rule_file") ;;
-    rules-unparseable) push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$unparseable_rule_file") ;;
-    local-path) push_env=(-u PUBLIC_LEAK_CHECK "$rules_var=$rule_file") ;;
+      "LEGION_LEAK_CHECKER_MANIFEST_SHA256=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e") ;;
+    internal-error) push_env=("PUBLIC_LEAK_CHECK=$internal_error") ;;
+    local-path) push_env=("PUBLIC_LEAK_CHECK=$refuses_host") ;;
     *) die "no such variant: $variant" ;;
   esac
 
@@ -421,18 +400,16 @@ run_case() {
 
   local want=land
   case "$variant" in
-    clears) [ "$kase" = clean ] || want=refuse-rules ;;
-    no-check | internal-error | rules-missing | rules-unparseable) want=refuse-setup ;;
-    local-path) [ "$arm" = head ] || want=refuse-rules ;;
+    scans) [ "$kase" = clean ] || want=refuse-check ;;
+    no-check | internal-error) want=refuse-setup ;;
   esac
 
   case "$want" in
-    refuse-rules)
+    refuse-check)
       check "$id the push" "$status_word" non-zero
       check "$id the remote" "$remote_word" unchanged
-      check "$id names the refusal" "$(says "$out" 'LEAK CHECK: refusing')" yes
+      check "$id names the shared check's refusal" "$(says "$out" 'the shared public leak check refused it')" yes
       check "$id names the record and the class" "$(says "$out" "$(fragment_of "$kase")")" yes
-      check "$id names what matched and its line" "$(says "$out" "$(match_line_of "$kase")")" yes
       ;;
     refuse-setup)
       check "$id the push" "$status_word" non-zero
@@ -451,18 +428,18 @@ run_case() {
       ;;
   esac
 
-  if [ "$variant" = no-rules ] || { [ "$variant" = local-path ] && [ "$arm" = head ]; }; then
+  if [ "$variant" = clears ] || [ "$variant" = local-path ]; then
     check "$id prints no LEAK CHECK line" "$(says "$out" 'LEAK CHECK')" no
   fi
 }
 
 echo
 echo "======== k1: the five cases, under git push and under each jj shape"
-echo "Each push names the Job's own rule file in $rules_var, the stand-in shared check clears, and"
-echo "the push goes to the git daemon."
+echo "Each push names the stand-in shared check that refuses the invented host, and the push goes"
+echo "to the git daemon."
 for shape in git jj-bare jj-all jj-change jj-named; do
   for kase in message author line branch clean; do
-    run_case "$shape" "$kase" clears
+    run_case "$shape" "$kase" scans
   done
 done
 echo
@@ -472,28 +449,25 @@ echo "added line have no form under --deleted; the four shapes above drive them.
 echo "can carry is the ref name, which is the branch-name case, and a name that holds nothing,"
 echo "which is the clean case; both are driven here."
 for kase in branch clean; do
-  run_case jj-deleted "$kase" clears
+  run_case jj-deleted "$kase" scans
 done
 
 echo
-echo "======== no rule file named: a refusable push, under git push and under each jj shape"
-echo "$rules_var is unset, as in a pod whose daemon hands it no rule file. Neither arm's"
-echo "guard then runs a private-name rule: the push lands, and no command prints a LEAK CHECK line,"
-echo "since the daemon says once at boot that no rule file is named. The added-line case is driven"
-echo "under every shape that sends a commit, and the branch-name case under --deleted, which sends"
-echo "none."
+echo "======== a clearing check: a push naming the invented host, under git push and under each jj shape"
+echo "The stand-in shared check clears every call, and the guard runs nothing else: the push lands,"
+echo "and no command prints a LEAK CHECK line. The added-line case is driven under every shape that"
+echo "sends a commit, and the branch-name case under --deleted, which sends none."
 for shape in git jj-bare jj-all jj-change jj-named; do
-  run_case "$shape" line no-rules
+  run_case "$shape" line clears
 done
-run_case jj-deleted branch no-rules
+run_case jj-deleted branch clears
 
 echo
-echo "======== k7: the four setup failures, at k1's own call sites"
-echo "Two are the shared check's: none resolves, and the one that resolves exits 2 for an internal"
-echo "error. Two are the rule file's: $rules_var names a path at which no file"
-echo "is, or a file that is no TOML. Each is driven under git push and under every jj shape, on the"
-echo "clean case, so the only reason to refuse is the failure itself, and both arms refuse each."
-for variant in no-check internal-error rules-missing rules-unparseable; do
+echo "======== k7: the shared check's two setup failures, at k1's own call sites"
+echo "None resolves, or the one that resolves exits 2 for an internal error. Each is driven under git"
+echo "push and under every jj shape, on the clean case, so the only reason to refuse is the failure"
+echo "itself, and both arms refuse each."
+for variant in no-check internal-error; do
   for shape in git jj-bare jj-all jj-change jj-named jj-deleted; do
     run_case "$shape" clean "$variant"
   done
@@ -502,10 +476,9 @@ done
 echo
 echo "======== local-path: a refusable push that can only write to a local path"
 echo "The line case, from a repository whose every remote is a local bare repository, to that"
-echo "repository by its path, under git push and under jj git push --bookmark, with $rules_var naming"
-echo "the Job's rule file and no shared check named. On the head's image the hook clears a push that"
-echo "can only write to a local path, so each lands and prints no LEAK CHECK line. Main's image at"
-echo "the base reads it as it reads any push, and its rules refuse it."
+echo "repository by its path, under git push and under jj git push --bookmark, with the stand-in that"
+echo "refuses the invented host named. The hook clears a push that can only write to a local path"
+echo "before the guard runs, so each lands and prints no LEAK CHECK line."
 for shape in git jj-bookmark; do
   run_case "$shape" line local-path
 done
@@ -543,7 +516,7 @@ run_outside_case() {
       ;;
     *) die "no such shape: $shape" ;;
   esac
-  push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$rule_file")
+  push_env=("PUBLIC_LEAK_CHECK=$clears")
   out=$(push_in_shape "$shape" "$workspace" "$url" "$branch" 2>&1)
   status=$?
   after=$(remote_state "$url")

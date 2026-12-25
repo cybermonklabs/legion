@@ -14,7 +14,6 @@
 ["TestACommentRunsWithNoHeadRead"]	300
 ["TestAFailedInstallIsItsCauseSentenceAndAFailedReadIsTheReadsOwn"]	300
 ["TestAFooterAddedToACallGoesBeforeTheDashDashEndingItsOptions"]	300
-["TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused"]	300
 ["TestARefusalIsCutAtTheOutputBound"]	300
 ["TestAReviewAtTheRecordedHeadRunsAfterItsHeadRead"]	300
 ["TestAReviewNamingNoPullRequestIsRefusedBeforeAnythingRuns"]	300

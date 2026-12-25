@@ -60,8 +60,10 @@ func ClaimFile(token claim.Token, name string) string {
 	return string(token) + "-" + name
 }
 
+var retiredClaimFiles = []string{"legion_private_name_rules"}
+
 var claimFiles = func() []string {
-	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile}
+	names := slices.Concat([]string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile}, retiredClaimFiles)
 	for _, secret := range LaunchSecrets {
 		names = append(names, strings.ToLower(secret))
 	}

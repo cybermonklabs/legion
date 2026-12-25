@@ -1578,7 +1578,6 @@
 ["TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore"]	120
 ["TestThePostPauseSweepKeepsAPodStillNeededByAClaim"]	120
 ["TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck"]	120
-["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120
 ["TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue"]	120
 ["TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts"]	120
 ["TestThePruneOfAClaimLeavesEveryFileOfAClaimWhoseTokenExtendsItsOwn"]	120

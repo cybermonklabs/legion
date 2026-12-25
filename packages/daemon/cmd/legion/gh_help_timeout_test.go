@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -63,13 +62,6 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 			name: "the shared check", seconds: "86396", check: ghroutetest.HoldsStandIn,
 			gh: answersHelp,
 		},
-		{
-			name: "the guard's visibility read", seconds: "86395", check: passes,
-			gh: func(pidFile, seconds string) string {
-				return ghStandInHelp(help) +
-					"case \" $* \" in\n" + ghVisibilityReadArgv + ")\n" + ghroutetest.HoldsStandIn(pidFile, seconds) + ";;\nesac\nexit 0\n"
-			},
-		},
 	} {
 		for _, tc := range []struct {
 			name   string
@@ -88,10 +80,9 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 				state, roleState := t.TempDir(), t.TempDir()
 				env := map[string]string{
 					"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-					"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), held.check(pidFile, held.seconds)),
-					"XDG_STATE_HOME":       state,
-					testRoleStateEnv:       roleState,
-					leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+					"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), held.check(pidFile, held.seconds)),
+					"XDG_STATE_HOME":    state,
+					testRoleStateEnv:    roleState,
 				}
 				if held.git != nil {
 					bin := t.TempDir()

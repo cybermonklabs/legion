@@ -73,8 +73,7 @@ var settingsForbiddenKeys = []string{
 }
 
 var settingsPathKeys = map[string]string{
-	"settings.hooks[].prompt_file":     "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
-	"settings.private_name_rules_file": "the deployment's private-name rule file, carried as a path alone and never its rules, exactly as `instructions` is",
+	"settings.hooks[].prompt_file": "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
 }
 
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
@@ -87,7 +86,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 
 	wantTop := []string{
 		"project", "port", "bind", "advertise_host", "state_dir", "runtime", "admission_cap", "admission_p0_bound", "daemon_url",
-		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance", "private_name_rules_file",
+		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance",
 		"worker_boot_timeout_seconds", "worker_rpc_timeout_seconds", "worker_stop_timeout_seconds",
 		"tree_stop_timeout_seconds", "slow_command_timeout_seconds", "probe_interval_seconds",
 		"controller_wake_interval_seconds", "worker_boot_registration_deadline_intervals",
@@ -467,26 +466,6 @@ func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
 				t.Fatalf("the settings hold %q of a model pasted from a token: %s", token[i:i+8], encoded)
 			}
 		}
-	}
-}
-
-func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
-	t.Parallel()
-	const path = "/etc/legion/private-names.toml"
-	encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"private_name_rules_file: "+path+"\n")))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if got, want := string(keysOf(t, encoded)["private_name_rules_file"]), `"`+path+`"`; got != want {
-		t.Errorf("private_name_rules_file = %s, want %s", got, want)
-	}
-
-	none, err := json.Marshal(SettingsOf(minimalSettingsConfig(t)))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if raw, present := keysOf(t, none)["private_name_rules_file"]; present {
-		t.Errorf("private_name_rules_file = %s for a file that names none, want absent", raw)
 	}
 }
 

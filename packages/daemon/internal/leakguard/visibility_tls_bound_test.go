@@ -17,7 +17,7 @@ func TestTheGuardTellsTheHostOfAGhReadThatRunsToGhsOwnHandshakeTimeout(t *testin
 	var events []tlstimeout.Event
 	rig := newTransportRig(t, stalls, noGraphQL, curlAnswers("private"), answersTheRefs)
 	rig.guard.opts.OnTLSTimeout = func(host string, event tlstimeout.Event) { told, events = append(told, host), append(events, event) }
-	visibility, err := rig.guard.Visibility(bound(t), theRepo)
+	visibility, err := rig.guard.FreshVisibility(bound(t), theRepo)
 	if err != nil || visibility != Private {
 		t.Fatalf("read %q, %v; want curl's private", visibility, err)
 	}

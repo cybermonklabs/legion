@@ -389,7 +389,7 @@ on each counter since its reset, by the code path that made them (`core_own`, `g
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_permission`,
 `default_branch`, `role_file`, `watched_run`, `boot_links` (the boot's read of the pull requests
 the running issues link), `launch` (a launch's spec and its credentials, a reviewer's base read
-among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
+among them), `attestation` (a completion's
 read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
 intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
 `app_key_proof` (the boot's two reads under each App's own credential), `boot_rename` (the boot's

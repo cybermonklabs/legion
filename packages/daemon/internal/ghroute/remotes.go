@@ -194,14 +194,6 @@ func readGitRemotes(ctx context.Context, dir string, env []string) ([]Remote, er
 	return remotes, nil
 }
 
-func ReadGitBranch(ctx context.Context, env []string) (string, error) {
-	lines, err := gitLines(ctx, "", env, "symbolic-ref", "--quiet", "HEAD")
-	if err != nil || len(lines) != 1 {
-		return "", errors.New("cannot read the current branch")
-	}
-	return strings.TrimPrefix(lines[0], "refs/heads/"), nil
-}
-
 var GitReadBound = 30 * time.Second
 
 func init() {

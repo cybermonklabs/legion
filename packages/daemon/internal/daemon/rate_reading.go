@@ -36,7 +36,6 @@ const (
 	callerRoleFile          = "role_file"
 	callerWatchedRun        = "watched_run"
 	callerBootLinks         = "boot_links"
-	callerProjectVisibility = "project_visibility"
 	callerRepositoryRefresh = "repository_refresh"
 	callerAppLogins         = "app_logins"
 	callerAppKeyProof       = "app_key_proof"

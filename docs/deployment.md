@@ -512,7 +512,7 @@ An older rerun keeps its original workflow and trigger and can replace the newes
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
-`session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
+`session`, `app_slug`, `owner`, `repository` and `guard` are omitted when empty.
 `guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, or for the shared check's visibility read or fork-parent lookup, where no counts file names the call that runs the guard.
 `rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
 `counted` is always `true`: the process accounts for requests directly, even when the call sends none.
@@ -537,7 +537,7 @@ Counts are kept when a line must combine more routes to fit one atomic 4,096-byt
 The relay observes requests and statuses directly; gh receives no GH_DEBUG, and both output descriptors remain the caller's own, including terminals and verbose calls.
 An answer from gh's own `--cache` sends no request and counts nothing.
 The container log is the standard error of the nearest role `legion worker-shim` whose second argument is `worker-shim`, where that descriptor is a pipe; tmux writes to its terminal and emits no JSON line there.
-`guard` is `none`, `whole`, `checked-only`, `no-rules` or `refused`; `guard_source` names the visibility source.
+`guard` is `none`, `whole` or `refused`.
 In-process reads join the enclosing call's counts; a separate guard process hands its unreported counts through a file under the state home's `legion-gh` (`$XDG_STATE_HOME/legion-gh`, or `$HOME/.local/state/legion-gh` where that variable is unset or relative), or writes its own line.
 The `legion gh` that answers the shared check's own visibility read or its fork-parent lookup is such a separate process.
 `legion gh auth git-credential` and the direct `legion git-credential` helper write a container line only when they make or are refused a fork read.
@@ -973,11 +973,10 @@ wrapper put first on a pane's `PATH` would be one the pane can replace, and a `c
 pinned for it one the pane can override.
 A copy of them here would read as a guard and hold nothing.
 What a pane does run the guard in is `legion gh`, the same binary, which resolves the shared
-public leak check from the pane's own `PUBLIC_LEAK_CHECK` and runs any private-name rules the pane's launch hands it.
+public leak check from the pane's own `PUBLIC_LEAK_CHECK`.
 The daemon resolves the shared check once per launch in its own
 environment, so every pane of this deployment runs the check the machine the daemon runs on
 holds, found where the daemon finds it.
-The wrapper also checks [GitHub writes to Legion](kubernetes/the-deployments-private-name-rules.md) with a separate rules file.
 A pane inherits the operator's `PUBLIC_LEAK_CHECK`, `PATH` and configuration home, which name
 whatever check that shell was set up with, and the runtime writes the daemon's answer over that
 name on every pane.
@@ -1015,10 +1014,7 @@ a check, a `public-leak-check.sh` on `PATH` that is a dangling link or has no ex
 public writes, pushes included, are then refused under either setting, and the daemon logs a line
 per launch.
 With no setting, the daemon logs once at boot that the deployment leak check is not configured, and
-a pane's `legion gh` with no check named anywhere writes under the guard's visibility read and the
-deployment's private-name rules alone, where the deployment names a rule file; where it names
-none either, the call is cleared with nothing read
-([The deployment's private-name rules](kubernetes/the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
+a pane's `legion gh` with no check named anywhere clears the call with nothing read.
 
 The real gh is a compiled program, so when the first `gh` on the daemon's `PATH` past `bin/`
 is a script (a `gh` wrapper of the box's own, as the devbox's login `PATH` heads with, or asdf's
@@ -1143,17 +1139,9 @@ every launch secret to a 0600 file of its own under `<state_dir>/secrets` and te
 matching `<NAME>_FILE` pointer, here `ENVOY_TOKEN_FILE` (`secretFiles`, `WriteSecretFiles` and
 `panePairs`, `packages/daemon/internal/runtime/tmux/spawn.go`).
 
-The deployment's private-name rule file is a launch secret too, `LEGION_PRIVATE_NAME_RULES`, which
-the pane's `legion gh` reads through `LEGION_PRIVATE_NAME_RULES_FILE`. The daemon reads the file
-once at boot, from `private_name_rules_file` in `legion.yaml` or else
-`LEGION_PRIVATE_NAME_RULES_FILE` in its own environment, and hands its bytes to every launch. A
-pane keeps the copy its launch was handed, so a changed file reaches a pane after the daemon
-restarts and that pane launches again.
-Where neither setting names a file, no launch carries the secret, and `legion gh` skips the deployment's rule file.
-The daemon logs this once at boot.
-`legion controller start` passes the operator's own environment to its controller, so an operator
-who wants that controller's guard to run the rules exports `LEGION_PRIVATE_NAME_RULES_FILE` there.
-`docs/kubernetes/the-deployments-private-name-rules.md`, "The deployment's private-name rules", has the rest.
+The leak guard runs no rule file of the deployment's: `private_name_rules_file` in `legion.yaml`
+and `LEGION_PRIVATE_NAME_RULES_FILE` in the daemon's environment change nothing, and the daemon
+reads no file they name; boot and `legion config check` warn once of each.
 
 When `dispatch_token_file` holds one of the deployment's shared agent tokens
 (`DISPATCH_AGENT_TOKEN`), Dispatch matches the bearer against them (`MatchesSharedAgentToken`,
@@ -1458,7 +1446,6 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `ENVOY_TOKEN_FILE` | sets | The file holding the Envoy listener's bearer, which the pane's Envoy client presents, written for that launch alone; told only where the file names `envoy_token_file`. |
 | `LEGION_GIT_BASE_URL` | sets | The deployment's git base URL, told only where the file names `git_base_url`: the pane's leak guard reads it beside `LEGION_GIT_ORIGIN_CA_FILE` to trust the origin's CA bundle for that base alone. |
 | `LEGION_GIT_ORIGIN_CA_FILE` | sets | The file holding the git origin's CA bundle, written for that launch alone; told only where the file names `git_ca_file`, which the pane's leak guard trusts for `git_base_url` alone. |
-| `LEGION_PRIVATE_NAME_RULES_FILE` | sets | The file holding the deployment's private-name rules, which the pane's `legion gh` runs, written for that launch alone; told only where `private_name_rules_file`, or else the daemon's own `LEGION_PRIVATE_NAME_RULES_FILE`, names a rule file. |
 | `NATS_NKEY_SEED_FILE` | sets | The file holding the pane NATS nkey seed, the NATS user the pane's Envoy client connects as, written for that launch alone; told only where `nats_nkey_seed_file`, or else the daemon's own `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, names a seed. |
 | `LEGION_ROLE_IDENTITIES` | sets | The git identity of each of the issue's roles, as one JSON object, from which the push step of `legion jj` sets the author of a commit it pushes, by the role the commit's first `Legion-Role` trailer names; the controller's pane has none. |
 | `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
@@ -1563,7 +1550,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   every workflow launch sets for the push step (`LEGION_ROLE_IDENTITIES`), the catalog every launch
   sets (`LEGION_ROLE_PROFILE`), the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
   the secrets every launch gets as a file of its own (`ENVOY_TOKEN_FILE`,
-  `LEGION_GIT_ORIGIN_CA_FILE`, `LEGION_PRIVATE_NAME_RULES_FILE`, `NATS_NKEY_SEED_FILE`), the variables that place
+  `LEGION_GIT_ORIGIN_CA_FILE`, `NATS_NKEY_SEED_FILE`), the variables that place
   the session a resume reads (`OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN`,
   `OMP_SESSION_SQL_DSN_FILE`, `OMP_CONFIG_ROOT`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`), a provider key or its
   `_FILE` pointer, any credential-shaped name (`…_TOKEN`, `…_KEY`, `…_SECRET`, `…_SEED`,

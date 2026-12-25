@@ -267,12 +267,10 @@ func TestLegionGhRunsOneGhProcessForARepeatedAPICall(t *testing.T) {
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 		"XDG_STATE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
 		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), "GH_STANDIN_VISIBILITY": "private",
-		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 	}
 	args := []string{"api", "repos/acme/widgets", "--jq", ".full_name"}
-	read := strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ")
 	want := [][]string{
-		{"--help", "api --help", read, strings.Join(args, " ")},
+		{"--help", "api --help", strings.Join(args, " ")},
 		{strings.Join(args, " ")},
 	}
 	for i, want := range want {
@@ -365,7 +363,7 @@ func TestGhHelpKeepIsInTheRoleVolume(t *testing.T) {
 			env := map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 				"XDG_DATA_HOME": t.TempDir(), "HOME": t.TempDir(), testRoleStateEnv: roleState,
-				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 			}
 			if tc.stateHome {
 				env["XDG_STATE_HOME"] = state

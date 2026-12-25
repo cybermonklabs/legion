@@ -123,15 +123,8 @@ It carries:
 
 - the rules engine that hook and those wrappers run:
   `legion leak-check` is the shell door to `packages/daemon/internal/leakguard`, and the engine the rules run through, gitleaks, is linked into the `legion` binary as a library, so no pod can meet an absent engine.
-  The binary embeds no rule file:
-  the private-name rules a pod runs are the deployment's own, which the daemon hands each launch ([The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
-  So a pod can meet a rule file that is missing or that the guard cannot use, and the guard then refuses every write but a push that can only write to a local path as a setup failure.
-  One form runs neither those rules nor the shared check, `legion leak-check credentials <kind>` ([The leak check's credentials form](the-leak-checks-credentials-form.md#the-leak-checks-credentials-form)).
-  The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
-  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's object and its author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](the-deployments-private-name-rules.md#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
-  A merge is read from its files the same way, each file that differs from the file of every parent compared with each parent's file at its path, so the pass holds no more for a merge than for a commit, beside the paths that the merge's diff against its first parent lists.
-  A tag of the push is read whole, one tag of its chain at a time, as a commit's object is.
-  What grows with the push is the list of its commit ids and the set of the ids it has read, which starts with every tag, blob and tree id the destination advertises that the clone has, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
+  The binary embeds no rule file of a deployment's, and the guard runs none: it runs the shared public leak check.
+  One form, `legion leak-check credentials <kind>`, runs gitleaks' default rules and no shared check ([The leak check's credentials form](the-leak-checks-credentials-form.md#the-leak-checks-credentials-form)).
 
 - the shared public leak check those wrappers and that hook run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
@@ -166,7 +159,6 @@ It carries:
   A served digest other than the setting is drift that drains too, so the kept pod starts safely under its own pin and keeps it until its idle release.
   If its launcher holds an install from before, the role is told none and that install runs unhashed, as every check did before the setting, until the pod is next replaced.
   The role's name for the digest is not the daemon's, so a configuration a role loads, `legion config check` among them, never reads one half of the daemon's setting without the other.
-  A `legion gh` call that writes nothing is read by the check alone only where the check's `public_leak_check.py` hashes to the sha256 this release's read rule was proven against, which the release compiles in (`ghroute.ReadsProvenCheckSHA256`, `internal/ghroute/reads.go`); under any other check it gets the whole guard, and the digest a role is told plays no part in it.
   Each role's `legion worker-shim` only reads the install, and starts no agent when the install is absent, records another tag, its tag file is refused, or it has a manifest digest other than the one the role is told (`leakguard.Installed`, read by `spawnOnce`, `internal/shim/shim.go`): so a pin moved without the deployment's `manifest_sha256` starts no role.
   Under the digest, the guard of every write but a push that can only write to a local path holds the check it finds to it as well: a check whose manifest digest is anything else, or that misses a file of it, refuses the call, a `legion gh` read included, with `LEAK CHECK SETUP ERROR: <the write>: the shared public leak check found is not the one the deployment names`, naming the digest told and the digest found (`Guard.sharedCheck`, `internal/leakguard/check.go`).
   Where the environment names no check, the shim names the install for everything it starts.
@@ -183,8 +175,7 @@ It carries:
   Where the role is told the pair's digest, its shim starts no agent unless the install holds that pair, built from the install's own program (`readHeldBytecode`, `internal/leakguard/setting.go`), and the guard holds the pair to it in the same read, refusing the call the same way for a missing or changed pair and copying the pair into its private copy beside the manifest files so the check loads verified bytecode and compiles nothing.
 
 - a deployment that names no check, which runs none:
-  the daemon logs once at boot that the deployment leak check is not configured, naming the two variables; it pushes no check to any launcher, whatever pin its hello names; its roles are told neither `PUBLIC_LEAK_CHECK` nor the checker, so each shim reads no install and starts its agent; and a write with no check named anywhere is not refused for the check's absence, the guard's visibility read and the deployment's private-name rules still running over every such write but a push that can only write to a local path, where the deployment names a rule file ([The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
-  A deployment that names neither a check nor a rule file has every write cleared with nothing read.
+  the daemon logs once at boot that the deployment leak check is not configured, naming the two variables; it pushes no check to any launcher, whatever pin its hello names; its roles are told neither `PUBLIC_LEAK_CHECK` nor the checker, so each shim reads no install and starts its agent; and a write with no check named anywhere is cleared with nothing read.
 
 - the check's launches, rollbacks and tmux panes:
   a launcher whose process installed its pin says so in its hello and is pushed nothing, and a launcher of an older image names no tag and is pushed nothing.
@@ -200,13 +191,9 @@ It carries:
 
 - the leak guard's answers to a role: a refused write is a command that wrote nothing and one of three lines on standard error:
   `LEAK CHECK: refusing <the write>: <the reason>` names a finding or a source ref that moved.
-  A private-name refusal shows each match with its record, the rule's description and its line, within the bounds of [The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules).
-  It shows the text because the agent that would make the write wrote it.
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` means a check or a necessary read failed, not that the write names something private.
   `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
-  A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, one if it could not remove a scratch repository, and one if, in a partial clone, it could not fetch in one batch the files of the push that the clone lacks.
-  No such line refuses the push or counts as one of the three answers.
   `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
   For a push the guard cleared to a destination on the trusted list, a nonzero push-step status is the hook's; a zero status goes on to the source reread (the push step, above).
   A SIGINT, SIGTERM or SIGHUP that reaches the hook before the push step starts ends the hook with 128 plus the signal and starts no step; one that reaches it while the step runs is sent on to the step, whose 128 plus the signal is then the hook's, as it is for a step that exits 0 after it, and a step that has not ended 240 seconds after it, the length of its own bound, is killed.

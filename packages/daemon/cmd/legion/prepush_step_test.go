@@ -112,8 +112,7 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 		},
 		{
 			name: "a push the leak check refuses", push: byName, refuses: true, code: leakguard.StatusRefused,
-			printed: regexp.QuoteMeta("LEAK CHECK: refusing the push to origin: the deployment's private-name rules match it\n" +
-				"  " + leakguardtest.ReportLine(refusedFile, leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, refusedLine) + "\n"),
+			printed: regexp.QuoteMeta("LEAK CHECK: refusing the push to origin: the shared public leak check refused it\n  LEAK CHECK: refusing: one of ours\n"),
 		},
 		{
 			name: "a push the leak check clears as local",
@@ -168,13 +167,16 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 			if tc.failingRemote {
 				path = failingBin + string(os.PathListSeparator) + bin
 			}
+			if tc.refuses {
+				path = onlyBash(t) + string(os.PathListSeparator) + path
+			}
 			cmd := legionCommand(t, r.dir, map[string]string{
 				"PATH": path, "TMPDIR": tmp, "GIT_ALLOW_PROTOCOL": "file", prepushRecordEnv: record,
 				testPrepushListEnv: list, testPrepushCheckEnv: script,
 			}, "leak-check", "pre-push", remote, url)
 			cmd.Env = append(cmd.Env, fixtureenv.Home(t.TempDir())...)
 			if tc.refuses {
-				cmd.Env = append(cmd.Env, leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+				cmd.Env = append(cmd.Env, "PUBLIC_LEAK_CHECK="+leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses))
 			}
 			code, stdout, stderr := runLegionCommand(t, cmd, r.lines)
 			if stdout != "" {
@@ -420,10 +422,9 @@ func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 	}
 }
 
-func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
+func TestAPrePushWritesNoGhCallLine(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
-	env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
 	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 	dir := t.TempDir()
 	step, list := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt")
@@ -440,19 +441,23 @@ func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	if run.code != prepushStandInStatus {
 		t.Fatalf("legion leak-check pre-push = exit %d, stderr %q; want the push step's %d", run.code, run.stderr, prepushStandInStatus)
 	}
-	before, after, started := strings.Cut(run.log.String(), prepushStepStarted+"\n")
-	if !started {
+	if !strings.Contains(run.log.String(), prepushStepStarted+"\n") {
 		t.Fatalf("the push step wrote no line to the container's log: %q", run.log.String())
 	}
-	lines := ghCallLines(t, before)
-	if len(lines) == 0 {
-		t.Fatalf("no legion_gh_calls line before the push step started: %q", run.log.String())
+	if lines := ghCallLines(t, run.log.String()); len(lines) != 0 {
+		t.Errorf("the container's log holds %d legion_gh_calls lines, want none: the pre-push guard makes no GitHub request of its own: %v", len(lines), lines)
 	}
-	last := lines[len(lines)-1]
-	if status, ok := last["status"].(float64); last["final"] != true || !ok || int(status) != leakguard.StatusClean {
-		t.Errorf("the call's last line before the push step started has final %v and status %v; want the final line with the guard's status, %d", last["final"], last["status"], leakguard.StatusClean)
+}
+
+func onlyBash(t *testing.T) string {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if later := ghCallLines(t, after); len(later) != 0 {
-		t.Errorf("the container's log holds %d legion_gh_calls lines after the push step started, want none: the record takes in the step: %v", len(later), later)
+	dir := t.TempDir()
+	if err := os.Symlink(bash, filepath.Join(dir, "bash")); err != nil {
+		t.Fatal(err)
 	}
+	return dir
 }

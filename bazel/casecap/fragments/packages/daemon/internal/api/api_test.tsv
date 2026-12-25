@@ -717,7 +717,6 @@
 ["TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet"]	300
-["TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone"]	300
 ["TestSettingsOfServesTheListedModels"]	300
 ["TestSettingsOfTheHooksNamesEachHookAndNoWords"]	300
 ["TestSettingsOfTheSandboxShowsEachMember"]	300

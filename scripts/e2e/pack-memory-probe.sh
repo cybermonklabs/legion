@@ -852,21 +852,11 @@ fi
 mkdir -p "$scratch/leak-check"
 cat > "$scratch/leak-check/public-leak-check.sh" << 'SH'
 #!/usr/bin/env bash
-# Clears every call: the push rows measure memory, and the rule pass still reads each push.
+# Clears every call: the push rows measure memory.
 exit 0
 SH
 chmod 0755 "$scratch/leak-check/public-leak-check.sh"
 export PUBLIC_LEAK_CHECK=$scratch/leak-check/public-leak-check.sh
-mkdir -p "$scratch/rules"
-cat > "$scratch/rules/private-name-rules.toml" << 'TOML'
-title = "the pack-memory probe's own rules"
-
-[[rules]]
-id = "pack_memory_probe_rule"
-description = "a host no push of this probe carries"
-regex = '''never-pushed-host[.]pack-memory[.]invalid'''
-TOML
-export LEGION_PRIVATE_NAME_RULES_FILE=$scratch/rules/private-name-rules.toml
 
 if going; then
   echo

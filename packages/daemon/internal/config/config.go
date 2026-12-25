@@ -67,18 +67,16 @@ type Config struct {
 	AdmissionP0Bound *int
 	FactScope        string
 
-	DaemonURL               string
-	OmpInvocation           string
-	OmpLaunchPrefix         []string
-	ProviderKeys            []ProviderKey
-	InstructionsPath        string
-	instructionsUnshaped    bool
-	PlanGuidancePath        string
-	planGuidanceUnshaped    bool
-	PrivateNameRulesFile    string
-	PrivateNameRulesNamedBy string
-	GitOrigin               workspace.GitOrigin
-	WorkerStreamPort        int
+	DaemonURL            string
+	OmpInvocation        string
+	OmpLaunchPrefix      []string
+	ProviderKeys         []ProviderKey
+	InstructionsPath     string
+	instructionsUnshaped bool
+	PlanGuidancePath     string
+	planGuidanceUnshaped bool
+	GitOrigin            workspace.GitOrigin
+	WorkerStreamPort     int
 
 	WorkerBootTimeout                       time.Duration
 	WorkerBootRegistrationDeadlineIntervals int
@@ -183,6 +181,7 @@ var warnedKeys = map[string]string{
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+	"private_name_rules_file":    "the leak guard runs no private-name rules, so the daemon reads no file this key names and hands none to a launch; remove private_name_rules_file from legion.yaml",
 }
 
 var migrationKeys = map[string]string{
@@ -222,7 +221,6 @@ type fileConfig struct {
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
 	StateTokenFile              *string
-	PrivateNameRulesFile        *string
 	EnvoyURL                    *string
 	NatsURLs                    []string
 	EnvoyTokenFile              *string
@@ -925,7 +923,12 @@ func underConfig(path, configDir string) string {
 	return filepath.Join(configDir, path)
 }
 
+const retiredRulesFileVar = "LEGION_PRIVATE_NAME_RULES_FILE"
+
 func resolve(file fileConfig, env func(string) string, configDir string) (Config, error) {
+	if env(retiredRulesFileVar) != "" {
+		file.Warnings = append(file.Warnings, retiredRulesFileVar+" in the daemon's environment changes nothing: the leak guard runs no private-name rules, so the daemon reads no file it names and hands none to a launch; remove it, and the rule file it names, from the daemon's environment")
+	}
 	cfg := Config{
 		Port:                    defaultPort,
 		Bind:                    defaultBind,
@@ -980,12 +983,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 
-	if named := env(leakguard.RulesFileVar); named != "" {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = named, leakguard.RulesFileVar
-	}
-	if file.PrivateNameRulesFile != nil {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
-	}
 	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}

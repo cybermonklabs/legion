@@ -86,8 +86,6 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		"GH_CONFIG_DIR=" + ghconfig.Dir(root, "acme"), "LEGION_GH_OWNERS_DIR=" + root,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
-		leakguard.RulesFileVar + "=" + leakguardtest.WriteRules(t, t.TempDir()),
-		leakguard.PrivateNamesConfigVar + "=" + writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "private-names.toml"), "[[rules]]\nid = \"fixture-private-name\"\nregex = '''quillmoth[-]marker'''\n"),
 		testGhChildEnv + "=" + strings.Join([]string{"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + t.TempDir(), "GIT_SSL_CAINFO=" + proxy.caFile}, "\n"),
 	}
 	base = append(base, legionCopyEnviron()...)

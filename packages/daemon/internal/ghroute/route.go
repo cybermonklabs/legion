@@ -18,75 +18,16 @@ import (
 )
 
 type Target struct {
-	Dir                 string
-	Owner               string
-	Repo                string
-	Command             []string
-	Sent                *leakguard.GhSent
-	WritesNothing       bool
-	PrivateNames        bool
-	PrivateNamesGraphQL bool
-	FileArguments       []FileArgument
-	RewrittenArgs       []string
-	PrintsOnly          bool
-}
-
-type TargetOptions struct {
-	PrivateNames bool
-	ReadBranch   func() (string, error)
-}
-
-type FileArgument struct {
-	Index int
-	Path  string
+	Dir           string
+	Owner         string
+	Repo          string
+	Command       []string
+	WritesNothing bool
+	PrintsOnly    bool
 }
 
 func printsOnly(command []string) Target {
-	return Target{Command: command, Sent: &leakguard.GhSent{}, PrintsOnly: true}
-}
-
-var sentFileOptions = map[string]leakguard.StdinUse{
-	"body-file":  leakguard.StdinText,
-	"notes-file": leakguard.StdinText,
-	"input":      leakguard.StdinRequestBody,
-	"from-file":  leakguard.StdinText,
-	"field":      leakguard.StdinField,
-}
-
-func sentFiles(command []string, parsed ghArgs, privateNames bool) *leakguard.GhSent {
-	sent := &leakguard.GhSent{}
-	for _, name := range slices.Sorted(maps.Keys(sentFileOptions)) {
-		use, option := sentFileOptions[name], "--"+name
-		for _, value := range parsed.values[name] {
-			path, field := sentFileValue(value, use)
-			if privateNames && path != "" && path != "-" {
-				file := leakguard.GhFile{Option: option, Path: path, Field: field}
-				if !slices.Contains(sent.Files, file) {
-					sent.Files = append(sent.Files, file)
-				}
-			} else {
-				sent.Names(option, path, field, use)
-			}
-		}
-	}
-	if parsed.booleans["json"] && slices.Equal(command, []string{"workflow", "run"}) {
-		sent.UsesStdin(leakguard.StdinRequestBody)
-	}
-	return sent
-}
-
-func sentFileValue(value string, use leakguard.StdinUse) (path, field string) {
-	if use != leakguard.StdinField {
-		return value, ""
-	}
-	field, path, ok := strings.Cut(value, "=")
-	if !ok {
-		return "", ""
-	}
-	if path, ok = strings.CutPrefix(path, "@"); !ok {
-		return "", ""
-	}
-	return path, field
+	return Target{Command: command, PrintsOnly: true}
 }
 
 func CallerToken(env map[string]string) string {
@@ -98,7 +39,7 @@ func CallerToken(env map[string]string) string {
 	return ""
 }
 
-func TargetOf(argv []string, env map[string]string, help func(path []string) (string, error), remotes func() ([]Remote, error), dirFor func(owner, name string) (string, error), options ...TargetOptions) (Target, error) {
+func TargetOf(argv []string, env map[string]string, help func(path []string) (string, error), remotes func() ([]Remote, error), dirFor func(owner, name string) (string, error)) (Target, error) {
 	if host := env["GH_HOST"]; host != "" && !strings.EqualFold(host, "github.com") {
 		return Target{}, fmt.Errorf("GH_HOST names %s, so it sends no token; unset GH_HOST", Shown(host, "another host than github.com"))
 	}
@@ -194,53 +135,8 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err != nil {
 		return Target{}, err
 	}
-	var privateNames, graphQL bool
-	var content leakguard.GhAPIContent
-	var expandedEndpoint string
-	if len(options) != 0 && options[0].PrivateNames {
-		if cmd.isAPI() && env["GH_REPO"] == "" {
-			expandedEndpoint, err = privateNamesBranchEndpoint(parsed, options[0].ReadBranch)
-			if err != nil {
-				return Target{}, err
-			}
-			if expandedEndpoint != "" {
-				parsed.positionals[0] = expandedEndpoint
-			}
-		}
-		privateNames, content, err = privateNamesWrite(cmd, parsed, sel.named)
-		if err != nil {
-			return Target{}, err
-		}
-		graphQL = privateNamesGraphQLCandidate(cmd, parsed, graphQLRead)
-	}
-	sent := sentFiles(cmd.path, parsed, privateNames || graphQL)
-	if cmd.isAPI() && (graphQL || content != "") {
-		sent.API = &leakguard.GhAPIRequest{
-			Endpoint:    parsed.positionals[0],
-			Input:       lastOption(parsed, "input"),
-			Method:      privateNamesAPIMethod(parsed),
-			Content:     content,
-			RawFields:   parsed.values["raw-field"],
-			TypedFields: parsed.values["field"],
-		}
-	}
-	if privateNames || graphQL {
-		sent.AttachedText = parsed.attachedText
-		for i := range parsed.files {
-			parsed.files[i].Index += len(argv) - len(rest)
-		}
-	} else {
-		parsed.files = nil
-	}
-	var rewritten []string
-	if expandedEndpoint != "" {
-		rewritten = slices.Clone(argv)
-		rewritten[parsed.firstPositional+len(argv)-len(rest)] = expandedEndpoint
-	}
 	return Target{
-		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
-		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
-		RewrittenArgs: rewritten,
+		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path, WritesNothing: reads,
 	}, nil
 }
 
@@ -296,20 +192,16 @@ func (c *ghCommand) findsSubcommand(args []string) bool {
 }
 
 type ghArgs struct {
-	positionals     []string
-	firstPositional int
-	values          map[string][]string
-	files           []FileArgument
-	attachedText    []string
-	booleans        map[string]bool
-	help            bool
+	positionals []string
+	values      map[string][]string
+	booleans    map[string]bool
+	help        bool
 }
 
 func (c *ghCommand) parse(args []string) (ghArgs, error) {
 	api, leaf := c.isAPI(), c.quoted()
 	parsed := ghArgs{values: map[string][]string{}, booleans: map[string]bool{}}
 	for i := 0; i < len(args); i++ {
-		at := i
 		arg := args[i]
 		switch {
 		case arg == "--":
@@ -323,9 +215,6 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				rest = nil
 			} else if c.passthrough && len(rest) > 1 {
 				rest = rest[:1]
-			}
-			if len(parsed.positionals) == 0 && len(rest) > 0 {
-				parsed.firstPositional = i + 1
 			}
 			parsed.positionals = append(parsed.positionals, rest...)
 			return parsed, nil
@@ -354,7 +243,6 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				if err := parsed.set(name, flag, value, arg, api); err != nil {
 					return ghArgs{}, err
 				}
-				parsed.recordContentOption(name, value, i, i == at)
 			}
 		case strings.HasPrefix(arg, "-") && arg != "-":
 			for shorts := arg[1:]; shorts != ""; {
@@ -391,14 +279,10 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 					if err := parsed.set(name, flag, value, arg, api); err != nil {
 						return ghArgs{}, err
 					}
-					parsed.recordContentOption(name, value, i, i == at)
 				}
 				shorts = rest
 			}
 		default:
-			if len(parsed.positionals) == 0 {
-				parsed.firstPositional = i
-			}
 			parsed.positionals = append(parsed.positionals, arg)
 		}
 	}

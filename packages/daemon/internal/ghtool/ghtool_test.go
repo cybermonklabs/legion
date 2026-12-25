@@ -209,15 +209,10 @@ func setBehaviour(t *testing.T, dir string, b behaviour) {
 
 func newFixture(t *testing.T, agent Agent, b behaviour) *fixture {
 	t.Helper()
-	return newFixtureOf(t, agent, b, "")
+	return newFixtureOf(t, agent, b)
 }
 
-func newRulesFixture(t *testing.T, agent Agent, b behaviour) *fixture {
-	t.Helper()
-	return newFixtureOf(t, agent, b, leakguardtest.Rules)
-}
-
-func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture {
+func newFixtureOf(t *testing.T, agent Agent, b behaviour) *fixture {
 	t.Helper()
 	f := &fixture{t: t, stand: standInGH(t, b), check: t.TempDir(), tokens: &fakeTokens{}, calls: newFakeRecorder(), logs: &bytes.Buffer{}}
 	root := t.TempDir()
@@ -226,10 +221,9 @@ func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture
 	f.host = Host{
 		GH: filepath.Join(f.stand, "gh"), Git: filepath.Join(root, "gitbin", "git"), Legion: filepath.Join(root, "legion"),
 		StateDir: filepath.Join(root, "state"), Calls: f.calls, Log: slog.New(slog.NewJSONHandler(f.logs, nil)), Now: time.Now,
-		Credential:       appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
-		LeakCheck:        installedAt(f.path),
-		PrivateNameRules: rules,
-		Environ:          append(os.Environ(), "XDG_STATE_HOME="+filepath.Join(root, "daemon-state")),
+		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
+		LeakCheck:  installedAt(f.path),
+		Environ:    append(os.Environ(), "XDG_STATE_HOME="+filepath.Join(root, "daemon-state")),
 	}
 	answer, err := Open(context.Background(), f.host, agent, question)
 	if err != nil {
@@ -1799,7 +1793,7 @@ func TestACheckThatCannotBeRunRefusesTheCall(t *testing.T) {
 
 func TestACallWhoseRepositoryGitHubAnswers404ForIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newRulesFixture(t, implementer, behaviour{Stdout: "posted\n", VisibilityRefused: leakguardtest.GhReadNotFound})
+	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", VisibilityRefused: leakguardtest.GhReadNotFound})
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
 	got := f.run(1, argv...)
 	why := (&leakguard.NotFound{What: leakguard.WhatGhCall, Repo: "acme/widgets"}).Error()
@@ -1880,75 +1874,9 @@ func TestACallTheLeakGuardClearsRunsAsBefore(t *testing.T) {
 	}
 }
 
-func TestTheGuardReadsTheCallsRepositoryAndFiles(t *testing.T) {
-	t.Parallel()
-	t.Run("the repository the call targets, read by the real gh as the agent", func(t *testing.T) {
-		t.Parallel()
-		f := newRulesFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
-		f.answer.host.Environ = append(f.answer.host.Environ,
-			"GH_TOKEN=ghp_the_daemons_own", "GITHUB_TOKEN=ghp_the_daemons_own", "GH_PATH="+f.answer.wrapper)
-		argv := []string{"pr", "view", "5", "-R", "sjawhar/legion", "--json", "title"}
-		if got := f.run(1, argv...); !got.Ran {
-			t.Fatalf("gh %q = %+v; want it run", argv, got)
-		}
-		reads := f.guardReads()
-		if len(reads) != 1 {
-			t.Fatalf("the guard made %d visibility reads, want the one of the call's repository: %+v", len(reads), reads)
-		}
-		read := reads[0]
-		if want := leakguard.VisibilityReadWithHeadersArgs("sjawhar/legion"); !slices.Equal(read.Argv, want) {
-			t.Errorf("the guard read %q, want the visibility of the repository the call targets, %q", read.Argv, want)
-		}
-		values := map[string]string{}
-		for _, pair := range read.Env {
-			name, value, _ := strings.Cut(pair, "=")
-			values[name] = value
-		}
-		if want := filepath.Join(f.answer.owners, "sjawhar"); values["GH_CONFIG_DIR"] != want {
-			t.Errorf("the read ran with GH_CONFIG_DIR %q, want the routed owner's %q", values["GH_CONFIG_DIR"], want)
-		}
-		for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_PATH"} {
-			if value, ok := values[name]; ok {
-				t.Errorf("the read ran with %s=%q; a token or a wrapper of the daemon's answers in the App's place", name, value)
-			}
-		}
-		path := strings.Split(values["PATH"], string(filepath.ListSeparator))
-		if len(path) == 0 || path[0] != f.stand {
-			t.Errorf("the read's PATH is %q, want the real gh's directory %s first", values["PATH"], f.stand)
-		}
-		if slices.Contains(path, filepath.Dir(f.answer.wrapper)) {
-			t.Errorf("the read's PATH holds the GH_PATH wrapper's directory %s, which runs `legion gh`", filepath.Dir(f.answer.wrapper))
-		}
-	})
-
-	t.Run("the files the parse found, which no command of this tool sends", func(t *testing.T) {
-		t.Parallel()
-		f := newRulesFixture(t, implementer, behaviour{Stdout: "posted\n"})
-		body := "-Fixed in abc123"
-		argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", body}
-		got := f.run(1, argv...)
-		if !got.Ran || got.Exit != 0 {
-			t.Fatalf("gh %q = %+v; want it run: the parse found no file, so the guard reads none", argv, got)
-		}
-		run, why := withFooter(argv, commandWords(argv), footer(implementer, question, 1, ""))
-		if why != "" {
-			t.Fatalf("the call's footer: %s", why)
-		}
-		guard := leakguard.New(leakguard.Options{
-			Check: f.path, Env: append(slices.Clone(f.answer.host.Environ), leakguard.RulesFileVar+"="+f.answer.rules),
-			Visibility: func(context.Context, string) (leakguard.Visibility, error) { return leakguard.Public, nil },
-		})
-		_, err := guard.GhCall(context.Background(), leakguard.GhRequest{Args: run, Repo: "acme/widgets"})
-		var setup *leakguard.SetupFailure
-		if !errors.As(err, &setup) {
-			t.Fatalf("the guard reading %q with no files named = %v; want the setup failure its own table makes of the body", run, err)
-		}
-	})
-}
-
 func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T) {
 	t.Parallel()
-	f := newRulesFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
+	f := newFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
 	allowed := map[string]string{
 		"HOME": t.TempDir(), "TMPDIR": t.TempDir(),
 		"TERM": "dumb", "TZ": "UTC", "LANG": "C", "LC_ALL": "C", "LC_MESSAGES": "C",
@@ -1957,8 +1885,7 @@ func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T)
 		"XDG_CONFIG_HOME": t.TempDir(), "XDG_CACHE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "XDG_STATE_HOME": t.TempDir(),
 	}
 	keptOut := map[string]string{"LEGION_TEST_DAEMON_SECRET": "the daemon's own secret", "SSL_CERT_FILE": "/the/daemons/ca.pem",
-		leakguard.CheckVar: f.path, leakguard.BytecodeCheckerVar: "cpython-313:" + strings.Repeat("0", 64),
-		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir())}
+		leakguard.CheckVar: f.path, leakguard.BytecodeCheckerVar: "cpython-313:" + strings.Repeat("0", 64)}
 	daemon := []string{"PATH=" + os.Getenv("PATH")}
 	for name, value := range allowed {
 		daemon = append(daemon, name+"="+value)
@@ -1970,8 +1897,7 @@ func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T)
 
 	configDir := filepath.Join(f.answer.owners, "acme")
 	want := []string{"PATH=" + f.stand + ":" + filepath.Dir(f.host.Git) + ":" + os.Getenv("PATH"), "GH_CONFIG_DIR=" + configDir,
-		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_SPINNER_DISABLED=1", "NO_COLOR=1",
-		leakguard.RulesFileVar + "=" + f.answer.rules}
+		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_SPINNER_DISABLED=1", "NO_COLOR=1"}
 	for name, value := range allowed {
 		want = append(want, name+"="+value)
 	}
@@ -1983,98 +1909,9 @@ func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T)
 	if got := f.run(1, argv...); !got.Ran || got.Exit != 0 {
 		t.Fatalf("gh %q = %+v; want it run", argv, got)
 	}
-	reads := f.guardReads()
-	if len(reads) != 1 {
-		t.Fatalf("the guard made %d visibility reads, want one: %+v", len(reads), reads)
+	if reads := f.guardReads(); len(reads) != 0 {
+		t.Errorf("the guard made %d visibility reads, want none: %+v", len(reads), reads)
 	}
-	values := map[string]string{}
-	for _, pair := range reads[0].Env {
-		name, value, _ := strings.Cut(pair, "=")
-		values[name] = value
-	}
-	for name, value := range allowed {
-		if values[name] != value {
-			t.Errorf("the guard's read ran with %s=%q, want the daemon's %q", name, values[name], value)
-		}
-	}
-	for name, value := range keptOut {
-		got, ok := values[name]
-		switch {
-		case name == leakguard.RulesFileVar:
-			if got != f.answer.rules {
-				t.Errorf("the guard's read ran with %s=%q, want the answer's own rule file %q, never the daemon's %q", name, got, f.answer.rules, value)
-			}
-		case ok:
-			t.Errorf("the guard's read ran with %s=%q, a name of the daemon's that stays out", name, got)
-		}
-	}
-}
-
-func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testing.T) {
-	t.Parallel()
-	const line = "The runner answers at " + leakguardtest.RulesHost + " today."
-	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", line}
-	t.Run("the deployment names its rule file", func(t *testing.T) {
-		t.Parallel()
-		f := newRulesFixture(t, implementer, behaviour{Stdout: "posted\n"})
-		info, err := os.Stat(f.answer.rules)
-		if err != nil {
-			t.Fatalf("the answer's copy of the rule file: %v", err)
-		}
-		if copied, err := os.ReadFile(f.answer.rules); err != nil || string(copied) != leakguardtest.Rules || info.Mode().Perm() != 0o600 {
-			t.Errorf("the answer's copy of the rule file is %q (mode %v), %v; want the host's bytes, 0600", copied, info.Mode().Perm(), err)
-		}
-		if env := f.answer.guardEnv(t.TempDir(), ""); !slices.Contains(env, leakguard.RulesFileVar+"="+f.answer.rules) {
-			t.Errorf("the guard's environment %q names no %s=%s", env, leakguard.RulesFileVar, f.answer.rules)
-		}
-		got := f.run(1, argv...)
-		report := leakguardtest.ReportLine("the gh call's argument 6", leakguardtest.RulesHostClass, leakguardtest.RulesHost+" ", 1, line)
-		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: LEAK CHECK: refusing the gh call") || !strings.Contains(got.Output, report) {
-			t.Fatalf("gh %q = %+v; want the rule pass's refusal holding %q, gh never run", argv, got, report)
-		}
-		if ran := f.invocations(false); len(ran) != 0 {
-			t.Errorf("gh ran for a call the deployment's rules refused: %+v", ran)
-		}
-		if f.checked() == "" {
-			t.Errorf("the shared check was never run for %q", argv)
-		}
-		if reads := f.guardReads(); len(reads) != 1 || !slices.Contains(reads[0].Argv, "repos/acme/widgets") {
-			t.Errorf("the guard's visibility reads were %+v; want one read of repos/acme/widgets", reads)
-		}
-		row, recorded := f.calls.row(question, 1)
-		if !recorded || row.Result == nil || *row.Result != got.Output || row.Exit != nil || row.FinishedAt == nil {
-			t.Errorf("the refused call is recorded as %+v (%t); want the rules' refusal and no exit", row, recorded)
-		}
-		lines := f.logLines("answers: gh call refused by the leak guard")
-		if len(lines) != 1 || lines[0]["repository"] != "acme/widgets" || !strings.Contains(fmt.Sprint(lines[0]["why"]), report) {
-			t.Errorf("the refusal logged %v; want one line naming acme/widgets and %q", lines, report)
-		}
-	})
-	t.Run("the deployment names none", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
-		if f.answer.rules != "" {
-			t.Errorf("the answer holds a rule file %s, want none", f.answer.rules)
-		}
-		for _, pair := range f.answer.guardEnv(t.TempDir(), "") {
-			if strings.HasPrefix(pair, leakguard.RulesFileVar+"=") {
-				t.Errorf("the guard's environment names a rule file, %q, want none", pair)
-			}
-		}
-		got := f.run(1, argv...)
-		if !got.Ran || got.Exit != 0 || got.Output != "posted\n" {
-			t.Fatalf("gh %q = %+v; want gh's answer, exit 0", argv, got)
-		}
-		if ran := f.invocations(false); len(ran) != 1 {
-			t.Errorf("gh %q ran gh %d times, want once: %+v", argv, len(ran), ran)
-		}
-		if f.checked() == "" {
-			t.Errorf("the shared check was never run for %q", argv)
-		}
-		if reads := f.guardReads(); len(reads) != 0 {
-			t.Errorf("the guard read the visibility %+v with no rule named, want no read", reads)
-		}
-	})
 }
 
 func TestWritesNamesEveryCallThatWritesAndNoRead(t *testing.T) {

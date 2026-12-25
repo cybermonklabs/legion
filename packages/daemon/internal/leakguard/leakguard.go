@@ -2,7 +2,6 @@ package leakguard
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"slices"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/tlstimeout"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 type Visibility string
@@ -34,24 +32,21 @@ type Options struct {
 	LsRemoteOrigin  string
 	OnCurl          func(path string, response CurlResponse)
 	Stderr          io.Writer
-	RoleState       string
 	PrivateCopyBase string
 }
 
 type Guard struct {
-	opts                                                                       Options
-	noAnswer                                                                   string
-	curl                                                                       string
-	privateBase, privateFallback                                               string
-	waitDelay                                                                  time.Duration
-	onWait                                                                     func(argv []string, waitErr error)
-	heldReadBound, ghReadBound, curlReserve, lsRemoteBound, pushReadStallBound time.Duration
-	processTempDir                                                             string
-	ghReadDeadline                                                             func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc)
-	blobBound                                                                  int64
-	numstatBound                                                               int
-	tipInventoryPacks                                                          int
-	directTipReadBound                                                         time.Duration
+	opts                                    Options
+	noAnswer                                string
+	curl                                    string
+	privateBase, privateFallback            string
+	waitDelay                               time.Duration
+	onWait                                  func(argv []string, waitErr error)
+	ghReadBound, curlReserve, lsRemoteBound time.Duration
+
+	ghReadDeadline func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+	blobBound      int64
+	numstatBound   int
 }
 
 func New(opts Options) *Guard {
@@ -99,29 +94,7 @@ type Record struct {
 	FirstLine int
 }
 
-func RefRecord(ref string) Record {
-	return Record{Label: "the ref name", Text: ref}
-}
-
-func (g *Guard) rules(what string) (*RuleSet, error) {
-	path := value(g.base(), RulesFileVar)
-	if path == "" {
-		return nil, nil
-	}
-	named := "the private-name rule file " + shownText(path) + ", which " + RulesFileVar + " names, "
-	content, err := ReadRulesContent(path)
-	if err != nil {
-		return nil, &SetupFailure{What: what, Why: named + err.Error()}
-	}
-	rules, err := LoadRules(content)
-	if err != nil {
-		return nil, &SetupFailure{What: what, Why: named + "is no rule file the guard can run", Err: err}
-	}
-	return rules, nil
-}
-
 type TextRequest struct {
-	Repo string
 	Text string
 }
 
@@ -132,54 +105,13 @@ func (g *Guard) Text(ctx context.Context, req TextRequest) error {
 		return err
 	}
 	defer check.remove()
-	if check.path != "" {
-		if err := g.shared(ctx, what, child{
-			argv:  modeArgv(check.path, "check-public-text", "-"),
-			stdin: strings.NewReader(req.Text),
-		}); err != nil {
-			return err
-		}
-	}
-	rules, err := g.rules(what)
-	if err != nil {
-		return err
-	}
-	if rules == nil {
+	if check.path == "" {
 		return nil
 	}
-	public, err := g.scanThrough(ctx, what, req.Repo)
-	if err != nil {
-		return err
-	}
-	if !public {
-		return nil
-	}
-	title, body, _ := strings.Cut(req.Text, "\n")
-	return rules.Check(ctx, what, Record{Label: "the title", Text: title}, Record{Label: "the body", Text: body})
-}
-
-func (g *Guard) scanThrough(ctx context.Context, what, slug string) (bool, error) {
-	if slug == "" {
-		return true, nil
-	}
-	if _, err := ghrepo.Parse("", slug); err != nil {
-		return false, &SetupFailure{
-			What: what,
-			Why:  "the destination " + shownText(slug) + " is no repository GitHub serves, so no visibility can be read for it",
-		}
-	}
-	visibility, err := g.Visibility(ctx, slug)
-	switch {
-	case errors.As(err, new(*notFoundError)):
-		return false, &NotFound{What: what, Repo: shownText(slug)}
-	case err != nil:
-		return false, &SetupFailure{
-			What: what,
-			Why:  "the visibility of " + shownText(slug) + " could not be read",
-			Err:  err,
-		}
-	}
-	return visibility == Public, nil
+	return g.shared(ctx, what, child{
+		argv:  modeArgv(check.path, "check-public-text", "-"),
+		stdin: strings.NewReader(req.Text),
+	})
 }
 
 func value(env []string, key string) string {

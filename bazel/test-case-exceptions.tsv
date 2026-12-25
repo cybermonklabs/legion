@@ -381,16 +381,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhChecksEveryGraphQLCommitDestination"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestLegionGhChecksEveryGraphQLCommitDestination"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhChecksGraphQLCommitAdditionsFromFields"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestLegionGhChecksGraphQLCommitAdditionsFromFields"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhChecksGraphQLCommitText"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestLegionGhChecksGraphQLCommitText"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhChecksPrivateNamesBeforeReverting"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhChecksPrivateNamesBeforeReverting"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhChecksPrivateNamesBeforeWriting"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestLegionGhChecksPrivateNamesBeforeWriting"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhChecksPrivateNamesBeforeWritingHistory"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhChecksPrivateNamesBeforeWritingHistory"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhChecksTheCallWithTheLeakGuard"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhChecksTheCallWithTheLeakGuard"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhCountsGhAPIVerboseAtTheRelay"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhCountsGhAPIVerboseAtTheRelay"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhDistinguishesLookupFromStdinMutation"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhDistinguishesLookupFromStdinMutation"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhDoesNotClearAnUnexpandedGraphQLIDList"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhDoesNotClearAnUnexpandedGraphQLIDList"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhEndsTheParentLookupOnASignal"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestLegionGhEndsTheParentLookupOnASignal"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhExecsTheRealGhWithTheOwnersDirectory"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhExecsTheRealGhWithTheOwnersDirectory"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhFindsDefaultPrivateNamesRules"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhFindsDefaultPrivateNamesRules"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhForwardsATerminatingSignalToGh"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhForwardsATerminatingSignalToGh"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhGraphQLQuotaReceiptsFromChildRelay"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestLegionGhGraphQLQuotaReceiptsFromChildRelay"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal"]]
@@ -402,7 +398,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhHandsTheGuardTheOptionThatNamedStandardInput"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhHandsTheGuardTheOptionThatNamedStandardInput"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhKeepsVisibilityAndLogsCalls"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhKeepsVisibilityAndLogsCalls"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhLeavesAnIgnoredHangupIgnoredForGh"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestLegionGhLeavesAnIgnoredHangupIgnoredForGh"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhLeavesOtherCallsUnchangedByPrivateNamesRules"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestLegionGhLeavesOtherCallsUnchangedByPrivateNamesRules"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhLetsOnlyTheRateLimitReadBypassTheGuard"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestLegionGhLetsOnlyTheRateLimitReadBypassTheGuard"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhLogsEachCallsRequestsOnTheContainersLog"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestLegionGhLogsEachCallsRequestsOnTheContainersLog"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhLookupFixtureReadsFormattedJSON"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhLookupFixtureReadsFormattedJSON"]]
@@ -410,7 +405,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPassesAHelpCallAndOpensNothing"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhPassesAHelpCallAndOpensNothing"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoCredentialARemotesURLCarries"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhPrintsNoCredentialARemotesURLCarries"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrivateNamesAlias"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhPrivateNamesAlias"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhQuotaDoesNotWriteToTheCallerWithoutAShimPipe"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhQuotaDoesNotWriteToTheCallerWithoutAShimPipe"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhQuotaExcludesOverview"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhQuotaExcludesOverview"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhQuotaInspectsConcatenatedGzipRefusal"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhQuotaInspectsConcatenatedGzipRefusal"]]
@@ -430,9 +424,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesDuplicateRESTHistoryKeys"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestLegionGhRefusesDuplicateRESTHistoryKeys"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesUnscannedTypedRESTField"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestLegionGhRefusesUnscannedTypedRESTField"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesUnseenPrivateNamesInput"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhRefusesUnseenPrivateNamesInput"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunWatchHelpGetsNoInterval"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunWatchIntervalFloor"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhRunWatchIntervalFloor"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsAWriteWithNoRuleFile"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhRunsAWriteWithNoRuleFile"]]
@@ -483,7 +474,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestPlainStateSummarizesTheOpenProductionChecks"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestPlainStateSummarizesTheOpenProductionChecks"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestPlainStateSummarizesThePendingStatusWrites"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestPlainStateSummarizesThePendingStatusWrites"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestPrePushResolvesTheSourceAfterEveryCheck"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestPrePushResolvesTheSourceAfterEveryCheck"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestPrivateNamesRecorderKeepsUnrecognizedStdin"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestPrivateNamesRecorderKeepsUnrecognizedStdin"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageHoldsThePluginToTheContractItIsAskedFor"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestProbeImageHoldsThePluginToTheContractItIsAskedFor"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageJudgesEachStepByTheDeadlineAsItReturns"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestProbeImageJudgesEachStepByTheDeadlineAsItReturns"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageJudgesTheOmpMarksReadsByTheDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestProbeImageJudgesTheOmpMarksReadsByTheDeadline"]]
@@ -2256,7 +2246,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet"]	300	-
-//packages/daemon/internal/api:api_test	go	["TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfServesTheListedModels"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestSettingsOfServesTheListedModels"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfTheHooksNamesEachHookAndNoWords"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestSettingsOfTheHooksNamesEachHookAndNoWords"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfTheSandboxShowsEachMember"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestSettingsOfTheSandboxShowsEachMember"]]
@@ -2852,7 +2841,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestTheShimClosingInputEndsClaudeCode"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestUnknownRequestsAreRefusedByName"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestABlankPrivateNameRulesFileIsRefused"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAControllerTurnOpenPastItsBoundIsEnded"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile"]	300	-
@@ -3050,7 +3038,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestPodUpdateRoundsKeys"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestPrepushRepositoriesDefaultToNone"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestPrivateNameRulesFileIsReadFromTheFileOrTheEnvironment"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestProductionCheckHoursRefuses"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestProductionCheckHoursTakesAPositiveDecimalAndDefaultsToFourteenDays"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestProjectExperimentsAskOhMyPiOnlyOfTheRolesTheyReach"]	300	-
@@ -4873,7 +4860,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_93","go",["TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePostPauseSweepKeepsAPodStillNeededByAClaim"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestThePostPauseSweepKeepsAPodStillNeededByAClaim"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_9","go",["TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_64","go",["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_62","go",["TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePruneOfAClaimLeavesEveryFileOfAClaimWhoseTokenExtendsItsOwn"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_21","go",["TestThePruneOfAClaimLeavesEveryFileOfAClaimWhoseTokenExtendsItsOwn"]]
@@ -5189,7 +5175,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/ghtool:ghtool_test	go	["TestACommentRunsWithNoHeadRead"]	300	-
 //packages/daemon/internal/ghtool:ghtool_test	go	["TestAFailedInstallIsItsCauseSentenceAndAFailedReadIsTheReadsOwn"]	300	-
 //packages/daemon/internal/ghtool:ghtool_test	go	["TestAFooterAddedToACallGoesBeforeTheDashDashEndingItsOptions"]	300	-
-//packages/daemon/internal/ghtool:ghtool_test	go	["TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused"]	300	-
 //packages/daemon/internal/ghtool:ghtool_test	go	["TestARefusalIsCutAtTheOutputBound"]	300	-
 //packages/daemon/internal/ghtool:ghtool_test	go	["TestAReviewAtTheRecordedHeadRunsAfterItsHeadRead"]	300	-
 //packages/daemon/internal/ghtool:ghtool_test	go	["TestAReviewNamingNoPullRequestIsRefusedBeforeAnythingRuns"]	300	-
@@ -6378,7 +6363,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestLsRemoteThatHangsEndsAtItsOwnBound"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_3","go",["TestLsRemoteThatHangsEndsAtItsOwnBound"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestNoAnswerPrintsACredentialThePushsNameCarries"]	300	-
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestNoConfigurationOfTheCloneChangesWhichParentIsRead"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_2","go",["TestNoConfigurationOfTheCloneChangesWhichParentIsRead"]]
-//packages/daemon/internal/leakguard:leakguard_test	go	["TestNoRuleFileRunsNoPrivateNameRule"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_3","go",["TestNoRuleFileRunsNoPrivateNameRule"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestOneReadServesEveryLauncherThatAsksForATag"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_3","go",["TestOneReadServesEveryLauncherThatAsksForATag"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestOnlyATransportFailureOfGhIsReadThroughCurl"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_2","go",["TestOnlyATransportFailureOfGhIsReadThroughCurl"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestOnlyGitHubsTroubleIsATransientRead"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_3","go",["TestOnlyGitHubsTroubleIsATransientRead"]]
@@ -6386,8 +6370,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestOnlyWhatTheDestinationAdvertisesHoldsACommit"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_2","go",["TestOnlyWhatTheDestinationAdvertisesHoldsACommit"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestParseUpdates"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_3","go",["TestParseUpdates"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestPrepushRecorderRequiresAbsoluteTool"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_3","go",["TestPrepushRecorderRequiresAbsoluteTool"]]
-//packages/daemon/internal/leakguard:leakguard_test	go	["TestPrivateNamesDestinationCollectionIncludesRepositoryPairs"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_3","go",["TestPrivateNamesDestinationCollectionIncludesRepositoryPairs"]]
-//packages/daemon/internal/leakguard:leakguard_test	go	["TestPrivateNamesGraphQL"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_2","go",["TestPrivateNamesGraphQL"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestPushAnnotatedTagRecheckedAsObject"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_2","go",["TestPushAnnotatedTagRecheckedAsObject"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestPushListsNoRefOfTheClone"]	300	-
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestPushRefMovedDuringSharedCheck"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_2","go",["TestPushRefMovedDuringSharedCheck"]]

@@ -52,14 +52,8 @@ func (s *server) refuseRetiredReport(w http.ResponseWriter, r *http.Request) {
 
 type bootOperation string
 
-const (
-	bootTurnOutcome          bootOperation = "turn outcome"
-	bootRepositoryVisibility bootOperation = "repository visibility"
-)
+const bootTurnOutcome bootOperation = "turn outcome"
 
 func (o bootOperation) retiredRefusal() string {
-	if o == bootRepositoryVisibility {
-		return "the claim is retired; the read was refused"
-	}
 	return retiredReportRefusal
 }

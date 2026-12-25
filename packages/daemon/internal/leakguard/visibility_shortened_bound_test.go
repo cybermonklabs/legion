@@ -25,7 +25,7 @@ func readAfterAShortenedBoundsStop(t *testing.T, before, curl, git string) (*tra
 	ctx, cancel := context.WithTimeout(context.Background(), caller)
 	t.Cleanup(cancel)
 	began := time.Now()
-	read := readHeld(t, rig, heard, "the stand-in gh's response", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+	read := readHeld(t, rig, heard, "the stand-in gh's response", func() (Visibility, error) { return rig.guard.FreshVisibility(ctx, theRepo) })
 	if took := time.Since(began); took >= caller {
 		t.Errorf("the call answered after %s, want within the caller's %s", took.Round(time.Millisecond), caller)
 	}

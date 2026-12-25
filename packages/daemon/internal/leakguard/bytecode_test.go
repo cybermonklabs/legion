@@ -224,10 +224,10 @@ var bytecodeShapes = []struct {
 	write      func(ctx context.Context, g *Guard) error
 }{
 	{"a text", "check-public-text", func(ctx context.Context, g *Guard) error {
-		return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		return g.Text(ctx, TextRequest{Text: "a title\n"})
 	}},
 	{"a gh call", "gh-guard", func(ctx context.Context, g *Guard) error {
-		_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+		_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}})
 		return err
 	}},
 }
@@ -236,7 +236,7 @@ func bytecodeGuard(t *testing.T, check, manifest, bytecode, record, base string,
 	t.Helper()
 	env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+manifest, BytecodeCheckerVar+"="+bytecode,
 		"LEAK_CHECK_RECORD="+record)
-	return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), PrivateCopyBase: base, Env: append(env, extra...)})
+	return New(Options{Visibility: answers(Private, nil), PrivateCopyBase: base, Env: append(env, extra...)})
 }
 
 func resolved(t *testing.T, path string) string {

@@ -185,7 +185,6 @@
 ["TestLsRemoteThatHangsEndsAtItsOwnBound"]	300
 ["TestNoAnswerPrintsACredentialThePushsNameCarries"]	300
 ["TestNoConfigurationOfTheCloneChangesWhichParentIsRead"]	300
-["TestNoRuleFileRunsNoPrivateNameRule"]	300
 ["TestOneReadServesEveryLauncherThatAsksForATag"]	300
 ["TestOnlyATransportFailureOfGhIsReadThroughCurl"]	300
 ["TestOnlyGitHubsTroubleIsATransientRead"]	300
@@ -193,8 +192,6 @@
 ["TestOnlyWhatTheDestinationAdvertisesHoldsACommit"]	300
 ["TestParseUpdates"]	300
 ["TestPrepushRecorderRequiresAbsoluteTool"]	300
-["TestPrivateNamesDestinationCollectionIncludesRepositoryPairs"]	300
-["TestPrivateNamesGraphQL"]	300
 ["TestPushAnnotatedTagRecheckedAsObject"]	300
 ["TestPushListsNoRefOfTheClone"]	300
 ["TestPushRefMovedDuringSharedCheck"]	300
