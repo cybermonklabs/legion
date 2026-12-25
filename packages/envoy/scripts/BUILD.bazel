@@ -295,30 +295,37 @@ forced_order_binaries(
 )
 
 # keep
-with_tools_test(
-    name = "forced_order_intake_test",
-    size = "small",
-    args = [
-        "packages/daemon",
-        "github.com/sjawhar/legion/daemon",
-        "$(rootpath :forced_order_intake_binaries)",
-        "$(rootpath //bazel/go:test2json)",
-        "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
-    ] + _FORCED_ORDER_INTAKE,
-    data = _FORCED_ORDER_INTAKE_SOURCES + [
-        ":forced_order_intake_binaries",
-        "//bazel/go:test2json",
-    ],
-    services = ["postgres"],
-    shard_count = 12,
-    tags = [
-        "cpu:2",
-        "resources:memory:1700",
-        "x86_64",
-    ],
-    test = ":forced-order-run.sh",
-    tools = ["jq"],
-)
+[
+    with_tools_test(
+        name = "forced_order_intake%s_test" % suffix,
+        size = "small",
+        args = [
+            "packages/daemon",
+            "github.com/sjawhar/legion/daemon",
+            "$(rootpath :forced_order_intake_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
+        ] + _FORCED_ORDER_INTAKE,
+        data = _FORCED_ORDER_INTAKE_SOURCES + [
+            ":forced_order_intake_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {} if order < 0 else {"FORCED_ORDER_INTAKE_R3_TREATMENT": str(order)},
+        services = ["postgres"],
+        shard_count = 12 if order < 0 else 0,
+        tags = [
+            "cpu:2",
+            "resources:memory:1700",
+            "x86_64",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for suffix, order in [("", -1)] + [(
+        "_r3_treatment_%d" % (order + 1),
+        order,
+    ) for order in range(4)]
+]
 
 _FORCED_ORDER_LINKED_STANDALONE = [
     ("register_after_removal", "./internal/bus", "TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEveryRequestedMessage"),
