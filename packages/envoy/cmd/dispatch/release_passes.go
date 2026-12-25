@@ -38,6 +38,22 @@ type releasePassEnv struct {
 	FailOnPruneError     bool
 }
 
+func validateTaskRunStartsAtBoot(ctx context.Context, env releasePassEnv) error {
+	pass := releasePasses[taskRunStartsReleasePass]
+	pool := env.Database.Pool
+	completed, err := readiness.HasPassReceipt(ctx, pool, pass.Name, env.Build)
+	if err != nil {
+		return err
+	}
+	if completed {
+		pending, err := store.HasPendingTaskRunStarts(ctx, pool)
+		if err != nil || !pending {
+			return err
+		}
+	}
+	return pass.run(ctx, env)
+}
+
 const (
 	documentSearchReleasePass = iota
 	sessionTitlesReleasePass

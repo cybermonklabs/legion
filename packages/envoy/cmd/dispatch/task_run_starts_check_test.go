@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,6 +27,7 @@ func TestAStepOffServerDoesNotServeWithWrongTaskRunStarts(t *testing.T) {
 
 	migrateSQL(t, db, `update artifact_version_forms f set task_run_starts = '{"review": 2}'
 		from artifact_versions v where v.artifact_id = $1 and v.number = 2 and v.id = f.version_id`, doc)
+	migrateSQL(t, db, `delete from release_pass_receipts where pass = $1`, readiness.PassTaskRunStartsFill)
 	wrong := stepProcess(t, db, env)
 	testwait.Until(t, "Dispatch to stop before listening", func() (string, bool) {
 		output := wrong.Output.String()
@@ -187,6 +189,7 @@ func TestAStepOffServerRequiresRepairOfUnreadableTaskHistory(t *testing.T) {
 							returning f.version_id
 						)
 						update artifact_versions v set markdown = null from packed where v.id = packed.version_id`, doc)
+					migrateSQL(t, db, `delete from release_pass_receipts where pass = $1`, readiness.PassTaskRunStartsFill)
 				}
 
 				server := stepProcess(t, db, env)
@@ -223,4 +226,57 @@ func TestAStepOffServerRequiresRepairOfUnreadableTaskHistory(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestAStepOffServerReusesTaskRunStartValidationForTheSameBuild(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedReleaseFill(t, db, 1)
+	const doc = "00000000-0000-0000-0000-000000000001"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1`, doc, task)
+	migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, $2)`, doc, task)
+	migrateSQL(t, db, `
+		insert into artifact_version_forms (version_id, task_run_starts)
+		select id, '{"review": 1}'::jsonb from artifact_versions where artifact_id = $1
+		on conflict (version_id) do update set task_run_starts = excluded.task_run_starts`, doc)
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassTaskRunStartsFill, "other-release-build"); err != nil {
+		t.Fatal(err)
+	}
+	env := stepEnvironment(t, db)
+	delete(env, "DISPATCH_MIGRATE_STEP")
+	const discovered = "dispatch: found plan task histories"
+	const compared = "dispatch: finished task run start comparison"
+	initial := stepProcess(t, db, env)
+	waitReadyz(t, initial)
+	initialOutput := initial.Output.String()
+	if !strings.Contains(initialOutput, discovered) || !strings.Contains(initialOutput, compared) {
+		t.Fatal("startup with only another build's receipt did not discover plan histories and compare stored task starts")
+	}
+	initial.Terminate(t)
+	releaseProcessExit(t, initial.Process, 0)
+
+	restart := stepProcess(t, db, env)
+	waitReadyz(t, restart)
+	restartOutput := restart.Output.String()
+	if strings.Contains(restartOutput, discovered) || strings.Contains(restartOutput, compared) {
+		t.Error("restart repeated task run start discovery or comparison for the same build")
+	}
+	restart.Terminate(t)
+	releaseProcessExit(t, restart.Process, 0)
+
+	migrateSQL(t, db, `update artifact_version_forms f set task_run_starts = null
+		from artifact_versions v where v.artifact_id = $1 and v.number = 2 and v.id = f.version_id`, doc)
+	refill := stepProcess(t, db, env)
+	waitReadyz(t, refill)
+	refillOutput := refill.Output.String()
+	if !strings.Contains(refillOutput, discovered) || !strings.Contains(refillOutput, compared) {
+		t.Error("startup skipped validation after a stored map was cleared")
+	}
+	got := migrateRead[string](t, db, `
+		select f.task_run_starts::text from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number = 2`, doc)
+	if got != `{"review": 1}` {
+		t.Errorf("repaired version 2 starts = %s, want review at 1", got)
+	}
 }
