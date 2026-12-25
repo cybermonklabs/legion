@@ -3,7 +3,7 @@ import { join, sep } from "node:path";
 import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright/test/reporter";
 
 import { titleSeparator } from "./configurations";
-import { prepareBrowserStacks, prepareLayoutAfterSharding } from "./global-setup";
+import { prepareBrowserStacks, prepareStacksAfterSharding } from "./global-setup";
 import { rowId } from "./leg-rows";
 import {
   dependencyProjects,
@@ -151,7 +151,7 @@ export default class ShardReporter implements Reporter {
       this.writeList("selection", suite);
     }
     if (shard.total === 1) {
-      await this.prepareLayout(config, suite);
+      await this.prepareSelectedStacks(config, suite);
       return;
     }
     const table = this.options.weightsFile ?? "shard-weights.json";
@@ -190,11 +190,11 @@ export default class ShardReporter implements Reporter {
         process.stderr.write(`::warning title=shard ${shard.current} row-time table::${warning}\n`);
       }
     }
-    await this.prepareLayout(config, suite);
+    await this.prepareSelectedStacks(config, suite);
   }
 
-  private async prepareLayout(config: FullConfig, suite: Suite): Promise<void> {
-    if (!prepareLayoutAfterSharding) return;
+  private async prepareSelectedStacks(config: FullConfig, suite: Suite): Promise<void> {
+    if (!prepareStacksAfterSharding) return;
     const rows = suite.allTests().length;
     if (rows === 0) return;
     config.workers = Math.min(config.workers, rows);

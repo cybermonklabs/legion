@@ -128,8 +128,11 @@ async function requireOneCookieKey(url: string): Promise<void> {
   }
 }
 
-export const prepareLayoutAfterSharding =
-  process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !process.argv.includes("--list");
+const listing = process.argv.includes("--list");
+const prepareLayoutAfterSharding = process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !listing;
+export const prepareStacksAfterSharding =
+  prepareLayoutAfterSharding ||
+  (process.env.DISPATCH_E2E_START_STACKS_AFTER_SHARDING === "1" && !listing);
 
 export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const count = config.workers;
@@ -166,6 +169,6 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
     projects: stubProjectNames,
   });
   if (stub.onlyStub) return;
-  if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
+  if (!prepareStacksAfterSharding) await prepareBrowserStacks(config);
   return openCliTranspilerCache();
 }
