@@ -1041,6 +1041,7 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 func shapeGate(t *testing.T) {
 	t.Helper()
 	records := recordsByKey(shapeRecordsOfBuild(t))
+	retired := retirementsOfBuild(t)
 	for _, caller := range callerKinds {
 		t.Run(caller.name, func(t *testing.T) {
 			served := servedShapes(t, caller)
@@ -1058,7 +1059,7 @@ func shapeGate(t *testing.T) {
 						t.Errorf("contract %d: the %s answer has no record", contract, answer.ID)
 						continue
 					}
-					for _, problem := range shapeProblems(key, served[key], record) {
+					for _, problem := range shapeProblems(key, served[key], record, retired) {
 						t.Error(problem)
 					}
 				}
@@ -1069,7 +1070,68 @@ func shapeGate(t *testing.T) {
 
 const anEntryRecordsIt = "A change of what the daemon serves is a new entry (scripts/daemon-contract-entry.sh), whose fixture `go test ./internal/api/ -update` writes from what the daemon serves at the entry's number (`-update-entry=<id>` writes it again); the records of the contracts below it stay as they are."
 
-func shapeProblems(key shapeKey, served answerShape, record contractShape) []string {
+const schemaKeyPathsFixture = "schema-required-key-paths.json"
+
+// retirements holds what the build records of a key path that a contract's record names and the
+// daemon no longer serves: the first numbered entry that records its removal, and the key paths
+// the schema a reader installs requires of each answer. Every key a frozen contract's record
+// names is still served to a reader at that contract, unless a later entry records that key's
+// removal and that reader's own schema can read a body without it.
+type retirements struct {
+	removedAt map[AnswerID]map[string]int
+	required  map[AnswerID]map[string]bool
+}
+
+// stillServed says why the key path is still owed to a reader at the contract, or "" where its
+// retirement is recorded and no reader needs it.
+func (r retirements) stillServed(answer AnswerID, path string, contract int) string {
+	at, recorded := r.removedAt[answer][path]
+	if !recorded || at <= contract {
+		return fmt.Sprintf("no entry above contract %d records the removal of this key", contract)
+	}
+	required, read := r.required[answer]
+	switch {
+	case !read:
+		return fmt.Sprintf("entry %d records the removal of this key, and %s names no required key path for the %s answer, so nothing says a reader at this contract parses a body without it",
+			at, schemaKeyPathsFixture, answer)
+	case required[path]:
+		return fmt.Sprintf("entry %d records the removal of this key, and %s says the schema a reader installs requires `%s`, so a body without it does not parse",
+			at, schemaKeyPathsFixture, path)
+	}
+	return ""
+}
+
+func retirementsOfBuild(t *testing.T) retirements {
+	t.Helper()
+	return retirements{removedAt: recordedRemovals(t), required: requiredKeyPathsOfAnswers(t)}
+}
+
+// requiredKeyPathsOfAnswers reads the key paths the installed schema requires of each answer,
+// which packages/contracts writes from its own schemas.
+func requiredKeyPathsOfAnswers(t *testing.T) map[AnswerID]map[string]bool {
+	t.Helper()
+	encoded, err := os.ReadFile(apifixture.Path(schemaKeyPathsFixture))
+	if err != nil {
+		t.Fatalf("read %s: %v. It holds the key paths the schema a reader installs requires of each answer, and `bun run gen:daemon-key-paths`, run in packages/contracts, writes it from those schemas",
+			schemaKeyPathsFixture, err)
+	}
+	var record struct {
+		Answers map[AnswerID][]string `json:"answers"`
+	}
+	if err := json.Unmarshal(encoded, &record); err != nil {
+		t.Fatalf("decode %s: %v", schemaKeyPathsFixture, err)
+	}
+	if len(record.Answers) == 0 {
+		t.Fatalf("%s names no answer: `bun run gen:daemon-key-paths`, run in packages/contracts, writes it from this package's schemas", schemaKeyPathsFixture)
+	}
+	required := make(map[AnswerID]map[string]bool, len(record.Answers))
+	for answer, paths := range record.Answers {
+		required[answer] = setOf(paths)
+	}
+	return required
+}
+
+func shapeProblems(key shapeKey, served answerShape, record contractShape, retired retirements) []string {
 	problems := []string{}
 	if served.noBody != record.NoBody {
 		if served.noBody {
@@ -1107,17 +1169,22 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if !carried[path] {
-			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
-				key.contract)
-			if !shaped && !ownRow {
-				advice = fmt.Sprintf("Serve the key to this contract with a stand-in: a reader at %d may require the key, and the removed-key half of the serving rule stands for good. %s",
-					key.contract, unshapedServingDown("stand-in", key.answer))
-			}
-			problems = append(problems, fmt.Sprintf(
-				"contract %d, the %s answer: the body lacks `%s` and the contract describes it. %s %s",
-				key.contract, key.answer, path, advice, anEntryRecordsIt))
+		if carried[path] {
+			continue
 		}
+		owed := retired.stillServed(key.answer, path, key.contract)
+		if owed == "" {
+			continue
+		}
+		advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one), or record its removal in a new entry once no reader needs it: a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
+			key.contract)
+		if !shaped && !ownRow {
+			advice = fmt.Sprintf("Serve the key to this contract with a stand-in: a reader at %d may require the key, and the removed-key half of the serving rule stands for good. %s",
+				key.contract, unshapedServingDown("stand-in", key.answer))
+		}
+		problems = append(problems, fmt.Sprintf(
+			"contract %d, the %s answer: the body lacks `%s` and the contract describes it (%s). %s %s",
+			key.contract, key.answer, path, owed, advice, anEntryRecordsIt))
 	}
 	for _, path := range slices.Sorted(maps.Keys(served.values)) {
 		for _, value := range served.values[path] {
@@ -1138,21 +1205,92 @@ func unshapedServingDown(kind string, id AnswerID) string {
 		kind, id, id, kind)
 }
 
+func TestAKeyOfAFrozenRecordGoesUnservedOnlyWhereAnEntryRecordsItAndTheSchemaReadsWithoutIt(t *testing.T) {
+	t.Parallel()
+	const gone = "issues.*.waitingLine.priority"
+	at := shapeKey{contract: LastNumberedContract, answer: AnswerState}
+	record := contractShape{Contract: at.contract, Answer: at.answer, KeyPaths: []string{gone}, Domains: map[string][]string{}}
+	served := answerShape{paths: []string{}, values: map[string][]string{}}
+	build := retirementsOfBuild(t)
+	removedAt, recorded := build.removedAt[AnswerState][gone]
+	switch {
+	case !recorded:
+		t.Fatalf("no entry records the removal of `%s` from the %s answer, so the cases below prove nothing", gone, AnswerState)
+	case removedAt <= at.contract:
+		t.Fatalf("entry %d records the removal of `%s` at or below contract %d", removedAt, gone, at.contract)
+	case build.required[AnswerState][gone]:
+		t.Fatalf("%s says the installed schema requires `%s`, so the quiet case below proves nothing", schemaKeyPathsFixture, gone)
+	}
+	planted := func(change func(fault retirements)) retirements {
+		fault := retirements{removedAt: map[AnswerID]map[string]int{}, required: map[AnswerID]map[string]bool{}}
+		for answer, paths := range build.removedAt {
+			fault.removedAt[answer] = maps.Clone(paths)
+		}
+		for answer, paths := range build.required {
+			fault.required[answer] = maps.Clone(paths)
+		}
+		change(fault)
+		return fault
+	}
+	for _, fault := range []struct {
+		name    string
+		retired retirements
+		refusal string
+	}{
+		{
+			name:    "no entry records the removal",
+			retired: planted(func(fault retirements) { delete(fault.removedAt[AnswerState], gone) }),
+			refusal: "no entry above contract",
+		},
+		{
+			name:    "the installed schema requires the key",
+			retired: planted(func(fault retirements) { fault.required[AnswerState][gone] = true }),
+			refusal: "the schema a reader installs requires",
+		},
+		{
+			name: "the removal is recorded for another answer",
+			retired: planted(func(fault retirements) {
+				delete(fault.removedAt[AnswerState], gone)
+				fault.removedAt[AnswerIssueRecord] = map[string]int{gone: removedAt}
+			}),
+			refusal: "no entry above contract",
+		},
+		{name: "the removal is recorded and no reader requires the key"},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			retired := fault.retired
+			if fault.refusal == "" {
+				retired = build
+			}
+			problems := shapeProblems(at, served, record, retired)
+			if fault.refusal == "" {
+				if len(problems) > 0 {
+					t.Errorf("the gate refuses a recorded retirement that no reader's schema requires: %v", problems)
+				}
+				return
+			}
+			if len(problems) != 1 {
+				t.Fatalf("the gate gives %d problems, want the one that names `%s`: %v", len(problems), gone, problems)
+			}
+			if !strings.Contains(problems[0], gone) || !strings.Contains(problems[0], fault.refusal) {
+				t.Errorf("the refusal %q does not name `%s` and %q", problems[0], gone, fault.refusal)
+			}
+		})
+	}
+}
+
 type answerField struct {
 	answer AnswerID
 	field  declaredField
 }
 
 var excludedDeclaredFields = map[answerField]string{
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:         deploysNeverFilled,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}:    pauseNeverEnded,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}:    pauseNeverEnded,
-	{answer: AnswerWaveRelease, field: declaredField{typ: "record.BlockedIssue", name: "cycle"}}: heldChildNamesNoCycle,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:      deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:  deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:      deploysNeverFilled,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}: pauseNeverEnded,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}: pauseNeverEnded,
 }
-
-const heldChildNamesNoCycle = "release_children builds each held child from its blocked_by links alone (releaseOutcome), so it names no children-first cycle, which only the state's `admission.blocked` and the tick notice carry"
 
 const pauseNeverEnded = "the pause the route answers is the one it began, which no resume has ended, so no body of the answer carries an end (pauseProject)"
 
