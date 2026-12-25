@@ -20,6 +20,24 @@ run() {
 }
 
 ln -s "$TEST_SRCDIR/$checker" "$work/check"
+if [ "${3:-}" = --outside-live ]; then
+  outside_probe() {
+    mode=$1 expected=$2 actual=0
+    out=$work/$mode
+    mkdir "$out"
+    LEGION_CASECAP_LIVE_TESTMAIN="$mode" TEST_UNDECLARED_OUTPUTS_DIR="$out" \
+      XML_OUTPUT_FILE="$out/test.xml" LEGION_GO_CASE_RUNFILES="$work" \
+      LEGION_CASE_CAP_CHECK=check LEGION_CASE_CAPS=default \
+      "$wrapper" "$inner" -test.run '^TestCaseCapLiveClock$' > "$out/log" 2>&1 || actual=$?
+    cat "$out/log"
+    [ "$actual" = "$expected" ] || return 1
+    if [ "$expected" = 1 ]; then grep -F '[""] took ' "$out/log"; fi
+    cat "$out"/casecap/go-*.jsonl
+  }
+  outside_probe fast 0
+  outside_probe slow 1
+  exit 0
+fi
 # Run the two 1.2-second cases together to keep the action close to one case's time.
 run 1 &
 low=$!

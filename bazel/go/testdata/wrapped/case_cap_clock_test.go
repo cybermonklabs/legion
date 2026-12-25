@@ -13,6 +13,9 @@ import (
 var clockRun int
 
 func TestMain(m *testing.M) {
+	if os.Getenv("LEGION_CASECAP_LIVE_TESTMAIN") == "slow" {
+		time.Sleep(65 * time.Second)
+	}
 	code := 0
 	for clockRun = 1; clockRun <= 2; clockRun++ {
 		if run := testwait.Run(m); run != 0 {

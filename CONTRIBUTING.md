@@ -38,6 +38,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.
   The replacement stays within the row's limits and the budget its runnable test had at the base.
+  The runtime checker also limits time outside test cases to 60 seconds per Go package invocation or Bun test file.
+  The Bun runner includes module load and hooks, including files that report no test rows.
+  Outside-case limits have no exceptions.
   It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
