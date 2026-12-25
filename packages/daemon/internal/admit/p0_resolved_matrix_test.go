@@ -309,6 +309,25 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 				t.Fatalf("the starts of %s = %#v, want its implementer's task claimable on the slot it took", member, startsOf(t, pool, member))
 			}
 		}},
+		{kind: record.LineWaitingOnIssue, name: "waiting_on_issue", run: func(t *testing.T, k p0Kind) {
+			const waiter, other, blocker = "LEGION-10", "LEGION-11", "LEGION-90"
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			seedStarted(t, pool, waiter, phase.Implementing, k.shape)
+			seedMirror(t, pool, waiter, "in_progress", blocker)
+			releaseForWait(t, pool, waiter, fixedNow.Add(-time.Hour))
+			seedStarted(t, pool, other, phase.Implementing, func(issue *record.Issue) { issue.Priority = record.P1 })
+			seedMirror(t, pool, other, "in_progress")
+			seedMirror(t, pool, blocker, "in_progress")
+			tick(t, pool, admission, "the-wait-stands")
+			assertRowHolders(t, pool, other)
+			assertStandsAs(t, pool, waiter, record.LineWaitingOnIssue, record.PartReturned, false)
+
+			dispatchEvent(t, pool, admission, "blocker-done", blocker, "done")
+			eligible(t, pool, admission, "waiter-eligible", waiter, 3)
+
+			assertRowHolders(t, pool, other, waiter)
+		}},
 		{kind: record.LineQueuedRoot, name: "queued_root", run: func(t *testing.T, k p0Kind) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)

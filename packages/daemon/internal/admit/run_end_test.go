@@ -359,6 +359,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
 			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
 		},
+		"DispatchEligibility": {
+			{name: "Dispatch reports a running child eligible, which keeps its step", arrange: none, source: "dispatch",
+				fact: intake.DispatchEligibility{Key: planning, Seq: 4, Unmet: []string{}}, keeps: planning},
+			{name: "Dispatch reports a running child blocked, which keeps its step through the wait", arrange: none, source: "dispatch",
+				fact: intake.DispatchEligibility{Key: planning, Seq: 4, Unmet: []string{"LEGION-999"}}, keeps: planning},
+		},
 	}
 	kinds := appliedFactKinds(t)
 	for _, kind := range kinds {

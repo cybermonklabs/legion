@@ -337,11 +337,13 @@ func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 }
 
 func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcome {
-	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Admitted, status: "in_progress", shown: "todo", seq: seq, tree: key,
+	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
 		readmitted: fmt.Sprintf("3@%d", seq), queued: append(suspended,
+			key+" plan_record",
 			key+" design_gates_publish",
 			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
 			superviseRow(key, "start", claim.RoleArchitect, "", 3, true),
+			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
 		)}
 }
 

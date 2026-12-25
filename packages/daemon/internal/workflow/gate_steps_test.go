@@ -187,7 +187,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			if held != nil && held(entry.Issue.Key) {
 				break
 			}
-			if _, waits := blockers.Holds(rows, entry.Issue); entry.Kind != record.LineFirstPhase || waits {
+			if _, waits := blockers.LineWaitsOn(rows, entry); entry.Kind != record.LineFirstPhase || waits {
 				continue
 			}
 			if err := engine.StartFirstPhase(scoped, tx, entry.Issue, nil); err != nil {

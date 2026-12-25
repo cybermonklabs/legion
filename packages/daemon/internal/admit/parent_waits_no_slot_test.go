@@ -551,9 +551,12 @@ func TestParentWaitsKeepsItsSlotAndComesBack(t *testing.T) {
 					t.Fatalf("admission.active = %v, admission.waiting = %v; want %s active and not waiting: it keeps its slot",
 						state.Admission.Active, state.Admission.Waiting, key)
 				}
-			} else {
-				pnInNeitherList(t, state, key)
+				if row, listed := pnHeldRow(state, key); listed {
+					t.Fatalf("admission.held names %s as %+v, want no row: it keeps its slot, and admission.held names issues that hold none", key, row)
+				}
+				continue
 			}
+			pnInNeitherList(t, state, key)
 			if row, listed := pnHeldRow(state, key); !listed || row.Reason != record.HeldAwaitingChildren || !slices.Equal(row.HeldBy, []string{child}) {
 				t.Fatalf("admission.held names %s as %+v (listed %t), want awaiting_children held by %s", key, row, listed, child)
 			}

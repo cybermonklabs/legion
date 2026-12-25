@@ -235,24 +235,20 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		{key: startedLink, waits: []string{linkBlocker}},
 		{key: startedChild, waits: []string{openChild}},
 	} {
-		if !slices.Contains(admissionView.Waiting, waiting.key) {
-			t.Errorf("admission.waiting = %v, want %s in it: a started issue that waits stands in the line for the row it gave back",
+		if slices.Contains(admissionView.Waiting, waiting.key) {
+			t.Errorf("admission.waiting = %v, want %s out of it: a started issue that waits keeps its slot and stands in no line",
 				admissionView.Waiting, waiting.key)
 		}
-		if slices.Contains(admissionView.Active, waiting.key) {
-			t.Errorf("admission.active = %v, want %s out of it: an issue that waits on another issue holds none of the cap's rows",
+		if !slices.Contains(admissionView.Active, waiting.key) {
+			t.Errorf("admission.active = %v, want %s in it: an issue that waits on another issue keeps its slot through the wait",
 				admissionView.Active, waiting.key)
 		}
 		if got := blockedBy(admissionView.Blocked, waiting.key); !slices.Equal(got, waiting.waits) {
 			t.Errorf("admission.blocked names %s waiting on %v, want %v", waiting.key, got, waiting.waits)
 		}
-		if row, named := heldRow(admissionView.Held, waiting.key); named {
-			t.Errorf("admission.held names %s as %+v, want it out of it: an issue the line carries takes no held row",
-				waiting.key, row)
-		}
-		if why := state.Issues[waiting.key].Why; why == nil || why.State != api.WhyWaiting {
-			t.Errorf("issues.%s.why = %+v, want the state %q: an issue that gave its slot back to wait stands in the line",
-				waiting.key, why, api.WhyWaiting)
+		if why := state.Issues[waiting.key].Why; why == nil || why.State != api.WhyBlocked {
+			t.Errorf("issues.%s.why = %+v, want the state %q: an issue that keeps its slot to wait is blocked, not in the line",
+				waiting.key, why, api.WhyBlocked)
 		}
 	}
 
@@ -287,14 +283,17 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 			t.Errorf("admission.%s = %v, want the parked issue %s out of it: nothing of it waits for Legion", list.name, list.keys, parked)
 		}
 	}
-	if got, want := slices.Sorted(slices.Values(admissionView.Active)), []string{atWork}; !slices.Equal(got, want) {
-		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases, and no issue that waits", got, want)
+	if got, want := slices.Sorted(slices.Values(admissionView.Active)), []string{startedLink, startedChild, atWork, treeRoot}; !slices.Equal(got, want) {
+		t.Errorf("admission.active = %v, want %v: every slot holder, the ones that wait on another issue or a child included", got, want)
 	}
 	if got := state.Issues[treeRoot].Phase; got != phase.AwaitingChildren {
 		t.Errorf("issues.%s.phase = %s, want awaiting_children: its open child %s stops its phase", treeRoot, got, heldChild)
 	}
-	if row, named := heldRow(admissionView.Held, treeRoot); !named || row.Reason != record.HeldAwaitingChildren || !slices.Equal(row.HeldBy, []string{heldChild}) {
-		t.Errorf("admission.held names %s as %+v (named %t), want awaiting_children held by %s", treeRoot, row, named, heldChild)
+	if row, named := heldRow(admissionView.Held, treeRoot); named {
+		t.Errorf("admission.held names %s as %+v, want no row: it keeps its slot through its child wait", treeRoot, row)
+	}
+	if got := blockedBy(admissionView.Blocked, treeRoot); !slices.Equal(got, []string{heldChild}) {
+		t.Errorf("admission.blocked names %s waiting on %v, want its open child %s", treeRoot, got, heldChild)
 	}
 	for _, list := range []struct {
 		name string
