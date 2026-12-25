@@ -46,7 +46,7 @@ const AWSCLIImage = "ghcr.io/cybermonklabs/legion/ci@sha256:bdb0dd07c54dfc7fe652
 func dispatchScriptImage(t *testing.T, variable, pin string) string {
 	t.Helper()
 	tag := os.Getenv(variable)
-	if tag == "" && os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "" {
+	if tag == "" && os.Getenv("TEST_SRCDIR") == "" {
 		return pin
 	}
 	repo, digest, _ := strings.Cut(pin, "@sha256:")
