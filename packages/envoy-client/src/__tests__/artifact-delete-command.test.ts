@@ -185,8 +185,11 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
       if (document.primary || (!markedDeleteEnabled && document.markdown !== undefined)) {
         return Response.json(
           {
-            code: "ARTIFACT_NOT_UNTOUCHED",
-            error: DELETE_REFUSAL,
+            code:
+              document.primary && markedDeleteEnabled
+                ? "ARTIFACT_NOT_DELETABLE"
+                : "ARTIFACT_NOT_UNTOUCHED",
+            error: document.primary ? "The primary document cannot be removed." : DELETE_REFUSAL,
           },
           { status: 409 }
         );
@@ -494,19 +497,25 @@ describe("dispatch artifact-delete", () => {
     expect(deleted.stdout).not.toContain("dispatch artifact-restore");
   });
 
-  test("a delete Dispatch refuses exits non-zero with its code", async () => {
-    const { code, stdout } = await run([
-      "artifact-delete",
-      "--issue",
-      "DSP-1",
-      "--artifact",
-      "spec",
-    ]);
+  test.each([
+    ["a written document outside the flag", "written-v1", "ARTIFACT_NOT_UNTOUCHED", DELETE_REFUSAL],
+    ["the spec", "spec-1", "ARTIFACT_NOT_UNTOUCHED", "The primary document cannot be removed."],
+  ])("%s keeps the server's refusal", async (_case, id, refusal, message) => {
+    documents.push({
+      id: "written-v1",
+      slug: "written-md",
+      name: "written.md",
+      kind: "doc",
+      primary: false,
+      issue: "DSP-1",
+      markdown: "# A written document",
+    });
+    const { code, stdout } = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", id]);
 
     expect(code).not.toBe(0);
-    expect(stdout).toContain(`ARTIFACT_NOT_UNTOUCHED: ${DELETE_REFUSAL}`);
-    expect(stored("spec-1").deleted).toBeUndefined();
-    expect(requests.at(-1)).toBe("DELETE /api/v1/artifacts/spec-1");
+    expect(stdout).toContain(`${refusal}: ${message}`);
+    expect(stored(id).deleted).toBeUndefined();
+    expect(requests.at(-1)).toBe(`DELETE /api/v1/artifacts/${id}`);
   });
 
   test("a delete stopped before its commit prints Dispatch's refusal and is sent once", async () => {
