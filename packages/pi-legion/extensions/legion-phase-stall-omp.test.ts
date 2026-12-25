@@ -109,7 +109,6 @@ test.skipIf(skip)(
         settledWhen: {
           what: "the completion and the reply to its tool result, the fifth turn",
           done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 5,
-          quiet: { ms: 2_000, why: "forcing control: the pane idles four reminder intervals after the fifth turn's settle" },
         },
       }
     );
