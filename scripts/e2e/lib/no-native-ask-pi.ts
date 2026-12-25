@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { cp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Journal, waitFor } from "./live-conversation-runtime";
 import {
@@ -10,23 +10,28 @@ import {
   requireCase,
   sessionEnv,
 } from "./no-native-ask-common";
-import { anthropicFixture, finished, options, question } from "./no-native-ask-model";
+import { anthropicFixture, finished, question } from "./no-native-ask-model";
 
 const denial = "Dispatch is on in this session, so Oh My Pi's ask tool is off";
-const piInput = { questions: [{ id: "color", header: "Rehearsal", question, options }] };
+const piInput = {
+  html: `<form><fieldset><legend>${question}</legend><label><input type="radio" name="color" value="blue" checked>Blue</label><label><input type="radio" name="color" value="green">Green</label></fieldset></form>`,
+};
 
 type Variant = "list" | "list-control" | "guard" | "guard-control" | "off";
 
 export async function piCases(rig: Rig): Promise<Case[]> {
   const omp = envValue("LEGION_TEST_OMP");
-  const plugin = join(rig.work, "pi-envoy/dist/envoy.js");
+  const packageDir = join(rig.work, "pi-envoy");
+  const plugin = join(packageDir, "dist/envoy.js");
   const source = await readFile(plugin, "utf8");
   const mutate = async (label: string, pattern: RegExp, count: number) => {
     requireCase(
       Array.from(source.matchAll(pattern)).length === count,
       `Could not isolate ${label} in the packed pi-envoy extension`
     );
-    const output = join(rig.work, `${label}.js`);
+    const control = join(rig.work, label);
+    await cp(packageDir, control, { recursive: true });
+    const output = join(control, "dist/envoy.js");
     await Bun.write(output, source.replace(pattern, ""));
     return output;
   };
@@ -74,7 +79,7 @@ export async function piCases(rig: Rig): Promise<Case[]> {
       [
         omp,
         "--mode",
-        "rpc",
+        "rpc-ui",
         "--model",
         "anthropic/claude-haiku-4-5",
         "--thinking",
@@ -118,18 +123,21 @@ export async function piCases(rig: Rig): Promise<Case[]> {
           for (const event of events) {
             if (
               event.type !== "extension_ui_request" ||
-              event.method !== "ask" ||
+              event.method !== "select" ||
               typeof event.id !== "string" ||
               seen.has(event.id)
             )
               continue;
             requireCase(
-              JSON.stringify(event.questions).includes(question),
+              event.title === question &&
+                Array.isArray(event.options) &&
+                event.options.includes("Blue") &&
+                event.options.includes("Green"),
               "Oh My Pi showed an unrelated question"
             );
             seen.add(event.id);
             dialog = true;
-            await send({ type: "extension_ui_response", id: event.id, cancelled: true });
+            await send({ type: "extension_ui_response", id: event.id, value: "Blue" });
           }
           if (events.some((event) => event.type === "prompt_result" && event.id === "rehearsal"))
             return events;

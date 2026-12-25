@@ -402,8 +402,8 @@ fail() {
 }
 
 usage() {
-  sed -n '/^#   bash scripts/,/^#       \[--native-attachments/p' "$0" | sed 's/^# \{0,3\}//'
-  printf '       [--services-only]\n'
+  sed -n '/^#   bash scripts/,/^#$/p' "$0" | sed '/^#$/d; s/^# \{0,3\}//'
+  printf '  or: %s --services-only [--build-from <rev>]\n' "${0##*/}"
 }
 
 build_from=""

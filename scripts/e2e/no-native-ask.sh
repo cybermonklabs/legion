@@ -15,7 +15,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 : "${LEGION_TEST_PG_DSN:?Set LEGION_TEST_PG_DSN to an isolated loopback PostgreSQL server with pgvector}"
 [[ -d "$root/scripts/node_modules" ]] || fail 'run bun install --frozen-lockfile first'
 work=$(mktemp -d "${NO_NATIVE_ASK_OUT:-${TMPDIR:-/tmp}}/no-native-ask.XXXXXXXX")
-mkdir -p "$work/logs" "$work/bin" "$work/cli"
+mkdir -p "$work/logs" "$work/bin" "$work/cli" "$work/services-bin"
 agent_stack_pid=''
 cleanup() {
   local status=$? stack_status=0
@@ -36,9 +36,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 printf 'Native ask checkout %s\n' "$(git -C "$root" rev-parse HEAD)"
-SESSION_DELIVERY_EVIDENCE_DIR="$work/stack" \
-  bash "$root/scripts/e2e/envoy-session-delivery.sh" --services-only >"$work/logs/stack.log" 2>&1 &
-agent_stack_pid=$!
 
 if [[ -z "$runtime" || "$runtime" == pi ]]; then
   [[ -x ${LEGION_TEST_OMP:-} ]] || fail 'LEGION_TEST_OMP must name the pinned executable'
@@ -89,4 +86,22 @@ fi
 bash "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" "$work/cli" >/dev/null
 printf '#!/bin/sh\nexec bun "%s/cli/dispatch.js" "$@"\n' "$work" >"$work/bin/dispatch"
 chmod 700 "$work/bin/dispatch"
+printf 'Building the local services\n'
+(
+  cd "$root/packages/envoy"
+  go build -o "$work/services-bin/" \
+    ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/dev-oidc-issuer ./cmd/listener &&
+    go build -tags testhooks -o "$work/services-bin/dispatch" ./cmd/dispatch
+) >"$work/logs/build-services.log" 2>&1 || {
+  cat "$work/logs/build-services.log" >&2
+  fail 'could not build the local services'
+}
+SESSION_DELIVERY_EVIDENCE_DIR="$work/stack" \
+  SESSION_DELIVERY_NATSD_BIN="$work/services-bin/natsd" \
+  SESSION_DELIVERY_FIXTUREBUCKETS_BIN="$work/services-bin/fixturebuckets" \
+  SESSION_DELIVERY_DISPATCH_BIN="$work/services-bin/dispatch" \
+  SESSION_DELIVERY_OIDC_ISSUER_BIN="$work/services-bin/dev-oidc-issuer" \
+  SESSION_DELIVERY_LISTENER_BIN="$work/services-bin/listener" \
+  bash "$root/scripts/e2e/envoy-session-delivery.sh" --services-only >"$work/logs/stack.log" 2>&1 &
+agent_stack_pid=$!
 bun "$root/scripts/e2e/lib/no-native-ask.ts" "$work" "$agent_stack_pid" "$runtime"
