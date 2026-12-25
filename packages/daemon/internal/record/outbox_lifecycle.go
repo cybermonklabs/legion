@@ -94,11 +94,9 @@ type LingerClose struct {
 func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 
 type IssueSuspend struct {
-	Tree           string     `json:"tree"`
-	Generation     uint64     `json:"generation"`
-	TreeGeneration uint64     `json:"treeGeneration"`
-	TurnStart      *time.Time `json:"turnStart,omitempty"`
-	PodUID         string     `json:"podUid,omitempty"`
+	Tree           string `json:"tree"`
+	Generation     uint64 `json:"generation"`
+	TreeGeneration uint64 `json:"treeGeneration"`
 }
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }

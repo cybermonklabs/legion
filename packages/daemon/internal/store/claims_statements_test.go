@@ -69,7 +69,6 @@ const (
 	planLive       = pgplan.FixtureLive + 3
 	planTreeLive   = 22
 	planTreeClaims = planTreeLive + 2
-	planProbed     = 210
 )
 
 const (
@@ -424,19 +423,14 @@ func fixtureRows() []planRow {
 			return err
 		}),
 		{
-			keys:   []string{"internal/store Store.IssueSuspension 1", "internal/store Store.IssueSuspension 2", "internal/store issueStopFences 1"},
-			bounds: []planBound{{Bound: byIssue(2)}, {Bound: byIssue(2)}, {Bound: byIssue(2)}},
+			keys:   []string{"internal/store Store.IssueSuspension 1", "internal/store issueStopFences 1"},
+			bounds: []planBound{{Bound: byIssue(2)}, {Bound: byIssue(2)}},
 			call: func(ctx context.Context, f *planFixture) error {
-				turn := at
 				_, err := f.st.IssueSuspension(ctx, "legion", IssueClose{Issue: "LEGION-44", Tree: planTree, IssueGeneration: 1,
-					TreeGeneration: 1, Row: 100, TurnStart: &turn}, outOfWorkflow)
+					TreeGeneration: 1, Row: 100}, outOfWorkflow)
 				return err
 			},
 		},
-		one("internal/store Store.LeftPods 1", byIssue(planProbed), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.LeftPods(ctx, "legion", "legion", []string{"done"})
-			return err
-		}),
 		one("internal/store Store.LiveClaimsTx 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.LiveClaims(ctx, "legion")
 			return err
@@ -496,14 +490,6 @@ func fixtureRows() []planRow {
 				_, err := pendingTreeClaims(ctx, tx, "legion", planTree)
 				return err
 			})),
-		{
-			keys:   []string{"internal/store readIdleView 1", "internal/store readIdleView 2", "internal/store readIdleView 3"},
-			bounds: []planBound{{Bound: byIssue(5)}, {Bound: byIssue(5)}, {Bound: scans(byIssueScan(5), byTokenScan())}},
-			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				_, err := readIdleView(ctx, tx, "legion", planIssue)
-				return err
-			}),
-		},
 		one("internal/store Store.PlanAgents 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
 			return err

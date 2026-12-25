@@ -52,8 +52,8 @@ func TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart(t
 				if !root.runs && waited != nil {
 					t.Errorf("awaitsBootStart = %v; want no wait for a claim left to its root's promotion", waited)
 				}
-				if root.runs && (waited == nil || !strings.Contains(waited.Error(), "after the start the daemon's boot gives a claim the project release stopped")) {
-					t.Errorf("awaitsBootStart = %v; want the wait for the start the daemon's boot gives", waited)
+				if root.runs && (waited == nil || !strings.Contains(waited.Error(), "to hold its role again") || !strings.Contains(waited.Error(), "project release")) {
+					t.Errorf("awaitsBootStart = %v; want it held for the restarted role to claim its name", waited)
 				}
 				rig.publisher.setAbsent(notify.RoleTopicPrefix + string(stored.Token))
 				rig.enqueue(t, tc.payload(stored.Token))

@@ -13,19 +13,8 @@ var ErrInTurn = wait.New("the claim's agent is in a turn, and the daemon's end c
 
 var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing was ended")
 
-func endFenced(c Claim, request RequestEnd) bool {
-	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
-		return true
-	}
-	at := request.TurnStart
-	return at != nil && c.LastTurnStart.Truncate(time.Microsecond).After(*at)
-}
-
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
-	if endFenced(m.claim, request) {
-		return nil
-	}
 	reason := request.Reason
 	if m.pauseEnded(request) && !m.startCutShort() {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)

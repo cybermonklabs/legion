@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -86,6 +87,19 @@ type PauseRow struct {
 	Issue   string
 	Kind    string
 	Payload []byte
+}
+
+func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue, kind string, payload []byte) (int64, error) {
+	if !claim.KeyOfProject(project, issue) {
+		return 0, fmt.Errorf("queue the %s row of %s for project %s: %w", kind, issue, project, claim.ErrKeyOfAnotherProject)
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ($1, $2, $3, 0, now(), '', '') returning id`, kind, issue, string(payload)).Scan(&id); err != nil {
+		return 0, fmt.Errorf("queue the %s row of %s: %w", kind, issue, err)
+	}
+	noticelog.Queued(ctx, id, kind, issue, payload)
+	return id, nil
 }
 
 type PauseStopClaim struct {
@@ -172,7 +186,7 @@ func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseSt
 	if row.Issue != stop.Issue && row.Issue != pause.Project {
 		return fmt.Errorf("the stop of %s is keyed by %q, neither its issue %s nor the project %s", stop.Claim, row.Issue, stop.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, row.Kind, row.Payload)
 	return err
 }
 
@@ -323,7 +337,7 @@ func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(P
 	if row.Issue != pause.Project {
 		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, row.Kind, row.Payload)
 	return err
 }
 

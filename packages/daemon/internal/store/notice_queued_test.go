@@ -68,7 +68,7 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 			return record.NewStore().EnqueueID(ctx, tx, row)
 		}},
 		{"insertOutboxRow", func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
-			return insertOutboxRow(ctx, tx, project, row.Issue, IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload})
+			return insertOutboxRow(ctx, tx, project, row.Issue, string(row.Kind), row.Payload)
 		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {

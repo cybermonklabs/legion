@@ -72,9 +72,9 @@ type StateBoot stateevent.Boot
 
 func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 
-type ReleaseDisposition stateevent.ReleaseDisposition
+type ReleaseCompleted stateevent.ReleaseCompleted
 
-func (ReleaseDisposition) OutboxKind() OutboxKind { return OutboxKindReleaseDisposition }
+func (ReleaseCompleted) OutboxKind() OutboxKind { return OutboxKindReleaseCompleted }
 
 type StepRecord struct {
 	ID          string        `json:"id"`

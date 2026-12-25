@@ -16,14 +16,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Pool, *bytes.Buffer) {
+func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Store, *bytes.Buffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	st := outboxTreeStore(t, pool, "LEGION-208")
 	logged := &bytes.Buffer{}
-	w := &workflowRuntime{pool: pool, projectID: "legion", idleStore: st,
+	w := &workflowRuntime{pool: pool, projectID: "legion",
 		log: slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))}
-	return w, pool, logged
+	return w, st, logged
 }
 
 type terminalHandler struct {
@@ -51,7 +51,7 @@ func (h *terminalHandler) applied() []string {
 
 func TestTheDaemonsDurableStateCallbackCarriesTheFacts(t *testing.T) {
 	t.Parallel()
-	w, _, _ := wakeRuntime(t)
+	w, st, _ := wakeRuntime(t)
 	facts := &terminalHandler{}
 	w.handlers = []intake.Handler{facts}
 	held := supervise.Claim{Token: "legion-legion-208-implementer", Project: "legion", Tree: "LEGION-208",
@@ -59,7 +59,7 @@ func TestTheDaemonsDurableStateCallbackCarriesTheFacts(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	sup := newSupervisor(ctx, w.idleStore, "legion", "LEGION", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	w.attach(&supervision{supervisor: sup, log: quietLogger(), refreshGate: supervise.NewRefreshGate(0)})
 	hook := sup.durableState
 	if hook == nil {

@@ -452,7 +452,7 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 			}
 			return &upgradeAuditRuntime{Runtime: kube, run: r}
 		},
-		workflowTokens: roleProfileTokens{&workflowTokenRecorder{}}, githubAPI: r.github, idleTick: upgradeTick, orphanSweep: upgradeTick,
+		workflowTokens: roleProfileTokens{&workflowTokenRecorder{}}, githubAPI: r.github, orphanSweep: upgradeTick,
 	}, log)
 	s.note("boot %d serves at %s on the worker image %s, its file %s and its log %s", r.boots, r.cfg.DaemonURL, image, path, filepath.Join(dir, "daemon.log"))
 }

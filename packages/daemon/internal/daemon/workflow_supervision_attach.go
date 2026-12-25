@@ -111,14 +111,5 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	if w.pauses != nil {
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
-	w.attachPodPass(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
-}
-
-func (w *workflowRuntime) attachPodPass(supervision *supervision) {
-	podRuntime, ok := supervision.supervisor.deps.Runtime.(issuePods)
-	if !ok {
-		return
-	}
-	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
 }

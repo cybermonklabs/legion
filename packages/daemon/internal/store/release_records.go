@@ -57,16 +57,6 @@ func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) er
 	return nil
 }
 
-func openPodHold(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
-	var holding bool
-	if err := tx.QueryRow(ctx, `select exists (
-		select 1 from pod_holds where project = $1 and issue = $2 and not ended)`,
-		project, issue).Scan(&holding); err != nil {
-		return false, fmt.Errorf("read whether a hold streak of %s is running: %w", issue, err)
-	}
-	return holding, nil
-}
-
 const podHoldColumns = `id, project, issue, reason, detail, first_at, at, passes`
 
 func scanPodHold(row pgx.Row, hold *PodHold) error {

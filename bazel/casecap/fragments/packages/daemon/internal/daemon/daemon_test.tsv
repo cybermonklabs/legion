@@ -182,7 +182,6 @@
 ["TestAFailingCloseReadBacksOffToAnHour"]	120
 ["TestAFailingLinkReadBacksOffToAnHourAndAnEventReadsAtOnce"]	120
 ["TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne"]	120
-["TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused"]	120
 ["TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged"]	120
 ["TestAFirstMessageReviewersWaitEndsAtTheBound"]	120
 ["TestAFirstMessageStartRechecksTheTaskAndRole"]	120
@@ -407,7 +406,6 @@
 ["TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot"]	120
 ["TestAProjectMovesBackToTheFirstCluster"]	120
 ["TestAProjectReleaseEndsTheHoldOfThePodItDeletes"]	120
-["TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject"]	120
 ["TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes"]	120
 ["TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline"]	120
 ["TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled"]	120
@@ -478,7 +476,6 @@
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
 ["TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt"]	120
 ["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
-["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120
 ["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
 ["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120
 ["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120

@@ -263,7 +263,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
 	case intake.ProjectReleaseEnded:
-		return intake.Result{}, e.projectReleaseEnded(ctx, tx, fact.Episode)
+		return intake.Result{}, e.projectReleaseEnded(ctx, tx)
 	case intake.ProjectResumed:
 		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:

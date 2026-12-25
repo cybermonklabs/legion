@@ -345,7 +345,6 @@
 ["TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne"]	300
 ["TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment"]	300
 ["TestHeldTodoWakeReadsOnlyItsProjectsHeldRows"]	300
-["TestHoldOutboxPutsARowBackWithoutCountingAnAttempt"]	300
 ["TestHolderClaimSlotsReadingKeepsTasksIndependentOfStartsAndDatesOnlyEndedTurns"]	300
 ["TestHolderClaimSlotsReadingUsesProcessLifetimeAndTheActualQueuedStart"]	300
 ["TestHolderClaimsIssueIndexReadsStayFlatAsProjectGrows"]	300

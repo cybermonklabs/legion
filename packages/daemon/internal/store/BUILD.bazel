@@ -19,7 +19,6 @@ go_library(
         "fact_gate.go",
         "fleet_alerts.go",
         "gateway_class.go",
-        "idle.go",
         "inflight.go",
         "issue_suspend.go",
         "kept_decisions.go",

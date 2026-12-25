@@ -549,7 +549,7 @@ func (r *idleWakeRig) boot() {
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	o := overrides{
 		listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
-		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
+		clock: r.clock, orphanSweep: r.options.orphanSweep,
 		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
 		podStartClock: supervise.RealClock{},

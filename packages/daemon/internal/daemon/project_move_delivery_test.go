@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,7 +25,7 @@ func (m *projectMove) awaitHeldStart(t *testing.T, rd *moveRelease) {
 		starts, _ := rd.starts.seen()
 		rows := m.rig.outboxRowsOf(m.silent.key, record.OutboxKindSupervise)
 		return len(starts[key]) > 0 && len(rows) == 1 && rows[0].attempts == 0 &&
-			strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
+			rows[0].lastError == ""
 	})
 }
 
@@ -36,7 +35,7 @@ func (m *projectMove) awaitHeldMessage(t *testing.T) {
 	var rows []idleRigOutboxRow
 	moveEventually(t, "the outbox holding the role message for the release", func() bool {
 		rows = r.outboxRowsOf(m.clean.key, record.OutboxKindRoleMessage)
-		return len(rows) != 1 || strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
+		return len(rows) == 1
 	})
 	if len(rows) != 1 || rows[0].attempts != 0 {
 		t.Fatalf("the outbox holds the role-message rows %+v for %s under the release, want the one row, held with no attempt counted", rows, m.clean.key)

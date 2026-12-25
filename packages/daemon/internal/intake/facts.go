@@ -635,7 +635,7 @@ type ProjectResumed struct {
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
-type ProjectReleaseEnded struct{ Episode int64 }
+type ProjectReleaseEnded struct{}
 
 func (ProjectReleaseEnded) namedIssue() (string, bool) { return "", false }
 

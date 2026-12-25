@@ -56,7 +56,6 @@ const (
 	outboxDeliveryPrefix = "outbox:"
 	outboxLease          = 30 * time.Second
 	outboxSettleTimeout  = 5 * time.Second
-	releaseHoldSpacing   = 30 * time.Second
 	heldWarnAfter        = 2 * time.Minute
 	messageReadSkew      = 5 * time.Second
 	waitWarnAttempts     = 7
@@ -972,7 +971,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.forwardMergeRead(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
-	case record.ReleaseDisposition:
+	case record.ReleaseCompleted:
 		return r.reconcileRelease(ctx, &value)
 	case record.WorkerEvent:
 		if r.notices == nil {
@@ -2722,9 +2721,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 	}
 	if (payload.Op == "end_session" || payload.Op == "tree_close") && payload.Tree != issue.Tree {
-		if payload.PodUID != "" || payload.TurnStart != nil {
-			return nil
-		}
 		return r.stopInLeftTree(ctx, row, payload, issue, token)
 	}
 	if payload.Op == "retire_look" {
@@ -3199,7 +3195,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn}
+		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, CutsTurn: payload.CutsTurn}
 		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
@@ -3507,19 +3503,6 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 	return nil
 }
 
-func (r *outbox) holdsPod(issue, pod string) bool {
-	now, read := r.issuePodUID(issue)
-	return read && now == pod
-}
-
-func (r *outbox) issuePodUID(issue string) (string, bool) {
-	pods, ok := r.supervisor.deps.Runtime.(runtime.IssuePodReader)
-	if !ok {
-		return "", false
-	}
-	return pods.IssuePod(issue)
-}
-
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) error {
 	if r.supervisor == nil {
 		return errors.New("issue suspension executor has no claim supervisor")
@@ -3529,15 +3512,9 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		return nil
 	}
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
-		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
+		TreeGeneration: value.TreeGeneration, Row: row.ID}
 	ended := true
 	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
-		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
-			r.log.Info("outbox suspension finished without acting: the runtime did not confirm the target pod",
-				"issue", row.Issue, "pod", value.PodUID)
-			ended = false
-			return false, nil
-		}
 		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
 		ended = act
 		return act, err

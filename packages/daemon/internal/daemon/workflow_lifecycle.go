@@ -234,10 +234,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickIdle(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
 		w.releaseReadied(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})

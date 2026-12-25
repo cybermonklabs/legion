@@ -86,7 +86,7 @@ type projectReleaser struct {
 	boundClock         clock.Clock
 	settleOnBoundClock bool
 	log                *slog.Logger
-	disposition        func()
+	notifyCompletion   func()
 
 	mu  sync.Mutex
 	run *releaseRun
@@ -117,7 +117,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 	}
 	if w != nil && w.outbox != nil {
 		r.bootLeaves = w.outbox.bootLeaves
-		r.disposition = func() { w.wakeOutbox(r.dispatchProject, record.OutboxKindReleaseDisposition) }
+		r.notifyCompletion = func() { w.wakeOutbox(r.dispatchProject, record.OutboxKindReleaseCompleted) }
 	}
 	return r
 }
@@ -186,6 +186,8 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		return view, false, err
 	}
 	defer r.mu.Unlock()
+	r.mark.publishMu.Lock()
+	defer r.mark.publishMu.Unlock()
 	if !r.mark.mark() {
 		return api.ProjectReleaseResponse{}, false, errors.New("the project release's mark is already held, with no release of this process recorded")
 	}
@@ -200,15 +202,11 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		r.mark.unmark()
 		return api.ProjectReleaseResponse{}, false, err
 	}
-	r.mark.episode.Store(release.ID)
 	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals()}
 	r.run = run
 	r.log.Info("project release: active; starts of this project are held",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
 		"claims", len(stop))
-	if r.disposition != nil {
-		r.disposition()
-	}
 	go r.release(run)
 	view, err := api.ProjectReleaseResponseOf(release)
 	return view, true, err
@@ -421,9 +419,9 @@ func (r *projectReleaser) writeFinish(ctx context.Context, run *releaseRun, resu
 		err := r.store.FinishProjectRelease(ctx, run.id, result, at)
 		switch {
 		case err == nil:
-			r.log.Info("project release: recorded its final disposition", "release", run.id)
-			if r.disposition != nil {
-				r.disposition()
+			r.log.Info("project release: completed", "release", run.id)
+			if r.notifyCompletion != nil {
+				r.notifyCompletion()
 			}
 			return
 		case ctx.Err() != nil:

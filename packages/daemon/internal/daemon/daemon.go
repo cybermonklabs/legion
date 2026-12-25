@@ -297,7 +297,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()
-		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
+		workflow.controllerFirstWake, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
 		if workflow.rateEvents != nil {
 			workflow.rateEvents.firstTick = o.rateEventsFirstTick

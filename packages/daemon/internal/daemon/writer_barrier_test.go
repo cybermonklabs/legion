@@ -259,15 +259,6 @@ func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) er
 	}
 }
 
-func leftPodPass(t *testing.T) *ownerRig {
-	t.Helper()
-	rig := newLeftPodRig(t, true)
-	return &ownerRig{db: rig.pool, run: func(*testing.T) error {
-		rig.w.closeLeftPods(context.Background())
-		return nil
-	}}
-}
-
 func followedResolution(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	r, w, branches := newRuntimeCorrectionRig(t)
@@ -333,7 +324,6 @@ var writerRows = []writerRow{
 	onBarrierRig("repository cache: refreshLive", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.refreshLive(ctx)
 	}),
-	onOwner("store: ReleaseIdleIssue, through the left pod close", leftPodPass),
 	onBarrierRig("store: the suspend", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := rig.st.IssueSuspension(ctx, testpg.Project, store.IssueClose{Issue: "TEST-1", Tree: "TEST-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1},
 			func(string) bool { return false })

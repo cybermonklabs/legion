@@ -435,7 +435,7 @@ func runDue(t *testing.T, runner *outbox, now time.Time) int {
 	return len(rows)
 }
 
-func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
+func TestProjectReleaseHoldsADeliveryAndANoticeWhileActive(t *testing.T) {
 	t.Parallel()
 	t.Run("a delivery", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
@@ -460,20 +460,20 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleTester,
 			Generation: 1, Phase: phase.Testing, Task: "Carry on testing."}, time.Now()))
 
-		if ran := runDue(t, released, time.Now().UTC()); ran != 1 {
-			t.Fatalf("rows run while released = %d, want the start", ran)
+		if ran := runDue(t, released, time.Now().UTC()); ran != 0 {
+			t.Fatalf("rows run while released = %d, want none", ran)
 		}
 		if got := machine.Claim(); got.State != supervise.StateQueued || len(rt.CallsOf("Resume")) != 0 || got.Pending != nil {
 			t.Fatalf("while released the tester is %s with %d resumes, holding %+v; want it queued, unresumed, given nothing",
 				got.State, len(rt.CallsOf("Resume")), got.Pending)
 		}
-		if attempts, lastError, present := outboxRowState(t, pool, root.Key); !present || attempts != 0 || !strings.Contains(lastError, api.ProjectReleaseHeldSentence) {
+		if attempts, lastError, present := outboxRowState(t, pool, root.Key); !present || attempts != 0 || lastError != "" {
 			t.Fatalf("the start row is present=%t after %d attempts with %q, want it waiting in the outbox on the release with no attempt counted", present, attempts, lastError)
 		}
 
-		later := func() time.Time { return time.Now().Add(time.Hour) }
-		if ran := runDue(t, runner(&projectRelease{}, later), later().UTC()); ran != 1 {
-			t.Fatalf("rows run by the next process = %d, want the start", ran)
+		released.release.unmark()
+		if ran := runDue(t, released, time.Now().UTC()); ran != 1 {
+			t.Fatalf("rows run after the release = %d, want the start", ran)
 		}
 		machine.Wait()
 		if got := machine.Claim(); len(rt.CallsOf("Resume")) != 1 || got.Pending == nil || got.Pending.Task != "Carry on testing." {
@@ -503,12 +503,12 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 		if topics := publisher.topics(); len(topics) != 0 {
 			t.Fatalf("the notice was published to %v while released, want nowhere", topics)
 		}
-		if _, lastError, present := outboxRowState(t, pool, "LEGION-2"); !present || !strings.Contains(lastError, api.ProjectReleaseHeldSentence) {
+		if _, lastError, present := outboxRowState(t, pool, "LEGION-2"); !present || lastError != "" {
 			t.Fatalf("the notice row is present=%t with %q, want it waiting in the outbox on the release", present, lastError)
 		}
 
-		later := func() time.Time { return time.Now().Add(time.Hour) }
-		runDue(t, runner(&projectRelease{}, later), later().UTC())
+		released.release.unmark()
+		runDue(t, released, time.Now().UTC())
 		if topics := publisher.topics(); len(topics) != 1 {
 			t.Fatalf("the next process published the notice to %v, want one topic", topics)
 		}

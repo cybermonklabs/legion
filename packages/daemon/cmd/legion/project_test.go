@@ -539,8 +539,9 @@ func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}})
 	began := time.Now()
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
-	if code != 1 || !strings.Contains(errb, releaseGoesOn) || !strings.Contains(errb, "the command's wait of 300ms ended") {
-		t.Fatalf("legion project release --wait 300ms = %d, stderr %q; want 1 naming the wait of 300ms and saying the release goes on", code, errb)
+	if code != 1 || !strings.Contains(errb, "goes on in the daemon") || !strings.Contains(errb, "legion state --json") ||
+		!strings.Contains(errb, "the command's wait of 300ms ended") {
+		t.Fatalf("legion project release --wait 300ms = %d, stderr %q; want 1 with the wait, the running release and the command to read it", code, errb)
 	}
 	if took := time.Since(began); took > 5*time.Second {
 		t.Fatalf("the command took %s, want it ended by its --wait", took)
@@ -553,8 +554,8 @@ func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
 func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T) {
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
-	if code != 1 || !strings.Contains(errb, releaseGoesOn) {
-		t.Fatalf("legion project release --wait 300ms whose read outlasts the wait = %d, stderr %q; want 1 saying %q", code, errb, releaseGoesOn)
+	if code != 1 || !strings.Contains(errb, "goes on in the daemon") || !strings.Contains(errb, "legion state --json") {
+		t.Fatalf("legion project release --wait 300ms whose read outlasts the wait = %d, stderr %q; want 1 with the running release and the command to read it", code, errb)
 	}
 	if !strings.Contains(out, "sandbox legion-legion-legion-208 issue LEGION-208 waiting") {
 		t.Fatalf("legion project release printed %q (stderr %q), want the release the daemon answered at its start, as it stands", out, errb)
@@ -564,7 +565,7 @@ func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T)
 func TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted(t *testing.T) {
 	d := releaseDaemon(t, &scriptedRelease{startTakes: 3 * time.Second})
 	code, _, errb := d.projectRelease(append(d.reach(), "--dry-run", "--wait", "300ms")...)
-	if code != 1 || !strings.Contains(errb, releaseDryRunStartsNothing) || strings.Contains(errb, releaseMayNotHaveStarted) {
+	if code != 1 || !strings.Contains(errb, "a dry run records and starts nothing") || strings.Contains(errb, "may not have started") {
 		t.Fatalf("legion project release --dry-run --wait 300ms = %d, stderr %q; want 1 saying the dry run started nothing", code, errb)
 	}
 }
@@ -572,8 +573,8 @@ func TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted(t *testing.T) {
 func TestProjectReleaseTheWaitEndsBeforeTheStartIsAnsweredSaysItMayNotHaveStarted(t *testing.T) {
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, startTakes: 3 * time.Second})
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
-	if code != 1 || !strings.Contains(errb, releaseMayNotHaveStarted) || strings.Contains(errb, "goes on in the daemon") {
-		t.Fatalf("legion project release --wait 300ms whose start outlasts the wait = %d, stderr %q; want 1 saying %q", code, errb, releaseMayNotHaveStarted)
+	if code != 1 || !strings.Contains(errb, "may not have started") || !strings.Contains(errb, "legion state --json") || strings.Contains(errb, "goes on in the daemon") {
+		t.Fatalf("legion project release --wait 300ms whose start outlasts the wait = %d, stderr %q; want 1 with the uncertain start and the command to read it", code, errb)
 	}
 	if out != "" {
 		t.Fatalf("legion project release printed %q, want nothing: the daemon answered no release", out)
@@ -664,8 +665,9 @@ func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) 
 func TestProjectReleaseDryRunAnsweredWithAReleaseSaysThatReleaseGoesOn(t *testing.T) {
 	d := releaseDaemon(t, &scriptedRelease{ran: true, views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
 	code, _, errb := d.projectRelease(append(d.reach(), "--dry-run", "--wait", "300ms")...)
-	if code != 1 || !strings.Contains(errb, releaseGoesOn) || strings.Contains(errb, releaseDryRunStartsNothing) {
-		t.Fatalf("legion project release --dry-run --wait 300ms answered with a release = %d, stderr %q; want 1 saying %q", code, errb, releaseGoesOn)
+	if code != 1 || !strings.Contains(errb, "goes on in the daemon") || !strings.Contains(errb, "legion state --json") ||
+		strings.Contains(errb, "a dry run records and starts nothing") {
+		t.Fatalf("legion project release --dry-run --wait 300ms answered with a release = %d, stderr %q; want 1 with the running release and the command to read it", code, errb)
 	}
 }
 

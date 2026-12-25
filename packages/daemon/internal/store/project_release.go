@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,26 +20,11 @@ type ProjectReleaseEnder string
 
 const ProjectReleaseEndedByBoot ProjectReleaseEnder = "boot"
 
-var errProjectReleaseRunning = errors.New("an active project release holds the project's pods")
-
 var ErrNoUnfinishedProjectRelease = errors.New("no unfinished release has that id")
-
-func refuseWhileProjectReleasing(ctx context.Context, tx pgx.Tx, project string) error {
-	_, active, err := runningProjectReleaseTx(ctx, tx, project)
-	if err != nil {
-		return err
-	}
-	if active {
-		return errProjectReleaseRunning
-	}
-	return nil
-}
 
 type ProjectRelease struct {
 	ID         int64
 	Project    string
-	Owner      string
-	State      string
 	StartedAt  time.Time
 	BoundAt    time.Time
 	FinishedAt time.Time
@@ -49,7 +33,7 @@ type ProjectRelease struct {
 	Result     json.RawMessage
 }
 
-func (r ProjectRelease) Runs() bool { return r.State == "active" }
+func (r ProjectRelease) Runs() bool { return r.FinishedAt.IsZero() && r.EndedAt.IsZero() }
 
 type ProjectReleaseClaim struct {
 	Token   claim.Token
@@ -89,9 +73,6 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 				values ($1, $2, $3) returning `+projectReleaseColumns, project, startedAt, startedAt.Add(bound)))
 			if err != nil {
 				return fmt.Errorf("record the release: %w", err)
-			}
-			if err := queueReleaseDisposition(ctx, tx, release, startedAt); err != nil {
-				return err
 			}
 			stop, err = projectReleaseStopSet(ctx, tx, project)
 			return err
@@ -148,7 +129,7 @@ func (s *Store) RecordProjectRelease(ctx context.Context, id int64, result json.
 	}
 	var found bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update project_releases set result = $2::jsonb where id = $1 and state = 'active'`, id, string(result))
+		tag, err := tx.Exec(ctx, `update project_releases set result = $2::jsonb where id = $1 and finished_at is null and ended_at is null`, id, string(result))
 		found = tag.RowsAffected() != 0
 		return err
 	})
@@ -166,21 +147,18 @@ func (s *Store) FinishProjectRelease(ctx context.Context, id int64, result json.
 		return fmt.Errorf("finish project release %d: the result is empty", id)
 	}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		release, err := scanProjectRelease(tx.QueryRow(ctx, `update project_releases set result = $2::jsonb, finished_at = $3,
-			state = case
-				when coalesce($2::jsonb->>'failure', '') <> '' then 'failed'
-				when jsonb_path_exists($2::jsonb, '$.sandboxes[*] ? (@.outcome != "deleted")') then 'needs_operator'
-				else 'completed'
-			end
-			where id = $1 and state = 'active'
-			returning `+projectReleaseColumns, id, string(result), at))
-		if errors.Is(err, pgx.ErrNoRows) {
+		tag, err := tx.Exec(ctx, `with completed as (
+			update project_releases set result = $2::jsonb, finished_at = $3
+			where id = $1 and finished_at is null and ended_at is null
+			returning id, project
+		)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select $4, upper(project), jsonb_build_object('project', project, 'episode', id), 0, $3, ''
+		from completed`, id, string(result), at, stateevent.KindReleaseCompleted)
+		if err == nil && tag.RowsAffected() == 0 {
 			return ErrNoUnfinishedProjectRelease
 		}
-		if err != nil {
-			return err
-		}
-		return queueReleaseDisposition(ctx, tx, release, at)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("finish project release %d: %w", id, err)
@@ -191,30 +169,15 @@ func (s *Store) FinishProjectRelease(ctx context.Context, id int64, result json.
 func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at time.Time) (int64, error) {
 	var ended int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `with suspended as (
-			update project_releases set ended_at = $2, ended_by = $3, state = 'suspended'
-			where project = $1 and state = 'active' returning project, id, state
-		)
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		select $4, upper(project), jsonb_build_object('project', project, 'episode', id, 'state', state), 0, $2, ''
-		from suspended`, project, at, ProjectReleaseEndedByBoot, stateevent.KindReleaseDisposition)
+		tag, err := tx.Exec(ctx, `update project_releases set ended_at = $2, ended_by = $3
+			where project = $1 and finished_at is null and ended_at is null`, project, at, ProjectReleaseEndedByBoot)
 		ended = tag.RowsAffected()
-		if err != nil {
-			return err
-		}
-		return WakeReleaseHeldRows(ctx, tx, strings.ToUpper(project), at)
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("end the project releases of %s at the boot: %w", project, err)
 	}
 	return ended, nil
-}
-
-func queueReleaseDisposition(ctx context.Context, tx pgx.Tx, release ProjectRelease, at time.Time) error {
-	_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, upper($2), jsonb_build_object('project', $2, 'episode', $3::bigint, 'state', $4::text), 0, $5, '')`,
-		stateevent.KindReleaseDisposition, release.Project, release.ID, release.State, at)
-	return err
 }
 
 func (s *Store) ReadProjectRelease(ctx context.Context, project string) (ProjectRelease, bool, error) {
@@ -238,12 +201,6 @@ func ReleaseEpisodeTx(ctx context.Context, tx pgx.Tx, project string) (ProjectRe
 	return readProjectRelease(tx.QueryRow(ctx, newestProjectRelease, project), project)
 }
 
-func WakeReleaseHeldRows(ctx context.Context, tx pgx.Tx, dispatchProject string, at time.Time) error {
-	_, err := tx.Exec(ctx, `update outbox set next_at = least(next_at, $2)
-		where project = $1 and last_error like 'outbox row %: the project release holds every start%'`, dispatchProject, at)
-	return err
-}
-
 const newestProjectRelease = `select ` + projectReleaseColumns + ` from project_releases
 		where project = $1 order by id desc limit 1`
 
@@ -258,7 +215,7 @@ func readProjectRelease(row pgx.Row, project string) (ProjectRelease, bool, erro
 	return release, true, nil
 }
 
-const projectReleaseColumns = `id, project, owner, state, started_at, bound_at, finished_at, ended_at, coalesce(ended_by, ''), result`
+const projectReleaseColumns = `id, project, started_at, bound_at, finished_at, ended_at, coalesce(ended_by, ''), result`
 
 func scanProjectRelease(row pgx.Row) (ProjectRelease, error) {
 	var (
@@ -266,7 +223,7 @@ func scanProjectRelease(row pgx.Row) (ProjectRelease, error) {
 		finished, ended *time.Time
 		result          []byte
 	)
-	if err := row.Scan(&release.ID, &release.Project, &release.Owner, &release.State, &release.StartedAt, &release.BoundAt, &finished, &ended,
+	if err := row.Scan(&release.ID, &release.Project, &release.StartedAt, &release.BoundAt, &finished, &ended,
 		&release.EndedBy, &result); err != nil {
 		return ProjectRelease{}, err
 	}

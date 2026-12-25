@@ -39,10 +39,9 @@ func TestReleaseEpisodeConsumerGap(t *testing.T) {
 	w.releaseMark = releasedMark(t)
 	a, aStarts, runA := releaseEpisodeRunner(t, w.pool, w.records, "CAPTURE", reconcileRunning, w.releaseMark)
 	w.outbox = a
-	w.releaseMark.episode.Store(current.ID)
 	w.outboxWake.Store(a)
 	a.handlers = w.handlers
-	stale := record.ReleaseDisposition{Project: "capture", Episode: first.ID, State: "completed"}
+	stale := record.ReleaseCompleted{Project: "capture", Episode: first.ID}
 	if err := a.execute(ctx, mustOutboxRow(t, "CAPTURE", stale, time.Now().UTC())); err != nil {
 		t.Fatalf("deliver the older episode's completion: %v", err)
 	}
@@ -50,7 +49,11 @@ func TestReleaseEpisodeConsumerGap(t *testing.T) {
 	if got := aStarts(); got != 0 {
 		t.Fatalf("active episode %d: project A spawned %d processes, want none", current.ID, got)
 	}
+	t.Logf("earlier completion %d during episode %d: %d launches for project CAPTURE", first.ID, current.ID, aStarts())
 
+	if release, found, err := st.ReadProjectRelease(ctx, "outside"); err != nil || found {
+		t.Fatalf("read OUTSIDE's release with only CAPTURE paused: release %d, found=%t, error=%v; want no release", release.ID, found, err)
+	}
 	const otherIssue = "OUTSIDE-1"
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: otherIssue, Tree: otherIssue, Project: "OUTSIDE", Title: "Other project",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
@@ -59,6 +62,7 @@ func TestReleaseEpisodeConsumerGap(t *testing.T) {
 	if got := bStarts(); got != 1 {
 		t.Fatalf("during CAPTURE's episode %d: project OUTSIDE spawned %d processes, want one", current.ID, got)
 	}
+	t.Logf("project OUTSIDE launches while CAPTURE is held: %d", bStarts())
 
 	if err := st.FinishProjectRelease(ctx, current.ID, json.RawMessage(`{}`), time.Now()); err != nil {
 		t.Fatalf("commit current completion without publication: %v", err)
@@ -79,6 +83,7 @@ func TestReleaseEpisodeConsumerGap(t *testing.T) {
 	if got := aStarts(); got != 1 {
 		t.Fatalf("repeated recovery left %d spawns, want the original one", got)
 	}
+	t.Logf("after the consumer gap and a repeated recovery: %d launches for project CAPTURE", aStarts())
 }
 
 func releaseEpisodeRunner(t *testing.T, pool *store.Pool, records record.Store, project, issue string, mark *projectRelease) (*outbox, func() int32, func()) {

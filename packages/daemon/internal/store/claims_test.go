@@ -1899,15 +1899,14 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			},
 		},
 		{
-			name: "the pod pass's claim read", kinds: true,
+			name: "the activity read by claim and generation", kinds: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
-				view := idleViewOf(t, st, rootIssue)
-				if len(view.Claims) != 1 {
-					t.Fatalf("the idle view's claims = %+v, want the one worker's", view.Claims)
+				report, _, err := st.ClaimActivity(ctx, token, worker.Generation)
+				if err != nil {
+					t.Fatalf("read the activity for %s: %v", token, err)
 				}
-				got := view.Claims[0]
-				return activityReport{at: got.ActivityAt, background: got.ActivityBackground, kinds: got.ActivityKinds}
+				return activityReport{at: report.At, background: report.Background, kinds: report.Kinds}
 			},
 		},
 	}

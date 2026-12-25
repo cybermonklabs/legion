@@ -17,36 +17,6 @@ func endedSession(h *harness) {
 	h.wantState(StateQueued)
 }
 
-func TestAFencedEndReadsTheClaimOnlyUnderItsLockOrFromItsPublishedView(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateIdle)
-	turn := h.claim().LastTurnStart
-	stop, written := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(written)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			h.m.mu.Lock()
-			locator := h.m.claim.Locator
-			h.m.claim.Locator, h.m.claim.LastTurnStart = locator, turn
-			h.m.mu.Unlock()
-		}
-	}()
-	for range 200 {
-		if err := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: "an end for another pod", PodUID: "another-pod", TurnStart: &turn}); err != nil {
-			t.Fatalf("an end fenced to another pod = %v, want nothing ended", err)
-		}
-	}
-	close(stop)
-	<-written
-	h.wantState(StateIdle)
-}
-
 func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

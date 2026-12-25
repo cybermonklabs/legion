@@ -85,7 +85,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			}
 			o.runtime = fakeRuntime(pods, rig.built).runtime
 			o.podLoadSettle = tasksRigLoadSettle
-			o.controllerTicks, o.idleTick, o.outboxSweep = ticks, 250*time.Millisecond, 100*time.Millisecond
+			o.controllerTicks, o.outboxSweep = ticks, 100*time.Millisecond
 		},
 	})
 	ctx := testwait.Context(t)

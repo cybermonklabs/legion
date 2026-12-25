@@ -2,5 +2,6 @@ kind: Changed
 body: |-
   A project release holds only that project's starts and only while the release is active.
   Eligible work can resume when the episode ends, including after a missed completion notice.
-  To move clusters without launching new pods on the source, pause the project before release, then resume it on the destination.
+  An operator can release a paused project's pods without ending the pause. To move clusters, pause the project, release its pods, check that the source is empty, then resume on the destination.
+  A new pause is still refused while a release is active.
   Issue completion deletes the pod through its own event without a periodic idle pass.

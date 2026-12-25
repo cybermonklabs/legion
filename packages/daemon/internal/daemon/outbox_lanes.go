@@ -366,6 +366,9 @@ func (r *outbox) listDue(ctx context.Context, issue string, kinds []record.Outbo
 	}); err != nil {
 		return nil, err
 	}
+	if r.release.held() {
+		rows = slices.DeleteFunc(rows, r.releaseHolds)
+	}
 	return rows, nil
 }
 
@@ -412,23 +415,17 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if !claimed {
 		return nil
 	}
+	if r.releaseHolds(row) {
+		return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.ReleaseOutboxLease(ctx, tx, row.ID, row.LeaseToken)
+		})
+	}
 	if limit, ok := r.deferral(row.Kind, r.now().UTC()); ok {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return nil
-	}
-	if r.releaseHolds(row) {
-		r.release.publishMu.Lock()
-		held := r.release.held()
-		if held {
-			r.holdForRelease(ctx, row)
-		}
-		r.release.publishMu.Unlock()
-		if held {
-			return nil
-		}
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)
@@ -452,21 +449,6 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 		return false
 	}
 	return record.HeldByProjectRelease(payload)
-}
-
-func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
-	cause := fmt.Errorf("outbox row %d: %w", row.ID, errProjectReleased)
-	level := slog.LevelDebug
-	if row.LastError != cause.Error() {
-		level = slog.LevelInfo
-	}
-	r.logWait(ctx, level, row, cause.Error())
-	nextAt := r.now().UTC().Add(releaseHoldSpacing)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
-	}); err != nil {
-		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-	}
 }
 
 func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {

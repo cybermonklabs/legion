@@ -255,7 +255,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
 }
 
-var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
+var recordRouteKinds = []string{"token", "issue", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
 
 type omitRecordIssue struct {
 	record.Store

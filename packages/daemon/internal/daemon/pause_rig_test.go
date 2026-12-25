@@ -42,13 +42,11 @@ const (
 )
 
 const (
-	pauseRigTick           = 100 * time.Millisecond
 	pauseRigPodUpdateGrace = 15 * time.Minute
 	pauseRigOutboxSweep    = time.Second
 )
 
 const (
-	tracePodPass        = "where i.project = $1 and i.key <> i.tree"
 	traceDueRowsOfIssue = "from outbox where issue = $10::text"
 	traceNextDue        = "select min(next_at) from outbox"
 )
@@ -57,8 +55,6 @@ const pauseRigReason = "the model provider is refusing every request"
 
 type rigTrace struct {
 	mu    sync.Mutex
-	now   func() time.Time
-	ticks []time.Time
 	lanes map[record.LaneKey]*lanePasses
 }
 
@@ -68,8 +64,6 @@ func (tr *rigTrace) read(data pgx.TraceQueryStartData) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	switch args := data.Args; {
-	case strings.Contains(data.SQL, tracePodPass) && len(args) == 3:
-		tr.ticks = append(tr.ticks, tr.now())
 	case strings.Contains(data.SQL, traceDueRowsOfIssue) && len(args) == 10:
 		if passes := tr.laneLocked(args[9], args[8]); passes != nil {
 			passes.listed++
@@ -95,18 +89,6 @@ func (tr *rigTrace) laneLocked(issue, kinds any) *lanePasses {
 		tr.lanes[lane] = &lanePasses{}
 	}
 	return tr.lanes[lane]
-}
-
-func (tr *rigTrace) tickedSince(at time.Time) int {
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	n := 0
-	for _, read := range tr.ticks {
-		if !read.Before(at) {
-			n++
-		}
-	}
-	return n
 }
 
 func (tr *rigTrace) passes(key record.LaneKey) lanePasses {
@@ -416,7 +398,6 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
 	r.o = fakeRuntime(r.rt, r.built)
 	r.o.clock = clock
-	r.o.idleTick = pauseRigTick
 	r.o.orphanSweep = time.Hour
 	r.o.outboxSweep = pauseRigOutboxSweep
 	r.o.controllerFirstWake = time.Second
@@ -526,7 +507,7 @@ func (r *pauseDaemonRig) boot() {
 }
 
 func (r *pauseDaemonRig) traced() *rigTrace {
-	trace := &rigTrace{now: r.clock.Now}
+	trace := &rigTrace{}
 	r.o.storeTracer = rigTracer{trace: trace, also: r.o.storeTracer}
 	return trace
 }
@@ -546,9 +527,6 @@ func (r *pauseDaemonRig) restart() []supervise.Claim {
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"left pod close:`) {
-			continue
-		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
 	}
 	if len(lines) > n {
@@ -650,17 +628,12 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 	return answer
 }
 
-func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
+func (r *pauseDaemonRig) advanceSettled(d time.Duration, tokens ...claim.Token) {
 	r.t.Helper()
 	r.clock.advance(d)
-	r.awaitPodPass(trace, r.clock.Now())
-}
-
-func (r *pauseDaemonRig) awaitPodPass(trace *rigTrace, at time.Time) {
-	r.t.Helper()
-	r.eventually("a whole pod pass at "+at.UTC().Format(time.RFC3339Nano)+" or later", func() bool {
-		return trace.tickedSince(at) >= 2
-	})
+	for _, token := range tokens {
+		r.settled(token)
+	}
 }
 
 func (r *pauseDaemonRig) awaitLanePass(trace *rigTrace, issue string, kind record.OutboxKind) {

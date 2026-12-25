@@ -51,7 +51,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	q := "Q" + randomSuffix(t)
 	qRow := r.enqueue(q+"-1", record.SuperviseRequest{Op: "start", Tree: q + "-1", Role: claim.RoleImplementer, Generation: 1,
 		Task: "Q's own start.", WakeKind: pods.WakeRoleMessage})
-	trace := r.traced()
 	r.boot()
 	if known, err := r.st.PutClaimActivity(r.ctx, A, 1, claim.SessionActivity{At: now,
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}); err != nil || !known {
@@ -101,7 +100,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.deliver(controller, "Read the state and report.")
 	r.noPrompt(controllerShim, "the controller is sent nothing while an operator's pause holds it")
 
-	r.advanceTicked(trace, 10*time.Minute)
+	r.advanceSettled(10*time.Minute, A, D)
 	for _, token := range []claim.Token{A, D} {
 		if c := r.claim(token); c.State != supervise.StateWorking {
 			t.Fatalf("%s is %s ten minutes into the pause, want its turn still running: no deadline cuts it off", token, c.State)
@@ -124,7 +123,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	dDelivery := runtime.SendDelivery(dPrompt.ID)
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 
-	r.advanceTicked(trace, 20*time.Minute)
+	r.advanceSettled(20*time.Minute, A, D, E)
 
 	r.noPrompt(dShim, "D is sent nothing while the project is paused")
 
@@ -310,7 +309,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 	queued := r.issue(roles + 1)
 	queuedArchitect := r.token(queued, claim.RoleArchitect)
-	trace := r.traced()
 	r.boot()
 
 	testwait.Eventually(t, "the boot to hand role 92 its phase's task", func() bool { return r.claim(worker(unfinished)).Pending != nil })
@@ -427,9 +425,12 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
+	launchedRoles := make([]claim.Token, 0, len(noticed))
+	for _, n := range noticed {
+		launchedRoles = append(launchedRoles, worker(n))
+	}
 	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
-		r.clock.advance(30 * time.Second)
-		r.awaitPodPass(trace, r.clock.Now())
+		r.advanceSettled(30*time.Second, launchedRoles...)
 	}
 
 	keys := []string{}
@@ -533,7 +534,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	r.seed(r.root(issues[2], phase.Implementing), r.running(issues[2], claim.RoleImplementer, supervise.StateIdle))
 	r.seed(r.root(issues[3], phase.Implementing), r.running(issues[3], claim.RoleImplementer, supervise.StateReady))
 	r.seed(r.root(issues[4], phase.Implementing), r.unfinished(issues[4], claim.RoleImplementer))
-	trace := r.traced()
 	r.boot()
 
 	testwait.Eventually(t, "the boot to hand T its phase's task", func() bool { return r.claim(T).Pending != nil })
@@ -601,7 +601,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	for _, token := range []claim.Token{H, S, T, R} {
 		r.awaitLaunch(token, before[token]+1)
 	}
-	r.advanceTicked(trace, time.Minute)
+	r.advanceSettled(time.Minute, H, S, T, R)
 	launched := 0
 	for _, token := range []claim.Token{H, S, T, R} {
 		got := len(r.rt.launchesOf(token)) - before[token]

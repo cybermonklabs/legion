@@ -20,12 +20,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *outbox) reconcileRelease(ctx context.Context, event *record.ReleaseDisposition) error {
+func (r *outbox) reconcileRelease(ctx context.Context, event *record.ReleaseCompleted) error {
 	if r.release == nil {
 		return nil
 	}
 	r.release.publishMu.Lock()
 	defer r.release.publishMu.Unlock()
+	if !r.release.held() {
+		return nil
+	}
 	current, err := store.ReadOnly(ctx, r.pool, "read the current project release", func(ctx context.Context, tx pgx.Tx) (store.ProjectRelease, error) {
 		release, _, err := store.ReleaseEpisodeTx(ctx, tx, r.project)
 		return release, err
@@ -36,26 +39,19 @@ func (r *outbox) reconcileRelease(ctx context.Context, event *record.ReleaseDisp
 	if event != nil && (event.Project != current.Project || event.Episode != current.ID) {
 		return nil
 	}
-	held := r.release.episode.Load()
-	if held < 0 || held > current.ID {
-		return nil
-	}
 	if current.Runs() {
-		r.release.episode.CompareAndSwap(held, current.ID)
 		return nil
 	}
 	id := fmt.Sprintf("%s:%d", current.Project, current.ID)
-	if _, err := intake.ApplyFact(ctx, r.pool, "release-disposition", id, intake.ProjectReleaseEnded{Episode: current.ID}, r.handlers...); err != nil {
+	if _, err := intake.ApplyFact(ctx, r.pool, "release-completed", id, intake.ProjectReleaseEnded{}, r.handlers...); err != nil {
 		return err
 	}
-	if held != 0 && r.releaseStopped != nil {
+	if r.releaseStopped != nil {
 		if view, err := api.ProjectReleaseResponseOf(current); err == nil {
 			r.releaseStopped.add(view.Result.Claims)
 		}
 	}
-	if held != 0 && r.release.episode.CompareAndSwap(held, 0) && r.release.unmarked != nil {
-		r.release.unmarked()
-	}
+	r.release.unmark()
 	r.wakeUnfinished(ctx)
 	return nil
 }
@@ -237,13 +233,13 @@ func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue
 		starts = start.Starts()
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether the next boot starts the %s of %s: %w", role, issue.Key, err)
+		return false, fmt.Errorf("read whether the %s of %s can start after the project release: %w", role, issue.Key, err)
 	}
 	return starts, nil
 }
 
 func bootStartWait(detail string, held supervise.ClaimView, until time.Time) error {
-	text := fmt.Sprintf("%s waits for %s's %s to hold its role again after the start the daemon's boot gives a claim the project release stopped",
+	text := fmt.Sprintf("%s waits for %s's %s to hold its role again after the start that follows project release",
 		detail, held.Issue, held.Role)
 	if until.IsZero() {
 		return wait.New(text)

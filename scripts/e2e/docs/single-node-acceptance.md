@@ -26,8 +26,9 @@ LEGION_TEST_PG_DSN='<local test database DSN>' \
 
 This scenario uses the real daemon, `legion project release`, and controlled Kubernetes and role fixtures.
 It needs no model route or GitHub Apps.
-It checks the process start after a live completion and after the consumer-gap callback repairs a missed completion.
+It checks that an old completion starts nothing, that another project can start, and that the current completion lets owed work start once with live delivery, consumer-gap repair, or restart.
 The move case pauses the project first, releases its pods, restarts against the destination, and confirms that a worker starts there only after the operator resumes.
+The done-event case checks that the issue's own event queues pod removal without an idle pass.
 The results are in `release-episode.log` under `SINGLE_NODE_EVIDENCE_DIR`; a case that did not run does not pass.
 
 ## Model-driven scenarios

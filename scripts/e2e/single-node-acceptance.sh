@@ -66,7 +66,8 @@ if [ "$scenario" = release-episode ]; then
   evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-release-episode.XXXXXXXX")}
   mkdir -p "$evidence"
   cases=(TestReleaseEpisodeConsumerGap TestReleaseEpisodeOperatorStartsWithoutReboot
-    TestReleaseEpisodeOperatorRecoversAtBootWithoutPublication TestReleaseEpisodeOperatorPauseAcrossMove)
+    TestReleaseEpisodeOperatorRecoversAtBootWithoutPublication TestReleaseEpisodeOperatorPauseAcrossMove
+    TestReleaseEpisodeDoneDeletesTheSandbox)
   selector=$(IFS='|'; printf '^(%s)$' "${cases[*]}")
   printf 'release-episode revision: %s\n' "$revision"
   go -C "$source_root/packages/daemon" test -count=1 -p 2 -parallel 1 -v -timeout 6m ./internal/daemon \

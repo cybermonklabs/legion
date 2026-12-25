@@ -83,7 +83,6 @@
 ["TestAGrantReadsNoClaimOfAnotherIssue"]	300
 ["TestAHoldReleaseLeavesAClaimThatCounts"]	300
 ["TestAHolderThatAsksAgainAtOnceDoesNotPassAWaiter"]	300
-["TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames"]	300
 ["TestAHookThatPanicsOnTheWatchersGoroutineIsLoggedAndTheRestRun"]	300
 ["TestAJoinThatAsksForOtherOptionsIsRefused"]	300
 ["TestAJoinedHookWaitsForItsOuterOutcome"]	300
@@ -93,9 +92,6 @@
 ["TestAJoinedWriteWhoseContextEndedBeforeItsRollbackKeepsNeitherItsRowsNorItsHooks"]	300
 ["TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction"]	300
 ["TestAJoinedWritesUncertaintyHooksFollowItsSavepoint"]	300
-["TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers"]	300
-["TestAKeptRowIsDecidedByTheOneClaimItIsFor"]	300
-["TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue"]	300
 ["TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder"]	300
 ["TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration"]	300
 ["TestALaterCallOverwritesEveryFieldOfTheStepRecord"]	300
@@ -115,8 +111,6 @@
 ["TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey"]	300
 ["TestAPauseClaimKeepsACompletionCommittedWhileItWaits"]	300
 ["TestAPauseIsRefusedWhileAProjectReleaseRuns"]	300
-["TestAPendingStepRecordHoldsNoIdlePod"]	300
-["TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule"]	300
 ["TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass"]	300
 ["TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows"]	300
 ["TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved"]	300
@@ -151,10 +145,6 @@
 ["TestAReleaseLeavesEachClosedIssueClosed"]	300
 ["TestAReleaseMarkNamesItsRuleWith20261111001612"]	300
 ["TestAReleaseMarkNotesItsTeardownWith20261124143026"]	300
-["TestAReleaseReadsTheViewAgainUnderTheFactLock"]	300
-["TestAReleaseRefusesACallerThatHoldsATransaction"]	300
-["TestAReleaseThatWritesNothingNeverWaitsForTheFactLock"]	300
-["TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot"]	300
 ["TestAReleaseWhoseClaimWriteIsRefusedFreesNoName"]	300
 ["TestAReservationThatCommitsFirstRefusesAWaitingStart"]	300
 ["TestAResumeEndsThePauseAndWhatItStillWaitedOn"]	300
@@ -263,7 +253,6 @@
 ["TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone"]	300
 ["TestEveryPhasesRowTheUpgradeFindsReadsMovedBackAndALaterInsertReadsForward"]	300
 ["TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600"]	300
-["TestEveryRoleMessageKindWaitsForARoleOfThePod"]	300
 ["TestEveryStoreStatementThatReadsClaimsUsesItsIndex"]	300
 ["TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole"]	300
 ["TestEveryWayBackIsSQLThatPostgreSQLRuns"]	300
@@ -347,7 +336,6 @@
 ["TestRecordedNamesOmitsEndedTrees"]	300
 ["TestRefusalsThroughAForwarderTheCompilerKeepsWholeLogOneLineEach"]	300
 ["TestReleaseHoldsFreesOnlyItsOwnClaimsNames"]	300
-["TestReleaseIdleIssueWritesTheRowsItsDecisionNames"]	300
 ["TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt"]	300
 ["TestRestartRetainsTreeCleanupReservation"]	300
 ["TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold"]	300
@@ -451,7 +439,6 @@
 ["TestTheFirstClaimHoldsASessionId"]	300
 ["TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes"]	300
 ["TestTheFirstTimestampedMigrationWidensTheVersionColumn"]	300
-["TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot"]	300
 ["TestTheFleetAlertLinesMigrationAddsItsTableToADatabaseMainsMigrationsMade"]	300
 ["TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes"]	300
 ["TestTheForwardMergeCarryWayBackLeavesRowsTheReleaseBeforeDecodes"]	300
@@ -468,11 +455,7 @@
 ["TestTheHoldersNameKeepsItsBootAndPidWhenItsHostIsLong"]	300
 ["TestTheIdleBoundEndsAStalledTransactionAndFreesTheConnection"]	300
 ["TestTheIdleBoundIsAskedOnlyOfAServerThatHasIt"]	300
-["TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue"]	300
-["TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot"]	300
-["TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery"]	300
 ["TestTheIdleViewReadsEachRunningStep"]	300
-["TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows"]	300
 ["TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack"]	300
 ["TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep"]	300

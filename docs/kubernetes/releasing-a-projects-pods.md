@@ -101,8 +101,8 @@ It inspects no workspace, sends no requests, stops no roles, deletes no pods and
 The command exits 0 when the daemon answers with a dry run.
 When `--wait` ends before the daemon answers, it exits 1 and says that a dry run records and starts nothing.
 
-The daemon records each episode with its project, identifier, owner and disposition.
-Only an `active` episode holds starts.
+The daemon reads the latest release recorded for this project.
+It holds starts only while that release is active.
 When the current episode ends, eligible claims start again with their existing sessions unless an independent project pause holds them.
 On boot or after an event-stream gap the daemon reads the current episode from the database; a missing notification does not keep a finished episode active, and an old episode cannot end a newer one.
 The start uses the queued-owner or release-stopped-claim path that boot also uses:

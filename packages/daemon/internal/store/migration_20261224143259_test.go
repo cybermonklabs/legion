@@ -302,12 +302,14 @@ func TestTheSandboxCheckCutoverDoesNotClosePodsThatStillHaveWork(t *testing.T) {
 		{name: "delivery with no live recipient", issue: "LEGION-125"},
 		{name: "older delivery that now has a live recipient", issue: "LEGION-126", waiting: true},
 	}
-	for _, tc := range cases {
-		view := idleViewOf(t, st, tc.issue)
-		if !view.Found || view.Waiting != tc.waiting || view.CheckLookOpen != tc.look || view.RetroHolds != tc.retro {
-			t.Fatalf("setup %s: found=%t, waiting=%t, open look=%t, retro=%t; want found with %t, %t, %t",
-				tc.name, view.Found, view.Waiting, view.CheckLookOpen, view.RetroHolds, tc.waiting, tc.look, tc.retro)
-		}
+	if got := rowsAsText(t, st, `select issue from outbox where kind = 'issue_bundle' and issue between 'LEGION-120' and 'LEGION-126' order by issue`); !slices.Equal(got, []string{"LEGION-120", "LEGION-121", "LEGION-122", "LEGION-123", "LEGION-124", "LEGION-125", "LEGION-126"}) {
+		t.Fatalf("setup: the queued checks are for %q, want one for each of the seven cases", got)
+	}
+	if got := rowsAsText(t, st, `select issue from production_checks where look_open order by issue`); !slices.Equal(got, []string{"LEGION-121"}) {
+		t.Fatalf("setup: the open check looks are for %q, want only LEGION-121", got)
+	}
+	if got := rowsAsText(t, st, `select issue from run_retros where ended_by = '' order by issue`); !slices.Equal(got, []string{"LEGION-122", "LEGION-123"}) {
+		t.Fatalf("setup: the open retros are for %q, want LEGION-122 and LEGION-123", got)
 	}
 	const work = `select to_jsonb(w)::text from outbox w
 		where w.issue between 'LEGION-120' and 'LEGION-126' and (w.kind = 'hook_prompt' or (w.kind = 'supervise' and w.payload->>'op' = 'start'))
@@ -486,12 +488,11 @@ func TestTheSandboxCheckCutoverDoesNotQueueClosesWhilePaused(t *testing.T) {
 			'ses_paused_project_control', 'ses_paused_project_control.jsonl', 0, 0, 0, 0)`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('issue_bundle', 'OTHER-101', '{"tree":"OTHER-100","generation":1,"treeGeneration":1,"role":"","launcher":true,"close":true,"podUid":"pod-other-project"}', 0, now(), '')`)
-	for _, issue := range []string{"LEGION-101", "LEGION-102"} {
-		view := idleViewOf(t, st, issue)
-		if !view.Found || !view.Paused || view.Waiting || view.IssueSuspendQueued {
-			t.Fatalf("setup %s: found=%t paused=%t waiting=%t suspension queued=%t; want a paused issue with no other hold",
-				issue, view.Found, view.Paused, view.Waiting, view.IssueSuspendQueued)
-		}
+	if got := rowsAsText(t, st, `select project from project_pauses where ended_at is null order by project`); !slices.Equal(got, []string{"LEGION"}) {
+		t.Fatalf("setup: paused projects are %q, want only LEGION", got)
+	}
+	if got := rowsAsText(t, st, `select issue from outbox where kind = 'issue_bundle' and issue in ('LEGION-101', 'LEGION-102', 'OTHER-101') order by issue`); !slices.Equal(got, []string{"LEGION-101", "LEGION-102", "OTHER-101"}) {
+		t.Fatalf("setup: pending checks are for %q, want two from the paused project and one from the other project", got)
 	}
 
 	applyVersion(t, st, noSandboxCheckVersion)
@@ -513,19 +514,8 @@ func TestTheSandboxCheckCutoverDoesNotDuplicateAQueuedSuspensionOfAnEmptyPod(t *
 			2, now() + interval '30 minutes', 'waiting for the pod to disappear'),
 		('issue_suspend', 'LEGION-102', '{"tree":"LEGION-100","generation":4,"treeGeneration":17,"podUid":"pod-roles"}',
 			2, now() + interval '30 minutes', 'waiting for role processes to end')`)
-	for _, tc := range []struct {
-		issue string
-		live  bool
-	}{{"LEGION-101", false}, {"LEGION-102", true}} {
-		view := idleViewOf(t, st, tc.issue)
-		live := false
-		for _, c := range view.Claims {
-			live = live || c.Live()
-		}
-		if !view.Found || !view.IssueSuspendQueued || view.Waiting || live != tc.live {
-			t.Fatalf("setup %s: found=%t suspension queued=%t waiting=%t live=%t; want a queued suspension, no delivery hold, live=%t",
-				tc.issue, view.Found, view.IssueSuspendQueued, view.Waiting, live, tc.live)
-		}
+	if got := rowsAsText(t, st, `select issue || ' ' || state from claims where issue in ('LEGION-101', 'LEGION-102') order by issue, role`); !slices.Equal(got, []string{"LEGION-101 failed", "LEGION-102 idle", "LEGION-102 idle", "LEGION-102 idle", "LEGION-102 idle"}) {
+		t.Fatalf("setup: the children hold claims %q, want the first's failed claim and the second's four idle claims", got)
 	}
 	const originalSuspensions = `select to_jsonb(s)::text from outbox s
 		where kind = 'issue_suspend' and attempts = 2 order by id`

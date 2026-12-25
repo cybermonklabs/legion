@@ -32,7 +32,7 @@ const (
 	cutoverRoles     = "LEGION-882"
 )
 
-func TestTheFullUpgradeKeepsChildStopsAndRetiresTheReadsNotices(t *testing.T) {
+func TestTheFullUpgradeRetiresLeftPodClosesAndTheReadsNotices(t *testing.T) {
 	t.Parallel()
 	r := newSandboxCutoverUpgrade(t)
 	r.seedChild(cutoverLauncher, "launcher child", true)
@@ -44,16 +44,16 @@ func TestTheFullUpgradeKeepsChildStopsAndRetiresTheReadsNotices(t *testing.T) {
 	})
 
 	r.upgrade()
-	r.checkChildRows(cutoverLauncher, "launcher child", nil)
-	r.checkChildRows(cutoverRoles, "roles child", []string{"architect", "planner"})
+	r.checkNoChildRows(cutoverLauncher, "launcher child")
+	r.checkNoChildRows(cutoverRoles, "roles child")
 	r.bootWorkflow()
 	r.bootWorkflow()
 	r.drain()
 
-	r.checkChildPod(cutoverLauncher, "launcher child", false)
-	r.checkChildPod(cutoverRoles, "roles child", false)
+	r.checkChildPodKept(cutoverLauncher, "launcher child")
+	r.checkChildPodKept(cutoverRoles, "roles child")
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
-		r.checkChildRole(role, false)
+		r.checkChildRoleLive(role)
 	}
 	for _, payload := range r.publisher.payloads() {
 		var kind record.NoticeKind
@@ -68,33 +68,6 @@ func TestTheFullUpgradeKeepsChildStopsAndRetiresTheReadsNotices(t *testing.T) {
 			t.Errorf("retired notice %q was published", kind)
 		}
 	}
-}
-
-func TestAMigratedChildStopHonoursItsTurnFence(t *testing.T) {
-	t.Parallel()
-	r := newSandboxCutoverUpgrade(t)
-	r.seedChild(cutoverRoles, "roles child", false)
-	r.upgrade()
-	r.checkChildRows(cutoverRoles, "roles child", []string{"architect", "planner"})
-
-	token := mustClaimToken(t, cutoverRoles, claim.RolePlanner)
-	machine, found := r.runner.supervisor.Machine(token)
-	if !found {
-		t.Fatalf("roles child: no machine for %s", token)
-	}
-	for _, event := range []supervise.Event{supervise.StreamTurnStart{Claim: token}, supervise.StreamTurnEnd{Claim: token}} {
-		if err := machine.Handle(t.Context(), event); err != nil {
-			t.Fatalf("roles child: handle %T for %s: %v", event, token, err)
-		}
-	}
-	machine.Wait()
-	if got := machine.Claim(); !got.LastTurnStart.After(r.turn) || got.State != supervise.StateIdle {
-		t.Fatalf("roles child: planner state %s and turn start %v after the turn, want idle and a start after %v", got.State, got.LastTurnStart, r.turn)
-	}
-	r.drain()
-	r.checkChildRole(claim.RolePlanner, true)
-	r.checkChildRole(claim.RoleArchitect, false)
-	r.checkChildPod(cutoverRoles, "roles child", true)
 }
 
 func (r *sandboxCutoverUpgrade) bootWorkflow() {
@@ -279,59 +252,15 @@ func (r *sandboxCutoverUpgrade) upgrade() {
 	}
 }
 
-func (r *sandboxCutoverUpgrade) checkChildRows(issue, label string, roles []string) {
+func (r *sandboxCutoverUpgrade) checkNoChildRows(issue, label string) {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(r.t.Context(), `select id, kind, issue, payload, coalesce(payload->>'podUid', '')
-		from outbox where issue = $1 order by id`, issue)
+	rows, err := r.st.Pool().Query(r.t.Context(), `select kind || ' ' || payload::text from outbox where issue = $1 order by id`, issue)
 	if err != nil {
-		r.t.Errorf("%s: read migrated rows: %v", label, err)
+		r.t.Errorf("%s: read upgraded rows: %v", label, err)
 		return
 	}
-	var count, suspensions int
-	seen := make(map[string]bool)
-	for rows.Next() {
-		count++
-		var row record.OutboxRow
-		var kind, podUID string
-		if err := rows.Scan(&row.ID, &kind, &row.Issue, &row.Payload, &podUID); err != nil {
-			r.t.Errorf("%s: scan migrated row: %v", label, err)
-			break
-		}
-		row.Kind = record.OutboxKind(kind)
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			r.t.Errorf("%s: decode migrated %s row: %v", label, kind, err)
-			continue
-		}
-		switch got := payload.(type) {
-		case record.SuperviseRequest:
-			role := string(got.Role)
-			if seen[role] || suspensions != 0 || got.Op != "end_session" || got.Tree != cutoverRoot || got.Generation != 3 ||
-				podUID != cutoverPod(issue) || got.TurnStart == nil || !got.TurnStart.Equal(r.turn) {
-				r.t.Errorf("%s: stop is duplicate, out of order, or has the wrong fence: %s", label, row.Payload)
-			}
-			seen[role] = true
-		case record.IssueSuspend:
-			suspensions++
-			if got.Tree != cutoverRoot || got.Generation != 3 || got.TreeGeneration != 2 || got.PodUID != cutoverPod(issue) ||
-				got.TurnStart == nil || !got.TurnStart.Equal(r.turn) {
-				r.t.Errorf("%s: wrong issue suspension fence: %s", label, row.Payload)
-			}
-		default:
-			r.t.Errorf("%s: unexpected migrated row %s: %s", label, kind, row.Payload)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		r.t.Errorf("%s: read migrated rows: %v", label, err)
-	}
-	if count != len(roles)+1 || suspensions != 1 || len(seen) != len(roles) {
-		r.t.Errorf("%s: migrated %d rows, stops for %v and %d suspensions; want stops for %v followed by one suspension", label, count, seen, suspensions, roles)
-	}
-	for _, role := range roles {
-		if !seen[role] {
-			r.t.Errorf("%s: no migrated stop for %s", label, role)
-		}
+	if left, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(left) != 0 {
+		r.t.Errorf("%s: upgraded rows = %q, want none: the upgrade retires a left pod's close (read error: %v)", label, left, err)
 	}
 }
 
@@ -368,35 +297,27 @@ func (r *sandboxCutoverUpgrade) drain() {
 	r.t.Errorf("migrated outbox did not drain: %q", pending)
 }
 
-func (r *sandboxCutoverUpgrade) checkChildRole(role claim.Role, live bool) {
+func (r *sandboxCutoverUpgrade) checkChildRoleLive(role claim.Role) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, cutoverRoles, role)
 	got, found, err := r.st.ReadClaim(r.t.Context(), token)
 	stops := 0
 	for _, call := range r.rt.CallsOf("Stop") {
-		if call.Locator.Claim == token && call.Locator.Sandbox != nil && call.Locator.Sandbox.PodUID == cutoverPod(cutoverRoles) {
+		if call.Locator.Claim == token {
 			stops++
 		}
 	}
-	wantState, wantStops := supervise.StateQueued, 1
-	if live {
-		wantState, wantStops = supervise.StateIdle, 0
-	}
-	if err != nil || !found || got.State != wantState || (got.Locator != nil) != live || stops != wantStops {
-		r.t.Errorf("roles child: %s state = %s, has process = %t, stopped %d times; want %s, has process = %t, stopped %d times (found %t, read error: %v)",
-			role, got.State, got.Locator != nil, stops, wantState, live, wantStops, found, err)
+	if err != nil || !found || got.State != supervise.StateIdle || got.Locator == nil || stops != 0 {
+		r.t.Errorf("roles child: %s state = %s, has process = %t, stopped %d times; want idle with its process and no stop (found %t, read error: %v)",
+			role, got.State, got.Locator != nil, stops, found, err)
 	}
 }
 
-func (r *sandboxCutoverUpgrade) checkChildPod(issue, label string, kept bool) {
+func (r *sandboxCutoverUpgrade) checkChildPodKept(issue, label string) {
 	r.t.Helper()
-	wantPod := ""
-	if kept {
-		wantPod = cutoverPod(issue)
-	}
-	if pod, _ := r.rt.IssuePod(issue); pod != wantPod || r.rt.suspensions[issue] != 1 {
-		r.t.Errorf("%s: after the outbox ran, pod = %q and suspension attempts = %d, want pod %q and one suspension attempt",
-			label, pod, r.rt.suspensions[issue], wantPod)
+	if pod, _ := r.rt.IssuePod(issue); pod != cutoverPod(issue) || r.rt.suspensions[issue] != 0 {
+		r.t.Errorf("%s: after the outbox ran, pod = %q and suspension attempts = %d, want pod %q and no suspension attempt",
+			label, pod, r.rt.suspensions[issue], cutoverPod(issue))
 	}
 }
 

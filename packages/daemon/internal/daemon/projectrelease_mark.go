@@ -10,7 +10,7 @@ import (
 )
 
 type projectRelease struct {
-	episode      atomic.Int64
+	active       atomic.Bool
 	publishMu    sync.Mutex
 	finishedActs atomic.Bool
 	unmarked     func()
@@ -19,7 +19,7 @@ type projectRelease struct {
 }
 
 func (r *projectRelease) mark() bool {
-	if !r.episode.CompareAndSwap(0, -1) {
+	if !r.active.CompareAndSwap(false, true) {
 		return false
 	}
 	r.finishedActs.Store(false)
@@ -35,14 +35,14 @@ func (r *projectRelease) finished() bool {
 }
 
 func (r *projectRelease) unmark() {
-	r.episode.Store(0)
+	r.active.Store(false)
 	if r.unmarked != nil {
 		r.unmarked()
 	}
 }
 
 func (r *projectRelease) held() bool {
-	return r != nil && r.episode.Load() != 0
+	return r != nil && r.active.Load()
 }
 
 func (r *projectRelease) sweep(acts func()) {

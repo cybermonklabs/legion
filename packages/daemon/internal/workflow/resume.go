@@ -102,18 +102,7 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 	return intake.Result{}, e.startQueuedOwners(ctx, tx, owners, "resume")
 }
 
-func (e *Engine) projectReleaseEnded(ctx context.Context, tx pgx.Tx, episode int64) error {
-	project, err := claim.ProjectToken(e.cfg.Project)
-	if err != nil {
-		return err
-	}
-	current, found, err := store.ReleaseEpisodeTx(ctx, tx, project)
-	if err != nil || !found || current.ID != episode || current.Runs() {
-		return err
-	}
-	if err := store.WakeReleaseHeldRows(ctx, tx, e.cfg.Project, e.now().UTC()); err != nil {
-		return err
-	}
+func (e *Engine) projectReleaseEnded(ctx context.Context, tx pgx.Tx) error {
 	owners, err := e.queuedPhaseOwners(ctx, tx)
 	if err != nil {
 		return err

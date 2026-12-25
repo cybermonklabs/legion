@@ -2,7 +2,7 @@
 
 A project's pods move to another Kubernetes cluster while its daemon stays where it runs, beside its database, on the same database: the issue pods, the controller's pod where the daemon runs one, and the repository caches.
 The daemon stays because each boot writes Dispatch's listing of the whole project into that database in one transaction, within the admission reconcile's 5-minute bound (`admissionReconcileBound`, `packages/daemon/internal/daemon/daemon.go`).
-The daemon's runtime reaches the other cluster through a kubeconfig, and a restart on the configuration that names it starts each claim there.
+The daemon reaches the other cluster through a kubeconfig.
 Before the release, the other cluster and the daemon need these:
 
 - **A kubeconfig that stores no credential.**
@@ -60,15 +60,16 @@ Then move the pods in this order:
    Keep the pause open until the daemon is running against the destination.
 
 2. Release the project: `legion project release --operator-token-file <file>`.
-   Check that the command exits 0 and that the source cluster has no Sandboxes for the project: `kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`.
+   Check that the command exits 0 and that the source cluster has no Sandboxes for the project: `kubectl --context <source-context> -n <namespace> get sandboxes -l legion.dev/project=<project>`.
    Do not move if any Sandbox remains.
    See [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods).
 
 3. Run `legion probe-boot --config <the configuration that names the destination cluster>` as the daemon's identity.
    See [Probing a configuration before the daemon boots on it](probing-a-configuration-before-the-daemon-boots-on-it.md#probing-a-configuration-before-the-daemon-boots-on-it).
 
-4. Restart the daemon on that configuration and check that the same project is still paused.
-   The daemon uses the same database, so the pause survives the restart.
+4. Restart the daemon on that configuration.
+   Check the `paused` field in `legion state --json` against the destination configuration before resuming.
+   The same database keeps the pause through the restart.
 
 5. Resume the project: `legion project resume --operator-token-file <file>`.
    Eligible roles start on the destination.

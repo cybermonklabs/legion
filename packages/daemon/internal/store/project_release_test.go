@@ -157,16 +157,8 @@ func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *
 	})
 
 	t.Run("the queued rows", func(t *testing.T) {
-		got, earlier := outboxIDs(t, st), []int64{notice, start, closeRow, otherClose}
-		if len(got) != len(earlier)+1 || !slices.Equal(got[:len(earlier)], earlier) {
-			t.Fatalf("outbox rows after the start = %v, want all earlier rows %v and one disposition", got, earlier)
-		}
-		var state, project string
-		var episode int64
-		if err := st.Pool().QueryRow(ctx, `select payload->>'state', payload->>'project', (payload->>'episode')::bigint
-			from outbox where id = $1 and kind = 'release_disposition'`, got[len(earlier)]).Scan(&state, &project, &episode); err != nil ||
-			state != "active" || project != "legion" || episode != release.ID {
-			t.Fatalf("outbox disposition = %q %q %d (%v), want LEGION's active episode %d", state, project, episode, err, release.ID)
+		if got, want := outboxIDs(t, st), []int64{notice, start, closeRow, otherClose}; !slices.Equal(got, want) {
+			t.Fatalf("outbox rows after the start = %v, want %v", got, want)
 		}
 	})
 
@@ -313,8 +305,15 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatalf("FinishProjectRelease: %v", err)
 	}
 	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || !read.FinishedAt.Equal(finishedAt) || !sameJSON(t, read.Result, last) || read.Runs() || read.State != "completed" {
+	if err != nil || !read.FinishedAt.Equal(finishedAt) || !sameJSON(t, read.Result, last) || read.Runs() {
 		t.Fatalf("the release after its finish = %+v, %v; want it completed at %s with its last result", read, err, finishedAt)
+	}
+	var notifiedProject string
+	var notifiedEpisode int64
+	if err := st.Pool().QueryRow(ctx, `select payload->>'project', (payload->>'episode')::bigint from outbox
+		where kind = 'release_completed' and issue = 'LEGION' and (payload->>'episode')::bigint = $1`, release.ID).
+		Scan(&notifiedProject, &notifiedEpisode); err != nil || notifiedProject != "legion" || notifiedEpisode != release.ID {
+		t.Fatalf("completion notice = %q %d (%v), want LEGION's completed episode %d", notifiedProject, notifiedEpisode, err, release.ID)
 	}
 	if err := st.RecordProjectRelease(ctx, release.ID, growing); err == nil {
 		t.Fatal("a result recorded after the finish was taken")
@@ -336,7 +335,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatalf("boot ended %d releases, %v; want only the interrupted episode of legion", ended, err)
 	}
 	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || read.ID != interrupted.ID || read.Owner != "operator" || read.State != "suspended" || !read.EndedAt.Equal(bootAt) || read.EndedBy != ProjectReleaseEndedByBoot {
+	if err != nil || read.ID != interrupted.ID || read.Runs() || !read.EndedAt.Equal(bootAt) || read.EndedBy != ProjectReleaseEndedByBoot {
 		t.Fatalf("the release after the boot = %+v, %v; want the interrupted episode suspended at %s", read, err, bootAt)
 	}
 	if ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt.Add(time.Hour)); err != nil || ended != 0 {
@@ -400,7 +399,7 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 			if !errors.As(err, &releasing) || releasing.Release.ID != release.ID || !strings.Contains(err.Error(), "runs") {
 				t.Fatalf("a pause while release %d runs = %v, want a *ProjectReleasingError naming it", release.ID, err)
 			}
-			for _, table := range []string{"project_pauses", "project_pause_stops", "outbox where kind <> 'release_disposition'"} {
+			for _, table := range []string{"project_pauses", "project_pause_stops", "outbox"} {
 				if n := pauseCount(t, st, `select count(*) from `+table); n != 0 {
 					t.Fatalf("the refused pause left %d rows of %s, want none", n, table)
 				}
@@ -410,8 +409,8 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 				t.Fatalf("end the release: %v", err)
 			}
 			current, found, err := st.ReadProjectRelease(ctx, "legion")
-			if err != nil || !found || current.State != end.state || current.Runs() {
-				t.Fatalf("the terminal episode = %+v found=%t error=%v, want %q and not running", current, found, err, end.state)
+			if err != nil || !found || current.Runs() {
+				t.Fatalf("the ended episode = %+v found=%t error=%v, want it not running", current, found, err)
 			}
 			pause, stops := pauseLegion(t, st, pausedAt.Add(time.Hour))
 			if pause.ID == 0 || len(stops) != 3 {

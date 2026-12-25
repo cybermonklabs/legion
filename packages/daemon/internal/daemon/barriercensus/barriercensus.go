@@ -72,8 +72,6 @@ var census = []string{
 	"internal/intake/facts.go applyFactAttempt store.TransactScoped(treelock.Exclusive())",
 	"internal/intake/facts.go recordDuplicate store.TransactScoped(treelock.Exclusive())",
 	"internal/pause/pause.go Service.Pause store.TransactScoped(treelock.Exclusive())",
-	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
-	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
 	"internal/store/issue_suspend.go Store.IssueSuspension ReadScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
 	"internal/store/project_release.go Store.StartProjectRelease TransactScoped(treelock.Exclusive())",

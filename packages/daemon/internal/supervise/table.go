@@ -243,8 +243,6 @@ type RequestEnd struct {
 	Pause          int64
 	CutsTurn       bool
 	ProjectRelease bool
-	PodUID         string
-	TurnStart      *time.Time
 }
 
 type RequestFreshSession struct {
