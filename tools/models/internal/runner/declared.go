@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -379,31 +378,43 @@ func (s *session) declaredBinary(m manifest.Model, test manifest.GoTest) (*decla
 		return nil, fmt.Errorf("%s must name the import path of Go test %s and test2json", DeclaredKey, test.Name)
 	}
 	declared := &declaredGoTest{Model: m.ID, Module: test.Module, Package: test.Package, ImportPath: b.ImportPath, Binary: b.Binary, Test2JSON: s.declared.Test2JSON}
-	if match := literalRun.FindStringSubmatch(test.Run); match != nil {
-		declared.expected = strings.Split(match[1]+match[2], "|")
+	selectors, ok := declaredSelectors(test.Run)
+	if !ok {
+		return nil, fmt.Errorf("%s runs Go test %s by the pattern %s, which names no list of literal tests; the declared route requires a completed result for each test its pattern selects, so it runs only an anchored name, an anchored group of names, and the subtests of either", DeclaredKey, test.Name, test.Run)
 	}
+	declared.expected = selectors
 	return declared, nil
 }
 
-func (s *session) declaredSelected(ctx context.Context, declared *declaredGoTest, dir string, env checker.Env, pattern string) ([]string, error) {
-	top, _, _ := strings.Cut(pattern, "/")
-	out := s.declaredCapture(ctx, []string{declared.Binary, "-test.list=" + top}, dir, maps.Clone(env), checker.Timeout)
-	if out.Problem == checker.Interrupted {
-		return nil, context.Canceled
+// declaredSelectors is the tests a declared run must complete for pattern: one for an anchored
+// name (`^TestA$`), one for each name of an anchored group (`^(TestA|TestB)$`), and the whole
+// path of a subtest of either (`^TestA/zero$`). A pattern of any other shape has no such list:
+// Go's own listing answers with the top-level tests that exist, so a selector that selects
+// nothing, a subtest the binary does not hold or a name that is not in it, leaves a run that
+// reports a pass for what it did run. The second result is false for such a pattern.
+func declaredSelectors(pattern string) ([]string, bool) {
+	body, ok := strings.CutPrefix(pattern, "^")
+	if !ok {
+		return nil, false
 	}
-	if out.Incomplete() || out.Code != 0 {
-		return nil, fmt.Errorf("the declared binary did not list the tests %s selects: %s", pattern, cmp.Or(out.Problem, manifest.OneLine(out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	if body, ok = strings.CutSuffix(body, "$"); !ok {
+		return nil, false
 	}
-	var names []string
-	for line := range manifest.Lines(out.Text) {
-		if manifest.IsIdent(line) {
-			names = append(names, line)
+	if inner, wrapped := strings.CutPrefix(body, "("); wrapped {
+		if body, ok = strings.CutSuffix(inner, ")"); !ok {
+			return nil, false
 		}
 	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("the declared binary lists no test that %s selects", pattern)
+	var names []string
+	for _, name := range strings.Split(body, "|") {
+		for _, part := range strings.Split(name, "/") {
+			if !manifest.IsIdent(part) {
+				return nil, false
+			}
+		}
+		names = append(names, name)
 	}
-	return names, nil
+	return names, true
 }
 
 func (s *session) declaredFuzz(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row) (report.Row, error) {

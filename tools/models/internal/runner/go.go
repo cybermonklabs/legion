@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -281,15 +280,8 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 	delete(env, "TESTBRIDGE_TEST_RUNNER_FAIL_FAST")
 	delete(env, "TEST_TOTAL_SHARDS")
 	if len(declared.expected) == 0 {
-		names, err := s.declaredSelected(ctx, declared, dir, env, test.Run)
-		if errors.Is(err, context.Canceled) {
-			return report.Row{}, err
-		}
-		if err != nil {
-			row.Verdict = noResult(manifest.OneLine(err.Error()))
-			return row, nil
-		}
-		declared.expected = names
+		row.Verdict = noResult(fmt.Sprintf("a declared run of Go test %s names no test to require a result for", test.Name))
+		return row, nil
 	}
 	out := s.capture(ctx, checker.Command{
 		Args: argv, Dir: dir, Env: env, SplitStderr: true,
