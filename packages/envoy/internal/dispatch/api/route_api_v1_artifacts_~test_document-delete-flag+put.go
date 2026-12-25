@@ -1,6 +1,9 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -35,7 +38,7 @@ func (s *server) setDocumentDeleteFlag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input documentDeleteFlagInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
+	if err := readDocumentDeleteFlagInput(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -50,6 +53,28 @@ func (s *server) setDocumentDeleteFlag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func readDocumentDeleteFlagInput(r *http.Request, input *documentDeleteFlagInput) error {
+	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		return refusal
+	}
+	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, maxJSONRequestBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxBytes *http.MaxBytesError
+		if errors.As(err, &maxBytes) {
+			return errJSONTooLarge
+		}
+		return invalidJSONBody(err)
+	}
+	if err := json.Unmarshal(body, input); err != nil {
+		return invalidJSONBody(err)
+	}
+	if refusal := unstorableJSON("", body); refusal != nil {
+		return refusal
+	}
+	return refuseUndeclaredMembers(input, body)
 }
 
 func replaceDocumentDeleteFlag(path, value string) error {

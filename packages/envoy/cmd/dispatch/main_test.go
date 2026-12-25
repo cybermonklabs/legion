@@ -1143,8 +1143,18 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 		t.Fatalf("decode health response: %v", err)
 	}
-	if commit, found := health["commit"]; !found || commit != nil {
-		t.Fatalf("healthz commit = %#v (present %t), want null", commit, found)
+	want := map[string]any{
+		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
+		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
+		"document_delete": "off",
+	}
+	for field, value := range want {
+		if got, found := health[field]; !found || got != value {
+			t.Fatalf("healthz %s = %#v (present %t), want %#v", field, got, found, value)
+		}
+	}
+	if len(health) != len(want) {
+		t.Fatalf("healthz = %#v, want exactly the fields %v", health, want)
 	}
 	if response.Code != http.StatusServiceUnavailable {
 		t.Errorf("healthz without a database returned %d, want %d", response.Code, http.StatusServiceUnavailable)

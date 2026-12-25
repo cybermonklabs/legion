@@ -65,4 +65,13 @@ func TestHealthzReportsTheFlag(t *testing.T) {
 		}
 		check(handler, tt.input, tt.want)
 	}
+
+	replacement := path + ".next"
+	if err := os.WriteFile(replacement, []byte("project:SDCHECK\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	check(handler, "new file at the same path", "project:SDCHECK")
 }

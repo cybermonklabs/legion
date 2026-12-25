@@ -1828,6 +1828,7 @@
 ["TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit"]	300
 ["TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt"]	300
 ["TestAnEditBesideABrokenCICheckIsNotRefused"]	300
+["TestAnEditBodyEndingInAStrayBracketIsReadAsItsOneValue"]	300
 ["TestAnEditDroppingABlockAnOpenAskPointsAtIsRefused"]	300
 ["TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk"]	300
 ["TestAnEditOfAnOlderVersionLeavesDocumentSearchAsItWas"]	300

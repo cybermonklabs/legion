@@ -1,5 +1,0 @@
-kind: Fixed
-body: Dispatch rejects JSON requests with an extra closing brace or bracket after the body.
-time: 2026-12-24T23:42:08Z
-custom:
-  Issue: INFRA-9179
