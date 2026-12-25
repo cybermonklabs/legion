@@ -1261,6 +1261,13 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	standIn.claim(frame, key)
 	standIn.reply(frame, bus.RelayReplyReceived)
+	// The relay stores the first handling's record apart from the claim, and Dispatch's accept
+	// reads it for a bounded 750 ms: the accept goes once the record is stored, so a loaded
+	// runner's slow write is no stale refusal here.
+	at, event, err := relay.harness.client.DirectSendReceivedAt(testwait.Context(t), sessionID, message.ID, 1, key, replyLastToken(frame.proofSubject()))
+	if err != nil || at.IsZero() || event != envelopeID {
+		t.Fatalf("the relay's first-handling record for the Send: event %q, error %v, want envelope %s", event, err, envelopeID)
+	}
 	accepted := dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
 		"actor": actor["actor"], "first_handling": replyLastToken(frame.proofSubject()),
 	})
