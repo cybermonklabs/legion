@@ -54,6 +54,11 @@ accounts {
 	}
 
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-server-limit")
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("DIAG listener output:\n%s", listener.Output.String())
+		}
+	})
 	refusals := func() []map[string]any {
 		var found []map[string]any
 		for _, record := range linesIn(listener.Output.String(), connectionLimitLine, map[string]any{"level": "ERROR"}) {
