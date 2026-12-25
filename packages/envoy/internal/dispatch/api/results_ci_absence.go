@@ -29,7 +29,7 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	refused := func(detail string) error {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, check.IssueKey, delivery.HeadAnswers{})
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, check.IssueKey, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		return resolution, err
 	}

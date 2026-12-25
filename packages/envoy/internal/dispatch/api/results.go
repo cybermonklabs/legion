@@ -83,6 +83,12 @@ type checkResultInput struct {
 	Screenshots     []string     `json:"screenshots"`
 }
 
+type resultWrite struct {
+	checkResultInput
+	CarriedFrom *string
+	Reason      string
+}
+
 type checkResultRecorded struct {
 	Line         string                   `json:"line"`
 	Result       displaymodel.CheckResult `json:"result"`
@@ -96,7 +102,7 @@ type checkResultDryRun struct {
 
 type resultRequest struct {
 	issueKey       string
-	input          checkResultInput
+	input          resultWrite
 	callerProject  string
 	actor          model.Actor
 	check          resolvedCheck
@@ -111,10 +117,10 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.recordCheckResultFrom(w, r, input)
+	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: input})
 }
 
-func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
+func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input resultWrite) {
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -124,11 +130,13 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	readThrough := request.repo
-	if written.result.CommitRepo != nil {
-		readThrough = written.result.CommitRepo
+	if request.input.CarriedFrom == nil {
+		readThrough := request.repo
+		if written.result.CommitRepo != nil {
+			readThrough = written.result.CommitRepo
+		}
+		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	s.publish(r.Context(), written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
@@ -185,10 +193,10 @@ func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, input)
+	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: input})
 }
 
-func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
+func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input resultWrite) {
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -205,6 +213,12 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if request.input.CarriedFrom != nil {
+		if _, err := prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	role, err := readIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
 	if err != nil {
@@ -225,15 +239,15 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
 	return refuseHiddenResultCheck(ctx, s.deps.Store.Pool, request.callerProject, request.check.IssueKey, request.input.Check)
 }
 
-func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
-	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
+func refuseMissingNegativeControl(blockID, when string, input resultWrite) error {
+	if input.CarriedFrom == nil && input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
 }
 
-func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput) (resultRequest, bool) {
+func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input resultWrite) (resultRequest, bool) {
 	refused := func(err error) (resultRequest, bool) {
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
@@ -269,10 +283,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 
 	var checkRepo *string
-	if s.deps.resultsGitHub() != nil {
+	if input.CarriedFrom == nil && s.deps.resultsGitHub() != nil {
 		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
 	}
-
 	request := resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
 		repo: checkRepo, waitedForIndex: waitedForIndex,
@@ -290,6 +303,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 }
 
 func (s *server) resolveResultRequestCommit(ctx context.Context, request *resultRequest, resolution checkResolution) (checkResolution, error) {
+	if request.input.CarriedFrom != nil {
+		return resolution, nil
+	}
 	check := request.check
 	check.checkResolution = resolution
 	resolved, err := s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
@@ -459,7 +475,7 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, p
 
 func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey, callerProject string, check checkBlockRef, resolved checkResolution,
-	input checkResultInput, actor model.Actor,
+	input resultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -503,7 +519,13 @@ func (s *server) recordResultUnderOwnerLocks(
 	if stale {
 		return recordedCheckResult{}, errStaleResolution
 	}
-	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}, input.Commit); err != nil {
+	current := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
+	if input.CarriedFrom != nil {
+		resolved.commitRepo, err = prepareResultCarry(ctx, tx, current, &input)
+	} else {
+		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
+	}
+	if err != nil {
 		return recordedCheckResult{}, err
 	}
 	if (!recordingOpen || !checkOpen) && resolved.Attributes.When != checkWhenAfterMerge && resolved.Attributes.When != checkWhenDefaultBranch {
@@ -527,8 +549,8 @@ func (s *server) recordResultUnderOwnerLocks(
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
 		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
-		CIAbsent: resolved.ciAbsent,
-		Failed:   input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
+		CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
+		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: sessionOf(actor), Actor: actor,
 	}
@@ -569,7 +591,25 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if refuseResultsCommitAtCut(w, r) {
 		return
 	}
-	at := r.URL.Query().Get("at")
+	query := r.URL.Query()
+	at := query.Get("at")
+	standing, check := query["results"], query["check"]
+	if len(standing) > 1 || (len(standing) == 1 && standing[0] != "standing") ||
+		len(check) > 1 || (len(check) == 1 && check[0] == "") ||
+		(len(standing) == 1 && len(check) == 1) {
+		writeError(w, r, apicode.InvalidQuery, "give either results=standing or one nonempty check")
+		return
+	}
+	comparisons := query["comparisons"]
+	if len(comparisons) > 0 && (len(standing) != 1 || len(comparisons) != 1 || comparisons[0] != "none") {
+		writeError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
+		return
+	}
+	view := resultsView{
+		standing:      len(standing) == 1,
+		noComparisons: len(comparisons) == 1,
+		check:         query.Get("check"),
+	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
 			"at must be a commit of "+commitid.Words)
@@ -581,7 +621,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
+	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, nil, trees, nil, view)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -594,6 +634,16 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
+	return s.readIssueChecksView(ctx, issueKey, at, gate, trees, claims, resultsView{})
+}
+
+type resultsView struct {
+	standing      bool
+	check         string
+	noComparisons bool
+}
+
+func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -660,11 +710,6 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 		}
 		reader.headCI = headCI
 	}
-	for index := range checks {
-		for result := range checks[index].Results {
-			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
-		}
-	}
 	if atCut {
 		checksAtTheCut(ctx, checks)
 	} else {
@@ -674,8 +719,102 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 			}
 		}
 	}
+	if view.check != "" {
+		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.check })
+		if index == -1 {
+			checks = checks[:0]
+		} else {
+			checks = checks[index : index+1]
+		}
+	}
+	for index := range checks {
+		check := &checks[index]
+		if view.standing {
+			keepStandingResults(check)
+		}
+		if view.noComparisons {
+			check.ComparedWith = check.ComparedWith[:0]
+			check.PassStands.Subjects = nil
+		}
+		for i := range check.Results {
+			trees.text(&check.Results[i].ObservedTree, check.Results[i].Observed)
+		}
+	}
 	body.Checks = checks
 	return body, reader, nil
+}
+
+func keepStandingResults(check *displaymodel.CheckBlock) {
+	count := len(check.Results)
+	check.ResultCount = &count
+	if count < 2 {
+		return
+	}
+	keep := make(map[string]struct{})
+	for _, id := range check.PassStands.Results {
+		keep[id] = struct{}{}
+	}
+	for _, subject := range check.PassStands.Subjects {
+		for _, id := range subject.Results {
+			keep[id] = struct{}{}
+		}
+		if subject.CI != nil && subject.CI.Result != "" {
+			keep[subject.CI.Result] = struct{}{}
+		}
+	}
+	if check.CI != nil {
+		if check.CI.Result != "" {
+			keep[check.CI.Result] = struct{}{}
+		} else if check.CI.Commit == "" {
+			if i := slices.IndexFunc(check.Results, func(result displaymodel.CheckResult) bool {
+				return strings.HasPrefix(result.ID, ciResultIDPrefix)
+			}); i >= 0 {
+				keep[check.Results[i].ID] = struct{}{}
+			}
+		}
+	}
+	var counted, standing, named *displaymodel.CheckResult
+	atBasis := map[string]*displaymodel.CheckResult{}
+	pick := func(slot **displaymodel.CheckResult, result *displaymodel.CheckResult) {
+		if *slot == nil || result.CreatedAt.After((*slot).CreatedAt) {
+			*slot = result
+		}
+	}
+	for i := range check.Results {
+		result := &check.Results[i]
+		if result.NotCounted != "" {
+			continue
+		}
+		pick(&counted, result)
+		if result.Retracted != nil {
+			continue
+		}
+		pick(&standing, result)
+		if result.CheckWordsMoved != nil && *result.CheckWordsMoved {
+			continue
+		}
+		if result.CommitStands != nil && result.CommitStands.Answer == model.CommitAtBasis {
+			newest := atBasis[result.CommitSHA]
+			pick(&newest, result)
+			atBasis[result.CommitSHA] = newest
+		}
+		if result.CommitSHA != "" {
+			pick(&named, result)
+		}
+	}
+	keep[check.Results[0].ID] = struct{}{}
+	for _, result := range [...]*displaymodel.CheckResult{counted, standing, named} {
+		if result != nil {
+			keep[result.ID] = struct{}{}
+		}
+	}
+	for _, result := range atBasis {
+		keep[result.ID] = struct{}{}
+	}
+	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		_, held := keep[result.ID]
+		return !held
+	})
 }
 
 func (input checkResultInput) refusal() error {

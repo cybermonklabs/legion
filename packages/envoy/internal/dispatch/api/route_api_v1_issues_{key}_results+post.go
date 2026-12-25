@@ -25,9 +25,9 @@ var _ = declareRoute(routeDecl{
 		"A versioned check reference that does not name the current words is 400 UNKNOWN_CHECK. " +
 		"If the pin matches but the block index still holds different words after one retry, the request " +
 		"returns 409 BLOCK_INDEX_OWED and records nothing.\n\n" +
-		"A closed issue answers 409 ISSUE_CLOSED before Dispatch asks for the negative_control of a " +
+		"A closed issue answers 409 ISSUE_CLOSED before Dispatch asks for the negative_control of a fresh " +
 		"before_merge pass. A row stored with an empty negative_control reads back as it was stored.\n\n" +
-		"Dispatch reads the CI evidence before it opens the transaction. Inside the transaction, " +
+		"For a fresh result, Dispatch reads the CI evidence before it opens the transaction. Inside the transaction, " +
 		"it confirms the check still has the same words and attributes before it records a result.\n\n" +
 		"The write reads the stored role in the transaction that records the result. A session that records a " +
 		"parent's check uses its role on the child, not the parent's role. A project that records proven " +
@@ -40,7 +40,7 @@ var _ = declareRoute(routeDecl{
 		"includes the issue, session and held. The transition to refusing a named role requires no increase " +
 		"in the counter and no such log entry for 72 hours. The logs span restarts that reset the counter. " +
 		"Earlier results retain their stored role.\n\n" +
-		"A stored open or merged head identifies the repository without a GitHub read. Otherwise Dispatch " +
+		"For a fresh result, a stored open or merged head identifies the repository without a GitHub read. Otherwise Dispatch " +
 		"checks the check issue's own repository, then other attributed head repositories in name order, then " +
 		"linked repositories. It stops when one is proved to hold the commit and asks each repository about " +
 		"the commit at most once. A link must point to https://github.com/<owner>/<repo>/pull/<n>. A linked " +
