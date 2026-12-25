@@ -76,12 +76,12 @@ type Publisher interface {
 	// batch of the window, which the stream stores in order and never past a missing message. A
 	// nil deadline is none.
 	WindowUntil(deadline func() time.Time) bus.Sender
-	// Connected reports whether the client has a live connection now. A standby takes the
-	// publisher hold only while it does, and a holder whose client has not for natsLossGrace
-	// gives the hold up (it lapses).
+	// Connected is the fence: whether the outbox's reply path is confirmed in a connection life
+	// still current (bus.ReplyPath.Connected). A standby takes the publisher hold only while it
+	// is, and a holder whose fence has stayed shut for natsLossGrace gives the hold up (it lapses).
 	Connected() bool
-	// ConnectionChanged returns a channel closed at the client's next connection event
-	// (bus.Client.ConnectionChanged).
+	// ConnectionChanged returns a channel closed at the reply path's next change of status
+	// (bus.ReplyPath.ConnectionChanged).
 	ConnectionChanged() <-chan struct{}
 }
 
@@ -103,20 +103,22 @@ type Deps struct {
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
-	// roles.Buckets for both, reading on Publisher's connection.
+	// roles.Buckets for both, reading on the shared client, not on the connection the outbox
+	// publishes through (Publisher).
 	RoleClaims roles.ClaimStore
 	Sessions   roles.SessionLookup
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
 	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
-	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the same
-	// bus.Client it publishes through, whose grant covers those reads. A nil reader makes no
-	// handover at all, as a nil role reader is errNoRoleReaders: the kept copy then waits for the
-	// listener's next handover of the lane - the role's next claim, a keep, the registration that
-	// makes a session holding the role live again or the claim route's refresh that does, or the
-	// sweep (handOverKept) - which is what this package's tests that publish through a stand-in
-	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
-	// of its calls at probeTimeout (boundedKeptLanes).
+	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the
+	// shared bus.Client, not the connection the outbox publishes through (Publisher), and its
+	// grant covers those reads. A nil reader makes no handover at all, as a nil role reader is
+	// errNoRoleReaders: the kept copy then waits for the listener's next handover of the lane -
+	// the role's next claim, a keep, the registration that makes a session holding the role live
+	// again or the claim route's refresh that does, or the sweep (handOverKept) - which is what
+	// this package's tests that publish through a stand-in with no stream behind it leave it to. A
+	// nil reader reads no notice either. New bounds each of its calls at probeTimeout
+	// (boundedKeptLanes).
 	KeptLanes KeptLaneReader
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it

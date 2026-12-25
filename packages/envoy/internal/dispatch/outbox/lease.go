@@ -277,12 +277,15 @@ func (o *Outbox) Publishing() bool {
 // a period: the one read on a period is the expiry notices'
 // (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
 //
-// On ctx's end the holder takes no further batch. In each batch in flight it makes no further
-// send, waits for the answer of each lane batch it sent and settles every other send still in
-// flight as lost (sendChains), records what NATS already answered and releases the rest
-// (scanBatch), and then lets the hold lapse (publish), which wakes a standby at once. Run returns
-// once that is done and every wake source has stopped; a graceful stop of Dispatch waits for that
-// until the serving exit deadline before closing the pool.
+// On ctx's end the holder takes no further batch. Each batch in flight makes no further send and
+// stops its window, which ends each lane batch it sent; an answer counts only if it came before
+// that stop, so the batch records what NATS answered before it and settles every other send lost
+// and releases it, whatever answer comes after, a timeout or a refusal as much as an
+// acknowledgement (sendChains, scanBatch). Each such send goes again under its own message id, so
+// the stream still holds each event once and in order. Then the holder lets the hold lapse
+// (publish), which wakes a standby at once. Run returns once that is done and every wake source
+// has stopped; a graceful stop of Dispatch waits for that until the serving exit deadline before
+// closing the pool.
 //
 // A turn whose revert did not commit (revertFailed) is followed by a wait of holdRetry on o.clock
 // or until ctx ends, and by no standby wake: the turn's own lapse notifies this process's listener
@@ -777,15 +780,16 @@ type scanEnd struct {
 // batches still running give owners back. A fenced batch, one that lost NATS and one whose
 // statement failed also end the batches still running (their context), so a hold that must go to
 // another process is not held by a send waiting out a connection that will not come back; each
-// settles the sends it had in flight as lost, records what NATS answered and releases the rest,
-// as a stopping process's batch does. It returns why it stopped, once every batch it started
-// has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
-// given back (signal), so the scan serve starts next sees it, and so is one spent on a batch that
-// read past the owners the others held when the scan stopped before reading them again: that wake
-// may be a reconnect's, which a batch releasing its events for the new connection waits on. Every
-// batch that sent anything is logged as a sent batch with this process's instance, the span of
-// event ids it sent, how many events it sent at least one envelope of (sent) and how many it
-// marked published (published).
+// stops its window there, records what NATS answered before that stop and settles every other
+// send lost and releases it, whatever answer comes after, as a stopping process's batch does
+// (sendChains). It returns why it stopped, once every batch it started has returned, each fenced
+// by the hold's deadline itself. A wake it took and did not use is given back (signal), so the
+// scan serve starts next sees it, and so is one spent on a batch that read past the owners the
+// others held when the scan stopped before reading them again: that wake may be a reconnect's,
+// which a batch releasing its events for the new connection waits on. Every batch that sent
+// anything is logged as a sent batch with this process's instance, the span of event ids it sent,
+// how many events it sent at least one envelope of (sent) and how many it marked published
+// (published).
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
