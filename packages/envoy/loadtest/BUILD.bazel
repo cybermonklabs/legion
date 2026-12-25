@@ -1576,6 +1576,32 @@ go_test(
     ],
 )
 
+# gazelle:exclude campaign_rulings_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_rulings_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_rulings_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
 # gazelle:exclude campaign_checks_test.go
 # keep
 go_test(
