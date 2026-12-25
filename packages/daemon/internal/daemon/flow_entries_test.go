@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -210,6 +213,92 @@ func TestFlowPassLargerThanOneStateMessagePublishesEachEntryOnce(t *testing.T) {
 	if !slices.Equal(carried, committed) {
 		t.Fatalf("flow entry ids of the published states, in order: got %d ids, want the %d committed ids each once in order (first published %v, first committed %v)",
 			len(carried), len(committed), carried[:min(3, len(carried))], committed[:3])
+	}
+}
+
+func TestFlowEntriesBesideAFullAdmissionBlockEachFitOneStateMessage(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	const target = "99999999999999999999999999999999"
+	hours, ok := new(big.Int).SetString(target, 10)
+	if !ok || len(target) != 32 {
+		t.Fatalf("the case's target %q is no decimal of 32 characters", target)
+	}
+	limit := new(big.Int).Quo(new(big.Int).Mul(hours, big.NewInt(math.MaxInt32)), big.NewInt(24)).String()
+	repo := strings.Repeat("o", 39) + "/" + strings.Repeat("n", 100)
+	reasons := []string{"merges-before-record", "repository-unread", "runs-before-record", "repository-unfilled", "repository-change-pending",
+		"record-behind-dispatch", "listed-write-owed", "own-write-pending", "reconcile-owed"}
+	runID := int64(math.MaxInt64)
+	entries := make([]record.FlowEntry, 3)
+	smallest := math.MaxInt
+	for i := range entries {
+		entries[i] = record.FlowEntry{ID: math.MaxInt64 - 2 + int64(i), At: time.Date(2026, 12, 25, 23, 59, 59, 999999000, time.UTC), Kind: "start",
+			Issue: "LEGION-2147483647", RunID: &runID, Repo: repo, InFlight: math.MaxInt32, Delivered: math.MaxInt32, TargetHours: new(target),
+			Limit: new(limit), HoldsOn: true, Reasons: reasons, Resume: true}
+		encoded, err := json.Marshal(entries[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size := stateCarried(encoded); size >= 2048 {
+			t.Fatalf("a flow entry of the largest values a configuration allows takes %d bytes as the envelope carries it, want under 2 KB", size)
+		}
+		smallest = min(smallest, stateCarried(encoded))
+	}
+	const waiting = "LEGION-1000000"
+	block := record.AdmissionBlock{Cap: 1}
+	empty, err := json.Marshal(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrap := stateCarried([]byte(`,"flowEntries":[]`))
+	block.Waiting = slices.Repeat([]string{waiting}, (stateevent.AdmissionBound-wrap-stateCarried(empty))/stateCarried([]byte(`"`+waiting+`",`)))
+	bare, err := json.Marshal(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room := stateevent.AdmissionBound - wrap - stateCarried(bare); room < 0 || room >= smallest {
+		t.Fatalf("the admission block leaves %d bytes under the admission bound of %d, want 0 to %d, less than one entry: the case tests nothing",
+			room, stateevent.AdmissionBound, smallest-1)
+	}
+	block.FlowEntries = entries
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+		_, err := r.records.QueueAdmissionBlock(ctx, tx, "LEGION", block)
+		return err
+	})
+	r.drain(t)
+	published := r.publisher.publishes()
+	var carried []int64
+	for i, state := range statesPublished(t, r.publisher, 0) {
+		encoded, err := json.Marshal(published[i].payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := stateCarried(encoded)
+		t.Logf("state message %d (%s) takes %d bytes as the envelope carries it", i, state.summary, size)
+		if size > stateMessageBound {
+			t.Fatalf("state message %d (%s) takes %d bytes as the envelope carries it, past the bound of %d", i, state.summary, size, stateMessageBound)
+		}
+		for _, event := range state.events {
+			if event.Kind != "admission" {
+				continue
+			}
+			var value struct{ FlowEntries []struct{ ID int64 } }
+			if err := json.Unmarshal(event.Admission, &value); err != nil {
+				t.Fatal(err)
+			}
+			admission := stateCarried(event.Admission)
+			t.Logf("admission event %d carries %d flow entries in %d bytes", event.Seq, len(value.FlowEntries), admission)
+			if admission > stateevent.AdmissionBound && len(value.FlowEntries) > 1 {
+				t.Fatalf("admission event %d carries %d flow entries in %d bytes, past the admission bound of %d: a row takes an entry past the bound only when its block alone leaves no room for one",
+					event.Seq, len(value.FlowEntries), admission, stateevent.AdmissionBound)
+			}
+			for _, entry := range value.FlowEntries {
+				carried = append(carried, entry.ID)
+			}
+		}
+	}
+	if want := []int64{entries[0].ID, entries[1].ID, entries[2].ID}; !slices.Equal(carried, want) {
+		t.Fatalf("flow entry ids of the published states, in order: got %v, want %v, each once in order", carried, want)
 	}
 }
 
