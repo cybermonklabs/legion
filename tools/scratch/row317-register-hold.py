@@ -269,12 +269,14 @@ def traced_link(argv, env, cwd, stderr_path, sites, max_hold):
     if not os.WIFSTOPPED(status):
         sys.exit(f"the traced zig did not stop at its exec (status {status:#x}): {open(stderr_path).read().strip()}")
     ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACECLONE | PTRACE_O_EXITKILL)
-    store, ret = sites["store_head"], sites["ret"]
+    store, ret, entry = sites["store_head"], sites["ret"], sites["register_target"]
     original = {store: poke_byte(pid, store, 0xCC), ret: poke_byte(pid, ret, 0xCC)}
+    entry_byte = poke_byte(pid, entry, 0xCC)
     t0 = time.monotonic()
     events = []
     held = None
     released = False
+    entries_logged = 0
 
     def log(msg):
         events.append(f"+{time.monotonic() - t0:6.2f}s {msg}")
@@ -337,6 +339,18 @@ def traced_link(argv, env, cwd, stderr_path, sites, max_hold):
                 release("another thread finished registering x86-64")
             regs.rip = ptrace(PTRACE_PEEKDATA, tid, regs.rsp)
             regs.rsp += 8
+            setregs(tid, regs)
+            ptrace(PTRACE_CONT, tid)
+        elif at == entry:
+            if (held and tid != held[0]) or (released and entries_logged < 6):
+                entries_logged += 1
+                when = f"while thread {held[0]} is held" if held else "after the hold"
+                log(f"thread {tid} enters RegisterTarget for {name(regs.rdi)} {when}")
+                if released and entries_logged >= 6:
+                    poke_byte(tid, entry, entry_byte)
+            regs.rsp -= 8
+            ptrace(PTRACE_POKEDATA, tid, regs.rsp, regs.rbp)
+            regs.rip = entry + 1
             setregs(tid, regs)
             ptrace(PTRACE_CONT, tid)
         else:
