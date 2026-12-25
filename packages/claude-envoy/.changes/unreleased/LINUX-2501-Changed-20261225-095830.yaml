@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  With Dispatch on, codex-envoy denies Codex's `request_user_input` and `request_user_input_async`
+  before they run, and its side-question app server starts without them, so the agent asks a person
+  with `dispatch ask`. With Dispatch off, the tools stay.
+time: 2026-12-25T09:58:30Z
+custom:
+    Issue: LINUX-2501

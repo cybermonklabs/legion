@@ -29,6 +29,9 @@ register.
 Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
 the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
 tools, but Codex runs none of its hooks again, so restart that session.
+With Dispatch on, a `PreToolUse` hook denies Codex's `request_user_input` and
+`request_user_input_async`, so the agent asks a person with `dispatch ask`; a session whose hooks
+Codex does not run keeps them.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion

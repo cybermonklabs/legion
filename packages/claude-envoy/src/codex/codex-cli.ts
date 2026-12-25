@@ -150,7 +150,15 @@ export function askSideQuestion(
   return new Promise((resolve, reject) => {
     const child = spawn(
       command.executable,
-      ["app-server", "--disable", "plugins", "--disable", "hooks"],
+      [
+        "-c",
+        "tools.experimental_request_user_input.enabled=false",
+        "app-server",
+        "--disable",
+        "plugins",
+        "--disable",
+        "hooks",
+      ],
       { env: childEnv(command), stdio: ["pipe", "pipe", "pipe"] },
     )
     let settled = false
