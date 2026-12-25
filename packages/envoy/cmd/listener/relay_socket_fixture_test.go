@@ -9,17 +9,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"runtime"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -79,7 +78,13 @@ type relaySocketRigConfig struct {
 	budget, callerBudget      int64
 	closeGrace                time.Duration
 	writeWait                 time.Duration
+	flushWait                 time.Duration
 	held                      *heldWrites
+	socketClock               *clocktest.Fake
+	controlWrites             *controlWrites
+	checkContext              func() (context.Context, context.CancelFunc)
+	upgradeWait               time.Duration
+	brokerHTTP                *http.Client
 	newExpiryTimer            func(time.Duration) clock.Timer
 	connectOptions            []bus.ConnectOption
 }
@@ -120,8 +125,32 @@ func withWriteWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.writeWait = wait }
 }
 
+func withFlushWait(wait time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.flushWait = wait }
+}
+
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
+}
+
+func withSocketClock(fake *clocktest.Fake) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.socketClock = fake }
+}
+
+func withControlWrites(rec *controlWrites) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.controlWrites = rec }
+}
+
+func withCheckContext(f func() (context.Context, context.CancelFunc)) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.checkContext = f }
+}
+
+func withUpgradeWait(wait time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.upgradeWait = wait }
+}
+
+func withBrokerHTTP(client *http.Client) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.brokerHTTP = client }
 }
 
 func withExpiryTimer(newTimer func(time.Duration) clock.Timer) relaySocketRigOption {
@@ -177,6 +206,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
 		Now:       clock.now,
+		HTTP:      config.brokerHTTP,
 		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
@@ -213,6 +243,21 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	}
 	if config.writeWait > 0 {
 		sockets.writeWait = config.writeWait
+	}
+	if config.flushWait > 0 {
+		sockets.flushWait = config.flushWait
+	}
+	if config.socketClock != nil {
+		sockets.clock = config.socketClock
+	}
+	if config.controlWrites != nil {
+		sockets.writeControl = config.controlWrites.write
+	}
+	if config.checkContext != nil {
+		sockets.checkContext = config.checkContext
+	}
+	if config.upgradeWait > 0 {
+		sockets.upgrader.HandshakeTimeout = config.upgradeWait
 	}
 	sockets.now = clock.now
 	routes := http.NewServeMux()
@@ -254,7 +299,7 @@ func (rig *relaySocketRig) upgradeHeader(t *testing.T, session, token string) ht
 
 func (rig *relaySocketRig) dialAs(t *testing.T, session string, header http.Header, subprotocols ...string) (*relaySocketClient, *http.Response, error) {
 	t.Helper()
-	dialer := websocket.Dialer{Subprotocols: subprotocols, HandshakeTimeout: 5 * time.Second}
+	dialer := websocket.Dialer{Subprotocols: subprotocols, HandshakeTimeout: testwait.UntilGiveUp(t)}
 	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(rig.server.URL, "http")+relaySocketPath(session), header)
 	if err != nil {
 		return nil, response, err
@@ -322,29 +367,51 @@ type relaySocketClient struct {
 	pongs   chan time.Time
 	closed  chan error
 	writeMu sync.Mutex
+	giveUp  context.Context
 }
 
 func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClient {
 	t.Helper()
-	client := &relaySocketClient{t: t, conn: conn, frames: make(chan relayFrameRead, 64), pongs: make(chan time.Time, 8), closed: make(chan error, 1)}
+	client := &relaySocketClient{t: t, conn: conn, frames: make(chan relayFrameRead, 64), pongs: make(chan time.Time, 8), closed: make(chan error, 1), giveUp: testwait.Context(t)}
+	stopping := make(chan struct{})
+	stopped := make(chan struct{})
 	conn.SetPongHandler(func(string) error {
-		client.pongs <- time.Now()
-		return nil
+		select {
+		case client.pongs <- time.Now():
+			return nil
+		case <-stopping:
+			return net.ErrClosed
+		}
 	})
-	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(func() {
+		close(stopping)
+		_ = conn.Close()
+		joinWorker(t, "the relay socket client's reader to stop", stopped)
+	})
 	go func() {
+		defer close(stopped)
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
-				client.closed <- err
+				select {
+				case client.closed <- err:
+				case <-stopping:
+				}
 				return
 			}
 			frame := relayFrameRead{raw: string(data)}
 			if err := json.Unmarshal(data, &frame); err != nil {
-				client.closed <- err
+				select {
+				case client.closed <- err:
+				case <-stopping:
+				}
 				return
 			}
-			client.frames <- frame
+			select {
+			case client.frames <- frame:
+			case <-stopping:
+				return
+			}
 		}
 	}()
 	return client
@@ -390,11 +457,16 @@ func (c *relaySocketClient) sub(sid int, subject string) {
 	c.send(map[string]any{"op": "sub", "sid": sid, "subject": subject})
 }
 
+func (c *relaySocketClient) subscribed(sid int, subject string) {
+	c.t.Helper()
+	c.sub(sid, subject)
+	c.ping()
+	testwait.Receive(c.t, "the pong to the ping sent after sub "+strconv.Itoa(sid)+" of "+subject, c.pongs)
+}
+
 func (c *relaySocketClient) subscribeOwn(session string) {
 	c.t.Helper()
-	c.sub(1, bus.DeliverSubject(session))
-	c.ping()
-	<-c.pongs
+	c.subscribed(1, bus.DeliverSubject(session))
 }
 
 func (c *relaySocketClient) pub(subject, data string) {
@@ -404,11 +476,22 @@ func (c *relaySocketClient) pub(subject, data string) {
 
 func (c *relaySocketClient) ping() {
 	c.t.Helper()
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
+	if err := c.pingInWait(); err != nil {
 		c.t.Fatalf("send a ping: %v", err)
 	}
+}
+
+func (c *relaySocketClient) pingInWait() error {
+	c.t.Helper()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(testwait.UntilGiveUp(c.t))); err != nil {
+		if testwait.UntilGiveUp(c.t) <= 0 {
+			return err
+		}
+		c.t.Fatalf("send a ping: %v", err)
+	}
+	return nil
 }
 
 func (c *relaySocketClient) next(within time.Duration) relayFrameRead {
@@ -427,6 +510,9 @@ func (c *relaySocketClient) next(within time.Duration) relayFrameRead {
 			c.closed <- err
 			return frame
 		default:
+		}
+		if testwait.PastGiveUp(c.giveUp) {
+			c.t.Fatalf("the next frame: gave up at the test's give-up; the socket closed past it: %v", err)
 		}
 		c.t.Fatalf("the socket closed (%v) before a frame arrived", err)
 	case <-time.After(within):
@@ -458,6 +544,9 @@ func (c *relaySocketClient) closeCode(within time.Duration) (int, string) {
 	case err := <-c.closed:
 		var closed *websocket.CloseError
 		if !errors.As(err, &closed) {
+			if testwait.PastGiveUp(c.giveUp) {
+				c.t.Fatalf("the socket's close frame: gave up at the test's give-up; the socket closed past it: %v", err)
+			}
 			c.t.Fatalf("the socket ended with %v, not a close frame", err)
 		}
 		return closed.Code, closed.Text
@@ -473,6 +562,9 @@ func (c *relaySocketClient) stillOpen(window time.Duration, what string) {
 	c.t.Helper()
 	select {
 	case err := <-c.closed:
+		if testwait.PastGiveUp(c.giveUp) {
+			c.t.Fatalf("%s: gave up at the test's give-up; the socket closed past it: %v", what, err)
+		}
 		c.t.Fatalf("%s: the socket closed within %s (%v), want it open", what, window, err)
 	case <-time.After(window):
 	}
@@ -497,38 +589,28 @@ func (f relayFrameRead) data(t *testing.T) []byte {
 
 func (rig *relaySocketRig) openSocket(t *testing.T, session string) *relaySocket {
 	t.Helper()
-	var found *relaySocket
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
+	return testwait.Until(t, "the replica to hold an open socket of "+session, func() (*relaySocket, bool) {
 		rig.sockets.mu.Lock()
 		defer rig.sockets.mu.Unlock()
 		for socket := range rig.sockets.open[session] {
 			if socket.conn != nil {
-				found = socket
-				return true
+				return socket, true
 			}
 		}
-		return false
-	}) {
-		t.Fatalf("the replica holds no open socket of %s", session)
-	}
-	return found
+		return nil, false
+	})
 }
 
 func (socket *relaySocket) awaitSubscription(t *testing.T) *natsgo.Subscription {
 	t.Helper()
-	var held *natsgo.Subscription
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
+	return testwait.Until(t, "the socket of "+socket.session+" to take a subscription", func() (*natsgo.Subscription, bool) {
 		socket.subsMu.Lock()
 		defer socket.subsMu.Unlock()
 		for _, sub := range socket.subs {
-			held = sub
-			return true
+			return sub, true
 		}
-		return false
-	}) {
-		t.Fatalf("the socket of %s took no subscription", socket.session)
-	}
-	return held
+		return nil, false
+	})
 }
 
 func (rig *relaySocketRig) holds(session string) int {
@@ -550,6 +632,7 @@ func relayFrameReceipt(session string) string {
 func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) *natsgo.Msg {
 	t.Helper()
 	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
 	if header == nil {
 		header = natsgo.Header{}
 	}
@@ -564,7 +647,7 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 	if err := conn.PublishMsg(msg); err != nil {
 		t.Fatalf("publish a frame for %s: %v", session, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frame for %s: %v", session, err)
 	}
 	return msg
@@ -572,7 +655,7 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 
 func (rig *relaySocketRig) dialStalled(t *testing.T, session, token string) (*websocket.Conn, *relaySocket) {
 	t.Helper()
-	return rig.dialSubscribed(t, session, token, &websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second})
+	return rig.dialSubscribed(t, session, token, &websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)})
 }
 
 func (rig *relaySocketRig) dialSubscribed(t *testing.T, session, token string, dialer *websocket.Dialer) (*websocket.Conn, *relaySocket) {
@@ -590,180 +673,24 @@ func (rig *relaySocketRig) dialSubscribed(t *testing.T, session, token string, d
 	return conn, socket
 }
 
-type countedConn struct {
-	net.Conn
-	read atomic.Int64
-}
-
-func (c *countedConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	c.read.Add(int64(n))
-	return n, err
-}
-
 func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*websocket.Conn, *countedConn, *relaySocket) {
 	t.Helper()
-	var counted *countedConn
-	dialer := &websocket.Dialer{
-		Subprotocols:     []string{relaySubprotocol},
-		HandshakeTimeout: 5 * time.Second,
-		NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			counted = &countedConn{Conn: conn}
-			return counted, nil
-		},
-	}
+	dialer, counted := countingDialer(testwait.UntilGiveUp(t))
 	conn, socket := rig.dialSubscribed(t, session, token, dialer)
-	return conn, counted, socket
-}
-
-type heldWrites struct {
-	mu        sync.Mutex
-	gate      chan struct{}
-	waiting   atomic.Int32
-	deadlines bool
-}
-
-func (held *heldWrites) listen(listener net.Listener) net.Listener {
-	return heldListener{Listener: listener, held: held}
-}
-
-func (held *heldWrites) hold(t *testing.T) {
-	t.Helper()
-	held.mu.Lock()
-	defer held.mu.Unlock()
-	if held.gate == nil {
-		held.gate = make(chan struct{})
-	}
-	t.Cleanup(held.release)
-}
-
-func (held *heldWrites) release() {
-	held.mu.Lock()
-	defer held.mu.Unlock()
-	if held.gate != nil {
-		close(held.gate)
-		held.gate = nil
-	}
-}
-
-func (held *heldWrites) waitHeld(t *testing.T, what string) {
-	t.Helper()
-	testwait.Until(t, what, func() (int32, bool) {
-		waiting := held.waiting.Load()
-		return waiting, waiting > 0
-	})
-}
-
-func (held *heldWrites) current() chan struct{} {
-	held.mu.Lock()
-	defer held.mu.Unlock()
-	return held.gate
-}
-
-type heldListener struct {
-	net.Listener
-	held *heldWrites
-}
-
-func (l heldListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return conn, err
-	}
-	return &heldConn{Conn: conn, held: l.held}, nil
-}
-
-type heldConn struct {
-	net.Conn
-	held     *heldWrites
-	mu       sync.Mutex
-	deadline time.Time
-}
-
-func (c *heldConn) SetDeadline(at time.Time) error {
-	c.setWriteDeadline(at)
-	return c.Conn.SetDeadline(at)
-}
-
-func (c *heldConn) SetWriteDeadline(at time.Time) error {
-	c.setWriteDeadline(at)
-	return c.Conn.SetWriteDeadline(at)
-}
-
-func (c *heldConn) setWriteDeadline(at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.deadline = at
-}
-
-func (c *heldConn) Write(p []byte) (int, error) {
-	if gate := c.held.current(); gate != nil {
-		if c.held.deadlines {
-			return c.writeByDeadline(gate, p)
-		}
-		reached := time.Now()
-		c.held.waiting.Add(1)
-		<-gate
-		c.held.waiting.Add(-1)
-		c.mu.Lock()
-		deadline := c.deadline
-		c.mu.Unlock()
-		if !deadline.IsZero() {
-			if err := c.Conn.SetWriteDeadline(deadline.Add(time.Since(reached))); err != nil {
-				return 0, err
-			}
-		}
-	}
-	return c.Conn.Write(p)
-}
-
-func (c *heldConn) writeByDeadline(gate chan struct{}, p []byte) (int, error) {
-	c.mu.Lock()
-	deadline := c.deadline
-	c.mu.Unlock()
-	var expired <-chan time.Time
-	if !deadline.IsZero() {
-		timer := time.NewTimer(time.Until(deadline))
-		defer timer.Stop()
-		expired = timer.C
-	}
-	c.held.waiting.Add(1)
-	select {
-	case <-gate:
-		c.held.waiting.Add(-1)
-		return c.Conn.Write(p)
-	case <-expired:
-		c.held.waiting.Add(-1)
-		return 0, &net.OpError{Op: "write", Net: c.LocalAddr().Network(), Source: c.LocalAddr(), Addr: c.RemoteAddr(), Err: os.ErrDeadlineExceeded}
-	}
-}
-
-func awaitControlWriteWaiting(t *testing.T, what string) {
-	t.Helper()
-	testwait.Until(t, what, func() (string, bool) {
-		buf := make([]byte, 1<<20)
-		n := runtime.Stack(buf, true)
-		for n == len(buf) {
-			buf = make([]byte, 2*len(buf))
-			n = runtime.Stack(buf, true)
-		}
-		for _, goroutine := range strings.Split(string(buf[:n]), "\n\n") {
-			header, _, _ := strings.Cut(goroutine, "\n")
-			if strings.Contains(header, "[select") && strings.Contains(goroutine, "gorilla/websocket.(*Conn).WriteControl(") {
-				return header, true
-			}
-		}
-		return "no goroutine waits in WriteControl", false
-	})
+	return conn, counted(), socket
 }
 
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
+	if err := publishFlood(t, url, session, n).FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the frames: %v", err)
+	}
+}
+
+func publishFlood(t *testing.T, url, session string, n int) *natsgo.Conn {
+	t.Helper()
 	publisher := testnats.Connect(t, url)
+	t.Cleanup(publisher.Close)
 	data := bytes.Repeat([]byte("x"), 512<<10)
 	header := natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for i := range n {
@@ -771,7 +698,5 @@ func flood(t *testing.T, url, session string, n int) {
 			t.Fatalf("publish frame %d: %v", i, err)
 		}
 	}
-	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the frames: %v", err)
-	}
+	return publisher
 }

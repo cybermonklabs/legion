@@ -180,8 +180,16 @@ func deliverSubjectOf(t *testing.T, client *bus.Client, durable string) string {
 
 func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	t.Helper()
+	failIfReturnedWithin(context.Background(), t, call, what, answered)
+}
+
+func failIfReturnedWithin[A any](ctx context.Context, t *testing.T, call, what string, answered <-chan A) {
+	t.Helper()
 	select {
 	case answer := <-answered:
+		if testwait.PastGiveUp(ctx) {
+			return
+		}
 		t.Fatalf("%s returned before %s, and answered %+v", call, what, answer)
 	default:
 	}
@@ -285,11 +293,15 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	if returned.IsValid() {
 		t.Fatal("the handle SubscribeCore returned is still valid after its connection closed; the test proves nothing")
 	}
+	flushes := testwait.Context(t)
 	waitFor(t, "the replacement core subscription to deliver", func() bool {
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := publisher.FlushWithContext(flushes); err != nil {
+			if testwait.PastGiveUp(flushes) {
+				return false
+			}
 			t.Fatalf("flush: %v", err)
 		}
 		return received.Load() > 0
@@ -314,11 +326,15 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	}
 
 	client.Conn.Close()
+	flushes := testwait.Context(t)
 	waitFor(t, "core role subscription to recover beside a durable that refuses the bind", func() bool {
 		if err := publisher.Publish("notifications.role.held-durable", []byte("recovered")); err != nil {
 			t.Fatalf("publish to the core role lane: %v", err)
 		}
-		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := publisher.FlushWithContext(flushes); err != nil {
+			if testwait.PastGiveUp(flushes) {
+				return false
+			}
 			t.Fatalf("flush the core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -579,6 +595,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 
 	logs := clientLogs.fromHere()
 	proxy.arm("$JS.API.CONSUMER.INFO.")
+	giveUp := testwait.Context(t)
 	go func() {
 		_, err := client.Subscribe("", func(msg *natsgo.Msg) {
 			if msg.Subject == markerSubject {
@@ -589,7 +606,9 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 			_ = msg.Ack()
 		}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 		bindReturned.Store(true)
-		bound <- err
+		if err == nil || !testwait.PastGiveUp(giveUp) {
+			bound <- err
+		}
 	}()
 	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
 		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)

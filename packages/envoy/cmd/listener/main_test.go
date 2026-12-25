@@ -1032,6 +1032,7 @@ func TestSessionHealthFields_PopulatedAfterReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	if err := sessions.Put("ses_health", session.SessionEntry{SelfSubscribed: true, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
@@ -1171,6 +1172,7 @@ func setupAdminTestRegistry(t *testing.T, interests map[string][]string) *store.
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	for sessionID, topics := range interests {
 		allTopics := append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...)
 		if _, err := registry.Upsert(store.Interest{
@@ -1191,6 +1193,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	if _, err := registry.Upsert(store.Interest{SessionID: "ses_known", MachineID: "test-machine", Dir: "/test"},
 		[]string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
 		t.Fatalf("failed to upsert interest: %v", err)
@@ -1199,6 +1202,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
 	get := func(sessionID string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
@@ -1288,6 +1292,7 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now)}, options...)...)
 	if err != nil {
@@ -1413,6 +1418,7 @@ func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, intere
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
@@ -1421,6 +1427,7 @@ func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, intere
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	interestKV, err := client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
@@ -1487,10 +1494,12 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if _, err := registry.Upsert(store.Interest{
 		SessionID: "ses_titled",
 		MachineID: "test-machine",
@@ -2386,10 +2395,12 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	caches := listenerCaches(registry, sessions, nil, nil)
 	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
 		return rewatchListenerKVWatchers(ctx, conn, caches)
@@ -2594,6 +2605,7 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 	if err != nil {
 		t.Fatalf("open the claimant's session registry: %v", err)
 	}
+	t.Cleanup(claimant.StopWatch)
 	if err := claimant.Put(holderID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the holder: %v", err)
 	}
@@ -3187,6 +3199,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
 		session.WithSessionReplicas(1),
@@ -3196,6 +3209,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
@@ -3515,14 +3529,19 @@ func TestHealthzConsumerLag(t *testing.T) {
 			}
 		}
 		want := fmt.Sprintf("%d awaiting acknowledgement and %d pending", observation.ackPending, observation.pending)
+		var last *natsgo.ConsumerInfo
 		before := testwait.Until(t, observation.name+": the route's durable to hold "+want, func() (*natsgo.ConsumerInfo, bool) {
 			info, err := client.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
 			if err != nil {
+				if testwait.PastGiveUp(ctx) {
+					return last, false
+				}
 				t.Fatalf("%s: read the route's durable before /healthz: %v", observation.name, err)
 			}
 			if info == nil {
 				t.Fatalf("%s: the read of the route's durable before /healthz answered no info", observation.name)
 			}
+			last = info
 			return info, info.NumAckPending == observation.ackPending && info.NumPending == observation.pending
 		})
 		if observation.breakView {
@@ -3663,10 +3682,12 @@ func TestCheckSelfHealth_HealthyReturnsNil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(time.Minute))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err != nil {
 		t.Fatalf("healthy probe should not error: %v", err)
 	}
@@ -3679,10 +3700,12 @@ func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(time.Minute))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 
 	bustest.Close(t, client)
 
@@ -3913,6 +3936,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	registryConn.Close()
 	if err := registry.Ping(); err == nil {
@@ -3934,6 +3958,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 	if err != nil {
 		t.Fatalf("open the registry as another listener: %v", err)
 	}
+	t.Cleanup(other.StopWatch)
 	if _, err := other.Upsert(store.Interest{SessionID: "ses_after_move", MachineID: "other-listener"}, []string{"notifications.agent.ses_after_move"}); err != nil {
 		t.Fatalf("subscribe through another listener: %v", err)
 	}
@@ -3963,6 +3988,7 @@ func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	watcherConn.Close()
 	testwait.Eventually(t, "the session watcher to end once its connection closed", func() bool {
@@ -4335,6 +4361,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {

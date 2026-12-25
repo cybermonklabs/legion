@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,14 +28,18 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("restart %d: open the interest registry as another listener: %v", round, err)
 		}
+		t.Cleanup(registry.StopWatch)
 		sessionID := writerSession(round)
 		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "other-listener"}, []string{"notifications.agent." + sessionID}); err != nil {
 			t.Fatalf("restart %d: subscribe through another listener: %v", round, err)
 		}
 		writer.Close()
-		testwait.Until(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() (bool, bool) {
-			listed := listsInterest(t, ctx, listener.port, sessionID)
-			return listed, listed
+		testwait.Until(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() (string, bool) {
+			listed, err := listsInterest(t, ctx, listener.port, sessionID)
+			if err != nil {
+				return "the last read failed: " + err.Error(), false
+			}
+			return "the last answer did not list " + sessionID, listed
 		})
 	}
 	subscribe(0)
@@ -47,18 +52,29 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 			return output, strings.Count(output, "envoy nats reconnected") >= restart
 		})
 
-		kept := func() {
+		kept := func() error {
 			for round := range restart {
-				if id := writerSession(round); !listsInterest(t, ctx, listener.port, id) {
+				id := writerSession(round)
+				listed, err := listsInterest(t, ctx, listener.port, id)
+				if err != nil {
+					if testwait.PastGiveUp(ctx) {
+						return fmt.Errorf("the read of the interest cache for %s had no answer by the give-up: %w", id, err)
+					}
+					t.Fatalf("restart %d: read the interest cache for %s: %v", restart, id, err)
+				}
+				if !listed {
 					t.Fatalf("restart %d: while its bucket was read again, the interest cache stopped listing %s, written before the restart", restart, id)
 				}
 			}
+			return nil
 		}
 		warmUp := interestWarmUp(t, listener, restart+1, kept)
 		if warmUp["outcome"] != "completed" || warmUp["entries"] != float64(restart) || warmUp["delete_markers"] != float64(0) {
 			t.Fatalf("restart %d: the interest cache's warm-up after the reconnect = %v, want a completed read of the whole bucket, its %d interests and no delete markers", restart, warmUp, restart)
 		}
-		kept()
+		if err := kept(); err != nil {
+			t.Fatalf("restart %d: after the warm-up, %v", restart, err)
+		}
 
 		subscribe(restart)
 	}
@@ -75,11 +91,13 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 	}
 }
 
-func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func()) map[string]any {
+func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func() error) map[string]any {
 	t.Helper()
 	var warmUp map[string]any
 	testwait.Until(t, "the listener's interest registry warm-up line "+strconv.Itoa(n), func() (string, bool) {
-		while()
+		if err := while(); err != nil {
+			return err.Error(), false
+		}
 		output := p.Output.String()
 		seen := 0
 		for line := range strings.SplitSeq(output, "\n") {
@@ -96,7 +114,7 @@ func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func()) map[s
 	return warmUp
 }
 
-func listsInterest(t *testing.T, ctx context.Context, port int, sessionID string) bool {
+func listsInterest(t *testing.T, ctx context.Context, port int, sessionID string) (bool, error) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/", nil)
 	if err != nil {
@@ -105,17 +123,20 @@ func listsInterest(t *testing.T, ctx context.Context, port int, sessionID string
 	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("GET /v1/interests/ answered %d", response.StatusCode)
+	}
 	var interests []store.Interest
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&interests) != nil {
-		return false
+	if err := json.NewDecoder(response.Body).Decode(&interests); err != nil {
+		return false, fmt.Errorf("decode GET /v1/interests/'s answer: %w", err)
 	}
 	for _, interest := range interests {
 		if interest.SessionID == sessionID {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }

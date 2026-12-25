@@ -65,6 +65,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			t.Cleanup(registrar.StopWatch)
 			sessions = registrar
 		}
 		if err := sessions.Put(target, entry); err != nil {

@@ -43,6 +43,7 @@ func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
@@ -483,9 +484,14 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 	}
 
 	server.Restart(t, listenerGrant())
+	last := "no call was answered"
 	testwait.Until(t, "the registry PUT to answer 200 after the grant and reconnect", func() (string, bool) {
-		status, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", entry)
-		return fmt.Sprintf("%d %s", status, answer), status == http.StatusOK
+		status, answer, gaveUp := doInWait(t, listenerRequest(t, ctx, listener.port, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", entry))
+		if gaveUp != nil {
+			return fmt.Sprintf("%s; the next call had no answer by the give-up: %v", last, gaveUp), false
+		}
+		last = fmt.Sprintf("%d %s", status, answer)
+		return last, status == http.StatusOK
 	})
 	status, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
 	if ids := legionIDs(t, answer); status != http.StatusOK || !slices.Equal(ids, []string{"ses-tester"}) {

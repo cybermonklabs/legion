@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -91,8 +92,12 @@ func fixedConsumerName(t *testing.T, sessionID string) string {
 
 func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID string) {
 	t.Helper()
+	last := "no call was answered"
 	testwait.Until(t, fmt.Sprintf("the listener on port %d to list %s as registered through %s", p.port, sessionID, machineID), func() (string, bool) {
-		status, body := callListener(t, p.port, http.MethodGet, "/v1/sessions", "")
+		status, body, gaveUp := callListenerInWait(t, p.port, http.MethodGet, "/v1/sessions", "")
+		if gaveUp != nil {
+			return fmt.Sprintf("%s; the next call had no answer by the give-up: %v", last, gaveUp), false
+		}
 		var listed []struct {
 			SessionID string `json:"session_id"`
 			MachineID string `json:"machine_id"`
@@ -104,7 +109,8 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 				}
 			}
 		}
-		return fmt.Sprintf("%d %s", status, body), false
+		last = fmt.Sprintf("%d %s", status, body)
+		return last, false
 	})
 }
 
@@ -132,6 +138,9 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	transport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 	var sent int
 	var retryAt time.Time
 	last := "no call was answered"
@@ -146,9 +155,9 @@ func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
 		}
 		post.Header.Set("Authorization", "Bearer "+listenerTestToken)
 		post.Header.Set("Content-Type", "application/json")
-		response, err := http.DefaultClient.Do(post)
+		response, err := client.Do(post)
 		if err != nil {
-			if ctx.Err() != nil {
+			if testwait.PastGiveUp(ctx) {
 				return fmt.Sprintf("%s (call %d had no answer by then: %v)", last, sent, err), false
 			}
 			t.Fatalf("call %d of %s: %v", sent, what, err)
@@ -156,6 +165,9 @@ func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
 		answer, err := io.ReadAll(response.Body)
 		_ = response.Body.Close()
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return fmt.Sprintf("%s (call %d's answer was cut off by then: %v)", last, sent, err), false
+			}
 			t.Fatalf("call %d of %s: read the answer: %v", sent, what, err)
 		}
 		if response.StatusCode == http.StatusOK {

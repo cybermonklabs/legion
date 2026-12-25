@@ -1,0 +1,5 @@
+kind: Fixed
+body: A publish window's send or request (PublishAsync, PublishStoredAsync and Request of the bus's WindowUntil) whose deadline passes while its size check reads the server's max payload answers ErrWindowDeadline, not ErrTooLarge, so the Dispatch outbox stops its batch and counts nothing, as for any send past the window's deadline. The window reads its deadline again once that read answers and before the check's verdict; nats.go's connection lock can hold the read past the deadline.
+time: 2026-12-18T23:50:00Z
+custom:
+    Issue: INFRA-8446
