@@ -103,7 +103,6 @@
 ["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]	300
 ["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]	300
 ["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]	300
-["TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished"]	300
 ["TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim"]	300
 ["TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker"]	300
 ["TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped"]	300
@@ -125,9 +124,7 @@
 ["TestAListedChildHoldsItsParentAndAParkedOneDoesNot"]	300
 ["TestAListedFactsPassPaysTheOwedCountItRead"]	300
 ["TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept"]	300
-["TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsReset"]	300
 ["TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn"]	300
-["TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass"]	300
 ["TestAMergeDecisionRejectsPossibleRenameLoss"]	300
 ["TestAMergeWhileTheTreeLingersStandsTheChildInVerifying"]	300
 ["TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves"]	300
@@ -193,7 +190,6 @@
 ["TestAReadmissionEndsAnOpenRetroAfterAClose"]	300
 ["TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept"]	300
 ["TestAReadmissionKeepsTheDocumentOfTheApprovalItKeeps"]	300
-["TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt"]	300
 ["TestAReadmittedOrphanCarriesEachTasksPullRequest"]	300
 ["TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport"]	300
 ["TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain"]	300
@@ -239,7 +235,6 @@
 ["TestAResumedRootIsNotSentBackByAClaimEventOrAMemberLeave"]	300
 ["TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow"]	300
 ["TestARetainedRootEventIsNeverAdmittedWithoutItsRepository"]	300
-["TestARetiredWorkersSlotIsNotRepaired"]	300
 ["TestARetractionThatOpensAnotherAskKeepsTheRootWaiting"]	300
 ["TestARetriedRowTellsTheArchitectEachKeptDecisionOnce"]	300
 ["TestAReturnFromAcceptingToReviewingWaitsForASlot"]	300
@@ -394,7 +389,6 @@
 ["TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot"]	300
 ["TestControllerTickNamesABackgroundStalledWorkerByTheStartOfItsStretch"]	300
 ["TestControllerTickNamesTheSilentIssues"]	300
-["TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits"]	300
 ["TestEachPathThatOpensAGenerationSaysItsPlan"]	300
 ["TestEachRepairStartsTheStepOfItsOwnClaimAndRow"]	300
 ["TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject"]	300
@@ -459,13 +453,6 @@
 ["TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts"]	300
 ["TestReadmissionStartsTheTreesMidPhaseChildren"]	300
 ["TestReadmissionWaitsForTheLabel"]	300
-["TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst"]	300
-["TestReadmittedMembersComeBackWhenTheGateOpensFirst"]	300
-["TestReadmittedMembersOfACleanedTreeWaitForThePromotion"]	300
-["TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime"]	300
-["TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResume"]	300
-["TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease"]	300
-["TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel"]	300
 ["TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing"]	300
 ["TestReconcileAdmitsOnlyLabeledRoots"]	300
 ["TestReconcileAnswersEachSummaryOlderThanAnAppliedFact"]	300
@@ -494,9 +481,7 @@
 ["TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay"]	300
 ["TestSlotKeptFromApprovalToMerge"]	300
 ["TestSlotPerPhase"]	300
-["TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange"]	300
 ["TestStrandedMergedChildrenUseTheContinuation"]	300
-["TestStrandedNamesAFailedRootArchitectWhoseStartOfTheTreesRunAStopOfTheRootsGenerationUndoes"]	300
 ["TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree"]	300
 ["TestTheAdmissionPassLeavesTheseParentsWhereTheyStand"]	300
 ["TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"]	300
@@ -569,7 +554,6 @@
 ["TestTheResumeUnderGateOffSaysNoPersonApproved"]	300
 ["TestTheResumesPassPromotesAndQueuesNoTickNotice"]	300
 ["TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch"]	300
-["TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote"]	300
 ["TestTheReturnStartsTheHeldPhaseOrTesting"]	300
 ["TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty"]	300
 ["TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent"]	300
@@ -599,7 +583,6 @@
 ["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]	300
 ["TestTickNoticeCarriesTheSlotsLine"]	300
 ["TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite"]	300
-["TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice"]	300
 ["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]	300
 ["TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent"]	300
 ["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]	300

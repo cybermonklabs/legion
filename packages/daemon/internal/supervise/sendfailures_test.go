@@ -72,7 +72,7 @@ func TestDeliveryBudgets(t *testing.T) {
 
 		h.wantState(StateLaunching)
 		h.wantBudgets(Budgets{PromptRetires: 1})
-		h.wantCalls("Suspend", 1)
+		h.wantCalls("Stop", 1)
 		h.relaunched()
 		h.observe(runtime.Alive)
 		h.observe(runtime.Alive)
@@ -110,11 +110,11 @@ func TestDeliveryBudgets(t *testing.T) {
 		}
 
 		h.store.fail("PutDelivery", nil)
-		h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+		h.must(MessageMarked{Claim: testToken, At: h.clock.Now()})
 
 		stored := h.store.load(testToken).Pending
 		if stored == nil {
-			t.Fatal("the store holds no delivery at all after the suspension settled")
+			t.Fatal("the store holds no delivery at all after the decision settled")
 		}
 		if mem := h.pending(); stored.SendFailures != mem.SendFailures || stored.LastSendError != mem.LastSendError {
 			t.Fatalf("the store holds %+v, want the record memory holds, %+v: the carried-past write is lost", stored, mem)

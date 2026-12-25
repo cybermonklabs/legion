@@ -101,6 +101,13 @@ func (r *todoMoveRig) readmitRoot() {
 	drainFixtureRank(r.t, r.pool, r.admission, r.runner.dispatch, r.engine, r.admission)
 }
 
+func (r *todoMoveRig) requestOfClosedRoot() {
+	r.t.Helper()
+	r.moved(r.root.Key, "", record.DoneStatus)
+	r.moved(r.root.Key, "", "todo")
+	drainFixtureRank(r.t, r.pool, r.admission, r.runner.dispatch, r.engine, r.admission)
+}
+
 func (r *todoMoveRig) onTheStore() *todoMoveRig {
 	r.t.Helper()
 	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
@@ -460,47 +467,6 @@ func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *tes
 	wantLaunchedAfresh(t, machine)
 }
 
-func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-209"
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
-		Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
-	parent := root.Key
-	done := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key,
-		Parent: &parent, Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 5}
-	r := newTodoMoveRig(t, root, done).onTheStore()
-	_, architect := r.failedWithinTheHour(child, claim.RoleArchitect)
-	refused := errors.New("the cluster refused the Sandbox again")
-
-	confirmOutboxNeverMerged(t, r.pool, child)
-	r.moved(child, root.Key, "todo")
-	r.startFirstPhase(child)
-	childs := r.startRow(child, claim.RoleArchitect)
-	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
-	r.run(childs, 0, architect)
-	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
-		t.Fatalf("the child's re-admission launched its architect to %d launches in all, want 4", got)
-	}
-
-	r.readmitRoot()
-	roots := r.startRow(child, claim.RoleArchitect)
-	if roots.ID == childs.ID {
-		t.Fatalf("the root's re-admission queued no start of %s's architect, want the return of the tree's members to start it", child)
-	}
-	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
-	r.run(roots, 0, architect)
-	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
-		t.Fatalf("the root's re-admission launched the child's architect to %d launches in all, want 6", got)
-	}
-
-	r.run(childs, 1, architect)
-
-	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
-		t.Fatalf("the child's re-admission's start, attempted again after the root's, launched the architect to %d launches, want 6: it took that re-admission already", got)
-	}
-	wantHeld(t, architect)
-}
-
 func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -555,4 +521,45 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 		t.Fatalf("the child's architect counts the failed launches %v and took the re-admissions %v, want the 2 since the move and %+v taken",
 			c.LaunchFailureTimes, c.Readmissions, *readmitted)
 	}
+}
+
+func TestAReadmissionAClaimTookIsNotTakenAgainAfterItsDoneRootsRequest(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-209"
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
+		Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+	parent := root.Key
+	done := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key,
+		Parent: &parent, Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 5}
+	r := newTodoMoveRig(t, root, done).onTheStore()
+	_, architect := r.failedWithinTheHour(child, claim.RoleArchitect)
+	refused := errors.New("the cluster refused the Sandbox again")
+
+	confirmOutboxNeverMerged(t, r.pool, child)
+	r.moved(child, root.Key, "todo")
+	r.startFirstPhase(child)
+	childs := r.startRow(child, claim.RoleArchitect)
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	r.run(childs, 0, architect)
+	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
+		t.Fatalf("the child's re-admission launched its architect to %d launches in all, want 4", got)
+	}
+
+	r.requestOfClosedRoot()
+	roots := r.startRow(child, claim.RoleArchitect)
+	if roots.ID == childs.ID {
+		t.Fatalf("the done root's request queued no start of %s's architect, want the return of the tree's members to start it", child)
+	}
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	r.run(roots, 0, architect)
+	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
+		t.Fatalf("the done root's request launched the child's architect to %d launches in all, want 6", got)
+	}
+
+	r.run(childs, 1, architect)
+
+	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
+		t.Fatalf("the child's re-admission's start, attempted again after the root's request, launched the architect to %d launches, want 6: it took that re-admission already", got)
+	}
+	wantHeld(t, architect)
 }

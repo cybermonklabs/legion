@@ -307,9 +307,9 @@ func (r *ownerRig) assertLeft(key, status string) {
 	if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
 		r.t.Fatalf("status writes queued for %s after the move to %s = %+v, want none: the daemon sets nothing back over the move", key, status, writes)
 	}
-	op, other, kind, releases := record.SuperviseOp("suspend"), record.SuperviseOp("issue_close"), record.NoticeKind("child-status"), 1
+	op, other, kind, releases := record.SuperviseOp("end_session"), record.SuperviseOp("issue_close"), record.NoticeKind("child-status"), 1
 	if status == record.DoneStatus {
-		op, other, kind, releases = "issue_close", "suspend", "child-closed", 0
+		op, other, kind, releases = "issue_close", "end_session", "child-closed", 0
 	}
 	if got := rolesOf(rows, op); !sameRoles(got, claim.Roles) {
 		r.t.Fatalf("%s requests for %s after the move to %s = %v, want one for each role %v", op, key, status, got, claim.Roles)
@@ -513,7 +513,7 @@ func TestAnIssueUnderAChildRunsOnAfterDispatchClosesTheChild(t *testing.T) {
 			t.Fatalf("%s under %s after its done = %#v, want it as it was, %#v", key, ownerChild, got, before[key])
 		}
 		of := rowsFor(rows, key)
-		for _, op := range []record.SuperviseOp{"suspend", "issue_close", "tree_close"} {
+		for _, op := range []record.SuperviseOp{"end_session", "issue_close", "tree_close"} {
 			if roles := rolesOf(of, op); len(roles) != 0 {
 				t.Fatalf("%s requests for %s under %s after its done = %v, want none", op, key, ownerChild, roles)
 			}

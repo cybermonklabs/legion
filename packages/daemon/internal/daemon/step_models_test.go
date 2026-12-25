@@ -269,8 +269,8 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
 		r.waitPhase(phase.Done)
 		r.waitKindModels(r.key, "merge", 0, 1, stepModels{result: "passed"})
-		if state := r.d.claim(merger).State; state != string(supervise.StateLaunching) {
-			t.Fatalf("%s is %s once the merge's record ended, want %s: the walk holds its Spawn", merger, state, supervise.StateLaunching)
+		if c := r.d.claim(merger); !claimHeldIn(c, supervise.StateLaunching, nil) {
+			t.Fatalf("%s is served %s (inTurn %t) once the merge's record ended, want %s: the walk holds its Spawn", merger, c.State, c.InTurn, api.ClaimStarting)
 		}
 		release()
 	})

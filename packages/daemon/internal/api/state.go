@@ -33,7 +33,6 @@ type State struct {
 	Issues                map[string]Issue        `json:"issues"`
 	PendingStatusWrites   []PendingStatusWrite    `json:"pendingStatusWrites"`
 	HeldOutboxRows        []HeldOutboxRow         `json:"heldOutboxRows"`
-	StrandedClaims        []StrandedClaim         `json:"strandedClaims"`
 	WakesWaiting          []WakeWaiting           `json:"wakesWaiting"`
 	ClaimsToRefresh       int                     `json:"claimsToRefresh"`
 	Paused                *PausedView             `json:"paused,omitempty"`
@@ -51,6 +50,7 @@ type State struct {
 	wakesWaitingHidden    bool
 	claimsToRefreshHidden bool
 	intakeGiveUpsHidden   bool
+	strandedClaimsShown   bool
 }
 
 const ClaimsToRefreshField = "claimsToRefresh"
@@ -308,9 +308,6 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.HeldOutboxRows == nil {
 		out.HeldOutboxRows = []HeldOutboxRow{}
 	}
-	if out.StrandedClaims == nil {
-		out.StrandedClaims = []StrandedClaim{}
-	}
 	if out.Capabilities == nil {
 		out.Capabilities = []CapabilityState{}
 	}
@@ -320,7 +317,7 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.WakesWaiting == nil {
 		out.WakesWaiting = []WakeWaiting{}
 	}
-	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden {
+	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden && !s.strandedClaimsShown {
 		return json.Marshal(out)
 	}
 	shadow := struct {
@@ -328,6 +325,7 @@ func (s State) MarshalJSON() ([]byte, error) {
 		WakesWaiting    *[]WakeWaiting     `json:"wakesWaiting,omitempty"`
 		ClaimsToRefresh *int               `json:"claimsToRefresh,omitempty"`
 		IntakeGiveUps   *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
+		StrandedClaims  *[]struct{}        `json:"strandedClaims,omitempty"`
 	}{wire: out}
 	if !s.wakesWaitingHidden {
 		shadow.WakesWaiting = &shadow.wire.WakesWaiting
@@ -337,6 +335,9 @@ func (s State) MarshalJSON() ([]byte, error) {
 	}
 	if !s.intakeGiveUpsHidden {
 		shadow.IntakeGiveUps = &shadow.wire.IntakeGiveUps
+	}
+	if s.strandedClaimsShown {
+		shadow.StrandedClaims = &[]struct{}{}
 	}
 	return json.Marshal(shadow)
 }
@@ -683,31 +684,36 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 }
 
 type ClaimView struct {
-	Session            string                 `json:"session"`
-	State              string                 `json:"state"`
-	Locator            *runtime.Locator       `json:"locator,omitempty"`
-	Capabilities       *CapabilityReportView  `json:"capabilities,omitempty"`
-	ServingGeneration  uint64                 `json:"servingGeneration,omitempty"`
-	PluginContract     int                    `json:"pluginContract"`
-	UpdateRound        string                 `json:"updateRound,omitempty"`
-	UpdateHead         string                 `json:"updateHead,omitempty"`
-	UpdateReasons      string                 `json:"updateReasons,omitempty"`
-	UpdateState        UpdateState            `json:"updateState,omitempty"`
-	LastTurnStart      *time.Time             `json:"lastTurnStart,omitempty"`
-	LastTurnEnd        *time.Time             `json:"lastTurnEnd,omitempty"`
-	LastDeathCause     string                 `json:"lastDeathCause,omitempty"`
-	LastDeathAt        *time.Time             `json:"lastDeathAt,omitempty"`
-	LastStartFailure   string                 `json:"lastStartFailure,omitempty"`
-	LastStartFailureAt *time.Time             `json:"lastStartFailureAt,omitempty"`
-	LastReady          *time.Time             `json:"lastReady,omitempty"`
-	ProviderErrorRun   int                    `json:"providerErrorRun,omitempty"`
-	PendingTask        *PendingTaskView       `json:"pendingTask,omitempty"`
-	Step               *StepView              `json:"step,omitempty"`
-	Wake               *WakeView              `json:"wake,omitempty"`
-	Failure            *ClaimFailureView      `json:"failure,omitempty"`
-	PendingCause       supervise.FailureCause `json:"pendingCause,omitempty"`
-	LeakCheckCause     string                 `json:"leakCheckCause,omitempty"`
-	LaunchProfile      string                 `json:"launchProfile,omitempty"`
+	Session              string `json:"session"`
+	State                string `json:"state"`
+	InTurn               *bool  `json:"inTurn,omitempty"`
+	stored               supervise.ClaimState
+	Locator              *runtime.Locator       `json:"locator,omitempty"`
+	Capabilities         *CapabilityReportView  `json:"capabilities,omitempty"`
+	ServingGeneration    uint64                 `json:"servingGeneration,omitempty"`
+	PluginContract       int                    `json:"pluginContract"`
+	UpdateRound          string                 `json:"updateRound,omitempty"`
+	UpdateHead           string                 `json:"updateHead,omitempty"`
+	UpdateReasons        string                 `json:"updateReasons,omitempty"`
+	UpdateState          UpdateState            `json:"updateState,omitempty"`
+	LastTurnStart        *time.Time             `json:"lastTurnStart,omitempty"`
+	LastTurnEnd          *time.Time             `json:"lastTurnEnd,omitempty"`
+	LastDeathCause       string                 `json:"lastDeathCause,omitempty"`
+	LastDeathAt          *time.Time             `json:"lastDeathAt,omitempty"`
+	LastStartFailure     string                 `json:"lastStartFailure,omitempty"`
+	LastStartFailureAt   *time.Time             `json:"lastStartFailureAt,omitempty"`
+	LastReady            *time.Time             `json:"lastReady,omitempty"`
+	ProviderErrorRun     int                    `json:"providerErrorRun,omitempty"`
+	PendingTask          *PendingTaskView       `json:"pendingTask,omitempty"`
+	Step                 *StepView              `json:"step,omitempty"`
+	Wake                 *WakeView              `json:"wake,omitempty"`
+	Failure              *ClaimFailureView      `json:"failure,omitempty"`
+	PendingCause         supervise.FailureCause `json:"pendingCause,omitempty"`
+	LeakCheckCause       string                 `json:"leakCheckCause,omitempty"`
+	LaunchProfile        string                 `json:"launchProfile,omitempty"`
+	RegistrationDeadline *time.Time             `json:"registrationDeadline,omitempty"`
+	LaunchFailures       *int                   `json:"launchFailures,omitempty"`
+	LaunchFailureLimit   int                    `json:"launchFailureLimit,omitempty"`
 }
 
 type ClaimFailureView struct {
@@ -751,7 +757,9 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 func ClaimViewOf(c supervise.Claim) ClaimView {
 	return ClaimView{
 		Session:            c.Session,
-		State:              string(c.State),
+		State:              string(ClaimWordOf(c.State)),
+		InTurn:             new(InTurn(c.State)),
+		stored:             c.State,
 		Locator:            c.Locator,
 		ServingGeneration:  c.ServingGeneration,
 		PluginContract:     c.PluginContract,
@@ -773,6 +781,100 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		PendingCause:       c.PendingCause,
 		LeakCheckCause:     c.LeakCheckCause,
 	}
+}
+
+type ClaimWord string
+
+const (
+	ClaimQueued        ClaimWord = "queued"
+	ClaimStarting      ClaimWord = "starting"
+	ClaimRunning       ClaimWord = "running"
+	ClaimFailedToStart ClaimWord = "failed to start"
+)
+
+func ClaimWordOf(state supervise.ClaimState) ClaimWord {
+	switch state {
+	case supervise.StateQueued:
+		return ClaimQueued
+	case supervise.StateLaunching, supervise.StateShimConnected, supervise.StateRegistered:
+		return ClaimStarting
+	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+		return ClaimRunning
+	case supervise.StateFailed:
+		return ClaimFailedToStart
+	default:
+		panic(fmt.Sprintf("api: the claim state %q has no claim word", state))
+	}
+}
+
+func InTurn(state supervise.ClaimState) bool { return state == supervise.StateWorking }
+
+func (v ClaimView) WithRegistration(c *supervise.Claim, watch supervise.RegistrationWatch) ClaimView {
+	if c == nil || c.Locator == nil || c.Token != watch.Claim || c.Locator.Incarnation != watch.Incarnation ||
+		v.Locator == nil || v.Locator.Claim != c.Token || v.Locator.Incarnation != watch.Incarnation {
+		return v
+	}
+	deadline, failures := watch.Deadline.UTC(), c.Budgets.LaunchFailures
+	v.RegistrationDeadline, v.LaunchFailures, v.LaunchFailureLimit = &deadline, &failures, watch.LaunchFailureLimit
+	return v
+}
+
+func WithRegistrations(state State, claims []supervise.Claim, watches []supervise.RegistrationWatch) State {
+	if len(watches) == 0 {
+		return state
+	}
+	type armed struct {
+		watch  supervise.RegistrationWatch
+		stored *supervise.Claim
+	}
+	watched := make(map[claim.Token]armed, len(watches))
+	for _, watch := range watches {
+		watched[watch.Claim] = armed{watch: watch}
+	}
+	found := false
+	for i := range claims {
+		if at, ok := watched[claims[i].Token]; ok {
+			at.stored = &claims[i]
+			watched[claims[i].Token] = at
+			found = true
+		}
+	}
+	if !found {
+		return state
+	}
+	overlay := func(view ClaimView) ClaimView {
+		if view.Locator == nil {
+			return view
+		}
+		if at, ok := watched[view.Locator.Claim]; ok {
+			return view.WithRegistration(at.stored, at.watch)
+		}
+		return view
+	}
+	for key, issue := range state.Issues {
+		moved := false
+		if issue.Architect != nil {
+			if view := overlay(*issue.Architect); view != *issue.Architect {
+				issue.Architect, moved = &view, true
+			}
+		}
+		for role, worker := range issue.Workers {
+			if view := overlay(worker.Claim); view != worker.Claim {
+				worker.Claim = view
+				issue.Workers[role], moved = worker, true
+			}
+		}
+		for token, entry := range issue.Claims {
+			if view := overlay(entry.Claim); view != entry.Claim {
+				entry.Claim = view
+				issue.Claims[token], moved = entry, true
+			}
+		}
+		if moved {
+			state.Issues[key] = issue
+		}
+	}
+	return state
 }
 
 type StepView struct {
@@ -1056,10 +1158,9 @@ type WhyView struct {
 type WhyState string
 
 const (
-	WhyClaimStopped WhyState = "claim_stopped"
-	WhyWaiting      WhyState = "waiting"
-	WhyBlocked      WhyState = "blocked"
-	WhyUnlisted     WhyState = "unlisted"
+	WhyWaiting  WhyState = "waiting"
+	WhyBlocked  WhyState = "blocked"
+	WhyUnlisted WhyState = "unlisted"
 )
 
 const (
@@ -1123,92 +1224,6 @@ type HeldOutboxRow struct {
 	Issue         string `json:"issue"`
 	WaitedSeconds int64  `json:"waitedSeconds"`
 	WaitsOn       int64  `json:"waitsOn"`
-}
-
-type StrandedClaim struct {
-	Issue string     `json:"issue"`
-	Role  claim.Role `json:"role"`
-	State string     `json:"state"`
-}
-
-type Suspenders map[string]string
-
-func SuspendersOf(stranded []supervise.Claim) Suspenders {
-	by := make(Suspenders, len(stranded))
-	for _, c := range stranded {
-		if c.State == supervise.StateSuspended {
-			by[strandedKey(c.Issue, c.Role)] = string(c.SuspendedBy)
-		}
-	}
-	return by
-}
-
-func SuspendersOfOperatorClaims(claims []OperatorClaim) Suspenders {
-	by := make(Suspenders, len(claims))
-	for _, c := range claims {
-		by[strandedKey(c.Issue, c.Role)] = c.SuspendedBy
-	}
-	return by
-}
-
-func (s Suspenders) Of(c StrandedClaim) string {
-	return s[strandedKey(c.Issue, c.Role)]
-}
-
-func strandedKey(issue string, role claim.Role) string {
-	return issue + " " + string(role)
-}
-
-type StrandedMove string
-
-const (
-	StrandedResume           StrandedMove = "resume"
-	StrandedSuspendedWorkers StrandedMove = "suspendedWorkers"
-	StrandedReleasedNoResume StrandedMove = "releasedNoResume"
-	StrandedRetry            StrandedMove = "retry"
-	StrandedWorkflowStart    StrandedMove = "needsWorkflowStart"
-)
-
-func StrandedMoves() []StrandedMove {
-	return []StrandedMove{StrandedResume, StrandedSuspendedWorkers, StrandedReleasedNoResume, StrandedRetry, StrandedWorkflowStart}
-}
-
-func (c StrandedClaim) Move(suspendedBy string) StrandedMove {
-	state := supervise.ClaimState(c.State)
-	switch {
-	case state == supervise.StateRetired:
-		return StrandedWorkflowStart
-	case state == supervise.StateSuspended && suspendedBy == string(supervise.SuspendedByReleased):
-		return StrandedReleasedNoResume
-	case state == supervise.StateFailed && c.Role == claim.RoleArchitect:
-		return StrandedRetry
-	case state == supervise.StateFailed:
-		return StrandedWorkflowStart
-	case c.Role == claim.RoleArchitect:
-		return StrandedResume
-	default:
-		return StrandedSuspendedWorkers
-	}
-}
-
-func StrandedClaimsOf(stranded []supervise.Claim) []StrandedClaim {
-	claims := make([]StrandedClaim, len(stranded))
-	for i, c := range stranded {
-		claims[i] = StrandedClaim{Issue: c.Issue, Role: c.Role, State: string(c.State)}
-	}
-	return claims
-}
-
-func StrandedByMove(stranded []StrandedClaim, suspended Suspenders) map[StrandedMove][]string {
-	grouped := make(map[StrandedMove][]string, len(StrandedMoves()))
-	for _, move := range StrandedMoves() {
-		grouped[move] = []string{}
-	}
-	for _, c := range stranded {
-		move := c.Move(suspended.Of(c))
-		grouped[move] = append(grouped[move], strandedKey(c.Issue, c.Role))
-	}
-	return grouped
 }
 
 func ClaimName(issue string, role claim.Role, token claim.Token) string {
@@ -1281,7 +1296,12 @@ type ObservedSlot struct {
 }
 
 type ObservedClaim struct {
-	State string `json:"state"`
+	State  string `json:"state"`
+	InTurn *bool  `json:"inTurn,omitempty"`
+}
+
+func observedClaimOf(view ClaimView) ObservedClaim {
+	return ObservedClaim{State: view.State, InTurn: view.InTurn}
 }
 
 type ObservedWorker struct {
@@ -1299,12 +1319,12 @@ func observedOf(state State) ObservedState {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}
 		if issue.Architect != nil {
-			view.Architect = &ObservedClaim{State: issue.Architect.State}
+			view.Architect = new(observedClaimOf(*issue.Architect))
 		}
 		if len(issue.Workers) > 0 {
 			view.Workers = make(map[claim.Role]ObservedWorker, len(issue.Workers))
 			for role, worker := range issue.Workers {
-				view.Workers[role] = ObservedWorker{Claim: ObservedClaim{State: worker.Claim.State}}
+				view.Workers[role] = ObservedWorker{Claim: observedClaimOf(worker.Claim)}
 			}
 		}
 		observed.Issues[key] = view

@@ -185,7 +185,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 				standsIn(t, pool, work, phase.Merging, "the approved member is ready to merge")
 				assertBindingEndsStart(t, pool, work, phase.Merging, true)
 				if tc.lingers {
-					pwApplied(t, pool, admission, "dispatch", "park-tree-before-merge", status(pathsRoot, "backlog", 2))
+					pwApplied(t, pool, admission, "dispatch", "close-tree-before-merge", status(pathsRoot, "done", 2))
 				}
 				assertLiveApproval(t, pool, work, binding)
 				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{

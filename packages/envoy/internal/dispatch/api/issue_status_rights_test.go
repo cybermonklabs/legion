@@ -435,15 +435,24 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	rig := childStatusRig(t)
 	architect := rig.provenSession(t, childStatusArchitect)
 	controller := rig.provenSession(t, childStatusController)
+	const worker, otherController = "ses-legion-worker", "ses-other-project-controller"
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": legionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", legionOtherProject, created.Code, created.Body.String())
+	}
+	otherDaemon := rig.brokerCredential(t, "the daemon token of "+legionOtherProject, func(answer *ciphertoken.Introspection) {
+		*answer = liveDaemonTokenOf(answer.Thumbprint, legionOtherProject)
+	})
+	requireTaken(t, "bind the other project's status controller", otherDaemon.send(t, http.MethodPut, controllerAPIPath(legionOtherProject),
+		map[string]any{"session": nil, "status_session": otherController, "revision": 1}), http.StatusOK)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			issue := rig.issue(t, []string{"Legion", "keep"}, "", "todo")
-			rig.publishRoles(t, issue, architectOf(childStatusArchitect))
+			rig.publishRoles(t, issue, architectOf(childStatusArchitect), issueRoleHolder{Role: "implementer", Session: worker})
 			path := "/api/" + version + "/issues/" + issue
 			replace := map[string]any{"labels": []string{"keep"}, "title": "Also change this"}
 			before := childStatusSnapshotOf(t, rig, issue)
 			for _, as := range []legionCredential{
-				architect, rig.credential(t, legionDaemonToken),
+				architect, rig.provenSession(t, worker), rig.provenSession(t, otherController), rig.credential(t, legionDaemonToken),
 				{send: rig.bearer("agent-token", map[string]any{"kind": "session", "id": childStatusController})},
 			} {
 				requireChildStatusRefusal(t, as.send(t, http.MethodPatch, path, replace), "LEGION_LABEL_NOT_PERMITTED", "legion")
@@ -460,6 +469,43 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOnlyAPersonOrTheDaemonMovesAStoppedLegionRootOutOfBacklogIceboxOrTriage(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	architect := rig.provenSession(t, childStatusArchitect)
+	controller := rig.provenSession(t, childStatusController)
+	const worker = "ses-legion-worker"
+	for _, stopped := range []string{"backlog", "icebox", "triage"} {
+		t.Run(stopped, func(t *testing.T) {
+			issue := rig.issue(t, []string{"legion"}, "", stopped)
+			rig.publishRoles(t, issue, architectOf(childStatusArchitect), issueRoleHolder{Role: "implementer", Session: worker})
+			path := "/api/v1/issues/" + issue
+			before := childStatusSnapshotOf(t, rig, issue)
+			for _, as := range []legionCredential{architect, rig.provenSession(t, worker), controller} {
+				requireChildStatusRefusal(t, as.send(t, http.MethodPatch, path, map[string]any{"status": "todo"}), "STATUS_WRITE_NOT_PERMITTED", "person")
+				requireChildStatusUnchanged(t, rig, before, issue)
+			}
+			requireTaken(t, "a move that keeps the root stopped", architect.send(t, http.MethodPatch, path, map[string]any{"title": "Still stopped"}), http.StatusOK)
+			requireTaken(t, "the daemon carries out a person's approval", rig.credential(t, legionDaemonToken).send(t, http.MethodPatch, path,
+				map[string]any{"status": "todo"}), http.StatusOK)
+			requireTaken(t, "stop it again", rig.asPerson(t, http.MethodPatch, path, map[string]any{"status": stopped}), http.StatusOK)
+			requireTaken(t, "a person resumes it", rig.credential(t, "a personal token holding person").send(t, http.MethodPatch, path,
+				map[string]any{"status": "todo"}), http.StatusOK)
+		})
+	}
+	t.Run("control: an unlabelled issue", func(t *testing.T) {
+		issue := rig.issue(t, []string{"keep"}, "", "backlog")
+		requireTaken(t, "a session moves an issue Legion does not run", architect.send(t, http.MethodPatch, "/api/v1/issues/"+issue,
+			map[string]any{"status": "todo"}), http.StatusOK)
+	})
+	t.Run("control: a labelled child the controller resumes", func(t *testing.T) {
+		parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+		child := rig.issue(t, []string{"legion"}, parent, "backlog")
+		requireTaken(t, "the controller resumes a child it may resume", controller.send(t, http.MethodPatch, "/api/v1/issues/"+child,
+			map[string]any{"status": "todo"}), http.StatusOK)
+	})
 }
 
 func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {

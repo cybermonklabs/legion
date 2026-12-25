@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A move of a running issue to backlog, icebox or triage, or the removal of its `legion` label, stops
+    the issue's agents and the agents of every open issue beneath it in the project, with each
+    running turn cut. In an Agent Sandbox each agent ends through the issue role's release, which
+    gives it at most 3 s and stops its detached writers. Each stopped issue keeps its progress and
+    stays stopped until its own `todo` from a person or the controller: the resume of an issue
+    above it starts none of the issues beneath it. A start, wait or retry queued before the stop
+    starts no work after it, and a merge during the stop is recorded without a restart.
+time: 2026-12-25T00:32:35Z
+custom:
+    Issue: INFRA-3570

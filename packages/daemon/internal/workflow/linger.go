@@ -17,13 +17,17 @@ import (
 )
 
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
-	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
+	return e.leaveCutting(ctx, tx, issue, status, by, true)
+}
+
+func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn); err != nil {
 		return err
 	}
 	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
-func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
 		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
@@ -64,6 +68,11 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), ""); err != nil {
 				return err
 			}
+			if stopsWork(status) {
+				if err := e.stopUnder(ctx, tx, issue, status, by, cutsTurn); err != nil {
+					return err
+				}
+			}
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 		}
 		if err := e.leaveBases(ctx, tx, issue); err != nil {
@@ -79,14 +88,14 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		if err := e.beginLinger(ctx, tx, issue, status, plan, by); err != nil {
+		if err := e.beginLinger(ctx, tx, issue, status, plan, by, cutsTurn); err != nil {
 			return err
 		}
 		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
 			return err
 		}
-		if status != "done" {
-			return nil
+		if stopsWork(status) {
+			return e.stopTreesBeneath(ctx, tx, issue, status, by, cutsTurn)
 		}
 		pr, err := e.taskPullRequest(ctx, tx, issue, plan)
 		if err != nil {
@@ -120,7 +129,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	op := record.SuperviseOp("suspend")
+	op := record.SuperviseOp("end_session")
 	if status == "done" {
 		op = "issue_close"
 	}
@@ -178,7 +187,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
-	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
+	stops := cutsTurn && stopsWork(status)
+	if err := e.everyClaimReleasing(ctx, tx, issue, op, stops, stops && op == "end_session", leftReason(issue.Key, status), spared...); err != nil {
 		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
@@ -206,6 +216,14 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
 			Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
 		}); err != nil {
+			return err
+		}
+	}
+	if stopsWork(status) {
+		if err := e.stopBeneath(ctx, tx, issue, *root, members, status, cutsTurn); err != nil {
+			return err
+		}
+		if err := e.stopTreesBeneath(ctx, tx, issue, status, by, cutsTurn); err != nil {
 			return err
 		}
 	}
@@ -364,8 +382,23 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 	return open, nil
 }
 
+func stopsWork(status string) bool {
+	return status == labelRemovedLeave || record.OutOfWorkflow(status) && status != record.DoneStatus
+}
+
+const labelRemovedLeave = "unlabelled"
+
+const legionLabelRemoved = "the legion label was removed"
+
+func leftReason(key, status string) string {
+	if status == labelRemovedLeave {
+		return key + ": " + legionLabelRemoved
+	}
+	return fmt.Sprintf("%s is %s", key, status)
+}
+
 func leftNotice(child record.Issue, status string, names []string, members []record.Issue) string {
-	reason := fmt.Sprintf("%s is %s", child.Key, status)
+	reason := leftReason(child.Key, status)
 	switch {
 	case len(names) == 1:
 		reason += fmt.Sprintf(". Its pull request %s is open", names[0])
@@ -399,7 +432,7 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return err
 	}
-	return e.leave(ctx, tx, root, root.Status, "Legion's admission")
+	return e.leaveCutting(ctx, tx, root, root.Status, "Legion's admission", !root.HandedOver)
 }
 
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
@@ -788,7 +821,7 @@ func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }
 
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, cutsTurn bool) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
@@ -810,34 +843,8 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}
-	for _, member := range members {
-		if !record.RunsAgain(member) && (member.Key == root.Key || status == record.DoneStatus || member.Phase == phase.Done) {
-			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
-			if err != nil {
-				return err
-			}
-			for _, check := range checks {
-				if ranAgain(member, check) {
-					continue
-				}
-				worker, err := checkWorker(ctx, e.store, tx, member, check)
-				if err != nil {
-					return err
-				}
-				spared[member.Key] = spareClaim(spared[member.Key], worker)
-			}
-		}
-		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
-			return err
-		}
-		if len(spared[member.Key]) > 0 {
-			continue
-		}
-		if err := e.enqueue(ctx, tx, member.Key, record.IssueSuspend{
-			Tree: member.Tree, Generation: member.Generation, TreeGeneration: root.TreeRun(),
-		}); err != nil {
-			return err
-		}
+	if err := e.stopMembers(ctx, tx, root, members, status, fmt.Sprintf("the tree of %s lingers", root.Key), cutsTurn, spared, root.Key); err != nil {
+		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
 		return err
@@ -857,11 +864,114 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return nil
 }
 
+func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue, status, reason string,
+	cutsTurn bool, spared map[string][]claim.Token, stoppedBy string) error {
+	var stopped []string
+	for _, member := range members {
+		if stopsWork(status) && member.Key != root.Key && !record.OutOfWorkflow(member.Status) {
+			stopped = append(stopped, member.Key)
+		}
+		if !record.RunsAgain(member) && (!stopsWork(status) || member.Phase == phase.Done) {
+			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+			if err != nil {
+				return err
+			}
+			for _, check := range checks {
+				if ranAgain(member, check) {
+					continue
+				}
+				worker, err := checkWorker(ctx, e.store, tx, member, check)
+				if err != nil {
+					return err
+				}
+				spared[member.Key] = spareClaim(spared[member.Key], worker)
+			}
+		}
+		if member.Key != root.Key && stopsWork(status) && record.InWorkflow(member) {
+			if err := e.store.EndFlowRun(ctx, tx, member, e.now(), status); err != nil {
+				return err
+			}
+			if err := e.endTaskWithLeave(ctx, tx, &member, status); err != nil {
+				return err
+			}
+		}
+		stops := cutsTurn && stopsWork(status)
+		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, stops, reason, spared[member.Key]...); err != nil {
+			return err
+		}
+		if len(spared[member.Key]) > 0 {
+			continue
+		}
+		if err := e.enqueue(ctx, tx, member.Key, record.IssueSuspend{
+			Tree: member.Tree, Generation: member.Generation, TreeGeneration: root.TreeRun(),
+		}); err != nil {
+			return err
+		}
+	}
+	if len(stopped) == 0 {
+		return nil
+	}
+	return e.store.MarkStopped(ctx, tx, stopped, stoppedBy)
+}
+
+func (e *Engine) stopBeneath(ctx context.Context, tx pgx.Tx, issue, root record.Issue, members []record.Issue, status string, cutsTurn bool) error {
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	if err != nil {
+		return err
+	}
+	spared := map[string][]claim.Token{}
+	for _, retro := range open {
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
+	}
+	beneath := slices.DeleteFunc(record.Beneath(issue, members), func(member record.Issue) bool { return record.OutOfWorkflow(member.Status) })
+	return e.stopMembers(ctx, tx, root, beneath, status, leftReason(issue.Key, status), cutsTurn, spared, issue.Key)
+}
+
+func (e *Engine) stopUnder(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	root := issue
+	if i := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == issue.Tree }); i >= 0 {
+		root = members[i]
+	}
+	if err := e.stopBeneath(ctx, tx, issue, root, members, status, cutsTurn); err != nil {
+		return err
+	}
+	return e.stopTreesBeneath(ctx, tx, issue, status, by, cutsTurn)
+}
+
+func (e *Engine) stopTreesBeneath(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
+	if err != nil {
+		return err
+	}
+	var stopped []string
+	for _, found := range roots {
+		root, err := e.store.Issue(ctx, tx, found.Key)
+		if err != nil {
+			return err
+		}
+		if root == nil || root.Tree == issue.Tree || !record.InWorkflow(*root) || root.Lingers() {
+			continue
+		}
+		if err := e.leaveCutting(ctx, tx, *root, status, by, cutsTurn); err != nil {
+			return err
+		}
+		stopped = append(stopped, root.Key)
+	}
+	if len(stopped) == 0 {
+		return nil
+	}
+	return e.store.MarkStopped(ctx, tx, stopped, issue.Key)
+}
+
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
 	done := root.Status == "done"
 	var handed []record.Issue
 	for _, member := range members {
-		if member.Key == root.Key || record.OutOfWorkflow(member.Status) {
+		if member.Key == root.Key || record.OutOfWorkflow(member.Status) || member.StoppedBy != "" {
 			continue
 		}
 		if !done {
@@ -911,7 +1021,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		return intake.Result{}, err
 	}
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
-		return e.suspendAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
+		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
 	}
 	open, err := e.checksTheLingerWaitsOn(ctx, tx, issue.Tree)
 	if err != nil {

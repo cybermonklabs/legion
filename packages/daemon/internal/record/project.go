@@ -38,6 +38,10 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
+func LeftWorkflowForGood(status string) bool {
+	return status == DoneStatus || status == "triage" || status == "icebox"
+}
+
 const EndChildRule = "To end a child whose work is done, folded into another issue or no longer needed, first follow the steps below to preserve its work and move its dependents. Then message its own architect with the reason instead of writing its status yourself. " +
 	"Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +

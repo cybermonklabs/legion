@@ -114,7 +114,7 @@ type Store interface {
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error)
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
-	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
+	ClaimLive(ctx context.Context, token claim.Token) (bool, error)
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
@@ -192,8 +192,6 @@ type Options struct {
 	RoundPodEnds                             runtime.RoundPodEnds
 	LaunchTakes                              runtime.LaunchTakes
 	LaunchTook                               runtime.LaunchTook
-	PauseStopCovers                          runtime.PauseStopCovers
-	PauseStopKept                            runtime.PauseStopKept
 	LaunchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
 	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	LeakCheck                                LeakCheckReader

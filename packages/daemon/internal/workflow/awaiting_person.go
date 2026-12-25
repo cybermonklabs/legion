@@ -15,7 +15,7 @@ import (
 func Unresumable(ctx context.Context, store record.Store, tx pgx.Tx, project string, issue record.Issue) (string, error) {
 	switch {
 	case !issue.HandedOver:
-		return "the legion label was removed", nil
+		return legionLabelRemoved, nil
 	case issue.Lingers() || !record.InWorkflow(issue):
 		return "it left the workflow", nil
 	}

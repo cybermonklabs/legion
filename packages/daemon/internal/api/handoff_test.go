@@ -2087,11 +2087,11 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 					t.Fatalf("end the turn: %v", err)
 				}
-				if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("suspend: %v", err)
+				if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: tester.token, Reason: "the daemon ended the session"}); err != nil {
+					t.Fatalf("end the session: %v", err)
 				}
-				if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("resume: %v", err)
+				if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: tester.token}); err != nil {
+					t.Fatalf("start the session again: %v", err)
 				}
 				tester.replaceRegistration(t)
 			}

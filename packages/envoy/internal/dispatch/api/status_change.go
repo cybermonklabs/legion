@@ -370,6 +370,9 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	steps = planned
 	for _, write := range writes.steps {
+		if err := checkStoppedRootResume(ctx, tx, writer, write, rows[write.key].labels); err != nil {
+			return statusChangePlan{}, nil, err
+		}
 		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
 			return statusChangePlan{}, nil, err
 		}

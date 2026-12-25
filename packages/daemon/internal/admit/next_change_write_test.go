@@ -381,7 +381,6 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 			}, kept: true},
 		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()
-			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
 			apply(r.t, r.pool, r.admission, "root-done", mnwMove(ncwRoot, "", record.DoneStatus, 3, "person"), r.admission.engine)
 			rcApply(r.t, r.pool, r.admission, "linger", intake.LingerExpired{Issue: ncwRoot, Generation: 1})
 			r.handOverWaits()
@@ -575,7 +574,7 @@ func TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept(
 func suspendsOf(key string, generation uint64) []string {
 	var rows []string
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
-		rows = append(rows, superviseRow(key, "suspend", role, "", generation, false))
+		rows = append(rows, superviseRow(key, "end_session", role, "", generation, false))
 	}
 	return rows
 }

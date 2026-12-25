@@ -33,8 +33,8 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 		tree, state string
 	}{
 		{claim.RoleTester, queuedRoot, "working"},
-		{claim.RoleArchitect, queuedRoot, "suspended"},
-		{claim.RoleImplementer, queuedRoot, "retired"},
+		{claim.RoleArchitect, queuedRoot, "queued"},
+		{claim.RoleImplementer, queuedRoot, "failed"},
 		{claim.RoleReviewer, "LEGION-999", "ready"},
 	} {
 		token, err := claim.NewToken("legion", member, seeded.role)
@@ -63,12 +63,12 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	}
 	reason := member + " left tree " + queuedRoot
 	want := []record.SuperviseRequest{
-		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: queuedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: queuedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: queuedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: queuedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: queuedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: queuedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: queuedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the adoption queued supervise rows %+v for %s; want the old tree's suspend of every stored claim, the reviewer already in another tree included, and of each other role: %+v",

@@ -86,12 +86,12 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			kinds: parkedChild,
 		},
 		{
-			name:    "a root whose tree already lingers",
+			name:    "a root whose tree already lingers stops the child still running as the child's own stop does",
 			lingers: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
 				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
-			kinds: map[string]int{},
+			kinds: map[string]int{"supervise": parkedChild["supervise"], "issue_suspend": parkedChild["issue_suspend"]},
 		},
 		{
 			name:     "a root whose tree the operator holds",

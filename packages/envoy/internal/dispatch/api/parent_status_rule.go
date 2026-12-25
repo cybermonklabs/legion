@@ -184,11 +184,12 @@ type issueWriteRow struct {
 	parent                      *string
 	lastSeq                     int
 	private                     bool
+	labels                      []string
 }
 
 func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[string]issueWriteRow, error) {
 	rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private'
+		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', i.labels
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = any($1)
@@ -198,7 +199,7 @@ func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[stri
 	}
 	collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueWriteRow, error) {
 		var read issueWriteRow
-		err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private)
+		err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private, &read.labels)
 		return read, err
 	})
 	if err != nil {

@@ -527,6 +527,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
+	if err := checkStoppedRootResume(ctx, tx, call.writer, plan.steps[0], before.Labels); err != nil {
+		return issueWriteResult{}, err
+	}
 	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
 	if err != nil {
 		return issueWriteResult{}, err

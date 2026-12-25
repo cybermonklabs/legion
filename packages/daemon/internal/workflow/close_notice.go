@@ -20,7 +20,11 @@ const closedTurnStops = "The phase work of this turn stops: do no more work for 
 const closedTurnSparesRetroAndLook = "This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it."
 
 func closedTurnNotice(key, status, by string, at time.Time, retro bool) string {
-	body := fmt.Sprintf("%s left the workflow: %s moved it to %s at %s. %s", key, by, status, at.UTC().Format(time.RFC3339), closedTurnStops)
+	moved := fmt.Sprintf("%s moved it to %s", by, status)
+	if status == labelRemovedLeave {
+		moved = fmt.Sprintf("%s (%s)", legionLabelRemoved, by)
+	}
+	body := fmt.Sprintf("%s left the workflow: %s at %s. %s", key, moved, at.UTC().Format(time.RFC3339), closedTurnStops)
 	if retro {
 		body += fmt.Sprintf(" The retro of %s follows as a task of its own: Legion keeps this role's claim for it.", key)
 	}

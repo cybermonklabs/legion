@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -71,7 +70,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read the claim")
 			return
 		}
-		if found && c.State == supervise.StateRetired {
+		if found && c.State == supervise.StateQueued {
 			if c.Role == claim.RoleController && !s.controllerLaunched {
 				s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
 				return
@@ -356,8 +355,8 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var refused *supervise.RefusedError
-		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.refuseRetiredReport(w, r)
+		if errors.As(err, &refused) && refused.State == supervise.StateQueued {
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -397,13 +396,13 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		if !read {
 			return "", nil, false
 		}
-		if found && c.State == supervise.StateRetired {
+		if found && c.State == supervise.StateQueued {
 			if generation != launch.Generation {
 				s.refuseStaleGeneration(w, r, name, launch, generation)
 				return "", nil, false
 			}
 			if c.Generation == launch.Generation {
-				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+				s.writeFailure(w, r, http.StatusConflict, claimRetired, operation.endedRefusal())
 				return "", nil, false
 			}
 		}
@@ -414,9 +413,9 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		s.refuseStaleGeneration(w, r, name, launch, generation)
 		return "", nil, false
 	}
-	if held := m.View(); held.State == supervise.StateRetired {
+	if held := m.View(); held.State == supervise.StateQueued {
 		if held.Generation == launch.Generation {
-			s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, operation.endedRefusal())
 		} else {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		}
@@ -493,115 +492,25 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type ReleaseRecord struct {
-	ID          int64    `json:"id"`
-	Issue       string   `json:"issue"`
-	Generation  uint64   `json:"generation"`
-	Roles       []string `json:"roles"`
-	At          string   `json:"at"`
-	BundleBytes int      `json:"bundleBytes"`
+const claimRetired = "CLAIM_RETIRED"
+
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token, secret string) string {
+	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report", true)
+	if !read {
+		return "could not read the claim of the report"
+	}
+	if found && c.State == supervise.StateQueued && provesTerminalClaim(c, secret) {
+		reason := bootTurnOutcome.endedRefusal()
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, reason)
+		return reason
+	}
+	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+	return claim.InvalidSecret.Message
 }
 
-type ResumeRecord struct {
-	ID          int64  `json:"id"`
-	Release     int64  `json:"release"`
-	Issue       string `json:"issue"`
-	Role        string `json:"role"`
-	Kind        string `json:"kind"`
-	At          string `json:"at"`
-	PodReadyAt  string `json:"podReadyAt,omitempty"`
-	FirstTurnAt string `json:"firstTurnAt,omitempty"`
-	Stuck       bool   `json:"stuck"`
-	Pause       int64  `json:"pause,omitempty"`
-}
-
-type HoldRecord struct {
-	ID      int64  `json:"id"`
-	Issue   string `json:"issue"`
-	Reason  string `json:"reason"`
-	Detail  string `json:"detail,omitempty"`
-	FirstAt string `json:"firstAt"`
-	At      string `json:"at"`
-	Passes  int64  `json:"passes"`
-}
-
-type ReleaseRecordsRequest struct {
-	ClaimToken claim.Token `json:"claimToken"`
-	Secret     string      `json:"secret"`
-	Since      string      `json:"since"`
-}
-
-type ReleaseRecordsResponse struct {
-	Releases []ReleaseRecord `json:"releases"`
-	Resumes  []ResumeRecord  `json:"resumes"`
-	Holds    []HoldRecord    `json:"holds"`
-}
-
-func (s *server) releaseRecords(w http.ResponseWriter, r *http.Request) {
-	var req ReleaseRecordsRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
-		field{"claimToken", string(req.ClaimToken)}, field{"secret", req.Secret}, field{"since", req.Since},
-	) {
-		return
-	}
-	token := req.ClaimToken
-	from, err := time.Parse(time.RFC3339, req.Since)
-	if err != nil {
-		s.refuse(w, r, http.StatusBadRequest, "since must be an RFC 3339 time: "+err.Error())
-		return
-	}
-	m, _, ok := s.authenticated(token, req.Secret)
-	if !ok {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
-		return
-	}
-	if s.releaseRecordStore == nil {
-		s.refuse(w, r, http.StatusInternalServerError, "the daemon keeps no release records")
-		return
-	}
-	records, err := s.releaseRecordStore.PodReleaseRecords(r.Context(), s.project, from.UTC())
-	if err != nil {
-		s.logRequestFailure(r, err, "api: the release records could not be read", "claim", token)
-		s.refuse(w, r, http.StatusInternalServerError, "read the release records: "+err.Error())
-		return
-	}
-	s.writeAnswer(w, r, AnswerReleaseRecords, http.StatusOK, releaseRecordsBody(records))
-}
-
-func releaseRecordsBody(records store.PodReleaseRecords) ReleaseRecordsResponse {
-	body := ReleaseRecordsResponse{
-		Releases: make([]ReleaseRecord, 0, len(records.Releases)),
-		Resumes:  make([]ResumeRecord, 0, len(records.Resumes)),
-		Holds:    make([]HoldRecord, 0, len(records.Holds)),
-	}
-	for _, release := range records.Releases {
-		roles := release.Roles
-		if roles == nil {
-			roles = []string{}
-		}
-		body.Releases = append(body.Releases, ReleaseRecord{ID: release.ID, Issue: release.Issue,
-			Generation: release.Generation, Roles: roles, At: recordedAt(release.At), BundleBytes: release.BundleBytes})
-	}
-	for _, resume := range records.Resumes {
-		body.Resumes = append(body.Resumes, ResumeRecord{ID: resume.ID, Release: resume.Release, Issue: resume.Issue,
-			Role: resume.Role, Kind: resume.Kind, At: recordedAt(resume.At), PodReadyAt: recordedAt(resume.PodReadyAt),
-			FirstTurnAt: recordedAt(resume.FirstTurnAt), Stuck: resume.Stuck, Pause: resume.Pause})
-	}
-	for _, hold := range records.Holds {
-		body.Holds = append(body.Holds, HoldRecord{ID: hold.ID, Issue: hold.Issue, Reason: hold.Reason,
-			Detail: hold.Detail, FirstAt: recordedAt(hold.FirstAt), At: recordedAt(hold.At), Passes: hold.Passes})
-	}
-	return body
-}
-
-func recordedAt(at time.Time) string {
-	if at.IsZero() {
-		return ""
-	}
-	return at.UTC().Format(time.RFC3339)
+func (s *server) removedReleaseRecordsRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
+		"This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records, and nothing replaces this read.")
 }
 
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
