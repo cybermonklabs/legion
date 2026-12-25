@@ -1429,7 +1429,7 @@ test("an empty composer keeps a populated transcript still when another tab remo
   context,
   page,
 }) => {
-  const [first, second] = ["Workspace 1 release handoff review", "Workspace 2"].map((name) => ({
+  const [first, second] = ["Workspace 1 release notes", "Workspace 2"].map((name) => ({
     id: crypto.randomUUID(),
     name,
   }));

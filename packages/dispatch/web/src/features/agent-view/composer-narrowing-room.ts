@@ -113,7 +113,7 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
       }
       listening = new AbortController();
       const options = { capture: true, signal: listening.signal };
-      for (const type of ["beforeinput", "input", "paste", "drop", "submit"] as const) {
+      for (const type of ["beforeinput", "input", "paste", "drop", "submit", "wheel"] as const) {
         document.addEventListener(type, release, options);
       }
       document.addEventListener(
