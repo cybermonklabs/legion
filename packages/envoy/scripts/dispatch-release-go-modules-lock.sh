@@ -74,6 +74,7 @@ env -i PATH=/usr/bin:/bin LC_ALL=C TMPDIR="$work/tmp" ${GOCACHE:+GOCACHE="$GOCAC
     done' dispatch-release-go-modules-lock "$go" "$work/trees"
 
 download=$work/cache/cache/download
+mkdir -p "$download"
 (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
 if ! bash "$root/bazel/tools/go-module-pinned.sh" "$work/sums-before-download" "$work/zips" > "$work/unpinned"; then
   [ -s "$work/unpinned" ] || {

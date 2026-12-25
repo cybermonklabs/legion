@@ -40,4 +40,24 @@ check "a lock with a commit row changed by hand is refused" "$(refused "$work/mo
 sed 1d "$lock" >"$work/undigested"
 check "a lock without its digest line is refused" "$(refused "$work/undigested")"
 
-summary "dispatch-release-go-modules-lock.sh --check"
+echo "a release commit whose module needs no other module"
+tree="$work/tree"
+mkdir -p "$tree/packages/envoy/scripts" "$tree/bazel/tools" "$work/release"
+cp "$script" "$tree/packages/envoy/scripts/"
+cp "$script_dir/../../../bazel/tools/go-module-pinned.sh" "$tree/bazel/tools/"
+printf 'module example.com/release\n\ngo 1.22\n' >"$work/release/go.mod"
+printf '%s\n' 'authelia.com/provider/oauth2 v0.3.3 h1:XKe7bm/2bxMxGoe8W1OpOBmplj+FThZuglj6yqQWcQk=' >"$work/release/go.sum"
+git -C "$work/release" init -q
+git -C "$work/release" add go.mod go.sum
+git -C "$work/release" -c user.name=fixture -c user.email=fixture@example.com -c commit.gpgsign=false commit -qm release
+release=$(git -C "$work/release" rev-parse HEAD)
+status=0
+DISPATCH_RELEASE_REMOTE="file://$work/release" DISPATCH_RELEASE_LOCK_WORK="$work" GOCACHE="$work/gocache" \
+  bash "$tree/packages/envoy/scripts/dispatch-release-go-modules-lock.sh" "$release" 2>"$work/err" || status=$?
+written="$tree/packages/envoy/scripts/dispatch-release-go-modules.lock"
+check "the generator exits 0" "$(is "$status" 0)"
+check "the lock names the commit and no file" \
+  "$([ -f "$written" ] && is "$(sed 1d "$written")" "commit $release" || echo false)"
+check "the lock it writes passes --check" "$([ -f "$written" ] && passes "$written" || echo false)"
+
+summary "dispatch-release-go-modules-lock.sh"
