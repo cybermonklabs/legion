@@ -84,15 +84,17 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // under the lift before it sends the part (liftedPrepare); a take that does not wait goes out
 // behind the server's clock alone. The take's own statement answers the clock at its grant
 // (timedStatement). The takes of another part of the same write batch are another send's. A part
-// with no take goes out as it is. Close the returned results as usual. pgx runs no callback after
-// one that failed and drains the rest of the part unread. Only where a callback returns its own
-// error after it read its statement's result cleanly, as one that finds no row does, are the
-// part's later takes, which Postgres ran and may have granted, still read, timed and held to the
-// transaction's end; the caller's later callbacks do not run, and Close answers that error. A
-// callback that returns an error before it reads its result, as a QueryRow callback that never
-// scans its row does, leaves the part's reading one answer behind, so the take after it goes
-// untimed. A callback whose read failed, on a scan error too, leaves pgx reading nothing more of
-// the part, so its later takes stay unread.
+// with no take goes out as it is. Close the returned results as usual. Before the last take,
+// Send wraps the caller's callbacks (sentPart.callback): it retains their first error, skips
+// their later callbacks and lets pgx keep reading. Close answers that error. If the callback
+// read its result cleanly before returning its own error, such as pgx.ErrNoRows, later takes
+// are still read and timed and their holds last to the transaction's end.
+// For a granted scalar try after a failed callback, reading depends on how the callback used
+// its result and on the query mode. With QueryExecModeExec, QueryExecModeSimpleProtocol or
+// QueryExecModeCacheStatement, returning without calling a BatchResults reader leaves the
+// try timed; a QueryRow callback that returns without Scan leaves it untimed. A Scan error
+// decoding text into an int leaves the try timed in Exec and SimpleProtocol, but untimed
+// in CacheStatement.
 func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) pgx.BatchResults {
 	if len(b.takes) == 0 {
 		return sender.SendBatch(ctx, batch)

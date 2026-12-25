@@ -318,7 +318,7 @@ These writes read what the caller sees, or another access fact, again under one 
 
 - A PATCH that closes an issue, from a credential other than a person's own, reads on the pool, before the close settles the issue's documents, whether its caller may remove the issue's `legion` label where the PATCH replaces the labels, and, where the parent-status rule holds for the issue's project, whether it may close the issue as a child of a Legion tree (`refuseUnauthorizedCloseBeforeSettlement`, through `checkLegionLabelRemoval` and `authorizeChildStatus`).
   It decides both again in its transaction after its owner locks (`authorizeChildStatus` and `checkLegionLabelRemoval` in `writeIssueAttempt`), and where the project's controller granted either, it reads that binding again under the share lock of the controller row before it writes (`lockProjectStatusControllerMatch`).
-  So a controller cleared while the PATCH waits refuses it 403 `LEGION_LABEL_NOT_PERMITTED` or `STATUS_WRITE_NOT_PERMITTED`, and nothing is written.
+  So a controller cleared while the PATCH waits refuses it 403 `LEGION_LABEL_NOT_PERMITTED` or `STATUS_WRITE_NOT_PERMITTED`.
 
 - A write through `writeIssue` that names status `done` (a PATCH among them), and each closing step of a status change (`readClosingChecks`), read on the pool whether the issue is open (`issueStatus` with `pooledOwnerRead` in `readCloseChecks`, `close_checks.go`).
   For an issue that is not open, `readCloseChecks` returns a nil read instead of reading its checks.

@@ -268,12 +268,10 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 	})
 }
 
-// A take of a batch whose earlier callback failed is still read. pgx runs no callback after a
-// failed one and drains the rest of the batch unread, but Postgres ran the takes after it. A take
-// that waits, and a scalar try that is granted, each behind a statement whose callback answers
-// pgx.ErrNoRows, observe one wait and, at the rollback, one hold, and add their take to the
-// recorder; the batch answers the callback's own error, and a callback of the caller's after the
-// take does not run.
+// TestATakeAfterAFailedCallbackIsStillTimed checks a callback that fully reads an empty
+// result and returns pgx.ErrNoRows. A later waiting take and a granted scalar try each
+// observe one wait and, at rollback, one hold, and add their take to the recorder. The batch
+// answers pgx.ErrNoRows and does not run the caller's callback after the take.
 //
 //nolint:paralleltest // each row installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestATakeAfterAFailedCallbackIsStillTimed(t *testing.T) {

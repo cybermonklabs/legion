@@ -45,10 +45,10 @@ body: |-
   the timers from the server's own `/metrics`, a run on the VM deployment too, and sums each
   bucket's increase from one scrape to the next, so a step with `--restart-at` counts the waits
   the old Dispatch timed up to its last scrape before the restart and those the new one timed
-  from its start, even where the restart ends before the window's second scrape that worked;
-  its histogram percentiles take the upper nearest rank, so the p99 of two observations is the
-  slower one's bucket; and its commit-order lock probe, whose lock no build takes any more, is
-  gone.
+  from its start, even where the restart ends before the window's second scrape that worked
+  or its stack metadata records no PID; its histogram percentiles take the upper nearest rank,
+  so the p99 of two observations is the slower one's bucket; and its commit-order lock probe,
+  whose lock no build takes any more, is gone.
   Lock-wait and trace readers use the registry's sent statement, including its timing select.
   A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning that
   names the key and `advisory_locks` and says to rerun the step against a Dispatch build with the
@@ -90,6 +90,8 @@ body: |-
   A take's row-reader failures close its result, retain the first error and finish its surrounding
   timeout restore and any batch it owns, keeping a caller-owned batch's next result aligned where
   pgx permits continuation.
+  Document peers retain update-frame history only when a caller requests recording, so browser
+  typing runs do not retain every frame they receive.
 time: 2026-12-03T20:09:50Z
 custom:
     Issue: pr6846

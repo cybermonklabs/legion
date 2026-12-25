@@ -45,6 +45,7 @@ type Peer struct {
 	awaiting         atomic.Int64
 	answer           [][]byte
 	received         [][]byte
+	recording        atomic.Bool
 	writes           sync.Mutex
 	mu               sync.Mutex
 	awareness        map[uint64]AwarenessEntry
@@ -293,12 +294,31 @@ func (p *Peer) Ending() string {
 	return fmt.Sprintf("the peer's connection ended (close frame %d, close code %d, read error: %v)", p.CloseFrame(), p.CloseCode(), err)
 }
 
-// ReceivedUpdates is the content of each update frame the room sent the peer, in the order the peer
-// read them, whether or not its document already held what they carry; a sync answer is none.
+// RecordUpdates enables retaining subsequent update frames.
+// Peers retain no history unless recording is enabled.
+func (p *Peer) RecordUpdates() {
+	p.recording.Store(true)
+}
+
+// ReceivedUpdates returns an independent snapshot of the update frames read after RecordUpdates,
+// in wire order, including duplicates but not sync step-2 replies.
 func (p *Peer) ReceivedUpdates() [][]byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return slices.Clone(p.received)
+	updates := slices.Clone(p.received)
+	for index, update := range updates {
+		updates[index] = bytes.Clone(update)
+	}
+	return updates
+}
+
+func (p *Peer) recordUpdate(content []byte) {
+	if !p.recording.Load() {
+		return
+	}
+	p.mu.Lock()
+	p.received = append(p.received, bytes.Clone(content))
+	p.mu.Unlock()
 }
 
 func (p *Peer) Scope() string {
@@ -417,9 +437,7 @@ func (p *Peer) applySync(payload []byte, answers chan<- [][]byte) error {
 		return err
 	}
 	if kind == ygsync.MsgUpdate {
-		p.mu.Lock()
-		p.received = append(p.received, bytes.Clone(content))
-		p.mu.Unlock()
+		p.recordUpdate(content)
 	}
 	switch kind {
 	case ygsync.MsgSyncStep1:

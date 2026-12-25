@@ -58,7 +58,7 @@ func (r *restarter) run(ctx context.Context, smp *sampler, lg *log.Logger) {
 	}
 	smp.refreshPIDs()
 	r.sum.NewPID = smp.currentPIDs()["dispatch"]
-	smp.endRestart(r.sum.NewPID != old)
+	smp.endRestart(err == nil || r.sum.NewPID != old)
 	if err != nil {
 		r.sum.Error = "stack.sh restart-dispatch: " + err.Error()
 		lg.Printf("restart: %s", r.sum.Error)

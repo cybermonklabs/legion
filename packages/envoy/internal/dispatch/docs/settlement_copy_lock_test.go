@@ -26,12 +26,13 @@ import (
 // settlement holds the document's room it asks for that room, on each path, once with every block
 // of the document identified and once with a block the settlement stamps with an id: both
 // transactions commit, neither answers 40P01, the room does not fail, the stored tree is the live
-// room's, and a browser in the room receives the stamped id in exactly one update. The browser
-// counts its updates once an awareness state it set after the settlement ended comes back to it:
-// the room queues a peer's frames in order, and the room's answer to a request for its document
-// would hold the id too. A settlement that waited for the copy lock under its room would deadlock
-// with that transaction; one that started again after the refusal without its stamp, or failed its
-// room, would leave the stored tree or the room wrong.
+// room's, and a browser in the room receives the stamped id in exactly one update. Awareness can
+// pass held document frames, so it cannot fence this count. A later document edit cannot pass them:
+// ygo keeps document messages behind earlier held messages in the peer's ordered queue. Reading
+// that edit's update at the browser therefore fences every earlier document update, even one
+// store-before-delivery held. No sync request follows the initial sync, whose replies could carry
+// the id too. A settlement that waited for the copy lock under its room would deadlock with that
+// transaction; one that restarted without its stamp, or failed its room, would leave either wrong.
 func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -90,9 +91,11 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 					editAsPeer(t, service, document, appendUnidentifiedBlocks(t, "Typed while no one was connected.\n"))
 				}
 				browser := connectWriter(t, newTestServer(t, service).URL, document, "alice")
+				testwait.Receive(t, "the browser's initial document sync", browser.Answers)
 				if err := browser.AwaitText(t, peerMarkdown, roomMarkdown(t, service, document)); err != nil {
 					t.Fatalf("the browser never held the room's document: %v", err)
 				}
+				browser.RecordUpdates()
 				generation := roomGeneration(t, service, document)
 				before := liveRoomTree(t, service, document)
 				if repairs := pmdoc.BlockIDRepairCount(before); (repairs > 0) != stamped {
@@ -182,18 +185,88 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 					holding := updatesHolding(browser, id)
 					return holding, holding > 0
 				})
-				const settledClient uint64 = 4004
-				settledState := map[string]string{"settled": document}
-				setAwareness(t, browser, settledClient, settledState)
-				if err := browser.AwaitAwareness(t, holdsAwareness(settledClient, settledState)); err != nil {
-					t.Fatalf("the browser's own awareness state never came back from the room: %v", err)
-				}
+				fence := sendDocumentDeliveryFence(t, service, document)
+				awaitDocumentDeliveryFence(t, browser, fence)
 				if holding := updatesHolding(browser, id); holding != 1 {
 					t.Fatalf("the browser read the stamped id %s in %d of the room's update frames, want one", id, holding)
 				}
 			})
 		}
 	}
+}
+
+func TestADocumentFenceIncludesADuplicateHeldAfterAnAwarenessEcho(t *testing.T) {
+	t.Parallel()
+	rig := newStoreHoldRig(t)
+	service, document := rig.service, rig.artifactID
+	editLiveTree(t, service, document, appendUnidentifiedBlocks(t, "A block that needs an id.\n"))
+	before := liveRoomTree(t, service, document)
+	browser := connectWriter(t, rig.serverURL, document, "alice")
+	testwait.Receive(t, "the browser's initial document sync", browser.Answers)
+	if err := browser.AwaitText(t, peerMarkdown, roomMarkdown(t, service, document)); err != nil {
+		t.Fatalf("the browser never held the room's document: %v", err)
+	}
+	browser.RecordUpdates()
+	settleCurrentGeneration(t, service, document)
+	ids := newBlockIDs(before, liveRoomTree(t, service, document))
+	if len(ids) != 1 {
+		t.Fatalf("the settlement stamped ids %q, want one", ids)
+	}
+	id := []byte(ids[0])
+	testwait.Until(t, "the browser to receive the original stamp", func() (int, bool) {
+		holding := updatesHolding(browser, id)
+		return holding, holding > 0
+	})
+	if holding := updatesHolding(browser, id); holding != 1 {
+		t.Fatalf("the browser read %d stamp frames before the duplicate, want one", holding)
+	}
+	var stamp []byte
+	for _, update := range browser.ReceivedUpdates() {
+		if bytes.Contains(update, id) {
+			stamp = update
+			break
+		}
+	}
+	release := holdDuplicateForDelivery(t, service, document, stamp)
+	const client uint64 = 4004
+	state := map[string]string{"settled": document}
+	setAwareness(t, browser, client, state)
+	if err := browser.AwaitAwareness(t, holdsAwareness(client, state)); err != nil {
+		t.Fatalf("the awareness echo did not pass the held duplicate: %v", err)
+	}
+	if holding := updatesHolding(browser, id); holding != 1 {
+		t.Fatalf("the awareness fence saw %d stamp frames, want one while the duplicate is held", holding)
+	}
+	fence := sendDocumentDeliveryFence(t, service, document)
+	state["settled"] = "the document fence is queued"
+	setAwareness(t, browser, client, state)
+	if err := browser.AwaitAwareness(t, holdsAwareness(client, state)); err != nil {
+		t.Fatalf("the awareness echo did not pass the held document fence: %v", err)
+	}
+	if holding := updatesHolding(browser, fence); holding != 0 {
+		t.Fatalf("the browser read %d document fences while the earlier duplicate was held, want none", holding)
+	}
+	if holding := updatesHolding(browser, id); holding != 1 {
+		t.Fatalf("the browser read %d stamp frames before the store was released, want one", holding)
+	}
+	release()
+	awaitDocumentDeliveryFence(t, browser, fence)
+	if holding := updatesHolding(browser, id); holding != 2 {
+		t.Fatalf("the document fence saw %d stamp frames, want two: the exact-one assertion must detect the delayed duplicate", holding)
+	}
+	stamps, fenceAt := []int{}, -1
+	for index, update := range browser.ReceivedUpdates() {
+		if bytes.Contains(update, id) {
+			stamps = append(stamps, index)
+		}
+		if bytes.Contains(update, fence) {
+			fenceAt = index
+		}
+	}
+	if len(stamps) != 2 || fenceAt <= stamps[1] {
+		t.Fatalf("the browser received stamps at %v and the document fence at %d, want both stamps before the fence", stamps, fenceAt)
+	}
+	t.Log("the awareness fence counted one stamp; the document fence counted two, in client delivery order")
 }
 
 // A project document's settlement that reads no copied ask's sources, removes no open ask's block
@@ -356,4 +429,33 @@ func updatesHolding(peer *docstest.Peer, value []byte) int {
 		}
 	}
 	return count
+}
+
+func sendDocumentDeliveryFence(t *testing.T, service *Service, document string) []byte {
+	t.Helper()
+	const text = "THE DOCUMENT DELIVERY FENCE"
+	editLiveTree(t, service, document, appendedParagraph(t, text))
+	return []byte(text)
+}
+
+func awaitDocumentDeliveryFence(t *testing.T, browser *docstest.Peer, fence []byte) {
+	t.Helper()
+	testwait.Until(t, "the browser to receive the later document update", func() (int, bool) {
+		holding := updatesHolding(browser, fence)
+		return holding, holding > 0
+	})
+}
+
+func holdDuplicateForDelivery(t *testing.T, service *Service, document string, update []byte) func() {
+	t.Helper()
+	rig := &storeHoldRig{service: service, database: service.store, artifactID: document}
+	rig.holdTheStore(t)
+	release := sync.OnceFunc(func() { rig.releaseTheStore(t) })
+	testcleanup.Add(t, release)
+	editLiveTree(t, service, document, appendedParagraph(t, heldEdit))
+	rig.roomHoldsUnstored(t, heldEdit)
+	if err := service.srv.BroadcastUpdate(testwait.Context(t), document, update); err != nil {
+		t.Fatalf("offer a duplicate stamp while store-before-delivery holds document frames: %v", err)
+	}
+	return release
 }
