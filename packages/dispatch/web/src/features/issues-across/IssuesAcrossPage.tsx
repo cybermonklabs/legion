@@ -31,7 +31,9 @@ import { IssueRow } from "../project/issues-table-rows";
 import { useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { IssuesAcrossControls } from "./IssuesAcrossControls";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
+import { acrossParams, useIssuesAcrossAddress } from "./issues-across-address";
 
 type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
 
@@ -75,14 +77,18 @@ function IssuesAcrossTable({
   loadingMore,
   moreError,
   onLoadMore,
+  openOnly,
   total,
+  viewKey,
 }: {
   issues: readonly IssueSummary[];
   hasMore: boolean;
   loadingMore: boolean;
   moreError: Error | undefined;
   onLoadMore: () => void;
+  openOnly: boolean;
   total: number;
+  viewKey: string;
 }): ReactNode {
   useKeymapScope("project");
   const layout = useTableLayout("dispatch-issues-across", COLUMN_LAYOUT);
@@ -118,7 +124,7 @@ function IssuesAcrossTable({
     onSortingChange: ignoreTableChange,
     rows,
     state: TABLE_STATE,
-    viewKey: "open-rank",
+    viewKey,
   });
   const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
   useEffect(() => {
@@ -132,17 +138,19 @@ function IssuesAcrossTable({
       onLoadMore();
     }
   }, [hasMore, lastDrawn, loadingMore, moreError, onLoadMore, rows.length]);
+  const issueNoun = openOnly ? "open issue" : "issue";
 
   return (
     <AllInContext.Provider value={issues.length === total}>
       <div className="mb-3" ref={layout.attachAbove}>
         <p className={`text-sm ${textSecondaryOnCanvas}`}>
           {issues.length < total ? `Showing ${issues.length} of ` : ""}
-          {total} {total === 1 ? "open issue" : "open issues"} in board order.
+          {total} {issueNoun}
+          {total === 1 ? "" : "s"} in board order.
         </p>
       </div>
       <DataTable
-        empty="No open issues."
+        empty={openOnly ? "No open issues." : "No matching issues."}
         fillColumn="title"
         filterCounts={NO_COUNTS}
         label="Issues across projects"
@@ -184,16 +192,15 @@ function IssuesAcrossTable({
 
 function IssuesAcross(): ReactNode {
   useDocumentTitle("Issues · Dispatch");
+  const [address, changeAddress] = useIssuesAcrossAddress();
+  const params = useMemo(() => acrossParams(address), [address]);
+  const openOnly = params.open === true;
   const issues = useInfiniteQuery({
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
-    queryKey: ["issues-across", "open-rank"],
-    queryFn: ({ pageParam }) =>
-      api.get(
-        "/api/v2/issues",
-        {},
-        { limit: PAGE_SIZE, offset: pageParam, open: true, sort: "rank" }
-      ),
+    queryKey: ["issues-across", "open-rank", params],
+    queryFn: ({ pageParam, signal }) =>
+      api.get("/api/v2/issues", {}, { limit: PAGE_SIZE, offset: pageParam, ...params }, { signal }),
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
@@ -213,15 +220,16 @@ function IssuesAcross(): ReactNode {
       <header className="mb-3 flex min-h-12 items-center">
         <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Issues</h1>
       </header>
+      <IssuesAcrossControls address={address} change={changeAddress} />
       {issues.isError && total === undefined ? (
         <QueryError
           error={issues.error}
-          message="Could not load open issues."
+          message={openOnly ? "Could not load open issues." : "Could not load issues."}
           onRetry={() => void issues.refetch()}
           retrying={issues.isFetching}
         />
       ) : total === undefined ? (
-        <LoadingSkeleton label="Loading open issues" />
+        <LoadingSkeleton label={openOnly ? "Loading open issues" : "Loading issues"} />
       ) : (
         <IssuesAcrossTable
           hasMore={issues.hasNextPage}
@@ -229,7 +237,9 @@ function IssuesAcross(): ReactNode {
           loadingMore={issues.isFetchingNextPage}
           moreError={issues.isFetchNextPageError ? issues.error : undefined}
           onLoadMore={loadMore}
+          openOnly={openOnly}
           total={total}
+          viewKey={JSON.stringify(params)}
         />
       )}
     </section>
