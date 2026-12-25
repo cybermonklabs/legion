@@ -53,7 +53,7 @@ func servedBlockedRows(t *testing.T, rig *stateRig, contract int, parent string)
 	return rows
 }
 
-func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
+func TestAChildDispatchHoldsInARunningTreeIsServedWithNoBlockerNamesAtEveryContract(t *testing.T) {
 	t.Parallel()
 	rig := newStateRig(t)
 	claims := rig.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: observedAt.Add(-time.Hour),
@@ -75,15 +75,15 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 		}
 		for _, mirrored := range []struct {
 			key, status, parent string
-			blockers            []string
+			eligible            bool
 		}{
-			{"LEGION-300", "in_progress", "", []string{}},
-			{"LEGION-301", "todo", "LEGION-300", []string{"LEGION-300"}},
-			{"LEGION-302", "todo", "LEGION-300", []string{}},
-			{"LEGION-303", "todo", "LEGION-300", []string{}},
+			{"LEGION-300", "in_progress", "", true},
+			{"LEGION-301", "todo", "LEGION-300", false},
+			{"LEGION-302", "todo", "LEGION-300", true},
+			{"LEGION-303", "todo", "LEGION-300", true},
 		} {
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: mirrored.key, Project: "LEGION", Seq: 1,
-				Status: record.Carry(mirrored.status), Parent: record.Carry(mirrored.parent), Eligible: record.Carry(len(mirrored.blockers) == 0)}); err != nil {
+				Status: record.Carry(mirrored.status), Parent: record.Carry(mirrored.parent), Eligible: record.Carry(mirrored.eligible)}); err != nil {
 				return err
 			}
 		}
@@ -95,16 +95,12 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 
 	want := map[string]map[string]string{
 		"LEGION-300": {"issue": `"LEGION-300"`, "blockedBy": `["LEGION-301","LEGION-302","LEGION-303"]`},
-		"LEGION-301": {"issue": `"LEGION-301"`, "blockedBy": `["LEGION-300"]`, "cycle": `"LEGION-300"`},
+		"LEGION-301": {"issue": `"LEGION-301"`},
 	}
-	current := servedBlockedRows(t, rig, 0, "LEGION-300")
-	if !maps.EqualFunc(current, want, maps.Equal) {
-		t.Errorf("the current caller's admission.blocked = %v, want %v: the merged row of LEGION-301 keeps its cycle", current, want)
-	}
-
-	below := contractEntryNumber(t, "blocked-cycle-and-merge-read") - 1
-	delete(want["LEGION-301"], "cycle")
-	if old := servedBlockedRows(t, rig, below, "LEGION-300"); !maps.EqualFunc(old, want, maps.Equal) {
-		t.Errorf("a caller at contract %d is served admission.blocked = %v, want %v: the same rows with no cycle", below, old, want)
+	for _, contract := range []int{0, contractEntryNumber(t, "blocked-cycle-and-merge-read") - 1} {
+		if served := servedBlockedRows(t, rig, contract, "LEGION-300"); !maps.EqualFunc(served, want, maps.Equal) {
+			t.Errorf("a caller at contract %d is served admission.blocked = %v, want %v: the parent names its open children, "+
+				"and the child Dispatch reports not eligible carries neither blockedBy nor cycle", contract, served, want)
+		}
 	}
 }

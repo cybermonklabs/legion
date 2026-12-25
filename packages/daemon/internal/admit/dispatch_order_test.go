@@ -2,13 +2,36 @@ package admit
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func assertMirrorHoldsNoBlockerKeys(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	var lists []string
+	inTx(t, pool, func(tx pgx.Tx) {
+		rows, err := tx.Query(context.Background(), `select column_name from information_schema.columns
+			where table_schema = current_schema() and table_name = 'dispatch_issues' and data_type = 'ARRAY' order by column_name`)
+		if err != nil {
+			t.Fatalf("read the list columns of the Dispatch copy: %v", err)
+		}
+		if lists, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatalf("read the list columns of the Dispatch copy: %v", err)
+		}
+	})
+	if !slices.Equal(lists, []string{"labels"}) {
+		t.Fatalf("the Dispatch copy holds the list columns %v, want labels alone: the daemon keeps Dispatch's eligible answer, not a copy of an issue's blockers", lists)
+	}
+}
 
 func TestTheSlotGoesToTheIssueDispatchsOrderPlacesFirst(t *testing.T) {
 	t.Parallel()
@@ -31,15 +54,15 @@ func TestTheSlotGoesToTheIssueDispatchsOrderPlacesFirst(t *testing.T) {
 	assertWaiting(t, pool, []string{lowerKey})
 }
 
-func TestDispatchsUnmetBlockersDecideWhetherAStartingIssueTakesASlot(t *testing.T) {
+func TestDispatchsEligibilityDecidesWhetherAStartingIssueTakesASlot(t *testing.T) {
 	t.Parallel()
 	const (
-		judged  = "LEGION-1"
-		ready   = "LEGION-2"
-		blocker = "LEGION-9"
+		judged   = "LEGION-1"
+		ready    = "LEGION-2"
+		finished = "LEGION-9"
 	)
 	readyIssue := intake.IssueStatus{Key: ready, Project: testProject, Status: "todo", Seq: 1, Eligible: new(true)}
-	finishedBlocker := intake.IssueStatus{Key: blocker, Project: testProject, Status: "done", Seq: 1, Eligible: new(true)}
+	finishedIssue := intake.IssueStatus{Key: finished, Project: testProject, Status: "done", Seq: 1, Eligible: new(true)}
 	passedForItsWait := passRecord{Slots: 1, Cap: 2,
 		Given:  []record.SlotGiven{{Issue: ready, Kind: record.LineQueuedRoot.String()}},
 		Passed: []record.SlotPassed{{Issue: judged, Kind: record.LineQueuedRoot.String(), Place: 1, Reason: record.PassedWaits}}}
@@ -49,15 +72,15 @@ func TestDispatchsUnmetBlockersDecideWhetherAStartingIssueTakesASlot(t *testing.
 		holders  []string
 		moved    passRecord
 	}{
-		{name: "an unmet blocker passes it for its wait, whatever the blocker's own row says",
+		{name: "not eligible passes it for its wait, whatever another issue's own row says",
 			observed: intake.IssueStatus{Key: judged, Project: testProject, Status: "todo", Seq: 1, Eligible: new(false)},
 			holders:  []string{ready}, moved: passedForItsWait},
-		{name: "no unmet blocker admits it",
+		{name: "eligible admits it",
 			observed: intake.IssueStatus{Key: judged, Project: testProject, Status: "todo", Seq: 1, Eligible: new(true)},
 			holders:  []string{judged, ready},
 			moved: passRecord{Slots: 2, Cap: 2, Given: []record.SlotGiven{
 				{Issue: judged, Kind: record.LineQueuedRoot.String()}, {Issue: ready, Kind: record.LineQueuedRoot.String()}}}},
-		{name: "unmet blockers Dispatch has not reported pass it for its wait",
+		{name: "an eligibility Dispatch has not reported passes it for its wait",
 			observed: intake.IssueStatus{Key: judged, Project: testProject, Status: "todo", Seq: 1},
 			holders:  []string{ready}, moved: passedForItsWait},
 	} {
@@ -68,17 +91,18 @@ func TestDispatchsUnmetBlockersDecideWhetherAStartingIssueTakesASlot(t *testing.
 			seedWaiting(t, pool, judged, "a")
 			seedWaiting(t, pool, ready, "b")
 
-			observedTick(t, pool, admission, "the-pass", tc.observed, readyIssue, finishedBlocker)
+			observedTick(t, pool, admission, "the-pass", tc.observed, readyIssue, finishedIssue)
 
 			assertRowHolders(t, pool, tc.holders...)
 			if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, []passRecord{tc.moved}) {
-				t.Fatalf("the record lines of the pass = %+v, want %+v: Dispatch's report of %s's unmet blockers alone decides whether it waits",
+				t.Fatalf("the record lines of the pass = %+v, want %+v: Dispatch's report of whether %s is eligible alone decides whether it waits",
 					got, tc.moved, judged)
 			}
+			assertMirrorHoldsNoBlockerKeys(t, pool)
 		})
 	}
 
-	t.Run("an issue the committed order placed before Dispatch reported it waits until an event reports no unmet blocker", func(t *testing.T) {
+	t.Run("an issue the committed order placed before Dispatch reported it waits until an event reports it eligible", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		seedWaiting(t, pool, judged, "a")

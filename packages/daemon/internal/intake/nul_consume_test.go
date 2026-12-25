@@ -181,7 +181,7 @@ func seedNULIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status strin
 			Repo: nulRepo, DefaultBranch: "main", GitHubRepo: nulRepo}, at); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, unmet, dispatch_seq) values ($1, $2, $3, '{}', 1)`,
+		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, eligible, dispatch_seq) values ($1, $2, $3, true, 1)`,
 			nulIssue, nulProject, status); err != nil {
 			return err
 		}

@@ -26,10 +26,10 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	records := record.NewStore()
 	const (
-		root, child, grandchild, blocker = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-9"
-		member, doneParent               = "LEGION-4", "LEGION-5"
-		stepping                         = "LEGION-6"
-		doneRoot, doneRootMember         = "LEGION-10", "LEGION-11"
+		root, child, grandchild  = "LEGION-1", "LEGION-2", "LEGION-3"
+		member, doneParent       = "LEGION-4", "LEGION-5"
+		stepping                 = "LEGION-6"
+		doneRoot, doneRootMember = "LEGION-10", "LEGION-11"
 	)
 	issue := func(key, tree, parent string, at phase.Phase, status string) record.Issue {
 		seeded := record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: status,
@@ -147,7 +147,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		"the done parent":                       len(facts.Parents) > 0,
 		"the done root":                         len(facts.Roots) > 0,
 		"the child's open Dispatch child":       len(facts.ChildWaits) > 0,
-		"the child's Dispatch row":              judged.Rows[child].Known && slices.Equal(judged.Rows[child].Unmet, []string{blocker}),
+		"the child's Dispatch row":              judged.Rows[child].Known && !judged.Rows[child].Eligible,
 		"the child's place in Dispatch's order": judged.Rows[child].Placed && judged.Rows[child].Place == 0,
 	} {
 		if !found {

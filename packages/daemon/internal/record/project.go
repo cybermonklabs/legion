@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"sort"
 	"time"
@@ -279,17 +278,9 @@ func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool 
 	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
 }
 
-func chainOf(byKey, above map[string]Issue) map[string]Issue {
-	chain := make(map[string]Issue, len(byKey)+len(above))
-	maps.Copy(chain, byKey)
-	maps.Copy(chain, above)
-	return chain
-}
-
 type passChain struct {
-	issues         []Issue
-	above          map[string]Issue
-	keyed, chained map[string]Issue
+	issues []Issue
+	keyed  map[string]Issue
 }
 
 func (p *passChain) own() map[string]Issue {
@@ -299,28 +290,21 @@ func (p *passChain) own() map[string]Issue {
 	return p.keyed
 }
 
-func (p *passChain) chain() map[string]Issue {
-	if p.chained == nil {
-		p.chained = chainOf(p.own(), p.above)
-	}
-	return p.chained
-}
-
-func (p *passChain) over(issues []Issue, above map[string]Issue) bool {
+func (p *passChain) over(issues []Issue) bool {
 	switch {
-	case p == nil || len(issues) != len(p.issues) || len(above) != len(p.above):
+	case p == nil || len(issues) != len(p.issues):
 		return false
 	case len(issues) > 0 && &issues[0] != &p.issues[0]:
 		return false
 	}
-	return len(above) == 0 || reflect.ValueOf(above).UnsafePointer() == reflect.ValueOf(p.above).UnsafePointer()
+	return true
 }
 
 func passOver(issues []Issue, facts LineFacts) *passChain {
-	if facts.pass.over(issues, facts.Parents) {
+	if facts.pass.over(issues) {
 		return facts.pass
 	}
-	return &passChain{issues: issues, above: facts.Parents}
+	return &passChain{issues: issues}
 }
 
 type LineKind int
@@ -560,7 +544,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
-	pass := &passChain{issues: issues, above: facts.Parents}
+	pass := &passChain{issues: issues}
 	facts.pass = pass
 	if facts.childrenFirst, facts.StartedParentWaits, err = readChildWaits(ctx, tx, store, project, facts, pass); err != nil {
 		return LineFacts{}, err

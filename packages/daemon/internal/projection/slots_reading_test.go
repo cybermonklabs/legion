@@ -86,11 +86,8 @@ func (f *slotsFixture) mirrorRow(key string) *record.DispatchIssueRow {
 	return &f.store.mirror[at]
 }
 
-func (f *slotsFixture) waitsOn(issue, blocker, status string) {
-	row := f.mirrorRow(issue)
-	if status != record.DoneStatus {
-		row.Unmet = append(row.Unmet, blocker)
-	}
+func (f *slotsFixture) reportsEligible(issue string, eligible bool) {
+	f.mirrorRow(issue).Eligible = new(eligible)
 }
 
 func (f *slotsFixture) order(keys ...string) {
@@ -193,7 +190,7 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 				asking.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 5, At: slotsBefore(120)}}
 				f.hold(asking, slotsBefore(180))
 				f.hold(slotsRoot("ACME-4", "in_progress", phase.Implementing, "d"), slotsBefore(180))
-				f.waitsOn("ACME-4", "ACME-90", "in_progress")
+				f.reportsEligible("ACME-4", false)
 				f.hold(slotsRoot("ACME-5", "in_progress", phase.Implementing, "e"), slotsBefore(180))
 			},
 			want: map[record.HolderState]int{record.HolderWorking: 1, record.HolderStopped: 1, record.HolderPerson: 1,
@@ -330,12 +327,12 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	ended.ReleasedForWaitAt = slotsBeforePtr(240)
 	f.add(ended)
 	f.runs("ACME-30")
-	f.waitsOn("ACME-30", "ACME-91", "done")
+	f.reportsEligible("ACME-30", true)
 	waiting := slotsRoot("ACME-40", "in_progress", phase.Implementing, "g")
 	waiting.ReleasedForWaitAt = slotsBeforePtr(300)
 	f.add(waiting)
 	f.runs("ACME-40")
-	f.waitsOn("ACME-40", "ACME-92", "in_progress")
+	f.reportsEligible("ACME-40", false)
 	f.add(slotsRoot("ACME-50", "needs_review", phase.Merging, "h"))
 	f.runs("ACME-50")
 	f.owes("ACME-50", slotsBefore(360))
@@ -417,7 +414,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				released.ReleasedForWaitAt = slotsBeforePtr(100)
 				f.add(released)
 				f.runs("ACME-37")
-				f.waitsOn("ACME-37", "ACME-93", "in_progress")
+				f.reportsEligible("ACME-37", false)
 				f.add(slotsRoot("ACME-39", "todo", phase.Admitted, "s"))
 				f.order("ACME-30", "ACME-31", "ACME-32", "ACME-39", "ACME-37")
 			},
@@ -454,7 +451,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			name: "no issue waits, so the count is zero and the line names none",
 			build: func(f *slotsFixture) {
 				f.add(slotsRoot("ACME-61", "todo", phase.Admitted, "d"))
-				f.waitsOn("ACME-61", "ACME-95", "in_progress")
+				f.reportsEligible("ACME-61", false)
 				f.hold(slotsRoot("ACME-62", "in_progress", phase.Implementing, ""), slotsBefore(180))
 			},
 			waiting: []string{"ACME-61"},
@@ -567,11 +564,11 @@ func TestHolderStatesInTheState(t *testing.T) {
 	holders = append(holders, holder{"ACME-7", record.HolderPerson, slotsBeforePtr(90)})
 
 	f.hold(implementing("ACME-8", "h"), admitted)
-	f.waitsOn("ACME-8", "ACME-98", "in_progress")
+	f.reportsEligible("ACME-8", false)
 	holders = append(holders, holder{"ACME-8", record.HolderIssue, nil})
 
 	f.hold(implementing("ACME-9", "i"), admitted)
-	f.waitsOn("ACME-9", "ACME-98", "in_progress")
+	f.reportsEligible("ACME-9", false)
 	f.claim(t, "ACME-9", "ACME-9", claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) { c.LastTurnStart = slotsBefore(5) })
 	holders = append(holders, holder{"ACME-9", record.HolderWorking, slotsBeforePtr(5)})
 

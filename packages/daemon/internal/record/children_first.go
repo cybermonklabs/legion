@@ -84,10 +84,8 @@ func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait 
 }
 
 func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, children map[string][]DispatchIssueRow,
-	above map[string]Issue,
 ) (map[string]ChildWait, error) {
-	pass := &passChain{issues: issues, above: above}
-	return judgeChildren(ctx, tx, store, project, pass, children)
+	return judgeChildren(ctx, tx, store, project, &passChain{issues: issues}, children)
 }
 
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {

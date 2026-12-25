@@ -213,12 +213,12 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: the root of this tree takes its slot and starts its own first phase", "issue", issue.Key)
 		return nil
 	}
-	if len(waited) == 0 {
-		e.logOnCommit(ctx, "workflow: this child names no issue it waits on any longer, so it starts",
+	if blockersDone {
+		e.logOnCommit(ctx, "workflow: Dispatch reports this child's blockers done, so it starts",
 			"issue", issue.Key, "tree", issue.Tree)
 	} else {
-		e.logOnCommit(ctx, "workflow: this child's blocker waits ended, so it starts",
-			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
+		e.logOnCommit(ctx, "workflow: this child names no issue it waits on any longer, so it starts",
+			"issue", issue.Key, "tree", issue.Tree)
 	}
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, blockersDone))
 }

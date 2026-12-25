@@ -3,9 +3,6 @@ package record
 import (
 	"context"
 	"fmt"
-	"maps"
-	"reflect"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -16,23 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestOnePassWalksOneChain(t *testing.T) {
-	t.Parallel()
-	root := chainIssue("LEGION-900", "LEGION-900", "", phase.Admitted, "in_progress")
-	merging := chainIssue("LEGION-901", "LEGION-900", "LEGION-900", phase.Merging, "needs_review")
-	doneParent := chainIssue("LEGION-902", "LEGION-900", "LEGION-901", phase.Done, "done")
-	child := chainIssue("LEGION-903", "LEGION-900", "LEGION-902", phase.Admitted, "todo")
-	issues := []Issue{root, merging, child}
-	above := map[string]Issue{doneParent.Key: doneParent}
-
-	chain := chainOf(byKey(issues), above)
-	want := map[string]Issue{root.Key: root, merging.Key: merging, child.Key: child, doneParent.Key: doneParent}
-	if !reflect.DeepEqual(chain, want) {
-		t.Fatalf("the chain of the pass holds %v, want %v: its own records and the records above them",
-			slices.Sorted(maps.Keys(chain)), slices.Sorted(maps.Keys(want)))
-	}
-}
-
 type aboveRead struct {
 	Store
 	above []Issue
@@ -42,16 +22,8 @@ func (s aboveRead) AncestorsOf(context.Context, pgx.Tx, string, []string) ([]Iss
 	return s.above, nil
 }
 
-func allocated(do func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	do()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
-}
-
-//nolint:paralleltest // The read and the pass use process-wide allocation counters.
-func TestAPassBuildsItsParentChainOnce(t *testing.T) {
+func TestAPassOverThousandsOfRecordsAboveItPlacesEveryIssue(t *testing.T) {
+	t.Parallel()
 	const (
 		started      = "LEGION-960"
 		held         = "LEGION-961"
@@ -96,37 +68,19 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", acceptedRoot, err)
 		}
-		var facts LineFacts
-		var line []LineEntry
-		var dropped, heldRows []HeldIssue
-		var err error
-		pass := allocated(func() {
-			if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues, nil); err != nil {
-				return
-			}
-			facts.ChildWaits = ChildWaitsOf(facts)
-			line, dropped = Waiting(issues, nil, facts)
-			heldRows = HeldList(issues, nil, line, dropped, facts)
-		})
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
 		must(t, err)
-		if len(facts.Parents) != aboveRecords || len(facts.StartedParentWaits[started].Open) != 1 || facts.StartedParentWaits[started].Open[0].Cycle != "" ||
+		facts.ChildWaits = ChildWaitsOf(facts)
+		line, dropped := Waiting(issues, nil, facts)
+		heldRows := HeldList(issues, nil, line, dropped, facts)
+		if len(facts.Parents) != aboveRecords || len(facts.StartedParentWaits[started].Open) != 1 ||
 			len(facts.StartedParentWaits[held].Open) != 1 || len(line)+len(heldRows) != len(issues) {
-			t.Fatalf("the pass holds %d records above it, the open children %+v of %s and %+v of %s, and its line and held list place %d of its %d issues; want %d, %s open in no cycle and %s open, and every issue placed",
+			t.Fatalf("the pass holds %d records above it, the open children %+v of %s and %+v of %s, and its line and held list place %d of its %d issues; want %d, %s open and %s open, and every issue placed",
 				len(facts.Parents), facts.StartedParentWaits[started].Open, started, facts.StartedParentWaits[held].Open, held,
 				len(line)+len(heldRows), len(issues), aboveRecords, startedChild, heldChild)
 		}
 		if !inLine(line, readyChild) || slices.ContainsFunc(heldRows, func(row HeldIssue) bool { return row.Issue == readyChild }) {
 			t.Fatalf("%s is not offered a slot under the merging ancestor: line %+v, held rows %+v", readyChild, line, heldRows)
-		}
-		read := allocated(func() { _, err = ReadParents(ctx, tx, records, "LEGION", issues) })
-		must(t, err)
-		one := allocated(func() { _ = chainOf(byKey(issues), facts.Parents) })
-		beyond := int64(pass) - int64(read)
-		builds := float64(beyond) / float64(one)
-		t.Logf("the pass, its line and its held list allocated %d bytes: %d for the read of the records above it and %.2f chains of %d bytes",
-			pass, read, builds, one)
-		if builds < 0.5 || builds > 1.5 {
-			t.Fatalf("the pass built the parent chain %.2f times (%d bytes beyond its ancestor read, %d bytes a chain), want once", builds, beyond, one)
 		}
 	})
 }

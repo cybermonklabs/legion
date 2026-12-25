@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -23,9 +22,9 @@ import (
 
 const orderProject = "LEGION"
 
-func TestAnUnmetBlockersOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
+func TestAnEligibilityOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
 	t.Parallel()
-	const issue, blocker = "LEGION-208", "LEGION-300"
+	const issue = "LEGION-208"
 	pool := orderedPool(t)
 	records := record.NewStore()
 	seedOrderedIssue(t, pool, records, record.Issue{
@@ -41,17 +40,17 @@ func TestAnUnmetBlockersOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing
 
 	engine := workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	decider := &mirrorReader{records: records}
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "unmet-blockers-only-edit", edit,
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "eligibility-only-edit", edit,
 		blockers.NewMirror(records, orderProject), engine, decider); err != nil {
-		t.Fatalf("apply the unmet-blockers-only edit: %v", err)
+		t.Fatalf("apply the eligibility-only edit: %v", err)
 	}
 
-	if got, waits := blockers.Unmet(decider.rows, issue); !waits || !slices.Equal(got, []string{blocker}) {
-		t.Fatalf("the decider behind the engine saw %s waiting on %v in the event's own transaction, want %v: "+
-			"the mirror's row must already be written when the handlers that judge from it look", issue, got, []string{blocker})
+	if !blockers.Waits(decider.rows, issue) {
+		t.Fatalf("the decider behind the engine saw %s free to start in the event's own transaction, want it waiting: "+
+			"the mirror's row must already be written when the handlers that judge from it look", issue)
 	}
-	if got := mirroredUnmet(t, pool, records, issue); !slices.Equal(got, []string{blocker}) {
-		t.Fatalf("the committed mirror row of %s says it waits on %v, want %v", issue, got, []string{blocker})
+	if got := mirroredEligible(t, pool, records, issue); got == nil || *got {
+		t.Fatalf("the committed mirror row of %s holds eligible %v, want false", issue, got)
 	}
 	if recorded := orderedIssue(t, pool, records, issue); recorded.LastDispatchSeq != 5 {
 		t.Fatalf("the engine took the edit at sequence %d, want the record left at 5: this event is not one the engine reacts to, "+
@@ -65,12 +64,12 @@ func TestAnUnmetBlockersOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing
 		Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "U",
 		HandedOver: true, LastDispatchSeq: 5,
 	})
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(alone), "dispatch", "unmet-blockers-only-edit",
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(alone), "dispatch", "eligibility-only-edit",
 		edit, workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)); err != nil {
-		t.Fatalf("apply the unmet-blockers-only edit to the engine alone: %v", err)
+		t.Fatalf("apply the eligibility-only edit to the engine alone: %v", err)
 	}
-	if got := mirroredUnmet(t, alone, records, issue); got != nil {
-		t.Fatalf("the engine alone recorded %s waiting on %v; it writes no mirror row, which is why the mirror handler exists", issue, got)
+	if got := mirroredEligible(t, alone, records, issue); got != nil {
+		t.Fatalf("the engine alone recorded %s eligible %v; it writes no mirror row, which is why the mirror handler exists", issue, *got)
 	}
 }
 
@@ -149,7 +148,7 @@ func (m *mirrorReader) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (int
 	return intake.Result{}, nil
 }
 
-func mirroredUnmet(t *testing.T, pool *pgxpool.Pool, records record.Store, key string) []string {
+func mirroredEligible(t *testing.T, pool *pgxpool.Pool, records record.Store, key string) *bool {
 	t.Helper()
 	var rows []record.DispatchIssueRow
 	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
@@ -161,7 +160,7 @@ func mirroredUnmet(t *testing.T, pool *pgxpool.Pool, records record.Store, key s
 	}
 	for _, row := range rows {
 		if row.Key == key {
-			return row.Unmet
+			return row.Eligible
 		}
 	}
 	return nil

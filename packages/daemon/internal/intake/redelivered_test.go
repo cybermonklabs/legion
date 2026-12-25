@@ -268,7 +268,7 @@ func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 			GitHubRepo: redeliveredRepo}, phase.Implementing); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, unmet, dispatch_seq) values ($1, $2, 'in_progress', '{}', 1)`,
+		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, eligible, dispatch_seq) values ($1, $2, 'in_progress', true, 1)`,
 			redeliveredIssue, redeliveredProject); err != nil {
 			return err
 		}

@@ -412,8 +412,8 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	if taken.CarriesRun() || !blockers.Exempt(taken) {
 		t.Fatalf("the root taken back = %#v, want it exempt by its mark alone", taken)
 	}
-	if waits, blocked := blockers.WaitsOn(map[string]blockers.Row{"LEGION-208": {Status: "todo", Unmet: []string{"LEGION-300"}, Known: true}}, taken); blocked || len(waits) != 0 {
-		t.Fatalf("the root taken back waits on %v, want nothing: it ran", waits)
+	if waits, blocked := blockers.WaitsOn(map[string]blockers.Row{"LEGION-208": {Status: "todo", Known: true}}, taken); blocked || len(waits) != 0 {
+		t.Fatalf("the root taken back waits on %v (blocked %t), want nothing: it ran", waits, blocked)
 	}
 }
 

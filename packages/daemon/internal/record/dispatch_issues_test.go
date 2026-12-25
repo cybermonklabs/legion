@@ -21,7 +21,16 @@ func copiedValue(t *testing.T, tx pgx.Tx, key, value string) copied {
 	query := fmt.Sprintf(`select %[1]s, %[1]s_seq from dispatch_issues where key = $1`, value)
 	var seq int64
 	switch value {
-	case "unmet", "labels":
+	case "eligible":
+		var eligible *bool
+		if err := tx.QueryRow(t.Context(), query, key).Scan(&eligible, &seq); err != nil {
+			t.Fatalf("read the %s of %s: %v", value, key, err)
+		}
+		if eligible == nil {
+			return copied{nil, seq}
+		}
+		return copied{*eligible, seq}
+	case "labels":
 		var list []string
 		if err := tx.QueryRow(t.Context(), query, key).Scan(&list, &seq); err != nil {
 			t.Fatalf("read the %s of %s: %v", value, key, err)
@@ -64,8 +73,8 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 			v1: "LEGION-801", v2: "LEGION-802", none: ""},
 		{value: "status", carry: func(r *DispatchReading, v any) { r.Status = Carry(v.(string)) },
 			v1: "todo", v2: "in_progress", none: ""},
-		{value: "unmet", carry: func(r *DispatchReading, v any) { r.Unmet = Carry(v.([]string)) },
-			v1: []string{"LEGION-901"}, v2: []string{"LEGION-902", "LEGION-903"}, none: []string{}},
+		{value: "eligible", carry: func(r *DispatchReading, v any) { r.Eligible = Carry(v.(bool)) },
+			v1: true, v2: false, none: false},
 		{value: "labels", carry: func(r *DispatchReading, v any) { r.Labels = Carry(v.([]string)) },
 			v1: []string{"legion"}, v2: []string{"legion", "urgent"}, none: []string{}},
 		{value: "rank", carry: func(r *DispatchReading, v any) { r.Rank = Carry(v.(string)) },
@@ -117,33 +126,33 @@ func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 100,
 			Status: Carry("todo"), Parent: Carry("LEGION-800"), Eligible: Carry(false)}))
-		holdsValues(t, tx, "LEGION-900", "a reading at 100 carrying the status, the parent and the unmet blockers", map[string]copied{
+		holdsValues(t, tx, "LEGION-900", "a reading at 100 carrying the status, the parent and the eligibility", map[string]copied{
 			"labels": {[]string{}, 0}, "rank": {"", 0}})
 
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 100,
-			Status: Carry("in_progress"), Parent: Carry("LEGION-802"), Eligible: Carry(false),
+			Status: Carry("in_progress"), Parent: Carry("LEGION-802"), Eligible: Carry(true),
 			Labels: Carry([]string{"legion"}), Rank: Carry("a0")}))
 		holdsValues(t, tx, "LEGION-900", "a reading at 100 carrying every value", map[string]copied{
 			"labels": {[]string{"legion"}, 100}, "rank": {"a0", 100},
-			"status": {"todo", 100}, "parent": {"LEGION-800", 100}, "unmet": {[]string{"LEGION-901"}, 100}})
+			"status": {"todo", 100}, "parent": {"LEGION-800", 100}, "eligible": {false, 100}})
 
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-910", Project: "LEGION", Seq: 50,
 			Eligible: Carry(false)}))
-		holdsValues(t, tx, "LEGION-910", "a reading at 50 carrying the unmet blockers of a new key", map[string]copied{
-			"status": {"", 0}, "unmet": {[]string{"LEGION-901"}, 50}})
+		holdsValues(t, tx, "LEGION-910", "a reading at 50 carrying the eligibility of a new key", map[string]copied{
+			"status": {"", 0}, "eligible": {false, 50}})
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-910", Project: "LEGION", Seq: 50,
 			Status: Carry("todo")}))
 		holdsValues(t, tx, "LEGION-910", "a reading at 50 carrying the status", map[string]copied{
-			"status": {"todo", 50}, "unmet": {[]string{"LEGION-901"}, 50}})
+			"status": {"todo", 50}, "eligible": {false, 50}})
 
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-920", Project: "LEGION", Seq: 50,
 			Status: Carry("todo")}))
-		holdsValues(t, tx, "LEGION-920", "a reading at 50 that does not report the unmet blockers", map[string]copied{
-			"status": {"todo", 50}, "unmet": {[]string(nil), 0}})
+		holdsValues(t, tx, "LEGION-920", "a reading at 50 that does not report the eligibility", map[string]copied{
+			"status": {"todo", 50}, "eligible": {nil, 0}})
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-920", Project: "LEGION", Seq: 50,
 			Eligible: Carry(true)}))
-		holdsValues(t, tx, "LEGION-920", "a reading at 50 reporting no unmet blocker", map[string]copied{
-			"status": {"todo", 50}, "unmet": {[]string{}, 50}})
+		holdsValues(t, tx, "LEGION-920", "a reading at 50 reporting it eligible", map[string]copied{
+			"status": {"todo", 50}, "eligible": {true, 50}})
 	})
 }
 
@@ -207,16 +216,16 @@ func TestEachValueKeepsItsOwnSequence(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, reading := range []DispatchReading{
 			{Key: "LEGION-900", Project: "LEGION", Seq: 100, Status: Carry("todo"), Parent: Carry("LEGION-801"),
-				Eligible: Carry(false), Labels: Carry([]string{"legion"}), Rank: Carry("a0")},
+				Eligible: Carry(true), Labels: Carry([]string{"legion"}), Rank: Carry("a0")},
 			{Key: "LEGION-900", Project: "LEGION", Seq: 200, Status: Carry("in_progress"),
 				Eligible: Carry(false), Labels: Carry([]string{"legion", "urgent"}), Rank: Carry("b0")},
 			{Key: "LEGION-900", Project: "LEGION", Seq: 150, Status: Carry("done"), Parent: Carry("LEGION-802"),
-				Eligible: Carry(false), Labels: Carry([]string{"design"}), Rank: Carry("c0")},
+				Eligible: Carry(true), Labels: Carry([]string{"design"}), Rank: Carry("c0")},
 		} {
 			must(t, records.PutDispatchIssue(t.Context(), tx, reading))
 		}
 		holdsValues(t, tx, "LEGION-900", "readings at 100, 200 without the parent, and 150", map[string]copied{
-			"parent": {"LEGION-802", 150}, "status": {"in_progress", 200}, "unmet": {[]string{"LEGION-902"}, 200},
+			"parent": {"LEGION-802", 150}, "status": {"in_progress", 200}, "eligible": {false, 200},
 			"labels": {[]string{"legion", "urgent"}, 200}, "rank": {"b0", 200}})
 		var seq int64
 		if err := tx.QueryRow(t.Context(), `select dispatch_seq from dispatch_issues where key = 'LEGION-900'`).Scan(&seq); err != nil || seq != 200 {

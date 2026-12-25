@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
@@ -70,46 +69,6 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 		if got.ChildrenWait != nil || got.ChildrenWaitedAt != nil {
 			t.Fatalf("a plain issue = %+v, want no held start and no wait mark", got)
 		}
-	})
-}
-
-func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
-	t.Parallel()
-	ctx, st := t.Context(), migratedStore(t)
-	const parent, child = "LEGION-220", "LEGION-230"
-	const project = "LEGION"
-	records := NewStore()
-	inTx(t, st, func(tx pgx.Tx) {
-		ancestor, dependent := issueFixture(parent), issueFixture(child)
-		ancestor.Parent, dependent.Parent, dependent.Tree = nil, ParentOf(parent), parent
-		dependent.LastDispatchSeq, dependent.Phase = 1, phase.Admitted
-		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
-		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: parent, Project: project,
-			Seq: 1, Status: Carry("in_progress")}))
-		mirrorChild := func(seq int64, unmet []string) {
-			t.Helper()
-			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: child, Project: project,
-				Seq: seq, Status: Carry("todo"), Parent: Carry(parent), Eligible: Carry(len(unmet) == 0)}))
-		}
-		readCycle := func(want string) {
-			t.Helper()
-			children, err := records.DispatchChildren(ctx, tx, []string{parent})
-			must(t, err)
-			waits, err := OpenChildWaits(ctx, tx, records, project, []Issue{ancestor}, children, nil)
-			must(t, err)
-			open := waits[parent].Open
-			if len(open) != 1 || open[0].Key != child || open[0].Cycle != want {
-				t.Fatalf("open children = %+v, want %s with cycle %q", open, child, want)
-			}
-		}
-		mirrorChild(1, []string{parent})
-		readCycle(parent)
-		mirrorChild(2, []string{})
-		readCycle("")
-		mirrorChild(3, []string{parent})
-		readCycle(parent)
-		ancestor.Status = DoneStatus
-		readCycle("")
 	})
 }
 

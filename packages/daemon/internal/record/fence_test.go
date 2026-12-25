@@ -333,7 +333,7 @@ func outboxRow(kind, issue string) string {
 
 var openTables = map[string]string{
 	"processed_events":            "the intake's mark of each event it applied, by source and event id",
-	"dispatch_issues":             "the copy of Dispatch's issues, the blockers Dispatch reports unmet and their places in Dispatch's committed order, that a Dispatch read writes; the daemon's own record of an issue is issues'",
+	"dispatch_issues":             "the copy of Dispatch's issues, whether Dispatch reports each eligible to start and their places in Dispatch's committed order, that a Dispatch read writes; the daemon's own record of an issue is issues'",
 	"dispatch_claims":             "the copy of Dispatch's claims, by issue key, that a Dispatch read writes",
 	"github_rate_installations":   "the GitHub App installations a token_command released, by installation id, which each daemon on the database writes and its rate messages read",
 	"intake_failures":             "a consumer's messages that failed, by consumer and stream sequence",
