@@ -1194,12 +1194,17 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       expectReads(traffic, data, where);
       if (where === "spec") {
         const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
+        const cold = new Set(getPaths(traffic));
+        const before = traffic.requests.length;
         await scope.getByRole("tab", { exact: true, name: "Comments" }).click();
         await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
         expect(
-          traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
-          "reaching the margin reads every ask once before Change"
-        ).toHaveLength(1);
+          traffic.requests
+            .slice(before)
+            .filter(({ method, path }) => method === "GET" && !cold.has(path))
+            .map(({ path }) => path),
+          "reaching the margin reads every ask once and nothing else new"
+        ).toEqual([allAsks]);
       }
       const reads = getPaths(traffic);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
