@@ -183,8 +183,16 @@ func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)
 
+	gated := newGatedConn()
+	gated.FailPrompt(promptRefusal(agentRefusal))
+	h.conns.Register(h.token, gated)
+	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the re-send", gated.entered)
 	h.store.fail("PutDelivery", errBoom)
-	h.observe(runtime.Alive)
+	gated.release <- struct{}{}
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.pending(); p.SendFailures != 2 || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the re-send, pending = %+v, want two refused sends and no confirmation", p)
 	}

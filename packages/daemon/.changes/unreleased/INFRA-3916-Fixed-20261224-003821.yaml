@@ -13,7 +13,10 @@ body: >-
   daemon issued, so an answer to a send issued before a restart counts once; when a task's count reaches
   `prompt_failure_limit`, the issue's architect gets one `worker-stalled` notice for the life of
   the task, naming the claim, the task and the last failed send's error; a notice whose write
-  fails is told at a later sweep.
+  fails is told at a later sweep. Each send is written to the store before its prompt goes out, and
+  waits while the store does not take that write; an answer's record on its send, busy answers
+  included, is written in one write with the task's count and the end of the silent run, so a crash
+  or a refused write never leaves one of them without the others.
 time: 2026-12-24T00:38:21Z
 custom:
   Issue: INFRA-3916

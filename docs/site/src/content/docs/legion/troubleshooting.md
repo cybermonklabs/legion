@@ -1884,7 +1884,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   sent again at each sweep. Read the notice's last failed send's error for the cause. **`supervise:
   the notice that the far side keeps answering the pending task's sends with a failure was not
   written; it is told at the next sweep`** (WARN) means that row's write failed; the next sweep
-  tells it.
+  tells it. The notice also waits while the claim write that settles an answer is owed.
+- **`supervise: the daemon's store did not record the send before its prompt; the prompt was not
+  sent and the delivery waits`** (WARN) means the write that records a send before its prompt goes
+  out failed, or waited behind an owed claim write that settles an answer: no prompt went out, and
+  the task is sent at a later sweep once the store takes the write. A daemon started after a send reads
+  the send from that record, so it counts the send's first answer and no repeat of it.
 - **`supervise: the process speaks another plugin contract, so this daemon refuses its every legion
   call; the task waits for the process the refresh lane's relaunch starts`** (INFO) names, once per
   held task, a delivery the stale-plugin gate holds until the refresh lane relaunches the process

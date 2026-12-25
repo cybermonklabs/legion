@@ -399,10 +399,10 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	return m.launch(ctx, noEnd)
 }
 
-func (m *Machine) answeredLive(ctx context.Context, counted bool) error {
+func (m *Machine) answeredLive(ctx context.Context, marked bool) error {
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 {
-		if counted {
+		if marked {
 			return m.putPending(ctx)
 		}
 		return nil
@@ -410,8 +410,12 @@ func (m *Machine) answeredLive(ctx context.Context, counted bool) error {
 	m.log.Info("supervise: the agent answered, so its run of silent prompt failures ends",
 		"promptFailures", b.PromptFailures, "promptRetires", b.PromptRetires)
 	b.PromptFailures = 0
-	if counted {
-		return m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+	if marked {
+		err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+		if err != nil {
+			m.carryPending, m.answerUnsettled = true, true
+		}
+		return err
 	}
 	return m.persist(ctx)
 }
@@ -428,8 +432,9 @@ func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
 	if a.failed && m.answersOutstanding(a) {
 		m.disarm(TimerTurn)
 	}
+	marked := m.markAnswered(a)
 	counted := a.failed && m.countAnswer(a)
-	err := m.answeredLive(ctx, counted)
+	err := m.answeredLive(ctx, marked)
 	if counted {
 		m.tellAnsweredFailures(ctx)
 	}
@@ -452,6 +457,18 @@ func (m *Machine) countAnswer(a taskAnswer) bool {
 	}
 	p.AnsweredFailures++
 	return true
+}
+
+func (m *Machine) markAnswered(a taskAnswer) bool {
+	if !a.issued {
+		return false
+	}
+	i := m.issuedAt(a.delivery, a.request)
+	if i < 0 {
+		return false
+	}
+	m.issued[i].Answered = true
+	return pendingID(m.claim.Pending) == a.delivery
 }
 
 const maxIssuedSends = 32
@@ -500,14 +517,9 @@ func (m *Machine) restoreIssued(row *Delivery) {
 		merged = append(merged, issuedSend{delivery: row.ID, IssuedSend: s})
 	}
 	for _, s := range m.issued {
-		if s.delivery != row.ID {
-			continue
+		if s.delivery == row.ID && !slices.ContainsFunc(merged, s.same) {
+			merged = append(merged, s)
 		}
-		if i := slices.IndexFunc(merged, s.same); i >= 0 {
-			merged[i].Answered = merged[i].Answered || s.Answered
-			continue
-		}
-		merged = append(merged, s)
 	}
 	m.issued = capIssued(merged)
 }
@@ -516,9 +528,8 @@ func (m *Machine) issuedAt(delivery, request string) int {
 	if request == "" {
 		return -1
 	}
-	return slices.IndexFunc(m.issued, func(s issuedSend) bool {
-		return s.delivery == delivery && s.Request == request && s.Generation == m.claim.Generation
-	})
+	key := issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: m.claim.Generation}}
+	return slices.IndexFunc(m.issued, key.same)
 }
 
 func (m *Machine) issuedUnanswered(delivery, request string) bool {
@@ -537,7 +548,6 @@ func (m *Machine) answerOf(delivery, request string) (a taskAnswer, repeat bool)
 			"delivery", delivery, "send", request)
 		return a, true
 	}
-	m.issued[i].Answered = true
 	a.issued = true
 	return a, false
 }
@@ -564,7 +574,7 @@ var answeredNoticeUnwritten = storeFailureLines{
 
 func (m *Machine) tellAnsweredFailures(ctx context.Context) {
 	p := m.claim.Pending
-	if p == nil || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil {
+	if p == nil || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil || m.answerUnsettled {
 		return
 	}
 	reason := fmt.Sprintf("The %s claim %s did not get its task %s: %d sends of this task have failed with an answer since it was queued. "+

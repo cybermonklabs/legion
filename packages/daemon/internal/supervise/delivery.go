@@ -130,7 +130,9 @@ type Delivery struct {
 // IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
 // started after it counts the send's first answer and no repeat of it. The machine sets a
 // delivery's IssuedSends, at most maxIssuedSends of them, each time it writes the delivery, and
-// reads them back when it is built from the row.
+// reads them back when it is built from the row. A send is written before its prompt goes out,
+// and its Answered mark only in the write that carries its answer's count and the end of the
+// silent run.
 type IssuedSend struct {
 	Request    string
 	Generation uint64
@@ -1125,15 +1127,26 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 	return state.IsStreaming, true
 }
 
+var sendUnstored = storeFailureLines{
+	failed:  "supervise: the daemon's store did not record the send before its prompt; the prompt was not sent and the delivery waits",
+	stopped: "supervise: the daemon's stop cut short the record of the send before its prompt; the prompt was not sent and the delivery waits",
+}
+
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
+	prompted := runtime.NewSend(d.ID)
+	m.issueSend(d.ID, prompted.ID, generation)
+	if err := m.putPending(ctx); err != nil {
+		m.issued = m.issued[:len(m.issued)-1]
+		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
+		return nil
+	}
 	prompt := m.composePrompt(d)
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
-	prompted := runtime.NewSend(d.ID)
 	var workerEvent workerevent.Event
 	if recordsPrompt {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
@@ -1144,7 +1157,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	}
 	send := &sending{id: d.ID, request: prompted.ID, generation: generation}
 	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced, m.refusedEarly = send, send, false, "", "", nil
-	m.issueSend(d.ID, prompted.ID, generation)
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq

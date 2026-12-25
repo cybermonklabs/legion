@@ -418,7 +418,7 @@ var rebuildFields = map[string]string{
 	"refusedEarlierRelease": built,
 	"outstanding":           built,
 	"answeredBusy":          built,
-	"issued":                "kept: the sends this daemon issued, at most maxIssuedSends, which tell an answer from a repeat after the rebuild as before it",
+	"issued":                "kept and merged with the row (restoreIssued): the live sends of other deliveries, the row's sends of its pending delivery with the marks the row holds, then the live sends the row lacks, at most maxIssuedSends",
 	"sends":                 "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
 	"owedEvents":            "kept: worker events the store did not take, which the row does not hold; the next decision writes them again (writeOwedWorkerEvents)",
 	"ranTask":               built,
@@ -426,6 +426,7 @@ var rebuildFields = map[string]string{
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
+	"answerUnsettled":       built,
 	"askFirst":              built,
 	"unansweredAsks":        built,
 	"asked":                 built,
@@ -586,6 +587,7 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 		h.t.Fatalf("the refused decision asked the agent %v, want nothing", asked)
 	}
 	h.conn.SetStreaming(false)
+	h.clock.Advance(testProbe)
 	h.observe(runtime.Alive)
 	p := h.pending()
 	if asked := conn.take(); !slices.Equal(asked, []string{"get_state", "prompt " + p.ID}) {

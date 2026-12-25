@@ -668,6 +668,7 @@ type Machine struct {
 	workAdvance           WorkAdvance
 	restoredDoubt         restoredDoubt
 	carryPending          bool
+	answerUnsettled       bool
 	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
 	sendAsked             func()
@@ -816,7 +817,7 @@ func (m *Machine) build(c Claim, event string) {
 	}
 	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", early, unansweredSend{}, false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
-	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
+	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending, m.answerUnsettled = nil, "", waitedOut{}, "", false, false
 	m.markedThrough = 0
 	m.prompts = restoredPrompts(c.Pending)
 	m.restoreIssued(m.claim.Pending)
@@ -3532,7 +3533,7 @@ func (m *Machine) carriesPending() bool {
 }
 
 func (m *Machine) wroteCarried() {
-	m.unsaved, m.carryPending = false, false
+	m.unsaved, m.carryPending, m.answerUnsettled = false, false, false
 }
 
 func (m *Machine) writeCarried(ctx context.Context) error {
@@ -3548,6 +3549,9 @@ func (m *Machine) forStore(d Delivery) Delivery {
 }
 
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
+	if m.answerUnsettled {
+		return errDeliveryAwaitsClaim
+	}
 	d = m.forStore(d)
 	return m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
 }
