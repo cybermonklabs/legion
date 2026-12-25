@@ -207,7 +207,7 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 
 func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	t.Parallel()
-	trace := &statementTrace{}
+	trace := &backendStatements{}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: trace})
 	parent := rig.issue(t, brokerTestProject, "Visible parent", nil)
 	visible := rig.issue(t, brokerTestProject, "Visible issue named in the comment", nil)
@@ -238,29 +238,39 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	if got := find(authorized); !slices.Equal(slices.Sorted(slices.Values(got)), cuts) {
 		t.Fatalf("authorized excerpts must end at the private issue key, got %q: %s", got, authorized.Body)
 	}
-	from := len(trace.recorded())
+	from := len(trace.statements())
 	restricted := rig.send(t, scopedToken, http.MethodGet, path, nil)
 	requireTaken(t, "read generated status excerpts without the named project", restricted, http.StatusOK)
 	if got := find(restricted); len(got) != len(cuts) {
 		t.Errorf("the restricted reader lost the visible excerpts: %s", restricted.Body)
 	}
-	var reads int
+	var edgeReads, reads int
 	var edgeReadPID uint32
-	for _, event := range trace.recorded()[from:] {
-		if event.ended {
-			continue
-		}
+	active := map[uint32]bool{}
+	for _, event := range trace.statements()[from:] {
 		switch {
+		case searchTransactionBegins(event.sql):
+			active[event.pid] = true
+		case searchTransactionEnds(event.sql):
+			delete(active, event.pid)
+			if event.pid == edgeReadPID {
+				edgeReadPID = 0
+			}
 		case strings.Contains(event.sql, refs.EdgesTag):
+			edgeReads++
+			if !active[event.pid] {
+				t.Errorf("the reference list read its edges on backend %d without a transaction", event.pid)
+			}
 			edgeReadPID = event.pid
-		case event.pid == edgeReadPID && strings.EqualFold(strings.TrimSpace(event.sql), "rollback"):
-			edgeReadPID = 0
 		case strings.Contains(event.sql, "from comment_block_texts"):
 			reads++
-			if event.pid != edgeReadPID {
-				t.Errorf("comment block text was read outside the reference list's transaction")
+			if event.pid != edgeReadPID || !active[event.pid] {
+				t.Errorf("comment block text was read outside the reference list's transaction: text read on backend %d, edge reader %d", event.pid, edgeReadPID)
 			}
 		}
+	}
+	if edgeReads != 1 {
+		t.Errorf("the reference list sent %d edge reads, want one", edgeReads)
 	}
 	if reads != 1 {
 		t.Errorf("the %d generated excerpts read full comment block text in %d statements, want one", len(cuts), reads)
