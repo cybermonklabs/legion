@@ -361,6 +361,9 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 var errNoSessionConsumers = errors.New("this listener holds no session-consumer connection, so it writes no consumer filter")
 
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string, row rebuildReader) (uint64, filterWriteOutcome, error) {
+	if m.configuredNoGrant() {
+		return 0, filterWriteNotMade, bus.ErrConsumerNotGranted
+	}
 	topics, revision, read, err := row(ctx)
 	switch {
 	case bus.RequestUnsent(err):
