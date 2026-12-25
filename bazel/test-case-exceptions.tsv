@@ -7049,7 +7049,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestDueRowsListsOnlyTheRowsALaneMayRunNow"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestEachArchitectWakeArmSaysWordsOfItsOwn"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestEachClearOfAGenerationDeletesTheReviewAssignment"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestEachGiveUpIsCountedInExactlyOneNotice"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask"]	300	-

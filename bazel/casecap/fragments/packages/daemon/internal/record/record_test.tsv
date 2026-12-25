@@ -296,7 +296,6 @@
 ["TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued"]	300
 ["TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting"]	300
 ["TestDueRowsListsOnlyTheRowsALaneMayRunNow"]	300
-["TestEachArchitectWakeArmSaysWordsOfItsOwn"]	300
 ["TestEachClearOfAGenerationDeletesTheReviewAssignment"]	300
 ["TestEachGiveUpIsCountedInExactlyOneNotice"]	300
 ["TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask"]	300
