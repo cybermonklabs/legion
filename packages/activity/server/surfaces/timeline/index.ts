@@ -17,6 +17,7 @@ import { iso, staleGeneration, withSelection } from "../../selection";
 import { TranscriptObservationError } from "../../sources";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
+import { timelineSurface } from "./storage";
 
 export { migrations, refresh } from "./storage";
 
@@ -153,7 +154,10 @@ export function routes({
                 experiments: rows,
               };
             },
-            generation
+            generation,
+            // The rows are ordered by effort, which comes from the prepared rows where they
+            // cover the window: a page after a part lands is a page of another order.
+            { name: timelineSurface }
           );
         }
         return withPage(
@@ -200,7 +204,8 @@ export function routes({
               issues: rows,
             };
           },
-          generation
+          generation,
+          { name: timelineSurface }
         );
       },
     }),
