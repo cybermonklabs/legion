@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Migration, PartialWrite, SurfaceStepContext, WriteGeneration } from "../../model";
 import { belongingPeriods } from "../../model/session-spans";
+import type { HistoryWrite } from "../../model/surface-steps";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
@@ -13,7 +14,6 @@ import {
 } from "./source";
 import {
   type AgentWorkPartData,
-  type AgentWorkRevision,
   completeCut,
   indexKeys,
   prepareAgentWorkPart,
@@ -26,7 +26,6 @@ import {
   readAgentWorkChangedLaunches,
   readAgentWorkChangeParts,
   readAgentWorkExpiredReplays,
-  readAgentWorkNativeParts,
   readAgentWorkResets,
 } from "./warm-source";
 
@@ -34,14 +33,14 @@ export const agentWorkSurface = "agent-work";
 const minimumWriteMs = 8_000;
 const newestQuarterReadMarginMs = 12_000;
 const sixHourCaptureAllowanceMs = 100_000;
+const repairBatchSize = 256;
 type Window = { from: number; to: number };
 type Part = Window & { start: number };
 type PreparedPart = AgentWorkPartData & {
   range: Window;
   prepareMs: number;
-  revisions?: ReadonlyMap<string, AgentWorkRevision>;
 };
-type ScopedPart = { range: Part; revisions: Map<string, AgentWorkRevision> };
+type PreparedRepair = AgentWorkPartData & { sessions: Sessions; ranges: readonly Window[] };
 type SavedFill = {
   generation: string;
   observedAt: number;
@@ -66,6 +65,60 @@ export const agentWorkFillMigration: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+export const agentWorkRepairsMigration: Migration = {
+  id: "agent-work.013",
+  sql: `CREATE TABLE agent_work_pending_sessions (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;
+  CREATE TABLE agent_work_repair_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), generation_id TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version >= 0)
+  ) STRICT;`,
+};
+
+const validPart = `part_at % ${agentWorkPartMs} = 0
+  AND from_at >= part_at AND to_at <= part_at + ${agentWorkPartMs}
+  AND from_at % ${agentWorkQuarterMs} = 0 AND to_at % ${agentWorkQuarterMs} = 0`;
+
+/** Reports pending keys or a real gap in this published generation's retained window. */
+export function hasAgentWorkRepairs(db: Database, generation: string) {
+  return (
+    db
+      .query(`SELECT 1 FROM agent_work_repair_state r
+    JOIN agent_work_fill_state f USING (generation_id)
+    WHERE r.generation_id = ? AND (
+      EXISTS (SELECT 1 FROM agent_work_pending_sessions)
+      OR f.complete_to - f.retention_from > (
+        SELECT coalesce(sum(min(to_at, f.complete_to) - max(from_at, f.retention_from)), 0)
+        FROM agent_work_fill_parts
+        WHERE ${validPart} AND from_at < f.complete_to AND to_at > f.retention_from
+      )
+    )`)
+      .get(generation) !== null
+  );
+}
+
+function pendingRepairs(db: Database): Sessions {
+  return indexKeys(
+    db
+      .query<{ host: string; session: string }, []>(`
+      SELECT host, session_id AS session FROM agent_work_pending_sessions ORDER BY host, session_id
+    `)
+      .all()
+      .map(({ host, session }) => [host, session])
+  );
+}
+
+function pendingRepairVersion(db: Database, generation: string) {
+  return (
+    db
+      .query<{ version: number }, [string]>(`
+    SELECT version FROM agent_work_repair_state WHERE generation_id = ?
+  `)
+      .get(generation)?.version ?? null
+  );
+}
+
 function floorPart(at: number) {
   return Math.floor(at / agentWorkPartMs) * agentWorkPartMs;
 }
@@ -83,8 +136,7 @@ function coveredParts(db: Database) {
   return db
     .query<Part, []>(`SELECT part_at AS start, from_at AS "from", to_at AS "to"
     FROM agent_work_fill_parts
-    WHERE part_at % ${agentWorkPartMs} = 0 AND from_at >= part_at AND to_at <= part_at + ${agentWorkPartMs}
-      AND from_at % ${agentWorkQuarterMs} = 0 AND to_at % ${agentWorkQuarterMs} = 0
+    WHERE ${validPart}
     ORDER BY part_at`)
     .all();
 }
@@ -154,57 +206,24 @@ async function observeRevisions(
   added: AgentWorkSession[],
   removed: AgentWorkSession[],
   sourceParts: readonly Part[],
-  covered: Map<number, Part>,
   signal: AbortSignal
 ) {
   const revisionCut = { ...cut, previous: previous.observedAt, previousTo: cut.to };
-  const changed = new Map<string, AgentWorkSession>();
-  const scoped = new Map<number, ScopedPart>();
-  const priorParts = new Map(covered);
-  const repairs = indexKeys(added);
+  const changed = indexKeys([...added, ...removed]);
   const children = new Map<string, AgentWorkSession>();
-  const launchParents = new Map<string, AgentWorkSession>();
-  const positions = db.query<{ at: number }, [string, string]>(`SELECT bucket_at AS at
-    FROM agent_work_activity WHERE host = ?1 AND session_id = ?2
-    UNION SELECT bucket_at FROM agent_work_deliveries WHERE host = ?1 AND session_id = ?2
-    UNION SELECT started_at FROM agent_work_launches WHERE host = ?1 AND session_id = ?2`);
-  const replayPositions = db.query<{ at: number }, [string, string, number]>(`SELECT bucket_at AS at
-    FROM agent_work_deliveries WHERE host = ?1 AND session_id = ?2 AND bucket_at >= ?3
-    UNION SELECT bucket_at FROM agent_work_activity
-      WHERE host = ?1 AND session_id = ?2 AND bucket_at >= ?3 AND kind = 'compaction'`);
-  const oldLaunches = db.query<{ at: number; parent: string }, [string, string]>(
-    "SELECT started_at AS at, session_id AS parent FROM agent_work_launches WHERE host = ? AND child_session = ?"
-  );
-  const parentLaunchHours = db.query<{ at: number }, [string, string, number, number]>(`
-    SELECT min(started_at) AS at FROM agent_work_launches
-    WHERE host = ?1 AND session_id = ?2 AND started_at >= ?3 AND started_at < ?4
-    GROUP BY started_at / ${agentWorkPartMs}
-  `);
-  function revise(host: string, sessionId: string, at: number) {
-    const start = floorPart(at);
-    const range = priorParts.get(start);
+  const mark = (host: string, sessionId: string) => {
     const key = sessionKey(host, sessionId);
-    const session = sessions.get(key) ?? oldSessions.get(key);
-    if (!session || !range || at >= range.to) return;
-    let part = scoped.get(start);
-    if (!part) {
-      part = { range, revisions: new Map() };
-      scoped.set(start, part);
-    }
-    const quarter = Math.floor(at / agentWorkQuarterMs) * agentWorkQuarterMs;
-    const from = Math.max(range.from, Math.min(quarter, part.revisions.get(key)?.from ?? quarter));
-    part.revisions.set(key, { session, from });
-    covered.delete(start);
-  }
-  for (const [host, sessionId] of removed)
-    for (const { at } of positions.all(host, sessionId)) revise(host, sessionId, floorPart(at));
+    const pair = sessions.get(key) ?? oldSessions.get(key);
+    if (pair) changed.set(key, pair);
+  };
 
-  if (cut.from < cut.to && previous.observedAt < cut.observedAt) {
+  if (previous.observedAt < cut.observedAt) {
     const changesSince = createSources({}, store).changedSessions;
     if (!changesSince) throw new Error("The Agent work source has no observation reader.");
+    const native = new Map<string, AgentWorkSession>();
     for await (const { host, sessionId } of changesSince(revisionCut, signal)) {
       const key = sessionKey(host, sessionId);
-      if (sessions.has(key) || oldSessions.has(key)) changed.set(key, [host, sessionId]);
+      if (sessions.has(key)) native.set(key, [host, sessionId]);
       children.set(key, [host, sessionId]);
     }
     const hosts = new Set([...sessions.values(), ...oldSessions.values()].map(([host]) => host));
@@ -214,108 +233,66 @@ async function observeRevisions(
       [...hosts],
       signal
     )) {
-      const key = sessionKey(host, sessionId);
-      if (sessions.has(key) || oldSessions.has(key)) repairs.set(key, [host, sessionId]);
-      children.set(key, [host, sessionId]);
+      mark(host, sessionId);
+      children.set(sessionKey(host, sessionId), [host, sessionId]);
     }
-    for await (const change of readAgentWorkChangeParts(
-      store,
-      revisionCut,
-      [...changed.values()],
-      signal
-    )) {
-      const {
-        host,
-        sessionId,
-        partAt,
-        earliestAt,
-        wholeSession,
-        launchTouched,
-        replayTouched,
-        launchEvidenceTouched,
-      } = change;
-      const key = sessionKey(host, sessionId);
-      if (wholeSession) repairs.set(key, [host, sessionId]);
-      if (launchTouched) children.set(key, [host, sessionId]);
-      if (launchEvidenceTouched) launchParents.set(key, [host, sessionId]);
-      if (partAt === null || earliestAt === null) continue;
-      revise(host, sessionId, earliestAt);
-      if (replayTouched)
-        for (const { at } of replayPositions.all(host, sessionId, earliestAt))
-          revise(host, sessionId, at);
+    for await (const {
+      host,
+      sessionId,
+      earliestAt,
+      wholeSession,
+      launchEvidenceTouched,
+    } of readAgentWorkChangeParts(store, revisionCut, [...native.values()], signal)) {
+      if (earliestAt !== null || wholeSession || launchEvidenceTouched) mark(host, sessionId);
     }
   }
-  for (const [host, parent] of launchParents.values())
-    for (const { at } of parentLaunchHours.all(host, parent, cut.from, cut.to))
-      revise(host, parent, at);
 
-  for (const [host, sessionId] of repairs.values())
-    for (const { at } of positions.all(host, sessionId)) revise(host, sessionId, floorPart(at));
-  if (cut.from < cut.to) {
-    if (priorParts.size > 0) {
-      for await (const { host, sessionId, partAt } of readAgentWorkNativeParts(
-        store,
-        revisionCut,
-        [...repairs.values()].filter((pair) => sessions.has(sessionKey(...pair))),
-        signal
-      ))
-        revise(host, sessionId, partAt);
-    }
-    for (const [host, child] of children.values()) {
-      for (const { at, parent } of oldLaunches.all(host, child)) revise(host, parent, at);
-    }
-    for await (const { host, sessionId, at } of readAgentWorkChangedLaunches(
-      store,
-      revisionCut,
-      [...children.values()],
-      signal
-    )) {
-      if (!sessions.has(sessionKey(host, sessionId))) continue;
-      revise(host, sessionId, at);
-    }
+  const existingParents = db.query<{ parent: string }, [string, string]>(
+    "SELECT DISTINCT session_id AS parent FROM agent_work_launches WHERE host = ? AND child_session = ?"
+  );
+  for (const [host, child] of children.values())
+    for (const { parent } of existingParents.all(host, child)) mark(host, parent);
+  for await (const { host, sessionId } of readAgentWorkChangedLaunches(
+    store,
+    revisionCut,
+    [...children.values()],
+    signal
+  ))
+    if (sessions.has(sessionKey(host, sessionId))) mark(host, sessionId);
 
-    if (previous.from < cut.from && priorParts.size > 0) {
-      const retired = db
-        .query<{ host: string; session: string }, [number, number]>(`
+  if (previous.from < cut.from) {
+    const retired = db
+      .query<{ host: string; session: string }, [number, number]>(`
         SELECT host, session_id AS session FROM agent_work_deliveries WHERE bucket_at >= ?1 AND bucket_at < ?2
         UNION SELECT host, session_id FROM agent_work_activity
         WHERE bucket_at >= ?1 AND bucket_at < ?2 AND kind = 'compaction'`)
-        .all(previous.from, cut.from);
-      const candidates = indexKeys(
-        retired.flatMap(({ host, session }) => {
-          const pair = sessions.get(sessionKey(host, session));
-          return pair ? [pair] : [];
-        })
-      );
-      const retiredWindow = { from: previous.from, to: cut.from };
-      if (uncoveredRanges(sourceParts, retiredWindow).length > 0) {
-        for await (const pair of readAgentWorkQuarterKeys(
-          store,
-          { ...revisionCut, ...retiredWindow, observedAt: previous.observedAt },
-          [...sessions.values()],
-          signal
-        ))
-          candidates.set(sessionKey(...pair), pair);
-      }
-      for await (const { host, sessionId, earliestAt } of readAgentWorkExpiredReplays(
+      .all(previous.from, cut.from);
+    const candidates = indexKeys(
+      retired.flatMap(({ host, session }) => {
+        const pair = sessions.get(sessionKey(host, session));
+        return pair ? [pair] : [];
+      })
+    );
+    const retiredWindow = { from: previous.from, to: cut.from };
+    if (uncoveredRanges(sourceParts, retiredWindow).length > 0) {
+      for await (const pair of readAgentWorkQuarterKeys(
         store,
-        revisionCut,
-        [...candidates.values()],
-        previous.from,
+        { ...revisionCut, ...retiredWindow, observedAt: previous.observedAt },
+        [...sessions.values()],
         signal
-      )) {
-        revise(host, sessionId, earliestAt);
-        for await (const { partAt } of readAgentWorkNativeParts(
-          store,
-          { ...revisionCut, from: earliestAt },
-          [[host, sessionId]],
-          signal
-        ))
-          revise(host, sessionId, Math.max(earliestAt, partAt));
-      }
+      ))
+        candidates.set(sessionKey(...pair), pair);
     }
+    for await (const { host, sessionId } of readAgentWorkExpiredReplays(
+      store,
+      revisionCut,
+      [...candidates.values()],
+      previous.from,
+      signal
+    ))
+      mark(host, sessionId);
   }
-  return { changed, scoped };
+  return changed;
 }
 
 function* newestRanges(gaps: readonly Window[], hours = 1): Generator<Window> {
@@ -378,6 +355,29 @@ async function prepareWithinBudget(
   }
 }
 
+async function preparePendingRepairs(
+  store: StoreReader,
+  cut: ReadCut,
+  covered: Iterable<Part>,
+  pending: Sessions,
+  sessions: Sessions,
+  hosts: ReadonlyMap<string, string[]>,
+  budget: PreparationBudget
+): Promise<PreparedRepair | null> {
+  if (pending.size === 0) return null;
+  const batch = new Map([...pending].slice(0, repairBatchSize));
+  const ranges: Window[] = [];
+  for (const part of [...covered].sort((a, b) => a.start - b.start)) {
+    const tail = ranges.at(-1);
+    if (tail && tail.to === part.from) tail.to = part.to;
+    else ranges.push({ from: part.from, to: part.to });
+  }
+  const rows = await prepareWithinBudget(budget, 0, () =>
+    prepareAgentWorkRevisions(store, cut, ranges, batch, sessions, hosts, budget.readSignal)
+  );
+  return rows ? { ...rows, sessions: batch, ranges } : null;
+}
+
 function summaryGeneration(db: Database) {
   return (
     db
@@ -391,9 +391,12 @@ function summaryGeneration(db: Database) {
 function publishPreparedParts({
   closed,
   previous,
+  version,
+  checkpoint,
   sourceParts,
   covered,
   prepared,
+  repair,
   hosts,
   summaryState,
   prepareMs,
@@ -401,9 +404,12 @@ function publishPreparedParts({
 }: {
   closed: ReturnType<typeof completeCut>;
   previous: SavedFill | null;
+  version: number | null;
+  checkpoint: number | null | undefined;
   sourceParts: readonly Part[];
   covered: ReadonlyMap<number, Part>;
   prepared: readonly PreparedPart[];
+  repair: PreparedRepair | null;
   hosts: ReadonlyMap<string, string[]>;
   summaryState: string | null;
   prepareMs: number;
@@ -412,11 +418,10 @@ function publishPreparedParts({
     added: AgentWorkSession[];
     removed: AgentWorkSession[];
     attribution: Sessions;
-    peers: ReadonlySet<string>;
+    pending: Sessions;
     previousCore: string | null;
-    previousCheckpoint: number | null | undefined;
   };
-}): WriteGeneration | PartialWrite {
+}) {
   const parts = [...covered.values()].sort((a, b) => a.start - b.start);
   let completeFrom = closed.to;
   for (const part of parts.toReversed()) {
@@ -424,34 +429,35 @@ function publishPreparedParts({
     completeFrom = part.from;
   }
   const envelope = { from: parts[0]?.from ?? closed.to, to: parts.at(-1)?.to ?? closed.to };
-  const replacements = prepared.flatMap(({ range, revisions }) => (revisions ? [] : [range]));
+  const replacements = prepared.map(({ range }) => range);
   const newlyCovered = replacements.filter(
     ({ from, to }) => !sourceParts.some((source) => source.from <= from && source.to >= to)
   );
-  const facts = prepared.flatMap(({ range, revisions }) =>
-    [...(revisions?.values() ?? [])].map(
-      ({ session, from }) => [...session, from, range.to] as const
-    )
+  const repaired = [...(repair?.sessions.values() ?? [])];
+  const ranges = repaired.flatMap((session) =>
+    (repair?.ranges ?? []).map(({ from, to }) => [...session, from, to] as const)
   );
-  const launches = prepared.flatMap(({ range, revisions }) =>
-    [...(revisions?.values() ?? [])].map(
-      ({ session }) => [...session, range.from, range.to] as const
-    )
-  );
+  const stableHistoryWrite =
+    !foreground &&
+    (repair !== null ||
+      checkpoint === null ||
+      (checkpoint !== undefined && completeFrom > closed.from && completeFrom >= checkpoint));
   const priorCore = foreground ? foreground.previousCore : previous?.generation;
   const reconcile = summaryState !== null && priorCore !== summaryState;
   const write: WriteGeneration = (writer, id) => {
     const started = performance.now();
-    if (savedFill(writer)?.generation !== previous?.generation)
+    const current = savedFill(writer);
+    const currentVersion = current ? pendingRepairVersion(writer, current.generation) : null;
+    if (current?.generation !== previous?.generation || currentVersion !== version)
       throw new Error("The Agent work checkpoint changed during preparation.");
     if (parts.length > 0) {
-      const attributed = [...(foreground?.attribution.values() ?? [])];
-      const changed = reconcile
-        ? indexKeys([
-            ...attributed,
-            ...issuePeriodChanges(writer, id).map(({ host, session }) => [host, session] as const),
-          ])
-        : indexKeys(attributed);
+      const attributed = [...(foreground?.attribution.values() ?? []), ...repaired];
+      if (reconcile)
+        for (const { host, session } of issuePeriodChanges(writer, id))
+          attributed.push([host, session]);
+      const changed = indexKeys(attributed);
+      for (const [key] of foreground?.pending ?? [])
+        if (!repair?.sessions.has(key)) changed.delete(key);
       publishAgentWorkParts(
         writer,
         id,
@@ -460,18 +466,26 @@ function publishPreparedParts({
           replacements,
           newlyCovered,
           sessions: [...changed.values()],
-          facts,
-          launches,
+          facts: ranges,
+          launches: ranges,
           children: [],
-          peerChanges: foreground?.peers ?? new Set<string>(),
+          peerChanges: new Set(repaired.map(([, session]) => session)),
         },
-        prepared.flatMap(({ chunks }) => chunks),
+        [...prepared.flatMap(({ chunks }) => chunks), ...(repair?.chunks ?? [])],
         hosts
       );
     }
-    writer.run("DELETE FROM agent_work_fill_parts");
-    const savePart = writer.query("INSERT INTO agent_work_fill_parts VALUES (?, ?, ?)");
-    for (const { start, from, to } of parts) savePart.run(start, from, to);
+    if (foreground || prepared.length > 0) {
+      writer.run("DELETE FROM agent_work_fill_parts");
+      const savePart = writer.query("INSERT INTO agent_work_fill_parts VALUES (?, ?, ?)");
+      for (const { start, from, to } of parts) savePart.run(start, from, to);
+      writer.run("DELETE FROM agent_work_generation");
+      writer.run(
+        `INSERT INTO agent_work_generation (id,buckets_id,complete_from,complete_to,launch_roles_id)
+        VALUES (?1,?1,?2,?3,?1)`,
+        [id, completeFrom, closed.to]
+      );
+    }
     if (foreground) {
       if (foreground.replaceRoster) writer.run("DELETE FROM agent_work_fill_sessions");
       const eraseSession = writer.query(
@@ -480,13 +494,24 @@ function publishPreparedParts({
       for (const pair of foreground.removed) eraseSession.run(...pair);
       const saveSession = writer.query("INSERT INTO agent_work_fill_sessions VALUES (?, ?)");
       for (const pair of foreground.added) saveSession.run(...pair);
+      if (foreground.replaceRoster) writer.run("DELETE FROM agent_work_pending_sessions");
+      const queue = writer.query("INSERT OR IGNORE INTO agent_work_pending_sessions VALUES (?, ?)");
+      for (const pair of foreground.pending.values())
+        if (!repair?.sessions.has(sessionKey(...pair))) queue.run(...pair);
     }
-    writer.run("DELETE FROM agent_work_generation");
-    writer.run(
-      `INSERT INTO agent_work_generation (id,buckets_id,complete_from,complete_to,launch_roles_id)
-      VALUES (?1,?1,?2,?3,?1)`,
-      [id, completeFrom, closed.to]
-    );
+    if (repaired.length > 0) {
+      const done = writer.query(
+        "DELETE FROM agent_work_pending_sessions WHERE host = ? AND session_id = ?"
+      );
+      for (const pair of repaired) done.run(...pair);
+    }
+    if (foreground || stableHistoryWrite)
+      writer.run(
+        `INSERT INTO agent_work_repair_state VALUES (1, ?, ?)
+      ON CONFLICT (singleton) DO UPDATE SET generation_id = excluded.generation_id,
+        version = excluded.version`,
+        [id, foreground ? 0 : (version ?? 0) + 1]
+      );
     if (parts.length > 0) writeSummaryCells(writer, id, envelope, false, summaryState);
     writer.run(
       `INSERT INTO agent_work_fill_state VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -511,14 +536,7 @@ function publishPreparedParts({
     );
     return undefined;
   };
-  if (completeFrom <= closed.from) return write;
-  const partial = { write, completeFrom };
-  const before = foreground?.previousCheckpoint;
-  if (before !== undefined && (before === null || completeFrom > before)) {
-    const retraction = { ...partial, invalidates: true as const };
-    return retraction;
-  }
-  return partial;
+  return { write, completeFrom, stableHistoryWrite };
 }
 
 /** Closes new quarters and repairs ordinary native revisions on the foreground budget. */
@@ -533,6 +551,7 @@ export async function prepareAgentWorkFill(
   signal.throwIfAborted();
   const closed = completeCut(cut);
   const previous = savedFill(db);
+  const version = previous ? pendingRepairVersion(db, previous.generation) : null;
   const prior =
     previous && previous.generation === last?.generation && previous.observedAt <= closed.observedAt
       ? previous
@@ -551,21 +570,15 @@ export async function prepareAgentWorkFill(
   const removed = [...old].flatMap(([key, pair]) => (sessions.has(key) ? [] : [pair]));
   const budget = preparationBudget(budgetEndsAt, signal, 0);
   if (!budget) throw new Error("Agent work has no time left to prepare.");
-  const prepared: PreparedPart[] = [];
-  const latest = { from: Math.max(closed.from, closed.to - agentWorkQuarterMs), to: closed.to };
-  const latestHour = floorPart(latest.from);
-  const quarterClosed = latest.from < latest.to && (!prior || prior.to < latest.to);
-  let changes = {
-    changed: new Map<string, AgentWorkSession>(),
-    scoped: new Map<number, ScopedPart>(),
-  };
+  const retained = [...covered.values()];
+  const pending = prior ? pendingRepairs(db) : new Map<string, AgentWorkSession>();
   if (prior && covered.size > 0) {
     const discoveryReserve = AbortSignal.timeout(
       Math.max(0, budget.until - Date.now() - newestQuarterReadMarginMs)
     );
     const discoverySignal = AbortSignal.any([budget.readSignal, discoveryReserve]);
     discoverySignal.throwIfAborted();
-    changes = await observeRevisions(
+    const observed = await observeRevisions(
       store,
       db,
       closed,
@@ -575,87 +588,44 @@ export async function prepareAgentWorkFill(
       added,
       removed,
       sourceParts,
-      covered,
       discoverySignal
     );
     discoverySignal.throwIfAborted();
+    for (const [key, pair] of observed) pending.set(key, pair);
   }
-  const latestRead = quarterClosed
-    ? await prepareWithinBudget(budget, 0, () =>
-        prepareAgentWorkPart(store, closed, latest, sessions, hosts, budget.readSignal)
-      )
-    : null;
-  if (latestRead) {
-    addCoverage(covered, latest);
-    prepared.push({ ...latestRead, range: latest });
-  }
-  const knownLatest = covered.get(latestHour);
-  const latestAvailable =
-    !quarterClosed &&
-    latest.from < latest.to &&
-    (!knownLatest || knownLatest.from > latest.from || knownLatest.to < latest.to);
-  let priorityRead = latestRead !== null;
-  if (latestAvailable) {
-    const pending = changes.scoped.get(latestHour);
-    const scopedLatest =
-      pending && pending.range.from <= latest.from && pending.range.to >= latest.to
-        ? new Map(
-            [...pending.revisions].map(([key, revision]) => [
-              key,
-              { ...revision, from: Math.max(latest.from, revision.from) },
-            ])
-          )
-        : undefined;
+  const prepared: PreparedPart[] = [];
+  const edge = Math.max(closed.from, closed.to - agentWorkQuarterMs);
+  const part = covered.get(floorPart(edge));
+  const latest = { from: part?.to ?? edge, to: closed.to };
+  if (latest.from < latest.to) {
     const rows = await prepareWithinBudget(budget, 0, () =>
-      scopedLatest
-        ? prepareAgentWorkRevisions(
-            store,
-            closed,
-            latest,
-            scopedLatest,
-            sessions,
-            hosts,
-            budget.readSignal
-          )
-        : prepareAgentWorkPart(store, closed, latest, sessions, hosts, budget.readSignal)
+      prepareAgentWorkPart(store, closed, latest, sessions, hosts, budget.readSignal)
     );
     if (rows) {
       addCoverage(covered, latest);
-      prepared.push({ ...rows, range: latest, revisions: scopedLatest });
-      priorityRead = true;
+      prepared.push({ ...rows, range: latest });
     }
   }
-  let expectedMs = 0;
-  const revisionsByRecency = [...changes.scoped.values()].sort(
-    (a, b) => b.range.from - a.range.from
+  const repair = await preparePendingRepairs(
+    store,
+    closed,
+    retained,
+    pending,
+    sessions,
+    hosts,
+    budget
   );
-  for (const plan of revisionsByRecency) {
-    const range =
-      priorityRead && plan.range.start === latestHour
-        ? { from: plan.range.from, to: Math.min(plan.range.to, latest.from) }
-        : plan.range;
-    if (range.from >= range.to) continue;
-    const revisions = new Map([...plan.revisions].filter(([, item]) => item.from < range.to));
-    if (revisions.size === 0) {
-      addCoverage(covered, range);
-      continue;
-    }
-    const rows = await prepareWithinBudget(budget, expectedMs, () =>
-      prepareAgentWorkRevisions(store, closed, range, revisions, sessions, hosts, budget.readSignal)
-    );
-    if (!rows) break;
-    addCoverage(covered, range);
-    prepared.push({ ...rows, range, revisions });
-    expectedMs = Math.max(expectedMs, rows.prepareMs);
-  }
   signal.throwIfAborted();
-  const rosterChanges = prior ? [...added, ...removed] : [];
-  return publishPreparedParts({
+  const checkpoint = last?.completeFrom;
+  const { write, completeFrom } = publishPreparedParts({
     closed,
     previous,
+    version,
+    checkpoint,
     sourceParts,
     covered,
     prepared,
+    repair,
     hosts,
     summaryState: summaryGeneration(db),
     prepareMs: Math.ceil(performance.now() - started),
@@ -664,24 +634,25 @@ export async function prepareAgentWorkFill(
       added,
       removed,
       previousCore: inputs.previousGeneration,
-      previousCheckpoint: prior ? last?.completeFrom : undefined,
-      attribution: indexKeys([
-        ...inputs.changedSessions,
-        ...changes.changed.values(),
-        ...rosterChanges,
-      ]),
-      peers: new Set(rosterChanges.map(([, key]) => key)),
+      attribution: indexKeys(inputs.changedSessions),
+      pending,
     },
   });
+  if (completeFrom <= closed.from) return write;
+  if (last?.generation && (!prior || prior.from > closed.from)) {
+    return { write, completeFrom, invalidates: true };
+  }
+  if (prior && checkpoint === null) return write;
+  return { write, completeFrom };
 }
 
-/** Fills earlier gaps at the already-published generation's observation. */
+/** Repairs queued sessions before filling gaps at the already-published observation. */
 export async function prepareAgentWorkHistory(
   store: StoreReader,
   cut: ReadCut,
   signal: AbortSignal,
   { db, last, budgetEndsAt }: SurfaceStepContext
-): Promise<WriteGeneration | PartialWrite | null> {
+): Promise<HistoryWrite | null> {
   signal.throwIfAborted();
   const started = performance.now();
   const closed = completeCut(cut);
@@ -690,21 +661,49 @@ export async function prepareAgentWorkHistory(
     !previous ||
     !last ||
     last.generation !== previous.generation ||
-    last.completeFrom === null ||
     closed.observedAt !== previous.observedAt ||
     closed.from !== previous.from ||
     closed.to !== previous.to
   )
     return null;
+  const version = pendingRepairVersion(db, previous.generation);
+  const pending = pendingRepairs(db);
   const sourceParts = coveredParts(db);
   const gaps = uncoveredRanges(sourceParts, closed);
-  if (gaps.length === 0) return () => undefined;
+  if (pending.size === 0 && gaps.length === 0)
+    return last.completeFrom === null ? null : () => undefined;
   const budget = preparationBudget(budgetEndsAt, signal, previous.writeMs);
   if (!budget) return null;
   const sessions = savedSessions(db);
   const hosts = sessionHosts(sessions.values());
   const covered = new Map(sourceParts.map((part) => [part.start, part]));
   const prepared: PreparedPart[] = [];
+  const repair = await preparePendingRepairs(
+    store,
+    closed,
+    sourceParts,
+    pending,
+    sessions,
+    hosts,
+    budget
+  );
+  if (pending.size > 0) {
+    if (!repair) return null;
+    const { write } = publishPreparedParts({
+      closed,
+      previous,
+      version,
+      checkpoint: last.completeFrom,
+      sourceParts,
+      covered,
+      prepared,
+      repair,
+      hosts,
+      summaryState: summaryGeneration(db),
+      prepareMs: Math.ceil(performance.now() - started),
+    });
+    return { repair: write };
+  }
   let expectedMs = 0;
   const hours = budget.until - Date.now() >= sixHourCaptureAllowanceMs ? 6 : 1;
   for (const range of newestRanges(gaps, hours)) {
@@ -719,14 +718,20 @@ export async function prepareAgentWorkHistory(
   }
   signal.throwIfAborted();
   if (prepared.length === 0) return null;
-  return publishPreparedParts({
+  const result = publishPreparedParts({
     closed,
     previous,
+    version,
+    checkpoint: last.completeFrom,
     sourceParts,
     covered,
     prepared,
+    repair: null,
     hosts,
     summaryState: summaryGeneration(db),
     prepareMs: Math.ceil(performance.now() - started),
   });
+  if (result.stableHistoryWrite) return { repair: result.write };
+  if (result.completeFrom <= closed.from) return result.write;
+  return { write: result.write, completeFrom: result.completeFrom };
 }

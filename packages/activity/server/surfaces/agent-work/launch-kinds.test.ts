@@ -12,27 +12,51 @@ const parents = [
   ["box-b", "parent"],
 ] as const;
 
-test("reads the explicit launch kind for one parent and rejects duplicate child job paths", async () => {
+test("batches exact launch kinds across hours and rejects same-hour duplicate job paths", async () => {
+  const later = 8 * 3_600_000;
+  let lookups = 0;
   const store: StoreReader = async function* (sql, params, decode) {
     if (sql.includes("agent_work_selected_jobs")) {
-      expect(params.jobs).toEqual(["Reviewer", "Reviewer"]);
-      expect(params.hosts).toEqual(["box-a", "box-b"]);
-      yield decode({ host: "box-a", sessionId: "parent", job: "Reviewer", kind: "scout" });
-      yield decode({ host: "box-b", sessionId: "parent", job: "Reviewer", kind: "reviewer" });
+      lookups++;
+      expect(params.jobs).toEqual(["Reviewer", "Reviewer", "Reviewer"]);
+      expect(params.hosts).toEqual(["box-a", "box-b", "box-a"]);
+      expect(params.jobFrom).toEqual([quarter, quarter, later]);
+      yield decode({
+        host: "box-a",
+        sessionId: "parent",
+        job: "Reviewer",
+        fromAt: quarter,
+        kind: "scout",
+      });
+      yield decode({
+        host: "box-b",
+        sessionId: "parent",
+        job: "Reviewer",
+        fromAt: quarter,
+        kind: "reviewer",
+      });
+      yield decode({
+        host: "box-a",
+        sessionId: "parent",
+        job: "Reviewer",
+        fromAt: later,
+        kind: "tester",
+      });
       return;
     }
-    for (const [host, id, job] of [
-      ["box-a", "first", "Reviewer"],
-      ["box-a", "second", "Reused"],
-      ["box-a", "third", "Reused"],
-      ["box-b", "fourth", "Reviewer"],
-    ]) {
+    for (const [host, id, job, at] of [
+      ["box-a", "first", "Reviewer", quarter],
+      ["box-a", "second", "Reused", quarter],
+      ["box-a", "third", "Reused", quarter],
+      ["box-b", "fourth", "Reviewer", quarter],
+      ["box-a", "fifth", "Reviewer", later],
+    ] as const) {
       yield decode({
         host,
         sessionId: "parent",
         id,
-        at: quarter,
-        endedAt: quarter + 15_000,
+        at,
+        endedAt: at + 15_000,
         title: "Recorded title",
         role: "worker",
         format: "omp",
@@ -41,7 +65,12 @@ test("reads the explicit launch kind for one parent and rejects duplicate child 
     }
   };
   const launches = await Array.fromAsync(
-    readSubagentWork(store, cut, parents, new AbortController().signal)
+    readSubagentWork(
+      store,
+      { ...cut, to: later + quarter, observedAt: later + 2 * quarter },
+      parents,
+      new AbortController().signal
+    )
   );
   expect(
     launches.map(({ childSession, name, agentKind }) => [childSession, name, agentKind ?? null])
@@ -50,7 +79,9 @@ test("reads the explicit launch kind for one parent and rejects duplicate child 
     ["second", "Recorded title", null],
     ["third", "Recorded title", null],
     ["fourth", "Recorded title", "reviewer"],
+    ["fifth", "Recorded title", "tester"],
   ]);
+  expect(lookups).toBe(1);
 });
 
 test("kind totals count scoped launches and omit masked and unlinked spans", () => {

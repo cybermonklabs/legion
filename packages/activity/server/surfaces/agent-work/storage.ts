@@ -369,29 +369,32 @@ export async function prepareAgentWorkPart(
   };
 }
 
-export type AgentWorkRevision = { session: AgentWorkSession; from: number };
-
-/** Re-reads known dirty keys without a host-wide discovery read. */
+/** Re-reads known dirty keys across their published coverage without an hour-by-hour scan. */
 export async function prepareAgentWorkRevisions(
   store: StoreReader,
   cut: ReadCut,
-  range: { from: number; to: number },
-  affected: ReadonlyMap<string, AgentWorkRevision>,
+  covered: readonly { from: number; to: number }[],
+  affected: ReadonlyMap<string, AgentWorkSession>,
   sessions: ReadonlyMap<string, AgentWorkSession>,
   peerHosts: ReadonlyMap<string, string[]>,
   signal: AbortSignal
 ): Promise<AgentWorkPartData> {
-  const suffixes = new Map([...affected].map(([key, { from }]) => [key, from]));
-  const selected = [...affected.entries()].flatMap(([key, revision]) =>
-    sessions.has(key) ? [revision] : []
-  );
+  const from = covered[0]?.from;
+  const to = covered.at(-1)?.to;
+  if (from === undefined || to === undefined) return { chunks: [], keyCount: 0, rowCount: 0 };
+  const selected = [...affected].flatMap(([key, pair]) => (sessions.has(key) ? [pair] : []));
+  async function* restrict(rows: AsyncIterable<QuarterRow>) {
+    for await (const row of rows) {
+      const at = "childSession" in row ? row.at : row.bucketAt;
+      if (covered.some((range) => range.from <= at && at < range.to)) yield row;
+    }
+  }
   const partitions = (function* (): Generator<AsyncIterable<QuarterRow>> {
-    for (const group of Map.groupBy(selected, ({ session }) => session[0]).values()) {
-      const keys = group.map(({ session }) => session);
+    for (const keys of Map.groupBy(selected, ([host]) => host).values()) {
       for (let offset = 0; offset < keys.length; offset += 256) {
         const batch = keys.slice(offset, offset + 256);
-        yield readAgentWork(store, { ...cut, to: range.to }, batch, signal, { suffixes });
-        yield readSubagentWork(store, { ...cut, ...range }, batch, signal);
+        yield restrict(readAgentWork(store, { ...cut, to }, batch, signal, { bucketFrom: from }));
+        yield restrict(readSubagentWork(store, { ...cut, from, to }, batch, signal));
       }
     }
   })();

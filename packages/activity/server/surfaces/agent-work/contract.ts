@@ -43,6 +43,7 @@ const checkpoint = z.string().min(1).optional();
 export const summarySchema = z.strictObject({
   receipt: receiptSchema,
   checkpoint,
+  pendingRepairSessions: count.optional(),
   focus: z.strictObject({
     issue: focusedIssue,
     experimentId: text,

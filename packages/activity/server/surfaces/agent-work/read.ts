@@ -4,6 +4,7 @@ import { HttpError } from "../../http";
 import { surfacePreparation } from "../../model";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import { readWork } from "../../model/work-sums";
+import { pageCheckpoint } from "../../pages";
 import {
   type Bindings,
   iso,
@@ -47,7 +48,7 @@ import {
 export type Focus = Omit<WorkSummary["focus"], "label">;
 export type EventSummary = Omit<
   WorkSummary,
-  "receipt" | "checkpoint" | "focus" | "modelClock" | "availability"
+  "receipt" | "checkpoint" | "pendingRepairSessions" | "focus" | "modelClock" | "availability"
 > &
   Required<
     Pick<WorkSummary, "waitingCommands" | "commandGroups" | "subagentUsage" | "compactionUsage">
@@ -452,6 +453,15 @@ export function eventPosition(row: GroupRow): EventPosition {
   ];
 }
 
+export function agentWorkRepairVersion(db: Database, generation: string) {
+  const state = db
+    .query<{ version: number }, [string]>(
+      "SELECT version FROM agent_work_repair_state WHERE singleton = 1 AND generation_id = ? AND version > 0"
+    )
+    .get(generation);
+  return state === null ? undefined : String(state.version);
+}
+
 export class AgentWorkRead {
   readonly receipt: Receipt;
   readonly checkpoint: string | null;
@@ -476,12 +486,9 @@ export class AgentWorkRead {
     const generation = snapshot.receipt.generation;
     const preparation = surfacePreparation(db, agentWorkSurface);
     const behind = preparation !== null && preparation.generation !== generation;
-    this.checkpoint =
-      preparation && !behind
-        ? preparation.completeFrom === null
-          ? "complete"
-          : String(preparation.completeFrom)
-        : null;
+    this.checkpoint = pageCheckpoint(preparation, generation, (id) =>
+      agentWorkRepairVersion(db, id)
+    );
     sessionSpans(db, generation);
     markSurfaceAge(snapshot.receipt, preparation, snapshot.from);
     const requested = { from: floorQuarterHour(snapshot.from), to: ceilQuarterHour(snapshot.to) };
@@ -549,6 +556,25 @@ export class AgentWorkRead {
     const hosts = from >= to ? [] : this.hostCoverage(evidenceSession);
     this.hasMembers = hosts.length > 0;
     this.receipt = { ...receipt, coverage: [...receipt.coverage, ...hosts] };
+  }
+
+  private pendingRepairSessions() {
+    if (
+      this.checkpoint === null ||
+      !this.db.query("SELECT 1 FROM agent_work_pending_sessions LIMIT 1").get()
+    )
+      return undefined;
+    const pending = this.db
+      .query<{ sessions: number }, [Bindings]>(`
+      WITH ${this.members.sql}
+      SELECT count(*) AS sessions FROM agent_work_pending_sessions queued
+      WHERE EXISTS (
+        SELECT 1 FROM member_periods member
+        WHERE member.host = queued.host AND member.session_id = queued.session_id
+      )
+    `)
+      .get(this.members.bindings)?.sessions;
+    return pending ? pending : undefined;
   }
 
   private hostCoverage(session?: Pick<EventPoint, "host" | "session">) {
@@ -663,6 +689,7 @@ export class AgentWorkRead {
     return {
       receipt: { ...this.receipt, coverage },
       checkpoint: this.checkpoint ?? undefined,
+      pendingRepairSessions: this.pendingRepairSessions(),
       focus: this.focus,
       ...summary,
       messageBuckets,

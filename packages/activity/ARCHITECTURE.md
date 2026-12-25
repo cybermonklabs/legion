@@ -56,13 +56,13 @@ Surfaces prepare at the same time, and each write runs in a savepoint of its own
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
 `surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
 A first fill larger than the budget goes in parts, newest first.
-Surfaces with a history step fill older data during the writer's wait, leaving 20 seconds before the next refresh.
-The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
-A completion can leave time for the next surface.
-History reads in short statements against the committed cut.
-Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
+Surfaces with a history step fill older data and repair prepared data during the writer's wait, leaving 20 seconds before the next refresh.
+The eligible surface that has waited longest for a full turn starts first.
+It keeps the wait until its work completes or it stops making progress. A completion can leave time for the next surface.
+History reads use the committed cut. A short write commits with the earlier checkpoint while the generation and previous checkpoint still match.
+A repair changes the prepared records and leaves that checkpoint in place.
 History failure keeps current data and its age.
-Coverage shows the last history error after three full turns without a part.
+Coverage shows the last history error after three full turns without progress.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
 The note shows only in a selection that can hold that project's issues: that project, an issue scope with one of its issues, or all projects; the reader finds the note's project from `stage_marks_missing`, not from the sentence.
@@ -217,10 +217,12 @@ A session's inspector starts reading the first transcript page when it opens, an
    A foreground write keeps the earlier known checkpoint while history is incomplete.
    A partial write can move it later by returning `invalidates: true` when it withholds previously prepared data.
    Register at most one history step per surface.
-   The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no part is ready.
+   The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no work is ready.
+   A surface with queued repairs may provide `hasHistoryRepairs(db, generation)`, a short read of its committed queue.
+   The scheduler can then call its history step for a complete surface. Return `{ repair }` to commit a repair without changing the coverage checkpoint.
    Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
    Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
-   Cache partial pages by the checkpoint as well as the generation.
+   Cache pages by the checkpoint as well as the generation. A surface that repairs published data can supply a version to `withPage` so old cursors also expire when its rows change at the same checkpoint.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
    A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
@@ -240,9 +242,10 @@ A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
 
 Agent work publishes its own summary cells from the core membership periods and prepared session rows.
-Its foreground step closes the newest quarter and repairs changes in prepared data by host, session and time range.
-During the wait it can capture up to six contiguous missing UTC hours at a time and records coverage per hour.
-It withholds counts and evidence in ranges that need a repair until the replacement commits.
+Its foreground step closes the newest quarter and queues older changes by host and session.
+The page keeps the last prepared counts and lists the number of affected sessions in the coverage notice.
+Agent work rereads each queued session across its prepared span and replaces its old cells in one write.
+The writer repairs queued sessions before extending history. It can capture up to six contiguous missing hours at a time and records coverage per UTC hour.
 It uses the same shell command classification for grouped counts and transcript evidence.
 A shell call contributes its duration to the first identifiable command in the recorded line.
 Waiting calls have separate totals, and durations in either group can overlap.

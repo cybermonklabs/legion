@@ -15,13 +15,22 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import { detailSchema, evidenceSchema, sections, summarySchema } from "./contract";
 import {
   agentWorkFillMigration,
+  agentWorkRepairsMigration,
   agentWorkSurface,
+  hasAgentWorkRepairs,
   prepareAgentWorkFill,
   prepareAgentWorkHistory,
 } from "./fill";
 import { launchKindsMigration } from "./launch-kinds";
 import { senderIndexMigration } from "./prepared-senders";
-import { AgentWorkRead, type EventFilter, eventPosition, type Focus, presentEvent } from "./read";
+import {
+  AgentWorkRead,
+  agentWorkRepairVersion,
+  type EventFilter,
+  eventPosition,
+  type Focus,
+  presentEvent,
+} from "./read";
 import {
   type AgentWorkEvidence,
   readAgentWorkBucketEvidence,
@@ -44,6 +53,7 @@ export const migrations = [
   senderIndexMigration,
   summaryDaysMigration,
   agentWorkFillMigration,
+  agentWorkRepairsMigration,
   launchKindsMigration,
 ].sort((a, b) => a.id.localeCompare(b.id));
 
@@ -52,6 +62,7 @@ export function refresh(store: StoreReader) {
   return [
     {
       surface: agentWorkSurface,
+      hasHistoryRepairs: hasAgentWorkRepairs,
       prepare: (cut: ReadCut, signal: AbortSignal, context: SurfaceStepContext) =>
         prepareAgentWorkFill(store, cut, signal, context),
       prepareHistory: (cut: ReadCut, signal: AbortSignal, context: SurfaceStepContext) =>
@@ -207,7 +218,11 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
             };
           },
           generation,
-          { name: agentWorkSurface, checkpoint }
+          {
+            name: agentWorkSurface,
+            checkpoint,
+            version: (id) => agentWorkRepairVersion(model.db, id),
+          }
         );
       },
     }),
@@ -258,7 +273,11 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
             return { group, cut, after, page, checkpoint };
           },
           expectedGeneration,
-          { name: agentWorkSurface, checkpoint }
+          {
+            name: agentWorkSurface,
+            checkpoint,
+            version: (id) => agentWorkRepairVersion(model.db, id),
+          }
         );
         const { group, cut, after, page, checkpoint: admittedCheckpoint } = verified;
         const session = { host: group.host, sessionId: group.sessionId };

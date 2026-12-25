@@ -576,6 +576,7 @@ function Summary({
   const focusLabel = [focus.issue ?? focus.experimentId, focus.label, sessionLabel]
     .filter((value, index, values) => value !== null && values.indexOf(value) === index)
     .join(" · ");
+  const pendingRepairs = summary.pendingRepairSessions ?? 0;
 
   function focusSession(event: WorkEvent) {
     const next = new URLSearchParams(queryParameters);
@@ -655,6 +656,13 @@ function Summary({
             .join(" "),
         }}
         selectionIncomplete={!available || measurementIncomplete || scopeIncomplete}
+        notices={
+          pendingRepairs
+            ? [
+                `Older hours are being updated for ${measureLabel(pendingRepairs, "complete", "changed session")}.`,
+              ]
+            : undefined
+        }
       />
     </div>
   );
@@ -818,8 +826,13 @@ function AgentWorkView({
     queryKey: [summaryPath, selection, focusQuery],
     queryFn: ({ signal }) =>
       readActivity(summaryPath, summarySchema, selection, signal, readFocus(queryParameters)),
-    refetchInterval: ({ state }) =>
-      state.data?.checkpoint && state.data.checkpoint !== "complete" ? 30_000 : false,
+    refetchInterval: ({ state: { data } }) =>
+      data?.checkpoint &&
+      ((data.pendingRepairSessions ?? 0) > 0 ||
+        data.receipt.surfaceData?.completeFrom != null ||
+        data.availability.window !== "complete")
+        ? 30_000
+        : false,
   });
   const availableWindow =
     query.data?.availability.window === "complete" ? query.data.receipt.window : undefined;
