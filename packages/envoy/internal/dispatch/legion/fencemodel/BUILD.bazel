@@ -48,8 +48,7 @@ go_model_test(
         "//packages/envoy/internal/dispatch/api:server.go",
         "//packages/envoy/internal/dispatch/api:server_fence_state.go",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
+        "//tests/models:dispatch_fence_model_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 60,
@@ -68,5 +67,8 @@ go_model_test(
         "cpu:4",
         "no-sandbox",
     ],
-    tools = ["model_tools"],
+    tools = [
+        "jq",
+        "model_tools",
+    ],
 )

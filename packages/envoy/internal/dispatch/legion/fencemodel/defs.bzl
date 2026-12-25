@@ -27,9 +27,10 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
     A fault's executable is a go_test_binary, testonly, with its library
     `<name>_<fault>_patched_library` (go_patched_library): Bazel builds the faulted replay the
     models command runs in place of go test of a patched tree, whose build would otherwise fall
-    inside the target's deadline. It is no test, so no test run starts it alone, and it carries no
-    ci-inner tag, since bazel/go/go_name_lists.py reads the model's target as holding one ci-inner
-    Go test.
+    inside the target's deadline. It is no test, so no test run starts it alone. It is tagged
+    manual, as its patched library is, so that no wildcard names either and Bazel builds both only
+    as data of the model's target; and it carries no ci-inner tag, since bazel/go/go_name_lists.py
+    reads the model's target as holding one ci-inner Go test.
 
     Args:
       name: the test's name, as Gazelle writes it.

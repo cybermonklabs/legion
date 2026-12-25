@@ -61,6 +61,14 @@ filegroup(
 
 # keep
 filegroup(
+    name = "dispatch_fence_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "role_epoch_model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + ["matrix-leg.sh"],
