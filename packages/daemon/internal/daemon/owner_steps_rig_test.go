@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -179,9 +181,74 @@ func (r *ownerStepsRig) registerPlan(artifact string, version int) (int, string)
 
 func (r *ownerStepsRig) registerPlanOf(issue, artifact string, version int) (int, string) {
 	r.t.Helper()
+	tasks, roles := planTaskForm(r.t, r.dispatch.base, r.dispatch.token, artifact, version)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: issue, ArtifactID: artifact, Version: version}, false)
+		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: issue, ArtifactID: artifact, Version: version,
+		Tasks: tasks, Roles: roles}, false)
 	return status, string(body)
+}
+
+// planTaskForm reads the plan's blocks from Dispatch and builds the request's task form from them,
+// as the Legion plugin does: register_plan reads no document, and Dispatch refuses a task that
+// differs from its own copy of the block.
+func planTaskForm(t *testing.T, base, token, artifact string, version int) ([]api.PlanTaskRequest, []api.PlanRoleRequest) {
+	t.Helper()
+	read, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).PlanDocument(t.Context(), artifact, version)
+	if err != nil {
+		t.Fatalf("read the blocks of %s at version %d: %v", artifact, version, err)
+	}
+	details := map[string]bool{}
+	types := map[string]string{}
+	var roles []api.PlanRoleRequest
+	for _, block := range read.Blocks {
+		switch {
+		case block.Type == stepplan.RoleBlockType:
+			roles = append(roles, api.PlanRoleRequest{
+				Name: block.ID, Type: block.Attributes["type"], Model: block.Attributes["model"], Prompt: block.Text})
+			types[block.ID] = block.Attributes["type"]
+		case block.Type == stepplan.TaskBlockType && block.Attributes["role"] == "":
+			details[block.ID] = true
+		}
+	}
+	var tasks []api.PlanTaskRequest
+	for _, block := range read.Blocks {
+		role := block.Attributes["role"]
+		if block.Type != stepplan.TaskBlockType || role == "" {
+			continue
+		}
+		task := api.PlanTaskRequest{
+			ID: block.ID, Role: role, Type: types[role], Agent: block.Attributes["agent"],
+			Model: block.Attributes["model"], Needs: planTaskIDsOf(block.Attributes["needs"], details),
+			PullRequest: block.Attributes["pull_request"],
+		}
+		if attests, named := block.Attributes["attests"]; named {
+			task.Attests = planTaskIDsOf(attests, details)
+		}
+		if workspace, named := block.Attributes["workspace"]; named {
+			task.Workspace = &workspace
+		}
+		if merges, named := block.Attributes["merges"]; named {
+			does := merges == "true"
+			task.Merges = &does
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, roles
+}
+
+func planTaskIDsOf(words string, details map[string]bool) []string {
+	ids := []string{}
+	for _, word := range strings.Fields(words) {
+		id := word
+		if at := strings.LastIndex(word, "#b-"); at >= 0 && strings.HasPrefix(word, "dispatch://") {
+			id, _, _ = strings.Cut(word[at+len("#b-"):], ":")
+		}
+		if details[id] || slices.Contains(ids, id) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func (r *ownerStepsRig) givePlan(steps ...string) string {
