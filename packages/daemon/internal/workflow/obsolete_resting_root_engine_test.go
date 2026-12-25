@@ -45,6 +45,52 @@ func TestRootSignOffStillRefusesAPendingReview(t *testing.T) {
 	assertBasisSignOffRefused(t, pool, engine, "SIGNOFF_OUTSIDE_ACCEPTING", "reviewing", phase.Reviewing)
 }
 
+func TestReviewAndAttestationDoNotHoldRetroOrMerge(t *testing.T) {
+	t.Parallel()
+	t.Run("review_enters_retro", func(t *testing.T) {
+		t.Parallel()
+		reviewEntersRetro(t, true)
+	})
+	t.Run("attestation_settle_enters_retro", func(t *testing.T) {
+		t.Parallel()
+		pool, engine := seedBasisSignOff(t, phase.Accepting, approvedBasis())
+		assertOtherRootRestsOnTheAncestor(t, pool)
+		assertBasisSignOffStartsRetro(t, pool, engine)
+	})
+	runBoundaryCases(t, true)
+}
+
+func TestReviewEntersRetroWithNoOtherRootOnItsApproval(t *testing.T) {
+	t.Parallel()
+	reviewEntersRetro(t, false)
+}
+
+func TestReviewAndAttestationBoundariesWithNoOtherRoot(t *testing.T) {
+	t.Parallel()
+	runBoundaryCases(t, false)
+}
+
+func runBoundaryCases(t *testing.T, otherRoot bool) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, otherRoot bool)
+	}{
+		{"review_enters_merge_beside_the_retro", reviewEntersMerge},
+		{"request_for_changes_returns_on_the_retro_line", func(t *testing.T, otherRoot bool) { requestForChangesReturns(t, otherRoot, true) }},
+		{"request_for_changes_returns_on_the_merge_line", func(t *testing.T, otherRoot bool) { requestForChangesReturns(t, otherRoot, false) }},
+		{"completed_retro_stays_completed", completedRetroStaysCompleted},
+		{"open_child_does_not_hold_the_retro_start", openChildDoesNotHoldTheRetroStart},
+		{"open_child_holds_the_sign_off", openChildHoldsTheSignOff},
+		{"open_child_holds_the_close", openChildHoldsTheClose},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t, otherRoot)
+		})
+	}
+}
+
 func ancestorAtReview(t *testing.T, otherRoot, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -71,6 +117,31 @@ func ancestorAtReview(t *testing.T, otherRoot, todaysLine bool) (*pgxpool.Pool, 
 	return pool, engine
 }
 
+func reviewEntersRetro(t *testing.T, otherRoot bool) {
+	t.Helper()
+	pool, engine := ancestorAtReview(t, otherRoot, true)
+
+	approvesReviewOf(t, pool, engine, basisAncestor)
+
+	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+		t.Fatalf("the review approval queued %d starts of %s's retro, want one: %+v", len(starts), basisAncestor, starts)
+	}
+	assertOtherRootStillImplementing(t, pool, otherRoot)
+}
+
+func reviewEntersMerge(t *testing.T, otherRoot bool) {
+	t.Helper()
+	pool, engine := ancestorAtReview(t, otherRoot, false)
+	mark := lastOutboxID(t, pool)
+
+	approvesReviewOf(t, pool, engine, basisAncestor)
+
+	assertWalksAt(t, pool, engine, basisAncestor, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	assertMergerBesideTheRetro(t, pool, basisAncestor, 1, mark)
+	assertOtherRootStillImplementing(t, pool, otherRoot)
+}
+
 func requestForChangesReturns(t *testing.T, otherRoot, todaysLine bool) {
 	t.Helper()
 	pool, engine := ancestorAtReview(t, otherRoot, todaysLine)
@@ -88,6 +159,54 @@ func requestForChangesReturns(t *testing.T, otherRoot, todaysLine bool) {
 	assertNoRetroQueued(t, pool, basisAncestor, mark)
 	if rows, open := retroRunsOf(t, pool, basisAncestor); rows != 0 || open != 0 {
 		t.Fatalf("the ancestor holds %d runs of its retro, %d open, after the request for changes; want none", rows, open)
+	}
+	assertOtherRootStillImplementing(t, pool, otherRoot)
+}
+
+func completedRetroStaysCompleted(t *testing.T, otherRoot bool) {
+	t.Helper()
+	pool, engine := ancestorAtReview(t, otherRoot, true)
+	approvesReviewOf(t, pool, engine, basisAncestor)
+	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+		t.Fatalf("the review approval queued %d starts of %s's retro, want one: %+v", len(starts), basisAncestor, starts)
+	}
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	mark := lastOutboxID(t, pool)
+
+	move(t, pool, engine, basisAncestor, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+
+	assertWalksAt(t, pool, engine, basisAncestor, phase.Merging, merge)
+	if mergers := phaseStartsOf(supervisesSince(t, pool, basisAncestor, mark), phase.Merging); len(mergers) != 1 || mergers[0].Role != claim.RoleMerger {
+		t.Fatalf("the retro's completion queued the starts of the merge %+v, want the merger's one", mergers)
+	}
+	assertNoRetroQueued(t, pool, basisAncestor, mark)
+	assertRetroRanOnce(t, pool)
+	if !otherRoot {
+		return
+	}
+
+	left := lastOutboxID(t, pool)
+	closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
+
+	assertWalksAt(t, pool, engine, basisAncestor, phase.Merging, merge)
+	if got := supervisesSince(t, pool, basisAncestor, left); len(got) != 0 {
+		t.Fatalf("the other root's leave queued %+v for the ancestor, want nothing: it held nothing of the ancestor's", got)
+	}
+	assertNoRetroQueued(t, pool, basisAncestor, left)
+	assertRetroRanOnce(t, pool)
+}
+
+func openChildDoesNotHoldTheRetroStart(t *testing.T, otherRoot bool) {
+	t.Helper()
+	pool, engine := ancestorAtReview(t, otherRoot, true)
+	seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
+
+	approvesReviewOf(t, pool, engine, basisAncestor)
+
+	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+		t.Fatalf("the approval queued the retro's starts %+v, want one while the child is open", starts)
 	}
 	assertOtherRootStillImplementing(t, pool, otherRoot)
 }

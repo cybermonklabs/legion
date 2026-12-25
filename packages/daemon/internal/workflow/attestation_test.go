@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -344,6 +345,64 @@ func TestAnImplementingDependentContinuesItsOwnStepsDuringAnInputRepair(t *testi
 	}
 }
 
+func TestAnUnboundOpenChildHoldsNoAttestationReturnOrReread(t *testing.T) {
+	t.Parallel()
+	for _, boundary := range []string{"return", "reread"} {
+		t.Run(boundary, func(t *testing.T) {
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+			if boundary == "return" {
+				mirrorChild(t, f.pool, cwChild, f.issue.Key, "todo", 1)
+			}
+			mustTake(t, "the failed attestation", f.complete("c", claim.RoleTester, "test-c", "fail", "failed-a", "a"))
+			started, role, agent := "a", claim.RoleImplementer, claim.Agent("impl-a")
+			if boundary == "reread" {
+				mirrorChild(t, f.pool, cwChild, f.issue.Key, "todo", 1)
+				deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+				pr := f.pulls["a"]
+				pr.HeadSHA = "fixed-a"
+				seedPR(t, f.pool, pr)
+				fact := completedBy(t, f.issue.Key, claim.RoleImplementer, "impl-a", "a", "")
+				fact.Commit, fact.HandoffRecord = "fixed-a", "fixed-a-report"
+				fact.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", claim.RoleImplementer).Entry.Entry
+				mustTake(t, "the already-running fix", completeRaw(t, f.pool, f.engine, "fixed-a", fact))
+				started, role, agent = "c", claim.RoleTester, "test-c"
+			}
+			startedOnce := func(when string) {
+				t.Helper()
+				tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+				starts := startsOfTask(t, f.pool, f.issue.Key, role, started)
+				if tasks[started].Counts.Pass != 1 || len(starts) != 1 || starts[0].FreshSession ||
+					startClaim(t, f.issue.Key, starts[0]) != agentClaim(t, f.issue.Key, agent) {
+					t.Fatalf("%s, the %s of %s stands %+v with the starts %+v, want one start in its agent's own session",
+						when, boundary, started, tasks[started], starts)
+				}
+			}
+			onTask(t, f.pool, f.engine, f.issue.Key, started, func(_ context.Context, _ pgx.Tx, s TaskScope) error {
+				if record.StartHeldByChildren(s.issue, s.plan, started, s.walk.placePhase()) {
+					t.Fatalf("the %s of %s is held by the unbound open child: issue %+v", boundary, started, s.issue.ChildrenWait)
+				}
+				return nil
+			})
+			startedOnce("while the child is open")
+			mirrorChild(t, f.pool, cwChild, f.issue.Key, "done", 2)
+			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := f.engine.store.Issue(ctx, tx, f.issue.Key)
+				if err != nil {
+					return err
+				}
+				return f.engine.ReturnFromChildren(ctx, tx, *issue)
+			})
+			startedOnce("after the child's close")
+			if waiting := issueOf(t, f.pool, f.engine, f.issue.Key); waiting.ChildrenWait != nil {
+				t.Fatalf("%s after the child's close holds the wait %+v, want none", f.issue.Key, waiting.ChildrenWait)
+			}
+		})
+	}
+}
+
 func TestANonImplementingChainWaitsForItsResolvedImplementationInputs(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -418,6 +477,73 @@ func TestPassedWorkKeepsTheRunningTasksTextOnlyPlanRule(t *testing.T) {
 		if tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].State != record.TaskPassed {
 			t.Fatal("the refused version changed passed work")
 		}
+	}
+}
+
+func TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "f", steps: []string{"implementer"}, agents: []claim.Agent{"impl-f"}, needs: []string{"d"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"test-z"}, needs: []string{"c", "f"}, state: record.TaskWaiting})
+	mustTake(t, "the failed input", f.complete("c", claim.RoleTester, "test-c", "fail", "failed-a", "a"))
+	if len(attestationMessages(t, f.pool, f.issue.Key)) != 2 {
+		t.Fatal("the direct and transitive started dependents did not each receive the failed head")
+	}
+	pr := f.pulls["a"]
+	pr.HeadSHA = "fixed-a"
+	seedPR(t, f.pool, pr)
+	fix := completedBy(t, f.issue.Key, claim.RoleImplementer, "impl-a", "a", "")
+	fix.Commit, fix.HandoffRecord = "fixed-a", "a-fixed"
+	mustTake(t, "the input's fix", completeRaw(t, f.pool, f.engine, "a-fixed", fix))
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	if c.JoinAttempt == 0 || c.JoinedHead != "" || !maps.Equal(c.JoinedInputs, map[string]string{"a": "fixed-a"}) {
+		t.Fatalf("C's restart = %+v, want a new attempt with the repaired input pinned and no proved head", c)
+	}
+	pr = f.pulls["c"]
+	pr.HeadSHA = "corrected-c"
+	seedPR(t, f.pool, pr)
+	passed := completedBy(t, f.issue.Key, claim.RoleTester, "test-c", "c", "pass")
+	passed.Commit, passed.HandoffRecord = "corrected-c", "c-passed"
+	passed.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester).Entry.Entry
+	mustTake(t, "the first attestation of the corrected input", completeRaw(t, f.pool, f.engine, "c-passed", passed))
+	messages := attestationMessages(t, f.pool, f.issue.Key)
+	for _, agent := range []claim.Agent{"impl-d", "impl-f"} {
+		claim := agentClaim(t, f.issue.Key, agent)
+		failed, passed := 0, 0
+		for _, message := range messages {
+			if message.Claim != claim {
+				continue
+			}
+			if strings.Contains(message.Body, "failed attestation at head head-c") {
+				failed++
+			}
+			if strings.Contains(message.Body, "passed attestation at head corrected-c") {
+				passed++
+			}
+		}
+		if failed != 1 || passed != 1 {
+			t.Fatalf("%s did not receive each exact input-head notification once: %+v", agent, messages)
+		}
+	}
+	for _, id := range []string{"d", "f"} {
+		task := tasksOf(t, f.pool, f.engine, f.issue.Key)[id]
+		if task.State != record.TaskPassed || task.Counts.Pass != 0 || task.JoinedHead != "head-"+id {
+			t.Fatalf("notification restarted passed dependent %s: %+v", id, task)
+		}
+	}
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `delete from outbox where issue = $1 and kind = 'cap_prompt'`, f.issue.Key)
+		return err
+	})
+	f.engine = returnEngine()
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
+	})
+	if len(attestationMessages(t, f.pool, f.issue.Key)) != 0 {
+		t.Fatal("restart recreated notifications whose durable delivery rows already finished")
 	}
 }
 
