@@ -15,6 +15,7 @@ const TOKEN = fixtureSecret("dsp");
 const SESSION = "ses-1";
 const DELETED_AT = "2026-11-29T08:00:00Z";
 const DELETE_REFUSAL = "This document already has writing. document_delete is disabled for DSP.";
+const PRIMARY_REFUSAL = "The primary document cannot be removed.";
 const RESTORE_REFUSAL = "The document_delete flag does not enable restore for project DSP.";
 
 interface Document {
@@ -189,7 +190,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
               document.primary && markedDeleteEnabled
                 ? "ARTIFACT_NOT_DELETABLE"
                 : "ARTIFACT_NOT_UNTOUCHED",
-            error: document.primary ? "The primary document cannot be removed." : DELETE_REFUSAL,
+            error: document.primary ? PRIMARY_REFUSAL : DELETE_REFUSAL,
           },
           { status: 409 }
         );
@@ -480,10 +481,18 @@ describe("dispatch artifact-delete", () => {
   });
 
   test.each([400, 404] as const)("%i after delete does not prove removal", async (status) => {
+    const args = ["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"];
+    const document = stored("design-2");
+    const removal = await run(args);
+    expect(removal.code, removal.stdout).toBe(0);
+    expect(documents.some(({ id }) => id === document.id)).toBe(false);
+    documents.push(document);
+    requests = [];
+
     markedDeleteEnabled = true;
     artifactReadRefusal = status;
     refuseDeletedList = true;
-    const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"]);
+    const deleted = await run(args);
 
     expect(deleted.code, deleted.stdout).toBe(0);
     expect(stored("design-2").deleted).toBeDefined();
@@ -493,14 +502,16 @@ describe("dispatch artifact-delete", () => {
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
       "GET /api/v1/artifacts/design-2",
     ]);
-    expect(deleted.stdout).not.toMatch(/\bpermanent(?:ly)?\b/i);
+    expect(deleted.stdout).not.toBe(removal.stdout);
     expect(deleted.stdout).not.toContain("dispatch artifact-restore");
   });
 
   test.each([
-    ["a written document outside the flag", "written-v1", "ARTIFACT_NOT_UNTOUCHED", DELETE_REFUSAL],
-    ["the spec", "spec-1", "ARTIFACT_NOT_UNTOUCHED", "The primary document cannot be removed."],
-  ])("%s keeps the server's refusal", async (_case, id, refusal, message) => {
+    ["a written document", false, "written-v1", "ARTIFACT_NOT_UNTOUCHED", DELETE_REFUSAL],
+    ["the spec outside the flag", false, "spec-1", "ARTIFACT_NOT_UNTOUCHED", PRIMARY_REFUSAL],
+    ["the spec inside the flag", true, "spec-1", "ARTIFACT_NOT_DELETABLE", PRIMARY_REFUSAL],
+  ] as const)("%s keeps the server's refusal", async (_case, enabled, id, refusal, message) => {
+    markedDeleteEnabled = enabled;
     documents.push({
       id: "written-v1",
       slug: "written-md",

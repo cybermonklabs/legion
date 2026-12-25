@@ -700,8 +700,9 @@ test("every write reports recipients", async () => {
 
 async function runCommand(tool: string, call: string, args: Record<string, unknown>) {
   const requests: RecordedRequest[] = [];
-  const artifactLifecycle =
-    tool === "dispatch_artifact_delete" || tool === "dispatch_artifact_restore";
+  const checkRouteOnly =
+    call === "valid" &&
+    (tool === "dispatch_artifact_delete" || tool === "dispatch_artifact_restore");
   const fetchImpl = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
     const target = new URL(String(url));
     requests.push(recordRequest(String(url), init));
@@ -720,10 +721,7 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     fetchImpl: fetchImpl as typeof fetch,
     writeRetry: writeRetry(),
   }).then(
-    (result) => ({
-      outcome: artifactLifecycle && result.refused ? ("error" as const) : ("result" as const),
-      text: result.text,
-    }),
+    (result) => ({ outcome: "result" as const, text: result.text }),
     (error: Error) => ({ outcome: "error" as const, text: error.message })
   );
   const recorded: RecordedRun = {
@@ -732,7 +730,7 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     args: normalize(args),
     requests,
     outcome: run.outcome,
-    ...(artifactLifecycle ? {} : { text: run.text.split("\n") }),
+    ...(checkRouteOnly ? {} : { text: run.text.split("\n") }),
   };
   return recorded;
 }

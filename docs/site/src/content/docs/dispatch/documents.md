@@ -114,15 +114,15 @@ The document must have one empty version and no unsettled edits, comments, asks,
 A permanent removal takes the document out of the Artifacts tab and search, records the removal in the issue's history, and frees its name for a new upload.
 Restore cannot undo a permanent removal.
 
-- `409 ARTIFACT_NOT_UNTOUCHED` refuses permanent removal of a document that does not pass the untouched checks, as well as a spec, a role document, a file or an image.
+- `409 ARTIFACT_NOT_UNTOUCHED` refuses removal when a document fails the version or history checks above.
+  In those cases the refusal names `document_delete` and the project.
+  A spec, role document, file or image gets the same code without the flag explanation.
 
-- `400 ARTIFACT_PROJECT_DOCUMENT` refuses permanent removal of a document owned directly by the project.
+- `400 ARTIFACT_PROJECT_DOCUMENT` refuses permanent removal of a document owned directly by the project and names the flag and project.
 
 - `409 ISSUE_CLOSED` requires you to reopen the issue before a permanent removal.
 
-- `409 RESTORE_NOT_AVAILABLE` refuses restore outside the allowed projects.
-
-When the flag prevents delete or restore, the refusal identifies `document_delete` and the document's project.
+- `409 RESTORE_NOT_AVAILABLE` refuses restore outside the allowed projects and names the flag and project.
 
 A marked document's page shows who deleted it and when, and offers **Restore**.
 Text reads, content writes and uploads under its name return `410 ARTIFACT_DELETED` while the mark is present.

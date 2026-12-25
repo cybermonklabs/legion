@@ -2931,9 +2931,8 @@ export const dispatchToolSpecs = [
       "Dispatch refuses the issue's spec or a protected role document with 409 ARTIFACT_NOT_DELETABLE, and a file or image with 400 ARTIFACT_KIND_MISMATCH. " +
       "When the flag is off for the project, only a credential with the person scope can permanently remove an untouched document of an open issue. " +
       "Without that scope, Dispatch returns 403 OAUTH_SCOPE_REQUIRED. " +
-      "Dispatch refuses permanent removal of a written issue document with 409 ARTIFACT_NOT_UNTOUCHED, which identifies why removal was refused. " +
-      "When the flag prevents deletion, the refusal names the flag. " +
-      "Dispatch refuses a project document with 400 ARTIFACT_PROJECT_DOCUMENT and a closed issue's document with 409 ISSUE_CLOSED. " +
+      "When writing or document history prevents permanent removal, Dispatch returns 409 ARTIFACT_NOT_UNTOUCHED and names the flag and project. " +
+      "A project document gets 400 ARTIFACT_PROJECT_DOCUMENT, also naming the flag and project. A closed issue's document gets 409 ISSUE_CLOSED. " +
       "A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. " +
       "If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the delete took effect. " +
       OWNER_REFERENCE,
@@ -2957,7 +2956,7 @@ export const dispatchToolSpecs = [
       "Dispatch restores the stored text and keeps the versions, comments, asks, reviews, check results, links and delete count. " +
       "Block asks that the delete withdrew reopen if their issue is open. On a closed issue they stay withdrawn until the issue reopens. " +
       "Restoring a live document changes nothing. The command gives you a dispatch doc-read command to read the document. " +
-      "When the flag is off for the project, Dispatch refuses restore with 409 RESTORE_NOT_AVAILABLE and names the flag. " +
+      "When the flag is off for the project, Dispatch refuses restore with 409 RESTORE_NOT_AVAILABLE and names the flag and project. " +
       "A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. " +
       "If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the restore took effect. " +
       OWNER_REFERENCE,
