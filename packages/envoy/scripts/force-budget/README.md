@@ -22,7 +22,7 @@ Each run logs one `forcing: measure:` line with B, L, the send deadline's distan
 
 ## Release timing alone cannot place an L inside (B - W, B)
 
-At ef2f1a31 (run `20261225T015258Z-5187df06ce00-3f7e`), W measured 0.576, 0.712 and 0.957 ms. So an L inside (B - W, B) must release less than 0.58 ms before the deadline. The release instant drifts by more than that: a release aimed at 1 ms before the deadline landed up to 1.28 ms late, and 2 of 3 head runs released after the deadline. The earlier README's claim that "(budget minus write time) < L < budget" held for the 500 ms pair was wrong: there L = B - 500 ms, far below B - W.
+At ef2f1a31 (run `20261225T015258Z-5187df06ce00-3f7e`), W measured 0.576, 0.712 and 0.957 ms. So an L inside (B - W, B) must release less than 0.58 ms before the deadline. The release instant drifts by more than that: a release aimed at 1 ms before the deadline landed up to 1.28 ms late, and 2 of 3 head runs released after the deadline. At 37a3a9af (run `20261225T022234Z-72907b13d31a-04ff`), W measured 0.861, 1.505 and 1.751 ms. The earlier README's claim that "(budget minus write time) < L < budget" held for the 500 ms pair was wrong: there L = B - 500 ms, far below B - W.
 
 So each L here keeps the released write in flight across the send deadline by a hold, not by timing.
 
@@ -39,9 +39,23 @@ So each L here keeps the released write in flight across the send deadline by a 
 
 A freeze lasts at most 2.5 s, under nats-server's 4 s minimum election timeout less its 1 s heartbeat. Each run counts the vote requests from the freeze to the released write's check.
 
+## Measured in the uncounted round at 37a3a9af
+
+Run `20261225T022234Z-72907b13d31a-04ff` (this kit's scripts, before this section was added), node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-t6w8`. B was 9.860-9.894 s in every run. The writer answered at its deadline, 11.000-11.001 s after its start. No run counted a vote request between the freeze and the check.
+
+| Form | L | Send deadline after the release | Deadline after the release | Check after the release (head; R3) | Head | R3 |
+|---|---|---|---|---|---|---|
+| `freeze:500ms` | B - 500 ms, 9.361-9.387 s | 499.7-500.0 ms | 1.600 s | 2.103 s; 1.602-1.604 s | 3/3 fail at the head's named check | 3/3 fail at the judge's assertion |
+| `freeze:20ms` | B - 20 ms, 9.857-9.872 s | 17.0-20.0 ms | 1.117-1.120 s | 1.622 s; 1.119-1.123 s | 3/3 fail at the head's named check | 3/3 fail at the judge's assertion |
+| `checkhold:20ms` | B - 20 ms, 9.869-9.874 s | 20.0 ms | 1.120 s | 0.711-0.871 ms, held to 1.121 s | 3/3 fail at the head's named check | 3/3 pass, harm: lost |
+
+The 3 write-time runs (head, no route frozen, no hold, released 1 s before the send deadline) also failed at the head's named check that the send gave up before the released write was answered. Under every-copy, no acknowledgement reached the writer before its send gave up.
+
 ## Control
 
 `control.sh <late>` starts the first write only once the second writer answered, and `<late>` after its deadline. The send then gives up during the hold, before the release. The head is expected to fail at "the second writer's send gave up … after the write's start, and its held write was released … after it, so its answer is Envoy's read-back of the record and not the write's, and the fault could not meet the write".
+
+In the uncounted run `20261225T022233Z-72907b13d31a-e144` (node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-mnvh`), all 3 runs failed at `lastseqfault.go:316` with that message. The send gave up 9.9 s after the write's start, and the held write was released 12.011-12.014 s after it.
 
 ## nats-server 2.10.29
 
