@@ -39,7 +39,7 @@ bun_test(
         srcs = ["test/attempt-orders-models.ts"],
         bun_args = [
             "-t",
-            pattern,
+            "\"%s\"" % pattern,
         ] if pattern else [],
         data = [
             "test/attempt-orders-reference.ts",
@@ -50,12 +50,18 @@ bun_test(
     )
     for lane, host, pattern in [
         ("claude", "claude", "^claude:"),
-        ("claude_plain_bridge", "claude", "^claude/plain/bridge:"),
-        ("claude_plain_mod_prompt", "claude", "^claude/plain/mod-prompt:"),
-        ("claude_command_bridge", "claude", "^claude/command/bridge:"),
-        ("claude_command_mod_prompt", "claude", "^claude/command/mod-prompt:"),
+        ("claude_plain_bridge", "claude", "^claude/plain/bridge: (?!the covers )"),
+        ("claude_plain_bridge_cover", "claude", "^claude/plain/bridge: the covers "),
+        ("claude_plain_mod_prompt", "claude", "^claude/plain/mod-prompt: (?!the covers )"),
+        ("claude_plain_mod_prompt_cover", "claude", "^claude/plain/mod-prompt: the covers "),
+        ("claude_command_bridge", "claude", "^claude/command/bridge: (?!the covers )"),
+        ("claude_command_bridge_cover", "claude", "^claude/command/bridge: the covers "),
+        ("claude_command_mod_prompt", "claude", "^claude/command/mod-prompt: (?!the covers )"),
+        ("claude_command_mod_prompt_cover", "claude", "^claude/command/mod-prompt: the covers "),
         ("codex", "codex", ""),
-        ("pi", "pi", ""),
+        ("pi", "pi", "^pi:"),
+        ("pi_plain", "pi", "^pi/plain/"),
+        ("pi_command", "pi", "^pi/command/"),
     ]
 ]
 
