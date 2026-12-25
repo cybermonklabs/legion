@@ -1,5 +1,13 @@
-def _resources(_os, _inputs_size):
+def _one_gib_server(_os, _inputs_size):
     return {"cpu": 2, "memory": 1500}
+
+def _two_gib_server(_os, _inputs_size):
+    return {"cpu": 2, "memory": 2500}
+
+_SERVER_RESOURCES = {
+    "858993459": _one_gib_server,
+    "1717986918": _two_gib_server,
+}
 
 def _clickhouse_state_impl(ctx):
     if ctx.attr.before and not ctx.attr.before.isdigit():
@@ -16,6 +24,7 @@ def _clickhouse_state_impl(ctx):
         args.add("-before", ctx.attr.before)
     if ctx.file.fill:
         args.add("-fill", ctx.file.fill)
+    args.add("-memory", ctx.attr.memory)
     args.add("-out", out.path)
     ctx.actions.run(
         executable = ctx.executable._tool,
@@ -31,7 +40,7 @@ def _clickhouse_state_impl(ctx):
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
-        resource_set = _resources,
+        resource_set = _SERVER_RESOURCES[ctx.attr.memory],
         mnemonic = "ClickHouseState",
         progress_message = "Migrating the event store for %{label}",
     )
@@ -42,6 +51,7 @@ clickhouse_state = rule(
     attrs = {
         "before": attr.string(),
         "fill": attr.label(allow_single_file = True),
+        "memory": attr.string(mandatory = True, values = sorted(_SERVER_RESOURCES)),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
         "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),
         "_fixture_config": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/legion.xml", allow_single_file = True),
