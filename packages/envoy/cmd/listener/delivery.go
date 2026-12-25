@@ -214,6 +214,8 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
+		var early contracts.Envelope
+		_ = decodeStoredEnvelope(msg.Data, &early)
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
 		switch verdict {
 		case durableAcknowledge:
