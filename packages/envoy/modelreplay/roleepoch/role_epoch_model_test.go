@@ -22,14 +22,32 @@ const (
 	modelID      = "role-epoch"
 )
 
-var modelSeeds = []string{"0x7348", "0x6722", "0x7055"}
+const modelSeed = "0x7348"
 
 const modelTraces, modelSteps = 200, 30
 
+type modelFocus struct {
+	name    string
+	reaches []string
+}
+
 // modelFoci are the concerns of the composed model. Each has a module of its own in the main
-// file, whose traces all start with that focus.
-var modelFoci = []string{
-	"legacy", "migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan",
+// file, whose traces all start with that focus, and names the witnesses and rules its traces
+// reach at the model seed: the focus whose traces reach each one most often.
+var modelFoci = []modelFocus{
+	{"legacy", []string{"restoredAndRaised", "refusedByTheEpochItRead", "formerHolderCommitsInsideOneRead",
+		stepRuleKey("writePresence"), stepRuleKey("renew"), stepRuleKey("readRole"), stepRuleKey("handBack")}},
+	{"migrate", []string{"leaseMigrated", readRuleKey}},
+	{"generation", []string{"generationMovedTwice"}},
+	{"receipts", []string{"holderChanged"}},
+	{"expiry", nil},
+	{"refusal", nil},
+	{"retain", []string{"descriptorWidened"}},
+	{"recover", []string{"lossMarkerStored", "senderNotified"}},
+	{"inputs", nil},
+	{"owner", []string{"ownerReplaced"}},
+	{"exposure", nil},
+	{"scan", nil},
 }
 
 func focusModule(focus string) string { return "role_epoch_lease_" + focus }
@@ -149,20 +167,84 @@ var wantFaults = map[string]struct{ property, focus string }{
 	"refusal-earns-delivery-credit":             {"refusalEarnsNoCredit", "refusal"},
 }
 
+const holdingGroups, faultGroups = 4, 4
+
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 	t.Parallel()
+	eachCheckHasAFocus(t)
+	holds(t, 0)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci2(t *testing.T) {
+	t.Parallel()
+	holds(t, 1)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci3(t *testing.T) {
+	t.Parallel()
+	holds(t, 2)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci4(t *testing.T) {
+	t.Parallel()
+	holds(t, 3)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults1(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 0)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults2(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 1)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults3(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 2)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults4(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 3)
+}
+
+func part[T any](items []T, k, n int) []T {
+	return items[k*len(items)/n : (k+1)*len(items)/n]
+}
+
+func eachCheckHasAFocus(t *testing.T) {
+	keys := []string{readRuleKey}
+	for _, witness := range modelWitnesses {
+		keys = append(keys, witness.name)
+	}
+	for _, action := range stepRuleActions {
+		keys = append(keys, stepRuleKey(action))
+	}
+	for _, key := range keys {
+		if !slices.ContainsFunc(modelFoci, func(focus modelFocus) bool { return slices.Contains(focus.reaches, key) }) {
+			t.Errorf("no focus must reach %s, so no test checks that the traces reach it", key)
+		}
+	}
+}
+
+func holds(t *testing.T, group int) {
+	entry := readModelEntry(t, repositoryRoot(t))
+	foci := part(modelFoci, group, holdingGroups)
+	names := make([]string, 0, len(foci))
+	for _, focus := range foci {
+		names = append(names, focus.name)
+	}
+	t.Logf("Quint model %s: foci=%v, seed=%s, traces=samples=%d, steps=%d", entry.Main, names, modelSeed, modelTraces, modelSteps)
+	checkTheModel(t, modelreplay.Quint(t), entry.Main, foci)
+}
+
+func faultsBreak(t *testing.T, group int) {
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
 	quint := modelreplay.Quint(t)
-	t.Logf("Quint model %s: foci=%v, seeds=%v, traces=samples=%d, steps=%d", entry.Main, modelFoci, modelSeeds, modelTraces, modelSteps)
-
-	if !t.Run("the model as it stands", func(t *testing.T) {
-		checkTheModel(t, quint, entry.Main)
-	}) {
-		return
-	}
-
-	for _, fault := range entry.Faults {
+	for _, fault := range part(entry.Faults, group, faultGroups) {
 		t.Run(fault.Name, func(t *testing.T) {
 			t.Parallel()
 			copied := copyModel(t, root, entry)
@@ -176,30 +258,22 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 	}
 }
 
-func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
-	type runCoverage struct {
-		reached        map[string]int
-		traces, states int
-	}
-	type run struct{ focus, seed string }
-	runs := make([]run, len(modelFoci))
-	for i, focus := range modelFoci {
-		runs[i] = run{focus, modelSeeds[i%len(modelSeeds)]}
-	}
-	results := make([]runCoverage, len(runs))
+func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string, foci []modelFocus) {
+	type runCoverage struct{ traces, states int }
+	results := make([]runCoverage, len(foci))
 	if !t.Run("foci", func(t *testing.T) {
-		for i, r := range runs {
-			t.Run(r.focus+"/"+r.seed, func(t *testing.T) {
+		for i, focus := range foci {
+			t.Run(focus.name, func(t *testing.T) {
 				t.Parallel()
 				c := &results[i]
-				c.reached = make(map[string]int)
-				for _, trace := range quint.Run(t, runOptions(main, r.focus, r.seed)) {
+				reached := make(map[string]int)
+				for _, trace := range quint.Run(t, runOptions(main, focus.name)) {
 					c.traces++
 					decoded := decodeTrace(t, trace)
 					for j, state := range decoded {
 						c.states++
-						if state.Focus != r.focus {
-							t.Errorf("%s, state %d (%s): focus %q, want %q", trace.Name, state.index, state.action, state.Focus, r.focus)
+						if state.Focus != focus.name {
+							t.Errorf("%s, state %d (%s): focus %q, want %q", trace.Name, state.index, state.action, state.Focus, focus.name)
 						}
 						for _, property := range modelProperties {
 							if broken := property.check(state.modelState); broken != "" {
@@ -208,52 +282,51 @@ func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
 						}
 						for _, witness := range modelWitnesses {
 							if witness.reached(state.modelState) {
-								c.reached[witness.name]++
+								reached[witness.name]++
 							}
 						}
 						if j > 0 {
-							if err := checkStep(decoded[j-1], state, c.reached); err != nil {
+							if err := checkStep(decoded[j-1], state, reached); err != nil {
 								t.Errorf("%s, state %d (%s): %v", trace.Name, state.index, state.action, err)
 							}
 						}
 					}
 				}
+				if c.traces == 0 {
+					t.Errorf("focus %s at seed %s produced no trace", focus.name, modelSeed)
+				}
+				for _, key := range focus.reaches {
+					if reached[key] == 0 {
+						t.Error(missed(key, c.traces))
+					}
+				}
+				t.Logf("states reaching each witness and steps under each rule: %v", reached)
 			})
 		}
 	}) {
 		return
 	}
-	reached := map[string]int{}
 	var traces, states int
-	for i, c := range results {
-		if c.traces == 0 {
-			t.Errorf("focus %s at seed %s produced no trace", runs[i].focus, runs[i].seed)
-		}
+	for _, c := range results {
 		traces += c.traces
 		states += c.states
-		for k, n := range c.reached {
-			reached[k] += n
-		}
 	}
 	names := make([]string, 0, len(modelProperties))
 	for _, property := range modelProperties {
 		names = append(names, property.name)
 	}
 	t.Logf("the model holds %s on every one of %d states of %d traces", strings.Join(names, ", "), states, traces)
-	for _, witness := range modelWitnesses {
-		if reached[witness.name] == 0 {
-			t.Errorf("no state of the %d traces reaches the witness %s", traces, witness.name)
-		}
+}
+
+func missed(key string, traces int) string {
+	switch action, step := strings.CutPrefix(key, stepRuleKey("")); {
+	case key == readRuleKey:
+		return "no trace tries to commit an effect older than the epoch its request read, so the read rule never applied"
+	case step:
+		return fmt.Sprintf("no trace takes %s on a role that carries an epoch, so the step rule never compared its epoch", action)
+	default:
+		return fmt.Sprintf("no state of the %d traces reaches the witness %s", traces, key)
 	}
-	for _, action := range stepRuleActions {
-		if reached[stepRuleKey(action)] == 0 {
-			t.Errorf("no trace takes %s on a role that carries an epoch, so the step rule never compared its epoch", action)
-		}
-	}
-	if reached[readRuleKey] == 0 {
-		t.Errorf("no trace tries to commit an effect older than the epoch its request read, so the read rule never applied")
-	}
-	t.Logf("states reaching each witness and steps under each rule: %v", reached)
 }
 
 func breaks(t *testing.T, quint modelreplay.QuintRunner, main string, fault modelFault) {
@@ -266,23 +339,21 @@ func breaks(t *testing.T, quint modelreplay.QuintRunner, main string, fault mode
 	if check == nil {
 		t.Fatalf("the fault names %s, which is not a property this test evaluates", fault.Violates)
 	}
-	var traces int
-	for _, seed := range modelSeeds {
-		for _, trace := range quint.Run(t, runOptions(main, fault.Focus, seed)) {
-			traces++
-			for _, state := range decodeTrace(t, trace) {
-				if broken := check(state.modelState); broken != "" {
-					t.Logf("focus %s, seed %s, %s, state %d (%s) breaks %s: %s", fault.Focus, seed, trace.Name, state.index, state.action, fault.Violates, broken)
-					return
-				}
+	opts := runOptions(main, fault.Focus)
+	opts.Traces, opts.Invariant = 1, fault.Violates
+	for _, trace := range quint.Run(t, opts) {
+		for _, state := range decodeTrace(t, trace) {
+			if broken := check(state.modelState); broken != "" {
+				t.Logf("focus %s, seed %s, %s, state %d (%s) breaks %s: %s", fault.Focus, modelSeed, trace.Name, state.index, state.action, fault.Violates, broken)
+				return
 			}
 		}
 	}
-	t.Fatalf("no state of the fault's %d traces of focus %s breaks %s", traces, fault.Focus, fault.Violates)
+	t.Fatalf("no state of the trace where Quint stopped searching focus %s at seed %s for a violation of %s, within %d samples, breaks it", fault.Focus, modelSeed, fault.Violates, opts.Samples)
 }
 
-func runOptions(main, focus, seed string) modelreplay.RunOptions {
-	return modelreplay.RunOptions{Main: main, Module: focusModule(focus), Seed: seed, Traces: modelTraces, Samples: modelTraces, Steps: modelSteps}
+func runOptions(main, focus string) modelreplay.RunOptions {
+	return modelreplay.RunOptions{Main: main, Module: focusModule(focus), Seed: modelSeed, Traces: modelTraces, Samples: modelTraces, Steps: modelSteps}
 }
 
 type modelState struct {

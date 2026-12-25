@@ -167,14 +167,15 @@ The four recipient-refusal faults:
 
 ## Checks
 
-`modelHoldsAndEachFaultBreaksIt` is [`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go), which runs each focus module with `modelreplay.Quint` at fixed seeds and checks, in Go, each property on every state of every trace, the step rule (a presence write, a renewal, a read and a hand-back mark leave each role's epoch as it was), the read rule (a commit of an effect whose pair is below the pair its request read is refused and commits nothing, whatever the destination stored) and that the traces reach each witness.
-It applies each fault to a copy of this directory and requires a trace of the fault's focus that breaks the fault's property.
-`epochCodeAgrees` is [`TestTheRoleEpochCodeFollowsTheOneHolderModel`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go), which replays the traces against the code and compares the state after each step with the model's.
-Both are in the go_test `//packages/envoy/modelreplay/roleepoch:roleepoch_test`, and the model target `//packages/envoy/modelreplay/roleepoch:formal_model_role-epoch` runs them as Go checks of this model's manifest entry, with the simulation, the runs and the planted faults, with the pinned Quint.
+`modelHoldsAndEachFaultBreaksIt` is the tests whose names begin with [`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go), each a group of foci or a group of faults.
+A group of foci runs each focus module with `modelreplay.Quint` at a fixed seed and checks, in Go, each property on every state of every trace, the step rule (a presence write, a renewal, a read and a hand-back mark leave each role's epoch as it was), the read rule (a commit of an effect whose pair is below the pair its request read is refused and commits nothing, whatever the destination stored) and that the traces of each focus reach the witnesses and rules that focus names; each witness and rule is named by a focus.
+A group of faults applies each fault to a copy of this directory, has Quint search the fault's focus at that seed for a violation of the fault's property, stopping at the first, and requires that trace to break the property in Go.
+`epochCodeAgrees` is the tests whose names begin with [`TestTheRoleEpochCodeFollowsTheOneHolderModel`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go): the claims' replay and two groups of lease foci, which replay the traces against the code and compare the state after each step with the model's.
+All are in the go_test `//packages/envoy/modelreplay/roleepoch:roleepoch_test`, whose shards run the `go-tests` leg of the manifest entry's `ci` depth; the model target `//packages/envoy/modelreplay/roleepoch:formal_model_role-epoch` runs its `quint` leg, the typecheck, the Quint tests, the simulation and the planted faults, with the pinned Quint.
 Install the pinned Quint tools as described in [Tools](../README.md#tools), then run from `packages/envoy`:
 
 ```sh
-go test -count=1 -v -run '^(TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt|TestTheRoleEpochCodeFollowsTheOneHolderModel)$' ./modelreplay/roleepoch/
+go test -count=1 -v -run '^(TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt|TestTheRoleEpochCodeFollowsTheOneHolderModel)' ./modelreplay/roleepoch/
 ```
 
 The model leaves out the renewal that states no process, the time a claim's renewal lapses (a reap frees the claims of a session that no longer runs and the claims handed back), the marker purge, two listeners' clocks (one clock stands for both, which the clock condition bounds), both listener builds running together, and the write across a new creation of the bucket, which is left open.

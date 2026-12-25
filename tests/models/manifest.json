@@ -75,13 +75,14 @@
           "name": "replay",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel$"
+          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel"
         },
         {
           "name": "model",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$"
+          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt",
+          "parallel": 5
         }
       ],
       "faults": [
@@ -140,6 +141,10 @@
       "depths": {
         "ci": {
           "limit": "5m",
+          "legs": [
+            { "name": "quint", "stages": ["typecheck", "test", "simulate"] },
+            { "name": "go-tests", "stages": ["go-tests"] }
+          ],
           "simulate": { "seed": "0x7348", "samples": 10000, "steps": 30 }
         },
         "deep": {

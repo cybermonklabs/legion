@@ -54,17 +54,20 @@ const leaseReplaySeed, leaseReplayTraces = "0x7348", 30
 
 func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
 	t.Parallel()
-	root := repositoryRoot(t)
-	entry := readModelEntry(t, root)
-	quint := modelreplay.Quint(t)
-	t.Run("legacy", func(t *testing.T) {
-		t.Parallel()
-		replayLegacy(t, quint, entry.Main)
-	})
-	t.Run("lease", func(t *testing.T) {
-		t.Parallel()
-		replayLease(t, quint, entry.Main)
-	})
+	entry := readModelEntry(t, repositoryRoot(t))
+	replayLegacy(t, modelreplay.Quint(t), entry.Main)
+}
+
+func TestTheRoleEpochCodeFollowsTheOneHolderModelLease(t *testing.T) {
+	t.Parallel()
+	entry := readModelEntry(t, repositoryRoot(t))
+	replayLease(t, modelreplay.Quint(t), entry.Main, part(leaseReplayFoci, 0, 2), true)
+}
+
+func TestTheRoleEpochCodeFollowsTheOneHolderModelLeaseRest(t *testing.T) {
+	t.Parallel()
+	entry := readModelEntry(t, repositoryRoot(t))
+	replayLease(t, modelreplay.Quint(t), entry.Main, part(leaseReplayFoci, 1, 2), false)
 }
 
 func replayLegacy(t *testing.T, quint modelreplay.QuintRunner, main string) {
@@ -114,10 +117,10 @@ type leaseFocusRun struct {
 	replayed map[lrOutcome]int
 }
 
-func replayLease(t *testing.T, quint modelreplay.QuintRunner, main string) {
-	runs := make([]leaseFocusRun, len(leaseReplayFoci))
+func replayLease(t *testing.T, quint modelreplay.QuintRunner, main string, foci []string, controls bool) {
+	runs := make([]leaseFocusRun, len(foci))
 	if !t.Run("foci", func(t *testing.T) {
-		for i, focus := range leaseReplayFoci {
+		for i, focus := range foci {
 			t.Run(focus, func(t *testing.T) {
 				t.Parallel()
 				r := &runs[i]
@@ -157,12 +160,19 @@ func replayLease(t *testing.T, quint modelreplay.QuintRunner, main string) {
 		t.Errorf("the traces reach %s %d times and the replay never replays it", o, reached[o])
 	}
 	t.Logf("(action, outcome) pairs the traces reach, with the times the replay replayed each: %s", lrCounts(reached, replayed))
+	if !controls {
+		return
+	}
+	expiry, receipts := slices.Index(foci, "expiry"), slices.Index(foci, "receipts")
+	if expiry < 0 || receipts < 0 {
+		t.Fatalf("the controls replay the traces of the expiry and receipts foci, and this group runs %v", foci)
+	}
 	t.Run("controls", func(t *testing.T) {
 		t.Run("a floor fault with the pair unchanged fails at the first differing step", func(t *testing.T) {
-			lrFloorFaultFails(t, runs[slices.Index(leaseReplayFoci, "expiry")].traces)
+			lrFloorFaultFails(t, runs[expiry].traces)
 		})
 		t.Run("a removed pair's replay fails the coverage assertion", func(t *testing.T) {
-			r := runs[slices.Index(leaseReplayFoci, "receipts")]
+			r := runs[receipts]
 			lrRemovedPairFailsCoverage(t, r.traces, r.reached, lrOutcome{"staleReceipt", "refused"})
 		})
 	})

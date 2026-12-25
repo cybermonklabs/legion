@@ -410,11 +410,11 @@ optional `holder_epoch` and `claimed_at` to `RoleHolder` and `RoleRefusal`, `hol
 (`RoleRefusals []RoleEffectRefusal`, with `RoleEffectSuperseded = "superseded"`) to
 `SubscribeResponse` and `UnsubscribeResponse`. `modelreplay/roleepoch` checks the Quint
 one-holder model of `tests/models/role-epoch/`, its properties, step rule, read rule and witnesses,
-and that each of its three planted faults (`destination-skips-check.patch`,
-`destination-keeps-stale-epoch.patch`, `restore-without-raise.patch`) breaks it
-(`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`), and replays its traces against
-`internal/store` on an in-process NATS server (`TestTheRoleEpochCodeFollowsTheOneHolderModel`), the
-Go comparison `tests/models/manifest.json`'s `role-epoch` entry names.
+and that each planted fault that `tests/models/manifest.json`'s `role-epoch` entry lists breaks it
+(the tests whose names begin with `TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`), and
+replays its traces against `internal/store` on an in-process NATS server and against the role-lease
+core `rolelease` on its fakes (the tests whose names begin with
+`TestTheRoleEpochCodeFollowsTheOneHolderModel`), the Go comparison that entry names.
 
 Beside `holder_epoch`, the envelope, `RoleHolder` and `RoleRefusal` carry an optional
 `holder_generation` (`listenerwire.Envelope.HolderGeneration`, `RoleHolder.HolderGeneration`,
