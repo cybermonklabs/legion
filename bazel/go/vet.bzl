@@ -16,7 +16,12 @@ Bazel does not link their binaries.
 
 A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
 the module's build constraints: bazel/go/vet_tag_sets.bzl reads them off the tags its packages
-declare, and `<name>_tag_sets` compares them with bazel/go/go_build_tags.py.
+declare and the files' own constraints, and `<name>_tag_sets` checks them with
+bazel/go/go_build_tags.py.
+A darwin_arm64 variant analyzes every Go target of the module on a platform with no registered
+C/C++ toolchain, where rules_go compiles without cgo. So `vet_targets` fails the package of a vetted
+target whose `cdeps` apply on every platform; the Go rules of //bazel/go:defs.bzl leave them out
+where rules_go compiles without cgo.
 Supplemental vets read findings from their library and test archive inputs. Files declared only
 on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
@@ -127,11 +132,19 @@ _vet_inputs = rule(
 )
 
 def _vet_targets_impl(name, visibility, children):
-    local = sorted([
-        ":" + target["name"]
+    targets = [
+        target
         for target in native.existing_rules().values()
         if target["kind"] in ["go_library", "nogo_test_findings"]
-    ])
+    ]
+    for target in targets:
+        if type(target.get("cdeps")) != "select" and target.get("cdeps"):
+            fail((
+                "//%s:%s: its cdeps apply on every platform, so a darwin_arm64 vet cannot analyze it: " +
+                "that platform has no C/C++ toolchain. Declare it with go_library or go_test of " +
+                "//bazel/go:defs.bzl, which leave cdeps out where rules_go compiles without cgo."
+            ) % (native.package_name(), target["name"]))
+    local = sorted([":" + target["name"] for target in targets])
     _vet_inputs(name = name, deps = local, tags = ["manual"], testonly = True, visibility = visibility)
     _vet_inputs(
         name = name + "_tree",

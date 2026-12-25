@@ -6,6 +6,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
 load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":rig_binaries.bzl", "rig_binaries")
 
 all_files()
@@ -68,6 +69,29 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
+harness_test(
+    name = "worker_notice_sources_test",
+    size = "small",
+    src = "docker/worker-notice-sources-test.py",
+    data = [
+        "docker/codegraph/package.json",
+        "docker/language-servers/package.json",
+        "docker/worker.Dockerfile",
+        "//:.omp-pin",
+        "//bazel/images:worker_notice_sources",
+        "@codegraph_cli_checkout//:members.txt",
+        "@codegraph_cli_checkout//:store",
+    ],
+    env = {
+        "CODEGRAPH_CLI_MEMBERS": "$(rlocationpath @codegraph_cli_checkout//:members.txt)",
+        "WORKER_NOTICE_TAR": "$(rlocationpath //bazel/images:worker_notice_sources)",
+    },
+    tags = [
+        "block-network",
+        "x86_64",
+    ],
+)
+
 # keep
 go_vet(
     name = "go_vet_e2e",
@@ -115,6 +139,7 @@ exports_files(
     ],
     visibility = [
         "//bazel/go:__pkg__",
+        "//bazel/images:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
@@ -219,6 +244,8 @@ go_srcs(
     ],
     deps = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legion-harness",
+        "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/cmd/legiond",
     ],
 )
