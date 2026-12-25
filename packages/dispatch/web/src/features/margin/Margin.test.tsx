@@ -657,11 +657,21 @@ test("a change of an issue's tab keeps the margin's read of the shown document's
   );
   try {
     const card = await marginAskCard(unanchoredAsk.id, "needs-you");
+    const panel = () => screen.getByRole("button", { name: /^Open review panel/ });
+    expect(panel(), "the panel counts the issue's one open ask").toHaveAccessibleName(
+      "Open review panel (1 open ask)"
+    );
     await user.click(screen.getByRole("button", { name: "Open the Conversation tab" }));
     expect(screen.getByLabelText("Current path").textContent).toBe(
       buildIssuePath({ key: issue.key, kind: "conversation" })
     );
     await act(async () => {});
+    // The conversation draws no document, so the panel is in the form the reader opens, and this
+    // is the press that opens it. Its count is the same one ask, and the card is the same card.
+    expect(panel(), "the open ask was lost in the move").toHaveAccessibleName(
+      "Open review panel (1 open ask)"
+    );
+    await user.click(panel());
     expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBe(card);
     expect(everyAskReads()).toEqual([]);
 
