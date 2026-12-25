@@ -292,7 +292,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		close(p.halted)
 	}()
 	contender, err := store.NewContender(ctx, conn, store.Config{
-		Partition: partition, Holder: cfg.Holder,
+		Partition: partition, Partitions: cfg.Partitions, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims,
 		Pinned: cfg.Pinned, Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
@@ -541,6 +541,8 @@ func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) e
 		}
 		checkpoint.MailboxStreamID = mailboxes
 	}
+	partitions := uint64(p.cfg.Partitions)
+	checkpoint.Partitions = &partitions
 	checkpoint.OpenRebuild = open
 	if err := p.cw.StoreOpenRebuild(ctx, checkpoint); err != nil {
 		return err
@@ -1064,7 +1066,8 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 			return err
 		}
 	}
-	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: identity, SourceSeq: through, MailboxStreamID: mailboxes}
+	partitions := uint64(p.cfg.Partitions)
+	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: identity, SourceSeq: through, MailboxStreamID: mailboxes, Partitions: &partitions}
 	if p.restore.RecoveryID != "" {
 		restored := p.restore.RestoredThrough
 		checkpoint.RecoveryID, checkpoint.RestoredThrough = p.restore.RecoveryID, &restored

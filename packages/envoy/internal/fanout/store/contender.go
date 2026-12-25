@@ -26,6 +26,9 @@ type Config struct {
 	// name, which every record of its term names.
 	Partition uint32
 	Holder    string
+	// Partitions is the replica's configured partition count written into newly created floor
+	// checkpoints; 0 omits the field for callers that do not set it.
+	Partitions uint32
 	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are the owner's intervals (Run), each 0
 	// for the constant of the same name or a duration above 0.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
@@ -429,9 +432,14 @@ func (c *Contender) createKey(ctx context.Context, key string, value []byte) (ui
 		if floor > 0 {
 			floor--
 		}
-		if read.data, err = listenerwire.EncodeFanout(listenerwire.FanoutCheckpoint{
+		checkpoint := listenerwire.FanoutCheckpoint{
 			SourceStreamID: notifications.ID, SourceSeq: floor, MailboxStreamID: mailboxes.ID,
-		}); err != nil {
+		}
+		if c.cfg.Partitions > 0 {
+			partitions := uint64(c.cfg.Partitions)
+			checkpoint.Partitions = &partitions
+		}
+		if read.data, err = listenerwire.EncodeFanout(checkpoint); err != nil {
 			return 0, err
 		}
 	}

@@ -1,0 +1,137 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fanoutcmd",
+    srcs = ["command.go"],
+    importpath = "github.com/sjawhar/envoy/infra/fanoutcmd",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/fanoutread",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "fanoutcmd_test",
+    size = "small",  # keep
+    srcs = [
+        "command_binary_test.go",
+        "command_test.go",
+    ],
+    data = ["//packages/envoy/infra/cmd/envoy-infra"],  # keep
+    deadline = 60,  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-infra",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+        }],
+    })},  # keep
+    deps = [
+        ":fanoutcmd",
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/fanoutread",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "//conditions:default": [],
+    }),
+)

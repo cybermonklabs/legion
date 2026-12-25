@@ -1,0 +1,15 @@
+Control applied-through-requires-held-pair: applied progress also requires the copied barrier's
+held-source condition, so a held session wrongly prevents applied progress.
+It must fail TestAppliedThroughAnswersYesOnlyOnceEveryCheckpointPassesIt:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAppliedThroughAnswersYesOnlyOnceEveryCheckpointPassesIt$' ./fanoutread/
+
+--- a/packages/envoy/fanoutread/read.go
++++ b/packages/envoy/fanoutread/read.go
+@@ -65,6 +65,6 @@
+ // Its mark-handling guarantee requires the C7 rules described in the package documentation.
+ func AppliedThrough(ctx context.Context, conn *nats.Conn, seq uint64) (Answer, error) {
+-	return through(ctx, conn, seq, false)
++	return through(ctx, conn, seq, true)
+ }
+ 
+ func through(ctx context.Context, conn *nats.Conn, seq uint64, checkHeld bool) (Answer, error) {

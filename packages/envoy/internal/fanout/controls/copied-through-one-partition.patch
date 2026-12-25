@@ -1,0 +1,13 @@
+Control copied-through-one-partition: only partition zero participates in the progress answer.
+It must fail TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored$' ./fanoutread/
+
+--- a/packages/envoy/fanoutread/read.go
++++ b/packages/envoy/fanoutread/read.go
+@@ -124,5 +124,6 @@
+ 		}
+ 	}
++	slots = slots[:1]
+ 	for _, slot := range slots {
+ 		subject := "$KV." + fanoutready.Bucket + "." + listenerwire.CheckpointKey(slot)
+ 		msg, err := request(ctx, conn, direct(subject), nil)

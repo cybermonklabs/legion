@@ -164,7 +164,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		acquire = store.AcquireIfFree
 	}
 	owner, err := acquire(ctx, conn, store.Config{
-		Partition: listenerwire.RouterSlot, Holder: cfg.Holder,
+		Partition: listenerwire.RouterSlot, Partitions: cfg.Partitions, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims, Unreadable: cfg.Unreadable,
 		AfterOwnerKey: cfg.AfterOwnerKey,
@@ -565,7 +565,8 @@ func (r *Router) CommitStep(ctx context.Context) error {
 // commit commits the router's checkpoint through through, conditional on the router's owner key
 // (store.Owner.Advance, store.Owner.Checkpoint), which acknowledges each held delivery it covers.
 func (r *Router) commit(ctx context.Context, through uint64) error {
-	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.identity, SourceSeq: through, MailboxStreamID: r.mailboxes}
+	partitions := uint64(r.cfg.Partitions)
+	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.identity, SourceSeq: through, MailboxStreamID: r.mailboxes, Partitions: &partitions}
 	if err := r.commitView(ctx, through, checkpoint); err != nil {
 		return err
 	}

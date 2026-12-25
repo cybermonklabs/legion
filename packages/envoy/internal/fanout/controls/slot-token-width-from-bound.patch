@@ -3,16 +3,20 @@ largest partition number, 9999999, has more digits than router, and FanoutStateB
 key subject, read from that bound, grows with it, and envoy_fanout's value limit with it, past the
 contract test's limit under the router slot's owner key.
 It must fail TestFanoutStateFixedSettingsContract:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestFanoutStateFixedSettingsContract$' ./topology/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestFanoutStateFixedSettingsContract$' ./topology/
 
---- a/packages/envoy/listenerwire/listenerwire.go
-+++ b/packages/envoy/listenerwire/listenerwire.go
-@@ -549,7 +549,7 @@
- 	return size
- }
+--- a/packages/contracts/src/envoy-fanout.ts
++++ b/packages/contracts/src/envoy-fanout.ts
+@@ -182,3 +182,3 @@
+ /** The largest partition count fan-out runs and its readiness and checkpoints name. */
+-export const FANOUT_MAX_PARTITIONS = 256;
++export const FANOUT_MAX_PARTITIONS = 10_000_000;
  
+--- a/packages/envoy/listenerwire/fanout_generated.go
++++ b/packages/envoy/listenerwire/fanout_generated.go
+@@ -160,4 +160,4 @@
+ // FanoutMaxPartitions is the largest partition count fan-out runs and its readiness and checkpoints
+ // name. Generated from FANOUT_MAX_PARTITIONS.
 -const FanoutMaxPartitions = 256
-+const FanoutMaxPartitions = 10_000_000 // Control slot-token-width-from-bound: the largest partition number outgrows router.
++const FanoutMaxPartitions = 10_000_000
  
- type DurableLag struct {
- 	NumAckPending int    `json:"num_ack_pending"`

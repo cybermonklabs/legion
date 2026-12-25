@@ -221,8 +221,9 @@ type Users struct {
 	// partitions is the partition count whose reader durables its grant names.
 	partitions uint32
 	// placement is the case's starting state of the stores (RigConfig.Placement).
-	placement nativeaccounts.Placement
-	clients   *clients
+	placement       nativeaccounts.Placement
+	clients         *clients
+	progressReaders []nativeaccounts.ProgressReader
 }
 
 // newUsers are fresh users of a layout of config.
@@ -233,13 +234,14 @@ func newUsers(t testing.TB, config RigConfig) Users {
 		return testnats.CatchupUser{Seed: seed, Public: public, InboxPrefix: inboxPrefix}
 	}
 	u := Users{
-		Fanout:      user(nativeaccounts.FanoutInboxPrefix),
-		RoleService: user(""),
-		Writer:      user(""),
-		operators:   map[string]testnats.CatchupUser{},
-		durables:    config.Durables,
-		partitions:  config.Partitions,
-		placement:   config.Placement,
+		Fanout:          user(nativeaccounts.FanoutInboxPrefix),
+		RoleService:     user(""),
+		Writer:          user(""),
+		operators:       map[string]testnats.CatchupUser{},
+		durables:        config.Durables,
+		partitions:      config.Partitions,
+		placement:       config.Placement,
+		progressReaders: config.ProgressReaders,
 	}
 	for _, account := range nativeaccounts.StoreAccounts {
 		u.operators[account] = user("")
@@ -271,16 +273,20 @@ func (u Users) authorization(t testing.TB) string {
 	for _, account := range nativeaccounts.StoreAccounts {
 		static = append(static, u.operators[account].Public)
 	}
+	for _, reader := range u.progressReaders {
+		static = append(static, reader.NKey)
+	}
 	layout := nativeaccounts.Layout{
-		FanoutAccount: nativeaccounts.FanoutAccount,
-		Durables:      u.durables,
-		Partitions:    u.partitions,
-		Fanout:        []string{u.Fanout.Public},
-		RoleService:   u.RoleService.Public,
-		Writer:        u.Writer.Public,
-		Operators:     operators,
-		Ready:         u.ready,
-		Placement:     u.placement,
+		FanoutAccount:   nativeaccounts.FanoutAccount,
+		Durables:        u.durables,
+		Partitions:      u.partitions,
+		Fanout:          []string{u.Fanout.Public},
+		RoleService:     u.RoleService.Public,
+		Writer:          u.Writer.Public,
+		Operators:       operators,
+		Ready:           u.ready,
+		Placement:       u.placement,
+		ProgressReaders: u.progressReaders,
 	}
 	if u.clients != nil {
 		layout.MoveBackImporters = []string{ClientsAccount}
@@ -382,6 +388,8 @@ type RigConfig struct {
 	// does. Every static user of the layout is an auth user of the callout. A rig without it has no
 	// callout.
 	Clients bool
+	// ProgressReaders are test-only identities limited to the progress barrier's exact reads.
+	ProgressReaders []nativeaccounts.ProgressReader
 }
 
 // StartRig starts a rig of config and returns once it is ready, with its auth callout answering

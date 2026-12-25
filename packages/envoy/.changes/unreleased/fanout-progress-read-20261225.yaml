@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `fanoutread.CopiedThrough` and `AppliedThrough` read committed fan-out progress with only
+  readiness, checkpoint direct gets and notification stream information. They reject stale,
+  malformed, missing or inconsistent state and report refused reads as errors.
+  Every new owner, rebuild and router checkpoint carries its configured partition count.
+  `envoy-infra fanout copied-through <seq>` and `applied-through <seq>` print the structured
+  answer as one JSON line using the caller's credential and a dedicated inbox prefix.
+time: 2026-12-25T00:00:00Z
+custom:
+  Issue: INFRA-8633
