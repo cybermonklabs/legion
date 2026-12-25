@@ -17,7 +17,7 @@ mb_token() {
 # mb_put NAME FILE: stores FILE as gs://$MB_BUCKET/$MB_PREFIX$MB_JOB/NAME, create-only, and keeps
 # the generation of the upload's own answer and the SHA-256 of the bytes it sent.
 mb_put() {
-	local name=$1 file=$2 object answer generation digest token
+	local name=$1 file=$2 object answer generation digest token size
 	object=$MB_PREFIX$MB_JOB/$name
 	token=$(mb_token)
 	answer=$(curl -fsS --max-time 300 -X POST -H "Authorization: Bearer $token" \
@@ -25,8 +25,9 @@ mb_put() {
 		"https://storage.googleapis.com/upload/storage/v1/b/$MB_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(jq -rn --arg o "$object" '$o|@uri')")
 	generation=$(jq -er --arg o "$object" 'select(.name == $o) | .generation' <<<"$answer")
 	digest=$(sha256sum "$file" | cut -d' ' -f1)
-	jq -cn --arg name "$name" --argjson generation "$generation" --arg sha256 "$digest" \
-		'{name: $name, generation: $generation, sha256: $sha256}' >>"$out/objects.jsonl"
+	size=$(stat -c %s "$file")
+	jq -cn --arg name "$name" --argjson generation "$generation" --argjson size "$size" --arg sha256 "$digest" \
+		'{name: $name, generation: $generation, size: $size, sha256: $sha256}' >>"$out/objects.jsonl"
 }
 
 # mb_manifest: stores run-manifest.json last, then leaves its digest for the pod's finish, which
@@ -48,8 +49,15 @@ python3 bazel/stage-change-base.py --fetch-missing-blobs "$MB_BASE" "$snapshots"
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=(--config=ci "${options[@]}" "--repo_env=LEGION_BASE_SHA=$MB_BASE" --repo_env=LEGION_BASE_KIND=merged-range
 	"--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
-# Every target of //... at the commit, with its kind, and the SHA-256 of the sorted labels.
-bazel query --output=label_kind '//...' >"$out/label-kinds"
+# The targets that full_suite's bazel test //... runs: every target of //... at the commit that is
+# not tagged manual and is compatible with the target platform, with its kind, and the SHA-256 of
+# the sorted labels.
+bazel query --output=label_kind 'let t = //... in $t except attr(tags, "\bmanual\b", $t)' >"$out/label-kinds.all"
+{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$out/label-kinds.all"; printf ')\n'; } >"$out/cquery.txt"
+bazel cquery "${bazel_args[@]}" --query_file="$out/cquery.txt" --output=starlark \
+	--starlark:expr='"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)' |
+	sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u >"$out/compatible"
+awk 'NR == FNR { keep[$0] = 1; next } keep[$NF]' "$out/compatible" "$out/label-kinds.all" >"$out/label-kinds"
 awk '{ print $NF }' "$out/label-kinds" | sort -u >"$out/targets.txt"
 sha256sum "$out/targets.txt" | cut -d' ' -f1 >"$out/targets.sha256"
 # The split: the sorted labels, the ith to part i mod MB_PARTS, from 1.

@@ -9,16 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-const maxObject = 256 << 20
-
 // Bucket reads a run's objects from one Cloud Storage bucket.
 type Bucket struct {
 	Handle *storage.BucketHandle
 }
 
 // Read reads object at generation, or its newest generation where generation is 0. A generation
-// that the bucket no longer holds is not found.
-func (b Bucket) Read(ctx context.Context, object string, generation int64) (mergebot.BuildObject, bool, error) {
+// that the bucket no longer holds is not found. An object whose stored size passes limit is
+// refused from its attributes, before its body is read.
+func (b Bucket) Read(ctx context.Context, object string, generation, limit int64) (mergebot.BuildObject, bool, error) {
 	h := b.Handle.Object(object)
 	if generation > 0 {
 		h = h.Generation(generation)
@@ -31,12 +30,15 @@ func (b Bucket) Read(ctx context.Context, object string, generation int64) (merg
 		return mergebot.BuildObject{}, false, err
 	}
 	defer r.Close()
-	data, err := io.ReadAll(io.LimitReader(r, maxObject+1))
+	if r.Attrs.Size > limit {
+		return mergebot.BuildObject{}, false, mergebot.ErrBuildObjectTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return mergebot.BuildObject{}, false, err
 	}
-	if len(data) > maxObject {
-		return mergebot.BuildObject{}, false, errors.New("mergebotbuild: object " + object + " is larger than its bound")
+	if int64(len(data)) > limit {
+		return mergebot.BuildObject{}, false, mergebot.ErrBuildObjectTooLarge
 	}
 	return mergebot.BuildObject{Data: data, Generation: r.Attrs.Generation}, true, nil
 }

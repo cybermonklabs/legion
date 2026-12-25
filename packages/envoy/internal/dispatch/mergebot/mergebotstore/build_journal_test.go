@@ -24,6 +24,38 @@ func TestStagingKeepsTheTesterThatStartedIt(t *testing.T) {
 	}
 }
 
+// TestStagingAfterAnotherTestersVerdictStarts: a verdict of one tester stands for the same base
+// and members only under that tester, so a switch of tester tests them again.
+func TestStagingAfterAnotherTestersVerdictStarts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		first, second string
+		starts        bool
+	}{
+		{"github after a build pass", mergebot.TesterBuild, mergebot.TesterGitHub, true},
+		{"build after a github pass", mergebot.TesterGitHub, mergebot.TesterBuild, true},
+		{"build after a build pass", mergebot.TesterBuild, mergebot.TesterBuild, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := openStore(t)
+			members := []mergebot.Member{{Number: 1, Head: "head-1"}}
+			first := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: members, StartedMode: mergebot.ModeStage, Tester: row.first}
+			if ok, err := s.StartStaging(t.Context(), first, nil); !ok || err != nil {
+				t.Fatalf("StartStaging = %v, %v", ok, err)
+			}
+			if ok, err := s.EndStaging(t.Context(), first.Repo, first.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeStage); !ok || err != nil {
+				t.Fatalf("EndStaging = %v, %v", ok, err)
+			}
+			again := mergebot.Staging{Repo: first.Repo, ID: newID(t), Group: newID(t), BaseSHA: first.BaseSHA, Members: members, StartedMode: mergebot.ModeStage, Tester: row.second}
+			if ok, err := s.StartStaging(t.Context(), again, nil); ok != row.starts || err != nil {
+				t.Fatalf("StartStaging = %v, %v; want %v", ok, err, row.starts)
+			}
+		})
+	}
+}
+
 // TestBuildJournalKeepsEachEventInOrder: the journal gives back each event of a run, in the order
 // of its writes, and each event that names a Job, a refusal of no run among them.
 func TestBuildJournalKeepsEachEventInOrder(t *testing.T) {

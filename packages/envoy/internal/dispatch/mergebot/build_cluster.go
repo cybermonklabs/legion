@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -74,17 +73,17 @@ type BuildWorker interface {
 type BuildObject struct {
 	Data       []byte
 	Generation int64
-	Metadata   map[string]string
 }
 
-// BuildBucket reads the run's objects. A generation of 0 reads the newest generation.
+// BuildBucket reads the run's objects. A generation of 0 reads the newest generation. A read of
+// an object larger than limit bytes downloads nothing and returns ErrBuildObjectTooLarge.
 type BuildBucket interface {
-	Read(ctx context.Context, object string, generation int64) (BuildObject, bool, error)
+	Read(ctx context.Context, object string, generation, limit int64) (BuildObject, bool, error)
 }
 
-// BuildLost is why a Job, and so its run, has no result.
-type BuildLost struct {
-	Job, Reason string
-}
+// ErrBuildObjectTooLarge is an object larger than the read's limit.
+var ErrBuildObjectTooLarge = errors.New("build service: the object is larger than the read's limit")
 
-func (l BuildLost) Error() string { return fmt.Sprintf("job %s is lost: %s", l.Job, l.Reason) }
+// ErrBuildPreconditionFailed is a delete whose UID precondition the manager refused: the Job of
+// that name is no longer the one Dispatch read.
+var ErrBuildPreconditionFailed = errors.New("build service: the delete's UID precondition failed")

@@ -79,5 +79,8 @@ func TestMergeBotDeletesOnlyItsOwnJobs(t *testing.T) {
 		r, name := own(t)
 		r.jr.readFail = true
 		refused(t, r, name, r.tester.DeleteOwnJob(ctx, r.s.Repo, name))
+		if r.jr.kinds(BuildRefusal)[0].Labels[rigLabel] == "" {
+			t.Fatal("the refusal does not record the Job's labels, which the manager gave")
+		}
 	})
 }

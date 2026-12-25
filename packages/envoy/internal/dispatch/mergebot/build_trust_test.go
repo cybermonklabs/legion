@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -126,14 +127,55 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "termination_message_missing", want: "gives no manifest digest", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {message: func(string) string { return "" }}})
 		}},
+		{name: "planned_test_without_summary", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			label := r.plan().Parts[0].Targets[0]
+			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":true}}`+"\n", label))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "manifest_extra_object_missing", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
+				m.Objects = append(m.Objects, buildManifestObject{Name: "extra.txt", Generation: 999, Size: 1, SHA256: strings.Repeat("0", 64)})
+			}}})
+		}},
+		{name: "manifest_duplicate_name", want: "more than once", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.Objects = append(m.Objects, m.Objects[0]) }}})
+		}},
+		{name: "object_rewritten_same_bytes", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, _ buildManifest) {
+				r.bkt.replace(r.tester.Settings.object(job, BuildBEPObject), r.partObjects(1, 0, nil)[BuildBEPObject])
+			}}})
+		}},
+		{name: "object_over_limit", want: "the limit is", run: func(t *testing.T, r *buildRig) BuildRead {
+			r.tester.Settings.MaxObjectBytes = 64
+			r.read()
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			return r.read()
+		}},
+		{name: "object_larger_than_manifest", want: "larger than the", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
+				for i := range m.Objects {
+					if m.Objects[i].Name == BuildBEPObject {
+						m.Objects[i].Size = 3
+					}
+				}
+			}}})
+		}},
+		{name: "arm_part_end_before_phase", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			r.arm[2] = true
+			return r.partsRun(map[int]jobRun{2: {claim: "-", pods: []runPod{{publishes: true, endsRunning: true}}}})
+		}},
 		{name: "delete_uid_mismatch", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]
 			own := r.jobUID(plan)
 			r.mgr.beforeDelete = func() { r.mgr.edit(plan, func(j *fakeBuildJob) { j.job.UID = "uid-replacement" }) }
 			err := r.tester.DeleteOwnJob(context.Background(), r.s.Repo, plan)
-			if err == nil {
-				t.Fatal("the delete with a stale UID precondition reported success")
+			if !errors.Is(err, ErrBuildJobRefused) {
+				t.Fatalf("the delete with a stale UID precondition: %v, want a refusal", err)
+			}
+			if refusals := r.jr.kinds(BuildRefusal); len(refusals) != 1 || !strings.Contains(refusals[0].Reason, "precondition") {
+				t.Fatalf("refusals %+v, want the precondition's refusal recorded", refusals)
 			}
 			if got := r.jobUID(plan); got != "uid-replacement" {
 				t.Fatalf("the manager's Job %s has UID %q, want the replacement left in place", plan, got)
@@ -145,8 +187,8 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			if err := r.tester.DeleteOwnJob(context.Background(), r.s.Repo, plan); !errors.Is(err, ErrBuildJobRefused) {
 				t.Fatalf("delete of the replacement: %v, want a refusal", err)
 			}
-			if len(r.mgr.deletes) != 1 {
-				t.Fatalf("the refused delete reached the manager: %q", r.mgr.deletes)
+			if len(r.mgr.deletes) != 1 || len(r.jr.kinds(BuildRefusal)) != 2 {
+				t.Fatalf("the refused delete reached the manager (%q) or left no record", r.mgr.deletes)
 			}
 			return BuildRead{State: BuildNoResult, Reason: "checked"}
 		}, want: "checked"},

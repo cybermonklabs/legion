@@ -182,7 +182,12 @@ func (k *Kube) DeleteJob(ctx context.Context, name, uid string) error {
 	}
 	opts := map[string]any{"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Background",
 		"preconditions": map[string]string{"uid": uid}}
-	return k.do(ctx, http.MethodDelete, k.jobsPath()+"/"+url.PathEscape(name), opts, nil)
+	err := k.do(ctx, http.MethodDelete, k.jobsPath()+"/"+url.PathEscape(name), opts, nil)
+	var s statusError
+	if errors.As(err, &s) && s.code == http.StatusConflict {
+		return fmt.Errorf("%w: %v", mergebot.ErrBuildPreconditionFailed, err)
+	}
+	return err
 }
 
 // Workload reads the Kueue Workload of the manager Job uid.

@@ -99,7 +99,7 @@ func (m *fakeManager) DeleteJob(_ context.Context, name, uid string) error {
 		return errors.New("NotFound")
 	}
 	if j.job.UID != uid {
-		return fmt.Errorf("Conflict: precondition failed: UID in precondition: %s, UID in object meta: %s", uid, j.job.UID)
+		return fmt.Errorf("%w: UID in precondition: %s, UID in object meta: %s", ErrBuildPreconditionFailed, uid, j.job.UID)
 	}
 	delete(m.jobs, name)
 	return nil
@@ -179,7 +179,7 @@ func (b *fakeBucket) replace(object string, data []byte) int64 {
 	return b.write(object, data)
 }
 
-func (b *fakeBucket) Read(_ context.Context, object string, generation int64) (BuildObject, bool, error) {
+func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) (BuildObject, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	gens := b.objects[object]
@@ -192,6 +192,9 @@ func (b *fakeBucket) Read(_ context.Context, object string, generation int64) (B
 	data, ok := gens[generation]
 	if !ok {
 		return BuildObject{}, false, nil
+	}
+	if int64(len(data)) > limit {
+		return BuildObject{}, false, ErrBuildObjectTooLarge
 	}
 	return BuildObject{Data: data, Generation: generation}, true, nil
 }
@@ -369,6 +372,7 @@ type runPod struct {
 	fails       bool
 	endHidden   bool
 	publishes   bool
+	endsRunning bool
 }
 
 func (r *buildRig) admit(name string) (workerUID string) {
@@ -427,7 +431,7 @@ func (r *buildRig) run(name string, run jobRun) {
 	m := buildManifest{Pod: publisher.Name, PodUID: publisher.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
 	for _, objName := range slices.Sorted(maps.Keys(run.objects)) {
 		gen := r.bkt.write(r.tester.Settings.object(name, objName), run.objects[objName])
-		m.Objects = append(m.Objects, buildManifestObject{Name: objName, Generation: gen, SHA256: sha256Hex(run.objects[objName])})
+		m.Objects = append(m.Objects, buildManifestObject{Name: objName, Generation: gen, Size: int64(len(run.objects[objName])), SHA256: sha256Hex(run.objects[objName])})
 	}
 	if run.manifest != nil {
 		run.manifest(&m)
@@ -456,11 +460,17 @@ func (r *buildRig) run(name string, run jobRun) {
 	if run.otherContainer {
 		ended.Ended = append(ended.Ended, BuildContainerEnd{Name: "postgres", Message: fmt.Sprintf("LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=%s\n", digest)})
 	}
-	hidden := false
+	hidden, endsRunning := false, false
 	for _, p := range run.pods {
 		if p.publishes {
-			hidden = p.hidden || p.endHidden
+			hidden, endsRunning = p.hidden || p.endHidden, p.endsRunning
 		}
+	}
+	if endsRunning && !hidden {
+		running := ended
+		running.Phase = "Running"
+		r.setPod(workerUID, running, false)
+		r.read()
 	}
 	r.setPod(workerUID, ended, hidden)
 	if run.afterPublish != nil {
