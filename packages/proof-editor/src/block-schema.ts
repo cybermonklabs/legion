@@ -16,12 +16,12 @@ import {
   type Schema,
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/kit/transformer";
-import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import type { NamedNodeSchema } from "./editor/schema/headless-schemas.js";
 import {
   minutesText,
   minutesValue,
@@ -448,19 +448,20 @@ export function typedBlockSpec(
   });
 }
 
-export function blockSchemaPlugins(
+export function typedBlockSpecs(
   schema: BlockSchema,
   renderBlock?: HostBlockRenderer,
   documentRef?: string
-) {
+): NamedNodeSchema[] {
   validateBlockSchema(schema);
-  return schema.types.map((type) =>
-    $nodeSchema(type.name, () =>
+  return schema.types.map(
+    (type): NamedNodeSchema => [
+      type.name,
       typedBlockSpec(type, renderBlock, schema.version, {
         admitted: admittedAfterContent(schema, type.name),
         documentRef,
-      })
-    )
+      }),
+    ]
   );
 }
 
