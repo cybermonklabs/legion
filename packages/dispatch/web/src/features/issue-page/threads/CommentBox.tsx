@@ -1,11 +1,12 @@
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
 import { readAfterOwnEdit } from "../../../api/corrected-post";
 import { myRepliesKey } from "../../../api/queries";
 import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
+import { clearReplyDraft, replyDraft } from "../../inbox/reply-drafts";
 
 const noClose = (): void => {};
 
@@ -35,16 +36,32 @@ export function CommentBox({
     () => ({ actor: parent.author, excerpt: "", id: parent.id, parentKind }),
     [parent.author, parent.id, parentKind]
   );
+  const [fallbackDraft] = useState(() => {
+    if (parentKind !== "ask" || onLeave === undefined) return undefined;
+    const body = replyDraft(parent.id);
+    if (body === "") return undefined;
+    return {
+      body,
+      clear: () => {
+        clearReplyDraft(parent.id, body);
+      },
+    };
+  });
   return (
     <MentionComposer
       agentNames="cache"
       box="threads-reply"
       closed={closed}
+      fallbackDraft={fallbackDraft}
       inline
       mutationKey={sendKey}
-      onCancelReply={() => onLeave?.(true)}
+      onCancelReply={() => {
+        fallbackDraft?.clear();
+        onLeave?.(true);
+      }}
       onClose={noClose}
       onSent={() => {
+        fallbackDraft?.clear();
         void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
         if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
           void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
