@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -617,6 +618,24 @@ func TestLandingWaitsWhenTheIssuesCIResultFailsAtSend(t *testing.T) {
 				t.Fatalf("the next read did not refuse the failed result: failure=%q calls=%v", failure, g.calls)
 			}
 		})
+	}
+}
+
+// The bot's own success post, and the window's own run, reach Dispatch's CI record at the head
+// too. They prove no check, so one recorded between the success post and the merge does not stop
+// the merge, else every retry's own post would stop the next.
+func TestLandingMergesWhenOnlyDispatchsOwnRunsReachTheRecordAtSend(t *testing.T) {
+	r, g, record, head := issueCILanding(t)
+	const app = 4242
+	r.b.Writes = &gateChangePublisher{landingGitHub: g, after: true, change: func() {
+		record.Head(
+			cieventstest.Run{Repo: stagingRepo, SHA: head, Name: checknames.MergeBotCheck, ID: 301, SuiteID: 31, AppID: app, Conclusion: "success"},
+			cieventstest.Run{Repo: stagingRepo, SHA: head, Name: checknames.MergeWindowCheck, ID: 302, SuiteID: 31, AppID: app, Conclusion: "success"},
+		)
+	}}
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 " + head}) {
+		t.Fatalf("the bot's own runs stopped the merge: calls=%v", g.calls)
 	}
 }
 

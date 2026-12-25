@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func (s *Store) LatestJudgement(ctx context.Context, repo string) (int64, error) {
@@ -56,13 +58,16 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 // CIRecordRevisions is, by head, a digest of what the issue gate can read of Dispatch's CI record
 // at that head (mergebot.LandStore). The gate reads the record of each repository where a pull
 // request the issue holds is at the head, so the digest takes repo and every repository a stored
-// pull request head is at it: for each, the record as the check selection reads it
-// (cievents.Head.Checks), less its stream position, which a commit status alone also moves, and
-// the version of the repository's CI checks map that names the checks of its runs.
+// pull request head is at it. For each, it takes what the check selection reads
+// (cievents.SelectionInput): the runs and suites less the merge window's and the merge bot's own
+// runs, which prove no check and which the landing itself writes, and less run output; the gaps
+// that touch a check the selection can choose; whether the record holds the head; and the version
+// of the repository's CI checks map that names the checks of its runs.
 func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error) {
 	type repositoryRecord struct {
-		Repo, Map string
-		Record    cievents.Head
+		Repo, Map          string
+		Known, StatusOnly  bool
+		Runs, Suites, Gaps any
 	}
 	revisions := make(map[string]string, len(heads))
 	for _, head := range heads {
@@ -84,8 +89,21 @@ func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []stri
 			if err != nil {
 				return nil, err
 			}
-			records[i].Record = record.Checks()
-			records[i].Record.Generation, records[i].Record.StreamEpoch = 0, 0
+			read := record.Checks()
+			input, _ := cievents.SelectionInput(record, cievents.DispatchChecks{})
+			own, kept := map[int64]bool{}, map[int64]bool{}
+			for _, run := range record.Runs {
+				if mergewindow.IsMergeOutputCheck(run.Name) {
+					own[run.CheckSuiteID] = true
+				} else {
+					kept[run.CheckSuiteID] = true
+				}
+			}
+			records[i].Known, records[i].StatusOnly = read.Known, read.StatusOnly
+			records[i].Runs, records[i].Suites = input.Runs, input.Suites
+			records[i].Gaps = slices.DeleteFunc(read.Missing, func(gap cievents.Gap) bool {
+				return mergewindow.IsMergeOutputCheck(gap.Name) || gap.SuiteID != 0 && own[gap.SuiteID] && !kept[gap.SuiteID]
+			})
 		}
 		encoded, err := json.Marshal(records)
 		if err != nil {
