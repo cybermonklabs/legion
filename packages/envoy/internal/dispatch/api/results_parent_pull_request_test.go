@@ -22,7 +22,8 @@ import (
 // result recorded with no commit repository is taken to be of: the record stores none for a pass at
 // the fork's commit. The writer and the read-only caller answer alike, whether the row is stored (a)
 // or the read learns it from GitHub's answer for the fork's commit (b), where the writer stores it
-// and the read-only caller lays it on its own read.
+// and the read-only caller lays it on its own read, and whether the App is installed on the parent
+// (c) or not (b): an installed parent's row is read via the fork too, its head being the fork's.
 //
 // Mutants: the attributed arm reads the row's own repository (the head is then the parent's, and the
 // record stores the parent as the pass's commit repository); the basis ignores the pull request's
@@ -39,7 +40,7 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 		issue := pair.issue(t, "RPA", parityBeforeMergeCheck)
 		learned := pair.clock.now().Add(-time.Hour)
 		pair.each(func(stack *parityStack) {
-			storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned)
+			storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned, parityRepo, 4242)
 		})
 		pair.record(t, issue, "k1", headCommit)
 		pair.each(func(stack *parityStack) {
@@ -75,6 +76,30 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 		}
 		if readVia == nil || *readVia != parityRepo {
 			t.Fatalf("the writer stored %s#22415 read via %v, want %s", parityParentRepo, readVia, parityRepo)
+		}
+		read.calls(t, parityPulls, 1)
+	})
+
+	t.Run("c an installed parent's pull request the read learns", func(t *testing.T) {
+		t.Parallel()
+		pair := newParityPair(t, appKey)
+		issue := pair.issue(t, "RPC", parityBeforeMergeCheck)
+		pair.record(t, issue, "k1", headCommit)
+		pair.github.installsOnParent()
+		pair.github.namesParentPulls(headCommit, parityParentPull(22415, headCommit, issue))
+
+		read := pair.read(t, issue, "the first read")
+		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], atParent)
+		if answer := checkOf(t, read.writer, "k1").PassStands.Answer; answer != model.PassStandsYes {
+			t.Errorf("the writer's k1 pass_stands answer = %q, want %q", answer, model.PassStandsYes)
+		}
+		var readVia, headRepo *string
+		if err := pair.writer.rig.database.Pool.QueryRow(context.Background(),
+			`select read_via, head_repo from pull_request_heads where repo = $1 and number = 22415`, parityParentRepo).Scan(&readVia, &headRepo); err != nil {
+			t.Fatalf("read the writer's row of %s#22415: %v", parityParentRepo, err)
+		}
+		if readVia != nil || headRepo == nil || *headRepo != parityRepo {
+			t.Fatalf("the writer stored %s#22415 read via %v, head %v; want no read_via and head %s: the parent is installed, its head is the fork's", parityParentRepo, readVia, headRepo, parityRepo)
 		}
 		read.calls(t, parityPulls, 1)
 	})
@@ -157,7 +182,7 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands(t *testi
 	learned := pair.clock.now().Add(-time.Hour)
 	atParent := fmt.Sprintf("pull request 22415 at %.7s of %s", headCommit, parityParentRepo)
 	pair.each(func(stack *parityStack) {
-		storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned)
+		storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned, "", 0)
 	})
 	pair.record(t, issue, "k1", headCommit)
 
@@ -202,7 +227,7 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit(t 
 	learned := pair.clock.now().Add(-time.Hour)
 	const movedHead = "5151515151515151515151515151515151515151"
 	pair.each(func(stack *parityStack) {
-		storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned)
+		storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned, "", 0)
 	})
 	pair.record(t, issue, "k1", headCommit)
 	pair.each(func(stack *parityStack) {
@@ -226,5 +251,8 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit(t 
 	layInTheReleaseBeforesCommitRepo(t, pair)
 	after := pair.read(t, issue, "the read after the roll")
 	otherCommitOfOwn(after, "the pass the release before recorded")
-	after.calls(t, parityInstallation, 0)
+	// One installation lookup, the fork's: the read of the fork's commit and of the release before's
+	// row (read through the fork) both take its token. A lookup of the parent, which the mutant makes
+	// to find it unreadable, would be a second; the stand-in counts lookups of any repository alike.
+	after.calls(t, parityInstallation, 1)
 }

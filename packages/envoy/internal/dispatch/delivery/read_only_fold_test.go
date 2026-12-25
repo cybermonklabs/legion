@@ -622,7 +622,7 @@ func foldWriterStamp(t *testing.T, ctx context.Context, pool *store.Pool, tx pgx
 	ctx = WithReadID(ctx, foldStampRead)
 	now := *head.CheckedAt
 	read, stamp, err := NewAttributor().readPullRequestHead(ctx, noPageWaits{}, silentLog, pool, foldRefusingGitHub(t), nil, HeadAnswers{},
-		head.Repo, head.Number, now, false)
+		head.Repo, head.Number, now, false, false)
 	if !stamp || !errors.Is(read.refusal, ErrPullRequestNotFound) {
 		t.Fatalf("the writer's refresh of %s#%d read %+v, %t, %v; want GitHub's refusal to stamp", head.Repo, head.Number, read, stamp, err)
 	}
@@ -1107,7 +1107,8 @@ func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor
 	s.head = head
 	s.mu.Unlock()
 	before := s.calls.Load()
-	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), false, repo, repo, payload, stored[number].keysFor(payload))
+	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), false,
+		tokenFor(ctx, s.client, repo), repo, storedHead{}, payload, stored[number].keysFor(payload))
 	if err != nil {
 		return "", err
 	}

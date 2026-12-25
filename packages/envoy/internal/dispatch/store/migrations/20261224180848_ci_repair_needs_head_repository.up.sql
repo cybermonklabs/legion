@@ -1,0 +1,328 @@
+-- 20261224180848_ci_repair_needs_head_repository.up.sql
+--
+-- ci_repair_needs (20261223055212) lists the CI heads the repair owes by (lower(h.repo), h.head_sha),
+-- a pull request's row key and its head. A pull request of a fork's parent is keyed under the parent
+-- while its head is the fork's commit (pull_request_heads.head_repo, 20261224180745, or read_via on a
+-- row the release before wrote), so the fork's record at that head was never listed. askable and
+-- quiet_heads each gain, beside every arm that selects (lower(h.repo), h.head_sha), the arm
+-- (lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), h.head_sha) where that is
+-- not lower(h.repo), written as one arm on head_repo and one on read_via where head_repo is null so
+-- each reads by its partial index on head_sha (pull_request_heads_cross_head,
+-- pull_request_heads_read_via_head) for one head's read; quiet_heads' former-heads test names a former head through its row's head
+-- repository too (INFRA-3663 PR B, the SQL readers' ci_repair_needs row).
+--
+-- Its own migration, after 20261224180745: a reader of ci_repair_needs locks the view and then
+-- pull_request_heads, and 20261224180745 locks the table first, so one migration that did both
+-- could close a lock cycle (the shape 20261224055601 to 20261224055603 split for).
+--
+-- The view keeps 20261223055212's columns in their order and answers a superset of its rows, so
+-- the release before, which reads it (cievents.headGaveUp), reads it unchanged. Rolling back past
+-- this migration is an image rollback alone (internal/dispatch/store/README.md, "Rolling
+-- releases").
+create or replace view ci_repair_needs as
+with askable as not materialized (
+    select lower(h.repo) as repo, h.head_sha
+    from pull_request_heads h
+    where h.state = 'open'
+        or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
+    union
+    select lower(h.head_repo), h.head_sha
+    from pull_request_heads h
+    where (h.state = 'open'
+            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+        and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
+    union
+    select lower(h.read_via), h.head_sha
+    from pull_request_heads h
+    where (h.state = 'open'
+            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+        and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
+    union
+    select lower(f.repo), f.head_sha
+    from pull_request_former_heads f
+    join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+    union
+    select lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), f.head_sha
+    from pull_request_former_heads f
+    join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+    where lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo)
+),
+quiet_heads as not materialized (
+    select q.repo, q.head_sha from (
+        select lower(h.repo) as repo, h.head_sha
+        from pull_request_heads h
+        where h.state = 'open'
+            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
+        union
+        select lower(h.head_repo), h.head_sha
+        from pull_request_heads h
+        where (h.state = 'open'
+                or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+            and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
+        union
+        select lower(h.read_via), h.head_sha
+        from pull_request_heads h
+        where (h.state = 'open'
+                or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+            and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
+        union
+        select lower(w.repo), w.head_sha
+        from ci_workflow_runs w
+        where (w.event = 'merge_group' or w.on_default_branch)
+            and (w.event = 'merge_group' or w.event = 'push')
+            and w.first_stored_at > now() - interval '30 days'
+            and not w.stub
+    ) q
+    where not exists (
+        select 1 from pull_request_former_heads f
+        join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+        where (lower(f.repo) = q.repo or lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = q.repo) and f.head_sha = q.head_sha)
+),
+held_runs as not materialized (
+    select r.*
+    from askable a
+    join ci_check_runs r on lower(r.repo) = a.repo and r.head_sha = a.head_sha
+),
+-- A completed object's proof time is the newest delivery or 200 answer that holds it
+-- (last_delivery_at, ok_read_at), else the message that stored it first. A failed read moves
+-- read_at and read_status alone, so it never moves the proof time.
+-- 1: a run not completed while its suite's current completion, or its suite's newest attempt's,
+-- was stored by a message published after the run's first time. Origin: the earliest such proof.
+need1 as (
+    select 'check_run'::text as kind, r.check_run_id as object_id, ''::text as object_name, r.repo,
+        r.head_sha, r.check_suite_id as suite_id, 0 as attempt, 1 as need, p.origin, r.read_at,
+        r.read_status, r.gone, coalesce(r.app_id, 0) in (0, 15368) as can_hold, 1 as requests
+    from held_runs r
+    cross join lateral (
+        select min(proof.at) as origin from (
+            select coalesce(greatest(s.last_delivery_at, s.ok_read_at),
+                s.first_stored_at) as at
+            from ci_check_suites s
+            where s.check_suite_id = r.check_suite_id and not s.stub and s.status = 'completed'
+                and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+            union all
+            select coalesce(greatest(w.last_delivery_at, w.ok_read_at),
+                w.first_stored_at)
+            from ci_workflow_runs w
+            where w.check_suite_id = r.check_suite_id and not w.stub and w.status = 'completed'
+                and w.run_attempt = ci_suite_newest_attempt(r.check_suite_id)
+        ) proof
+        where proof.at > coalesce(r.first_delivery_at, r.first_stored_at)
+    ) p
+    where not r.stub and r.status <> 'completed' and p.origin is not null
+),
+-- The GitHub Actions suites a held run names, with the suite's row or stub where the record holds
+-- one.
+named_suites as not materialized (
+    select distinct on (r.repo, r.head_sha, r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
+        coalesce(r.first_delivery_at, r.first_stored_at) as named_at
+    from held_runs r
+    where not r.stub and r.app_id = 15368 and r.check_suite_id <> 0
+    order by r.repo, r.head_sha, r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
+),
+-- 2: such a suite the record lacks (no row or a stub), holds not completed, or holds completed by
+-- an attempt older than its newest, while its newest attempt's workflow run is stored completed.
+-- Origin: that workflow run's proof time.
+need2 as (
+    select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0, 2,
+        coalesce(greatest(w.last_delivery_at, w.ok_read_at), w.first_stored_at),
+        s.read_at, s.read_status, coalesce(s.gone, false), true, 1
+    from named_suites n
+    left join ci_check_suites s on s.check_suite_id = n.suite_id
+    join ci_workflow_runs w on w.check_suite_id = n.suite_id and not w.stub and w.status = 'completed'
+        and w.run_attempt = ci_suite_newest_attempt(n.suite_id)
+    where s.check_suite_id is null or s.stub or s.status <> 'completed'
+        or not ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+),
+held_suites as not materialized (
+    select s.*
+    from askable a
+    join ci_check_suites s on lower(s.repo) = a.repo and s.head_sha = a.head_sha
+    where not s.stub
+),
+-- 3: a suite whose current completion is short of its runs: its newest attempt's runs, listed.
+-- Origin: the completion's proof time. Its reads are the listing's answers (the listed runs' read
+-- facts) and a failed page's (the suite's).
+need3 as (
+    select 'suite_runs'::text, s.check_suite_id, ''::text, s.repo, s.head_sha, s.check_suite_id,
+        greatest(ci_suite_newest_attempt(s.check_suite_id), 1), 3,
+        coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
+        listing.read_at, listing.read_status, s.gone, coalesce(s.app_id, 0) in (0, 15368),
+        greatest(1, (s.latest_check_runs_count + 99) / 100)
+    from held_suites s
+    cross join lateral (
+        select read.read_at, read.read_status from (
+            select s.read_at, s.read_status
+            union all
+            select r.read_at, r.read_status from ci_check_runs r
+            where r.check_suite_id = s.check_suite_id and not r.stub and r.listed_attempt is not null
+        ) read
+        order by read.read_at desc nulls last
+        limit 1
+    ) listing
+    where s.status = 'completed'
+        and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+        and ci_suite_short(s.check_suite_id, s.latest_check_runs_count)
+),
+-- 4: an unresolved run. Origin: the message that unsettled it.
+need4 as (
+    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, r.check_suite_id, 0, 4,
+        r.unresolved_at, r.read_at, r.read_status, r.gone, coalesce(r.app_id, 0) in (0, 15368), 1
+    from held_runs r
+    where not r.stub and r.unresolved and r.unresolved_at is not null
+),
+-- 5: a run, suite or status context stored from a marker and not read since. Origin: the object's
+-- newest delivery, the marker or a later one.
+need5 as (
+    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, coalesce(r.check_suite_id, 0), 0, 5,
+        coalesce(r.last_delivery_at, r.first_stored_at), r.read_at, r.read_status, r.gone,
+        coalesce(r.app_id, 0) in (0, 15368), 1
+    from held_runs r
+    where not r.stub and r.body_omitted
+    union all
+    select 'check_suite'::text, s.check_suite_id, ''::text, s.repo, s.head_sha, s.check_suite_id, 0, 5,
+        coalesce(s.last_delivery_at, s.first_stored_at), s.read_at, s.read_status, s.gone,
+        coalesce(s.app_id, 0) in (0, 15368), 1
+    from held_suites s
+    where s.body_omitted
+    union all
+    select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0, 5,
+        coalesce(c.last_delivery_at, c.first_stored_at), c.read_at, c.read_status, false, false, 1
+    from askable a
+    join ci_commit_statuses c on lower(c.repo) = a.repo and c.head_sha = a.head_sha
+    where c.body_omitted
+),
+-- 6: a completed workflow job whose check run the record lacks, or holds not completed. Origin:
+-- the job's newest delivery.
+need6 as (
+    select 'check_run'::text, j.job_id, ''::text, j.repo, j.head_sha,
+        coalesce((select w.check_suite_id from ci_workflow_runs w
+            where w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub), 0), 0, 6,
+        coalesce(j.last_delivery_at, j.first_stored_at), r.read_at, r.read_status, coalesce(r.gone, false), true, 1
+    from askable a
+    join ci_workflow_jobs j on lower(j.repo) = a.repo and j.head_sha = a.head_sha
+    left join ci_check_runs r on r.check_run_id = j.job_id
+    where j.status = 'completed' and (r.check_run_id is null or r.stub or r.status <> 'completed')
+),
+held_attempts as not materialized (
+    select w.*
+    from askable a
+    join ci_workflow_runs w on lower(w.repo) = a.repo and w.head_sha = a.head_sha
+    where not w.stub
+),
+-- 7: an attempt missing below the newest stored attempt of a workflow run (the newest 100 kept).
+-- Origin: the first time of the nearest stored attempt above it.
+need7 as (
+    select 'workflow_run'::text, newest.run_id, ''::text, newest.repo, newest.head_sha,
+        coalesce(above.check_suite_id, 0), k.attempt, 7, above.at, stub.read_at, stub.read_status,
+        coalesce(stub.gone, false), true, 1
+    from (
+        select distinct on (w.repo, w.head_sha, w.run_id) w.run_id, w.repo, w.head_sha, w.run_attempt
+        from held_attempts w
+        order by w.repo, w.head_sha, w.run_id, w.run_attempt desc
+    ) newest
+    cross join lateral generate_series(greatest(1, newest.run_attempt - 99), newest.run_attempt - 1) as k (attempt)
+    cross join lateral (
+        select w.check_suite_id, coalesce(w.first_delivery_at, w.first_stored_at) as at
+        from ci_workflow_runs w
+        where w.run_id = newest.run_id and w.run_attempt > k.attempt and not w.stub
+        order by w.run_attempt
+        limit 1
+    ) above
+    left join ci_workflow_runs stub on stub.run_id = newest.run_id and stub.run_attempt = k.attempt
+    where stub.run_id is null or stub.stub
+),
+-- 8: a completed GitHub Actions suite with no workflow run: the run its held runs' html_url names.
+-- Origin: the completion's proof time. Its reads are the attempt-0 stub's.
+need8 as (
+    select 'workflow_run'::text, n.run_id, ''::text, s.repo, s.head_sha, s.check_suite_id, 0, 8,
+        coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
+        stub.read_at, stub.read_status, coalesce(stub.gone, false), true, 1
+    from held_suites s
+    cross join lateral (
+        select substring(r.html_url from '/actions/runs/([0-9]+)')::bigint as run_id
+        from ci_check_runs r
+        where r.check_suite_id = s.check_suite_id and not r.stub and r.html_url ~ '/actions/runs/[0-9]+'
+        order by r.check_run_id
+        limit 1
+    ) n
+    left join ci_workflow_runs stub on stub.run_id = n.run_id and stub.run_attempt = 0 and stub.stub
+    where s.app_id = 15368 and s.status = 'completed'
+        and not exists (select 1 from ci_workflow_runs w where w.check_suite_id = s.check_suite_id and not w.stub)
+),
+-- 9: the quiet-head fallback, with no later proof, at its four kinds of head: a run not
+-- completed (leaving out a GitHub Actions run whose workflow run or job is held not completed), a
+-- workflow-run attempt not completed, and a GitHub Actions suite the record lacks that a held run
+-- names. Origin: the object's own newest delivery, else its first time.
+need9 as (
+    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, r.check_suite_id, 0, 9,
+        coalesce(r.last_delivery_at, r.first_delivery_at, r.first_stored_at), r.read_at, r.read_status, r.gone,
+        coalesce(r.app_id, 0) in (0, 15368), 1
+    from quiet_heads q
+    join ci_check_runs r on lower(r.repo) = q.repo and r.head_sha = q.head_sha
+    where not r.stub and r.status <> 'completed'
+        and not (r.app_id = 15368 and (
+            exists (select 1 from ci_workflow_runs w
+                where w.check_suite_id = r.check_suite_id and not w.stub and w.status <> 'completed')
+            or exists (select 1 from ci_workflow_jobs j where j.job_id = r.check_run_id and j.status <> 'completed')))
+    union all
+    select 'workflow_run'::text, w.run_id, ''::text, w.repo, w.head_sha, w.check_suite_id, w.run_attempt, 9,
+        coalesce(w.last_delivery_at, w.first_delivery_at, w.first_stored_at), w.read_at, w.read_status, w.gone, true, 1
+    from quiet_heads q
+    join ci_workflow_runs w on lower(w.repo) = q.repo and w.head_sha = q.head_sha
+    where not w.stub and w.status <> 'completed'
+    union all
+    select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0, 9,
+        coalesce(s.last_delivery_at, n.named_at), s.read_at, s.read_status,
+        coalesce(s.gone, false), true, 1
+    from (
+        select distinct on (r.repo, r.head_sha, r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
+            coalesce(r.first_delivery_at, r.first_stored_at) as named_at
+        from quiet_heads q
+        join ci_check_runs r on lower(r.repo) = q.repo and r.head_sha = q.head_sha
+        where not r.stub and r.app_id = 15368 and r.check_suite_id <> 0
+        order by r.repo, r.head_sha, r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
+    ) n
+    left join ci_check_suites s on s.check_suite_id = n.suite_id
+    where s.check_suite_id is null or s.stub
+),
+-- 10: a suite's newest attempt held not completed while the suite's current completion is that
+-- attempt's, at any head. Origin: the completion's proof time.
+need10 as (
+    select 'workflow_run'::text, w.run_id, ''::text, w.repo, w.head_sha, s.check_suite_id, w.run_attempt, 10,
+        coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
+        w.read_at, w.read_status, w.gone, coalesce(s.app_id, 0) in (0, 15368), 1
+    from ci_workflow_runs w
+    join ci_check_suites s on s.check_suite_id = w.check_suite_id and not s.stub
+    where not w.stub and w.status <> 'completed' and s.status = 'completed'
+        and s.completed_attempt = w.run_attempt
+        and w.run_attempt = ci_suite_newest_attempt(s.check_suite_id)
+        and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+),
+needs (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status,
+    gone, can_hold, requests) as (
+    select * from need1
+    union all select * from need2
+    union all select * from need3
+    union all select * from need4
+    union all select * from need5
+    union all select * from need6
+    union all select * from need7
+    union all select * from need8
+    union all select * from need9
+    union all select * from need10
+)
+select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, n.need, n.origin,
+    head.last_delivery_at as head_last_delivery_at, n.read_at, n.read_status, n.can_hold,
+    case when n.read_at >= n.origin then n.origin + interval '24 hours' end as gave_up_at, n.requests
+from needs n
+cross join lateral (
+    select greatest(
+        (select max(x.last_delivery_at) from ci_check_runs x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha),
+        (select max(x.last_delivery_at) from ci_check_suites x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha),
+        (select max(x.last_delivery_at) from ci_workflow_runs x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha),
+        (select max(x.last_delivery_at) from ci_workflow_jobs x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha),
+        (select max(x.last_delivery_at) from ci_commit_statuses x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha)
+    ) as last_delivery_at
+) head
+where not n.gone and n.origin is not null;

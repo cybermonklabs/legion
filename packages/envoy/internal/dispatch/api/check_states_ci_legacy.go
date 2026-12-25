@@ -2,6 +2,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,10 @@ type legacyHeadExpiry struct {
 	multiKey         bool
 }
 
+// legacyCheckStatesCI answers each CI check of head from exactly one listener record (review
+// blocker 7): the record of the check's ci_repo where it names one (ScopedRepo), and else the pull
+// request's where the listener holds a state of the head there, else the head commit's
+// (CIRecordRepo); never both. Each repository's record is read once.
 func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, map[int]legacyHeadExpiry, error) {
 	var needed bool
 	for _, check := range head.checks {
@@ -30,9 +35,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 	if !needed {
 		return nil, nil, nil
 	}
-	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
-	owner, repo, err := refs.SplitGitHubRepo(head.repo)
-	var states []cistore.State
+	at := head.newest()
 	var expiries map[int]legacyHeadExpiry
 	noteExpiry := func(number int, expiry legacyHeadExpiry) {
 		if !expiry.earliest.IsZero() || !expiry.latest.IsZero() {
@@ -42,79 +45,111 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 			expiries[number] = expiry
 		}
 	}
-	if err == nil && reader != nil {
+	type listenerRecord struct {
+		states []cistore.State
+		err    error
+	}
+	records := map[string]*listenerRecord{}
+	read := func(repoFull string) *listenerRecord {
+		key := refs.RepoKey(repoFull)
+		if held, ok := records[key]; ok {
+			return held
+		}
+		r := &listenerRecord{}
+		records[key] = r
+		owner, repo, err := refs.SplitGitHubRepo(repoFull)
+		if err != nil || reader == nil {
+			r.err = err
+			return r
+		}
 		seen := make(map[int]bool, len(head.pullRequests))
 		for _, pr := range head.pullRequests {
 			if seen[pr.number] {
 				continue
 			}
 			seen[pr.number] = true
-			if at.Number == 0 || pr.number < at.Number {
-				at.Number = pr.number
-			}
 			state, found, readErr := reader.Head(ctx, owner, repo, strconv.Itoa(pr.number), head.sha)
 			var overflow *cistore.OverflowError
 			switch {
 			case errors.As(readErr, &overflow):
 				noteExpiry(pr.number, legacyHeadExpiry{overflow.ExpiresAt, overflow.LastExpiresAt, overflow.MultiKey})
-				if err == nil {
-					err = readErr
+				if r.err == nil {
+					r.err = readErr
 				}
 			case readErr != nil:
-				err = readErr
+				r.err = readErr
 			case found:
 				noteExpiry(pr.number, legacyHeadExpiry{state.ExpiresAt, state.LastExpiresAt, state.MultiKey})
-				states = append(states, state)
+				r.states = append(r.states, state)
 			}
 		}
+		return r
 	}
-	record := cistore.MergeStates(states...)
 	answers := map[string]checkStateCI{}
+	var err error
 	for _, check := range head.checks {
 		if !validCICheck(check, len(check.Results) > 0) {
 			continue
 		}
+		scope := ciRepoScope(check)
+		repoFull := at.ScopedRepo(scope)
+		if scope == "" {
+			repoFull = at.CIRecordRepo(func(repo string) (bool, error) {
+				r := read(repo)
+				return len(r.states) > 0, r.err
+			})
+		}
+		r := read(repoFull)
+		if r.err != nil && !errors.Is(r.err, cistore.ErrRecordOverflowed) {
+			err = cmp.Or(err, r.err)
+		}
+		recordHead := at
+		recordHead.Repo = repoFull
+		record := cistore.MergeStates(r.states...)
 		name := docs.CheckAttributesOfBlock(check).CICheck
 		key := contracts.CheckNameKey(name)
 		run, found := record.Checks[key]
 		switch {
-		case err != nil || len(states) == 0:
-			answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateUnread, ciCaseReadFailed,
-				fmt.Sprintf("Dispatch has no readable listener CI record of %s at %s.", head.repo, head.sha), lineWords{})}
+		case r.err != nil || len(r.states) == 0:
+			answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &recordHead, model.CIStateUnread, ciCaseReadFailed,
+				fmt.Sprintf("Dispatch has no readable listener CI record of %s at %s.", repoFull, head.sha), lineWords{})}
 		case !found:
-			answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
-				fmt.Sprintf("No CI run named %s is on %s.", name, ciHeadPlace(at)), lineWords{})}
+			answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &recordHead, model.CIStateNoResult, ciCaseAbsent,
+				fmt.Sprintf("No CI run named %s is on %s.", name, ciHeadPlace(recordHead)), lineWords{})}
 		default:
-			read := &ciRun{id: int64(run.CheckRunID), name: name, status: run.Status, conclusion: run.Conclusion, htmlURL: run.URL}
-			observed, _ := time.Parse(time.RFC3339Nano, run.ObservedAt)
-			started, _ := time.Parse(time.RFC3339Nano, run.StartedAt)
+			run := &ciRun{id: int64(run.CheckRunID), name: name, status: run.Status, conclusion: run.Conclusion, htmlURL: run.URL,
+				completedAt: legacyObserved(run.ObservedAt)}
+			listed := record.Checks[key]
+			started, _ := time.Parse(time.RFC3339Nano, listed.StartedAt)
 			if started.IsZero() {
-				started = observed
+				started = legacyObserved(listed.ObservedAt)
 			}
 			if contracts.NamesCIOK(name) && !contracts.CIOKRunProves(started) {
-				before := run.BeforeCIOKEnd
+				before := listed.BeforeCIOKEnd
 				if before.CheckRunID == 0 {
-					answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
+					answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &recordHead, model.CIStateNoResult, ciCaseAbsent,
 						"This ci-ok run proves no check.", lineWords{})}
 					continue
 				}
-				read.id, read.status, read.conclusion, read.htmlURL = int64(before.CheckRunID), ciRunCompleted, before.Conclusion, before.URL
-				observed, _ = time.Parse(time.RFC3339Nano, before.ObservedAt)
+				run.id, run.status, run.conclusion, run.htmlURL = int64(before.CheckRunID), ciRunCompleted, before.Conclusion, before.URL
+				run.completedAt = legacyObserved(before.ObservedAt)
 			}
-			if read.status == ciRunCompleted {
-				read.completedAt = observed
+			if run.status != ciRunCompleted {
+				run.completedAt = time.Time{}
 			}
-			ci, result := ciAnswerOf(check, name, at, read, false, lineWords{})
+			ci, result := ciAnswerOf(check, name, recordHead, run, false, lineWords{})
 			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 				ci.Case = ciCaseFailure
 			}
 			answers[check.BlockID] = checkStateCI{ci: ci, result: result}
 		}
 	}
-	if errors.Is(err, cistore.ErrRecordOverflowed) {
-		err = nil
-	}
 	return answers, expiries, err
+}
+
+func legacyObserved(at string) time.Time {
+	observed, _ := time.Parse(time.RFC3339Nano, at)
+	return observed
 }
 
 func (c *checkStatesSettler) recordLegacyCIExpiry(ctx context.Context, computed *checkStatesComputed, head checkStateHead, expiries map[int]legacyHeadExpiry) error {
@@ -125,7 +160,7 @@ func (c *checkStatesSettler) recordLegacyCIExpiry(ctx context.Context, computed 
 			rows, err := c.pool.Query(ctx, `
 				update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $3::timestamptz)
 				where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-				returning coalesce(ci_gave_up_sha = head_sha, false)`, pr.rowRepo, pr.number, expiry.latest, head.sha)
+				returning coalesce(ci_gave_up_sha = head_sha, false)`, head.repo, pr.number, expiry.latest, head.sha)
 			if err != nil {
 				return err
 			}

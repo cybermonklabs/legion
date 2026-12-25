@@ -54,6 +54,11 @@ import (
 // at 250 (fetchCommitMessagesWithToken). The commit keys a row stores (attribution_commit_keys,
 // UpsertPullRequestHead) are read under 20, so a later raise that changes how commit keys are read
 // clears them in its migration. It is 20, not 19, for the reason 16 is not 15.
+// 22 is the rule of 20 with a pull request whose head is another repository's held to that
+// repository, known by its GitHub id: its title and body are no source, its issue must resolve to
+// the head's repository, and no commit is read where no issue can; raising it offers each open or
+// merged row once, and that refresh stores its head repository and id (pull_request_heads.head_repo,
+// head_repo_id). It is 22, not 21, for the reason 16 is not 15.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
@@ -69,7 +74,7 @@ import (
 // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
-const AttributionRuleVersion = 20
+const AttributionRuleVersion = 22
 
 type attributionSource string
 
@@ -114,6 +119,14 @@ type AttributionInputs struct {
 	HeadRepo          *string
 }
 
+// HeldTo is in with TitleKeys, TitleOnlyKeys, CitedIssues and BodyTrailerKeys empty: a fork's
+// pull request's inputs, whose title and body are no source (F2), as headIdentity's fork answer
+// says.
+func (in AttributionInputs) HeldTo() AttributionInputs {
+	in.TitleKeys, in.TitleOnlyKeys, in.CitedIssues, in.BodyTrailerKeys = []string{}, []string{}, []string{}, []string{}
+	return in
+}
+
 var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 
 func trailerKeys(text string) []string {
@@ -145,6 +158,11 @@ type attributionFacts struct {
 	HeadRef        string
 	CommitMessages []string
 	historyKeys    *commitKeys
+	// keptIssue is the issue a fork's pull request keeps while it names it, and forkGuard that the
+	// head is a fork's whose issue no kept issue holds, so no commit is read where no issue can
+	// resolve to Repo (headIdentity, heldFacts).
+	keptIssue string
+	forkGuard bool
 }
 
 var (
@@ -249,6 +267,10 @@ type attributionColumns struct {
 	TitleOnlyKeys                                                                           string
 
 	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
+	// Held is the repository a candidate's issue must resolve to, and Kept the issue a fork's
+	// pull request keeps while it names it (headIdentity's heldName and keptIssue): a candidate is
+	// held where its issue resolves to Held or is Kept ("picked candidate held", planB-tables.md).
+	Held, Kept string
 }
 
 const attributionCandidateBound = 25
@@ -287,7 +309,8 @@ func attributionCandidates(c attributionColumns) string {
 func attributionCitedHeld(c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
-			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, u.n, l.issue_key as key
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.Held + ` as held_name,
+				` + c.Kept + ` as kept_issue, u.n, l.issue_key as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
 				cross join lateral unnest(array[lower(u.url)]) s(spelling)
 				join issue_external_links l on lower(l.url) = s.spelling
@@ -298,7 +321,7 @@ func attributionCitedHeld(c attributionColumns) string {
 		from cited c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
-		where ` + attributionHeld("c.pr_repo") + `
+		where ` + attributionHeldBy("c.held_name", "c.key", "c.kept_issue") + `
 		group by c.pr_repo, c.pr_number
 	)`
 }
@@ -306,14 +329,15 @@ func attributionCitedHeld(c attributionColumns) string {
 func attributionKeysHeld(c attributionColumns) string {
 	return `keys_held as materialized (
 		with recursive named as (
-			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, u.key
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.Held + ` as held_name,
+				` + c.Kept + ` as kept_issue, u.key
 			from ` + c.From + ` unnest(` + c.BranchKeys + ` || ` + c.TitleKeys + ` || ` + c.CommitKeys + `) u(key)
 		), subjects as (select distinct key from named), ` + refs.IssueRepoTerms + `
 		select n.pr_repo, n.pr_number, pg_catalog.array_agg(n.key) as keys
 		from named n
 			join issues i on i.key = n.key
 			` + refs.IssueRepoJoin + `
-		where ` + attributionHeld("n.pr_repo") + `
+		where ` + attributionHeldBy("n.held_name", "n.key", "n.kept_issue") + `
 		group by n.pr_repo, n.pr_number
 	)`
 }
@@ -323,12 +347,18 @@ func attributionHeld(repo string) string {
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
+// attributionHeldBy is "picked candidate held" (planB-tables.md, "The identity function"): the
+// candidate key's issue resolves to held, or key is kept, the issue a fork's pull request keeps.
+func attributionHeldBy(held, key, kept string) string {
+	return `(` + attributionHeld(held) + ` or coalesce(` + key + ` = ` + kept + `, false))`
+}
+
 var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
 	BodyTrailerKeys: "$7::text[]", CommitTrailerKeys: "$8::text[]",
 	TitleOnlyKeys: "$9::text[]",
-	Repo:          attributionOneRepo, Number: "0",
+	Repo:          attributionOneRepo, Number: "0", Held: attributionOneRepo, Kept: "nullif($10::text, '')",
 	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
 	HeldKeys: "(select k.keys from keys_held k)::text[]",
 }
@@ -343,7 +373,7 @@ func attributionCandidatesQuery() string {
 	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionHeldBy(attributionOneRepo, "c.key", "nullif($10::text, '')") + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -355,13 +385,13 @@ var attributionRowColumns = attributionColumns{
 	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
 	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
 	TitleOnlyKeys: "src.attribution_title_only_keys",
-	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
+	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral", Held: "src.held_name", Kept: "src.kept_issue",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
 }
 
 func attributionRowTerms() string {
 	return attributionCitedHeld(attributionRowColumns) + `, ` + attributionKeysHeld(attributionRowColumns) + `, candidates as (
-			select src.repo as pr_repo, src.number as pr_number, f.key, f.source, f.rank, f.n
+			select src.repo as pr_repo, src.number as pr_number, src.held_name, src.kept_issue, f.key, f.source, f.rank, f.n
 			from batch src
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
 			left join keys_held k on k.pr_repo = src.repo and k.pr_number = src.number
@@ -369,18 +399,51 @@ func attributionRowTerms() string {
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
 }
 
-func attributionBatchQuery() string {
+// attributionBatchInputsQuery is the first of the stored pass's two statements (the tables'
+// "Sites" row attributionBatchQuery): the batch's delivery rows, as the pass orders them, each with
+// the identity function's stored inputs of the head row it follows, so the pass calls headIdentity
+// (source storedPass) on each in Go.
+func attributionBatchInputsQuery() string {
 	return `
-		with recursive batch as (
-			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
-				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys, ` + attributionInputsUnread + ` as unread
-			from delivery_pull_requests
+		select pr.repo, pr.number, pr.attribution_head_repo, h.repo is not null,
+			coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), coalesce(h.head_repo_id, 0),
+			coalesce(h.issue_key, '')
+		from (
+			select repo, number, attribution_head_repo, attribution_checked_at from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
+		) pr
+		left join lateral (
+			select h.repo, h.head_repo, h.read_via, h.head_repo_id, h.issue_key from pull_request_heads h
+			where lower(h.repo) = lower(pr.repo) and h.number = pr.number
+			order by ` + spellingOrder("h.repo", "pr.repo") + ` limit 1
+		) h on true
+		order by pr.attribution_checked_at nulls first, pr.repo, pr.number`
+}
+
+// attributionBatchQuery judges the batch the first statement read, given as arrays of its rows'
+// keys and headIdentity's answers for each (held name, kept issue, fork): a fork row's title,
+// title-only, cited and body-trailer inputs are empty (F2), and a candidate is held where its issue
+// resolves to the held name or is the kept issue.
+func attributionBatchQuery() string {
+	return `
+		with recursive given as (
+			select * from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::boolean[])
+				as g(repo, number, held_name, kept_issue, fork)
+		), batch as (
+			select pr.repo, pr.number, pr.url, pr.issue_key, pr.updated_at,
+				case when g.fork then '{}'::text[] else pr.attribution_title_keys end as attribution_title_keys,
+				case when g.fork then '{}'::text[] else pr.attribution_cited_issues end as attribution_cited_issues,
+				pr.attribution_branch_keys, pr.attribution_commit_keys,
+				case when g.fork then '{}'::text[] else pr.attribution_body_trailer_keys end as attribution_body_trailer_keys,
+				pr.attribution_commit_trailer_keys, pr.attribution_head_repo,
+				case when g.fork then '{}'::text[] else pr.attribution_title_only_keys end as attribution_title_only_keys,
+				` + attributionInputsUnread + ` as unread, g.held_name, nullif(g.kept_issue, '') as kept_issue
+			from given g join delivery_pull_requests pr on pr.repo = g.repo and pr.number = g.number
+			where pr.attribution_title_keys is not null
 		), ` + attributionRowTerms() + `, judged as (
-			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionHeld("c.pr_repo") + ` as held
+			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionHeldBy("c.held_name", "c.key", "c.kept_issue") + ` as held
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
@@ -434,7 +497,7 @@ func resolvedCandidatesQuery() string {
 		with recursive batch as (
 			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
 				pr.attribution_branch_keys, pr.attribution_commit_keys, pr.attribution_body_trailer_keys,
-				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys
+				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys, pr.repo as held_name, null::text as kept_issue
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
@@ -465,6 +528,7 @@ type Attributor struct {
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	candidatesQuery    string
+	batchInputsQuery   string
 	batchQuery         string
 	resolvedQuery      string
 	headQuery          string
@@ -479,6 +543,7 @@ type Attributor struct {
 func NewAttributor() *Attributor {
 	return &Attributor{
 		candidatesQuery:   attributionCandidatesQuery(),
+		batchInputsQuery:  attributionBatchInputsQuery(),
 		batchQuery:        attributionBatchQuery(),
 		resolvedQuery:     resolvedCandidatesQuery(),
 		headQuery:         headAttributedQuery(),
@@ -553,10 +618,12 @@ type attributionCandidate struct {
 	held   bool
 }
 
-func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
+// resolveAttributionCandidates' heldName and keptIssue are headIdentity's: a candidate is held where
+// its issue resolves to heldName or is keptIssue ("" for none).
+func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, heldName, keptIssue, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, a.candidatesQuery,
-		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
-		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
+		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, heldName,
+		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys, keptIssue)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}

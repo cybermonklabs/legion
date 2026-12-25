@@ -64,10 +64,17 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
 	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
-	moved, moveErr := r.moveParentPullRequests(ctx)
+	moved, uniform, moveErr := r.moveParentPullRequests(ctx)
 	if _, limited := githubapp.AsRateLimit(moveErr); limited {
 		r.logPass(moved, 0, nil)
 		return fmt.Errorf("rate-limited moving the parent pull requests stored under a fork: %w", moveErr)
+	}
+	if uniform && !r.parentStatesOwed {
+		if err := r.oweParentStates(ctx); err != nil {
+			moveErr = errors.Join(moveErr, err)
+		} else {
+			r.parentStatesOwed = true
+		}
 	}
 	readBefore := now.Add(-r.parentReadPeriod())
 	due, err := listDueParentPullRequests(ctx, r.pool, readBefore, ParentPullRequestBatch, r.parentFailures.since(readBefore)...)
@@ -118,6 +125,22 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 		return errors.Join(moveErr, fmt.Errorf("rate-limited reading the parent pull requests: %w", fanErr))
 	}
 	return moveErr
+}
+
+// oweParentStatesQuery owes the check states of every open row a parent's pull request was read
+// through a fork for: this build publishes them under the pull request's own repository, the
+// parent, where the release before published them under the fork, and a settler of the release
+// before may have taken a mark during the roll.
+const oweParentStatesQuery = `select check_states_owe_pull_request(repo, number) from pull_request_heads
+	where read_via is not null and state = 'open'`
+
+// oweParentStates is the republish mark of the first pass of a process that finds the fleet
+// serving one build (moveParentPullRequests' uniform): a mark, so this build's settler publishes.
+func (r *Reconcile) oweParentStates(ctx context.Context) error {
+	if _, err := r.pool.Exec(ctx, oweParentStatesQuery); err != nil {
+		return fmt.Errorf("owe the check states of the parent pull requests read through a fork: %w", err)
+	}
+	return nil
 }
 
 const openParentAtHead = ` and read_via is not null and state = 'open' and head_sha = $7`
@@ -237,19 +260,19 @@ func installedForEvents(ctx context.Context, client *githubapp.Client, owner, re
 	return installed, err
 }
 
-func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
+func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, error) {
 	uniform, err := processes.EveryLiveServes(ctx, r.pool, r.buildCommit)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if !uniform {
 		r.logger().Info("dispatch delivery: the parent pull requests move waits for the fleet to serve one build",
 			"build", r.buildCommit)
-		return 0, nil
+		return 0, false, nil
 	}
 	rows, err := r.pool.Query(ctx, owedMovesQuery)
 	if err != nil {
-		return 0, fmt.Errorf("list the rows owed a check of their move: %w", err)
+		return 0, true, fmt.Errorf("list the rows owed a check of their move: %w", err)
 	}
 	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentRowCandidate, error) {
 		var candidate parentRowCandidate
@@ -261,7 +284,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 		return candidate, err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("list the rows owed a check of their move: %w", err)
+		return 0, true, fmt.Errorf("list the rows owed a check of their move: %w", err)
 	}
 	installedNow, failedNow, forkParents := map[string]bool{}, map[string]bool{}, map[string]string{}
 	moved := 0
@@ -284,7 +307,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 			installed, err = installedForEvents(ctx, r.github, owner, name)
 			if err != nil {
 				if _, limited := githubapp.AsRateLimit(err); limited {
-					return moved, err
+					return moved, true, err
 				}
 				failedNow[parentKey] = true
 				r.logger().Warn("dispatch delivery: check whether the App is installed on a parent's repository", "repo", row.urlRepo, "error", err)
@@ -293,18 +316,14 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 			}
 			installedNow[parentKey] = installed
 		}
-		if installed {
-			r.settleMove(ctx, row)
-			continue
-		}
-		parent, err := r.guardParentRow(ctx, row, forkParents)
+		parent, payload, err := r.guardParentRow(ctx, row, forkParents, installed)
 		if err != nil {
-			return moved, err
+			return moved, true, err
 		}
 		if !parent {
 			continue
 		}
-		done, err := r.moveParentRow(ctx, row)
+		done, err := r.moveParentRow(ctx, row, installed, payload)
 		if err != nil {
 			r.logger().Warn("dispatch delivery: move a parent's pull request to its own repository",
 				"repo", row.repo, "number", row.number, "url_repo", row.urlRepo, "error", err)
@@ -315,7 +334,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 			moved++
 		}
 	}
-	return moved, nil
+	return moved, true, nil
 }
 
 func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
@@ -325,37 +344,46 @@ func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
 	}
 }
 
-func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, forkParents map[string]string) (bool, error) {
+// guardParentRow reads the url's pull request of a row keyed under a fork, with the url
+// repository's installation token where the App is installed there (installed) and else the old
+// key's, and answers whether it is a pull request of the fork's parent whose head is the fork
+// (parentRepositoryOf: a name test, which the move keeps), with the pull request it read, whose head
+// headIdentity takes the moved row's head repository and id from.
+func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, forkParents map[string]string, installed bool) (bool, pullRequestPayload, error) {
 	owner, name, err := refs.SplitGitHubRepo(row.repo)
 	if err != nil {
 		r.refuseParentRow(ctx, row, "", err)
-		return false, nil
+		return false, pullRequestPayload{}, nil
 	}
 	urlOwner, urlName, err := refs.SplitGitHubRepo(row.urlRepo)
 	if err != nil {
 		r.refuseParentRow(ctx, row, "", err)
-		return false, nil
+		return false, pullRequestPayload{}, nil
 	}
-	token, err := r.github.RepositoryToken(ctx, owner, name)
+	forkToken, err := r.github.RepositoryToken(ctx, owner, name)
+	pullToken := forkToken
+	if err == nil && installed {
+		pullToken, err = r.github.RepositoryToken(ctx, urlOwner, urlName)
+	}
 	var payload pullRequestPayload
 	if err == nil {
-		payload, err = fetchPullRequestPayload(ctx, r.clock, r.github, token, urlOwner, urlName, row.number)
+		payload, err = fetchPullRequestPayload(ctx, r.clock, r.github, pullToken, urlOwner, urlName, row.number)
 	}
 	forkParent := ""
 	if err == nil && strings.EqualFold(crossRepositoryBase(payload, row.repo), row.urlRepo) {
-		forkParent, err = forkParentOf(ctx, r.clock, r.github, token, owner, name, forkParents)
+		forkParent, err = forkParentOf(ctx, r.clock, r.github, forkToken, owner, name, forkParents)
 	}
 	if err != nil {
 		if _, limited := githubapp.AsRateLimit(err); limited {
-			return false, err
+			return false, pullRequestPayload{}, err
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
 			r.refuseParentRow(ctx, row, "", err)
-			return false, nil
+			return false, pullRequestPayload{}, nil
 		}
 		r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.urlRepo, "number", row.number, "error", err)
 		githubreads.NoteFailuref(ctx, "read the parent's pull request %s#%d of the row %s#%d: %w", row.urlRepo, row.number, row.repo, row.number, err)
-		return false, nil
+		return false, pullRequestPayload{}, nil
 	}
 	if !strings.EqualFold(parentRepositoryOf(payload, row.repo, forkParent), row.urlRepo) {
 		headRepo := ""
@@ -363,9 +391,26 @@ func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, 
 			headRepo = payload.Head.Repo.FullName
 		}
 		r.refuseParentRow(ctx, row, headRepo, nil)
-		return false, nil
+		return false, pullRequestPayload{}, nil
 	}
-	return true, nil
+	return true, payload, nil
+}
+
+// moveIdentity is headIdentity's answer for the move of a row keyed under oldKey whose guard read
+// payload (source githubRead): the old key is the row key, the url's repository the pull request's.
+// Only its writeName and writeID are used, on the locked row (the tables' "Sites" row
+// guardParentRow, moveParentRow).
+func moveIdentity(oldKey, urlRepo string, payload pullRequestPayload, stored storedHead) identityOut {
+	in := payloadIdentity(oldKey, stored, payload)
+	in.pullRepo = urlRepo
+	return headIdentity(in)
+}
+
+// lockedHeadOf reads, under the row lock tx holds, the identity function's stored inputs of
+// repo#number.
+func lockedHeadOf(ctx context.Context, tx pgx.Tx, repo string, number int) (storedHead, error) {
+	_, locked, _, err := headIssueBefore(ctx, tx, repo, number)
+	return locked, err
 }
 
 func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate, headRepo string, cause error) {
@@ -379,7 +424,14 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 	r.settleMove(ctx, row)
 }
 
-func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
+// moveParentRow re-keys the row to the url's repository: read_via the old key where the App is not
+// installed on the url's repository, none where it is, and head_repo and head_repo_id from
+// headIdentity on the locked row. Where a row of the url's repository survives, the drop keeps the
+// survivor's issue (rekeyAndDropHead records no move), the survivor takes the second call's name and
+// id on its own locked inputs, and a survivor that credits nobody beside a dropped row that
+// credited an issue is left unread, so its next refresh judges it and records any move once
+// (red-team finding 11).
+func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, installed bool, payload pullRequestPayload) (bool, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
@@ -411,19 +463,52 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, failed(err)
 	}
+	readVia := row.repo
+	if installed {
+		readVia = ""
+	}
 	var moves []model.Event
 	if survivor == "" {
-		if _, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
-			row.repo, row.number, row.urlRepo); err != nil {
+		locked, err := lockedHeadOf(ctx, tx, row.repo, row.number)
+		if err != nil {
+			return false, failed(err)
+		}
+		out := moveIdentity(row.repo, row.urlRepo, payload, locked)
+		if _, err := tx.Exec(ctx, `
+			update pull_request_heads set repo = $3, read_via = nullif($4, ''),
+				head_repo = coalesce(nullif($5, ''), head_repo),
+				head_repo_id = case when $5 <> '' then nullif($6::bigint, 0) else head_repo_id end
+			where repo = $1 and number = $2`,
+			row.repo, row.number, row.urlRepo, readVia, out.writeName, out.writeID); err != nil {
 			return false, failed(err)
 		}
 	} else {
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
+		var survivorIssue, droppedIssue *string
+		if err := tx.QueryRow(ctx, `select (select issue_key from pull_request_heads where repo = $1 and number = $3),
+			(select issue_key from pull_request_heads where repo = $2 and number = $3)`,
+			survivor, row.repo, row.number).Scan(&survivorIssue, &droppedIssue); err != nil {
 			return false, failed(err)
 		}
+		leftUnread := survivorIssue == nil && droppedIssue != nil
+		broker := r.events
+		if leftUnread {
+			broker = nil
+		}
+		if moves, err = rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number, survivorIssue); err != nil {
+			return false, failed(err)
+		}
+		locked, err := lockedHeadOf(ctx, tx, survivor, row.number)
+		if err != nil {
+			return false, failed(err)
+		}
+		out := moveIdentity(row.repo, row.urlRepo, payload, locked)
 		if _, err := tx.Exec(ctx, `
-			update pull_request_heads set read_via = $3 where repo = $1 and number = $2 and read_via is null
-		`, survivor, row.number, row.repo); err != nil {
+			update pull_request_heads set read_via = case when read_via is null then nullif($3, '') else read_via end,
+				head_repo = coalesce(nullif($4, ''), head_repo),
+				head_repo_id = case when $4 <> '' then nullif($5::bigint, 0) else head_repo_id end,
+				checked_at = case when $6 then null else checked_at end
+			where repo = $1 and number = $2
+		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {

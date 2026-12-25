@@ -96,6 +96,12 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
 	reason := ""
 	for head, ci := range compared.ci {
+		// In the gate, only the CI group of the pull request it reads for decides (namedKey), as
+		// it supplies the check's CI answer (gateHeadFirst); another repository's head at the
+		// commit is that repository's.
+		if compared.namedKey != nil && head != *compared.namedKey {
+			continue
+		}
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
 			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
 				break
@@ -133,7 +139,7 @@ func unreadReason(ci *model.CheckCI) string {
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
-		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)])
+		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyOfSubject(head)])
 		if compared.unprovenAt(head.repo, head.basis) {
 			subject = model.PassStandsSubject{Basis: head.basis, Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed, CI: subject.CI}
 		}

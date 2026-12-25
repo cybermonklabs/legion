@@ -1070,6 +1070,12 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	// The whole-read migration judges at rule 20. A later rule (22, INFRA-3663 PR B, which offers
+	// every open or merged row once by design) would list every row it leaves at 20; the claim here
+	// is the migration's, so the rows it leaves at 20 stand for rows the current rule judged.
+	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $1 where attribution_rule = 20`, AttributionRuleVersion); err != nil {
+		t.Fatalf("hold the migration's rule-20 rows at the current rule: %v", err)
+	}
 
 	fake := newFakeGitHub(t)
 	fake.answerInstallation(parentRepo, http.StatusNotFound)
@@ -1653,7 +1659,18 @@ func releaseBeforeJudgement(t *testing.T) string {
 	if n := strings.Count(judgement, attributionInputsUnread); n != 1 {
 		t.Fatalf("attributionBatchQuery names attributionInputsUnread %d times, want once", n)
 	}
-	return strings.Replace(judgement, attributionInputsUnread, releaseBeforeInputsUnread, 1)
+	judgement = strings.Replace(judgement, attributionInputsUnread, releaseBeforeInputsUnread, 1)
+	// This build judges a batch its first statement read (attributionBatchInputsQuery), given as
+	// arrays; the release before read its batch in the judgement itself, by a limit. The release
+	// before's batch: its rows held to their own repository, none a fork's.
+	given := `select * from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::boolean[])
+				as g(repo, number, held_name, kept_issue, fork)`
+	if n := strings.Count(judgement, given); n != 1 {
+		t.Fatalf("attributionBatchQuery names its given batch %d times, want once", n)
+	}
+	return strings.Replace(judgement, given, `select repo, number, repo as held_name, null::text as kept_issue, false as fork
+				from delivery_pull_requests where attribution_title_keys is not null
+				order by attribution_checked_at nulls first, repo, number limit $1`, 1)
 }
 
 func seedWholeCommitListRun(t *testing.T, ctx context.Context, pool *store.Pool) {

@@ -213,7 +213,7 @@ stage_head() {
 insert into pull_request_heads
   (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at,
    attribution_whole_read_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 20, now(), clock_timestamp())
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 22, now(), clock_timestamp())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
   title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at,

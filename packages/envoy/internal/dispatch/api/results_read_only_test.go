@@ -894,7 +894,17 @@ type parityGitHub struct {
 	linked      *parityLinked
 	parentPulls map[string]string
 	runs        map[string][]map[string]any
-	intercept   func(w http.ResponseWriter, r *http.Request, route string) bool
+	// parentInstalled makes the App's installation lookup of parityParentRepo answer installed; every
+	// other route of the parent still answers as one the App cannot read.
+	parentInstalled bool
+	// parentReadable makes every route of parityParentRepo answer as a repository the App reads
+	// (an installed parent whose commit pulls a read-through asks under the parent).
+	parentReadable bool
+	// pullsHold, where set for a repository, runs before that repository's commit-pulls answer;
+	// pullsDone runs after it is written.
+	pullsHold map[string]func(context.Context)
+	pullsDone map[string]func()
+	intercept func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
 type parityLinked struct {
@@ -1003,6 +1013,12 @@ func (g *parityGitHub) namesParentPulls(sha, pulls string) {
 	g.parentPulls[sha] = pulls
 }
 
+func (g *parityGitHub) installsOnParent() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.parentInstalled = true
+}
+
 type parityScript struct {
 	pair *parityPair
 }
@@ -1041,6 +1057,10 @@ func (s parityScript) namesLinkedPulls(sha, pulls string) {
 
 func (s parityScript) namesParentPulls(sha, pulls string) {
 	s.pair.each(func(stack *parityStack) { stack.github.namesParentPulls(sha, pulls) })
+}
+
+func (s parityScript) installsOnParent() {
+	s.pair.each(func(stack *parityStack) { stack.github.installsOnParent() })
 }
 
 func (g *parityGitHub) holds(repo, sha string) bool {
@@ -1103,7 +1123,8 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 	unread := func(w http.ResponseWriter, r *http.Request) bool {
 		script.mu.Lock()
 		readable := !script.unreadable &&
-			(repoOf(r) == parityRepo || (repoOf(r) == parityLinkedRepo && script.linked != nil))
+			(repoOf(r) == parityRepo || (repoOf(r) == parityLinkedRepo && script.linked != nil) ||
+				(repoOf(r) == parityParentRepo && script.parentReadable))
 		script.mu.Unlock()
 		if readable {
 			return false
@@ -1113,7 +1134,10 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		return true
 	}
 	route(parityInstallation, func(w http.ResponseWriter, r *http.Request) {
-		if !unread(w, r) {
+		script.mu.Lock()
+		installedParent := script.parentInstalled && repoOf(r) == parityParentRepo
+		script.mu.Unlock()
+		if installedParent || !unread(w, r) {
 			fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 		}
 	})
@@ -1150,12 +1174,23 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		sha := r.PathValue("sha")
 		script.mu.Lock()
 		pulls, named, parents := script.pulls, "", ""
-		if repoOf(r) == parityLinkedRepo {
+		hold, done := script.pullsHold[repoOf(r)], script.pullsDone[repoOf(r)]
+		switch repoOf(r) {
+		case parityLinkedRepo:
 			pulls, named = nil, script.linked.pulls[sha]
-		} else {
+		case parityParentRepo:
+			pulls = nil
+			parents = script.parentPulls[sha]
+		default:
 			parents = script.parentPulls[sha]
 		}
 		script.mu.Unlock()
+		if hold != nil {
+			hold(r.Context())
+		}
+		if done != nil {
+			defer done()
+		}
 		if pulls != nil {
 			named = pulls(sha)
 		}
@@ -1762,13 +1797,16 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 	}
 }
 
-func storeParityParentHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time) {
+// storeParityParentHead stores the parent's pull request number under the parent with read_via the
+// fork, and headRepo and headRepoID as head_repo and head_repo_id ("" and 0: null, as the release
+// before writes it).
+func storeParityParentHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time, headRepo string, headRepoID int64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, read_via,
-			attribution_whole_read_at)
-		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, $6, clock_timestamp())
-	`, parityParentRepo, number, sha, issueKey, learned, parityRepo); err != nil {
+			attribution_whole_read_at, head_repo, head_repo_id)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, $6, clock_timestamp(), nullif($7, ''), nullif($8::bigint, 0))
+	`, parityParentRepo, number, sha, issueKey, learned, parityRepo, headRepo, headRepoID); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityParentRepo, number, err)
 	}
 }

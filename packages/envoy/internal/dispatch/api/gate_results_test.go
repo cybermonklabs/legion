@@ -325,7 +325,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
-		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "acme/widgets", "legion/GATE-1", "legion/GATE-1")
 		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil)
 		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
@@ -336,7 +336,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
-		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "acme/widgets", "legion/GATE-1", "legion/GATE-1")
 		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil)
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
@@ -723,8 +723,8 @@ func TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumb
 	}
 	requireRefusal("with the same-numbered merged parent attributed via the fork")
 	got, err := r.gate.storedGateHead(ctx, r.issue, parent, number, &gateOpenHeads{repo: parent, number: number})
-	if err != nil || got.RowRepo() != parent || got.Repo != r.repo || got.Open || got.HeadRef != parentBranch || got.HeadSHA != headCommit {
-		t.Errorf("stored head for %s#%d = %+v (%v), want the merged parent row read through %s", parent, number, got, err, r.repo)
+	if err != nil || got.Repo != parent || got.HeadRepo != r.repo || got.Open || got.HeadRef != parentBranch || got.HeadSHA != headCommit {
+		t.Errorf("stored head for %s#%d = %+v (%v), want the merged parent row whose head is %s's", parent, number, got, err, r.repo)
 	}
 }
 
@@ -827,7 +827,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
-			applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
+			applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/gadgets", "acme/gadgets", "legion/work", "legion/work")
 			if got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}

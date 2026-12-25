@@ -49,3 +49,10 @@ func RepoKey(repo string) string {
 	}
 	return strings.ToLower(repo)
 }
+
+// NamesEither reports whether name is repo or headRepo, compared without case: the one test of "a
+// repository names this head", for a result's commit_repo, a ci_repo and a scope (INFRA-3663 PR B).
+// An empty name names nothing.
+func NamesEither(repo, headRepo, name string) bool {
+	return name != "" && (strings.EqualFold(name, repo) || strings.EqualFold(name, headRepo))
+}

@@ -38,7 +38,7 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 			continue
 		}
 		for _, head := range heads {
-			repo := head.RowRepo()
+			repo := head.Repo
 			key := mergeRowOf(repo, head.Number)
 			if head.Proven || seen[key] {
 				continue
@@ -105,7 +105,7 @@ func (c *comparisonReader) nameRefusals(ctx context.Context, rows []unprovenRow,
 		}
 		key := mergeRowOf(row.repo, row.number)
 		for _, head := range heads {
-			if head.Refused && mergeRowOf(head.RowRepo(), head.Number) == key {
+			if head.Refused && mergeRowOf(head.Repo, head.Number) == key {
 				cause := c.unprovenCauses[key]
 				cause.err = earlierReadErr(failed[index], head.Incomplete)
 				c.unprovenCauses[key] = cause
@@ -150,7 +150,7 @@ func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[ba
 			unproven = map[basisKey]bool{}
 		}
 		unproven[basisKey{repo: strings.ToLower(head.Repo), commit: head.HeadSHA, number: head.Number}] = true
-		c.met(c.unprovenCause(head.RowRepo(), head.Number, head.Incomplete))
+		c.met(c.unprovenCause(head.Repo, head.Number, head.Incomplete))
 	}
 	return unproven
 }
@@ -162,6 +162,9 @@ func (c *comparisonReader) unprovenCause(repo string, number int, stamp delivery
 	return readCause{key: causeKey{dependency: dependencyHistory, repo: repo, number: number}, err: earlierReadErr(errStillUnproven, stamp)}
 }
 
+// unprovenCIHeads is, by commit (ciHeadKeyOf), the unproven heads of issueKey at each commit where
+// no proven head of issueKey is (CIHeadFor takes proven heads first), in a read that names no commit, and
+// none in a read that names one or whose read of the heads failed.
 func (c *comparisonReader) unprovenCIHeads(ctx context.Context, issueKey string) map[ciHeadKey][]delivery.AttributedHead {
 	if c.at != noCommitNamed {
 		return nil
@@ -173,13 +176,13 @@ func (c *comparisonReader) unprovenCIHeads(ctx context.Context, issueKey string)
 	unproven := map[ciHeadKey][]delivery.AttributedHead{}
 	for _, head := range heads {
 		if !head.Proven {
-			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			key := ciHeadKeyAt(head.Newest())
 			unproven[key] = append(unproven[key], head)
 		}
 	}
 	for _, head := range heads {
 		if head.Proven {
-			delete(unproven, ciHeadKeyOf(head.Repo, head.HeadSHA))
+			delete(unproven, ciHeadKeyAt(head.Newest()))
 		}
 	}
 	return unproven

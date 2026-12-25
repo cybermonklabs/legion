@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,15 +151,16 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		return prs
 	}
 	type row struct {
-		name   string
-		sha    string
-		prs    []checkStatePullRequest
-		checks []displaymodel.CheckBlock
-		write  func(sha string)
-		reader cievents.Reader
-		want   map[string]ciStateWant
-		failed bool
-		detail string
+		name     string
+		sha      string
+		pullRepo string
+		prs      []checkStatePullRequest
+		checks   []displaymodel.CheckBlock
+		write    func(sha string)
+		reader   cievents.Reader
+		want     map[string]ciStateWant
+		failed   bool
+		detail   string
 	}
 	rows := []row{
 		{name: "a read that fails", prs: current(1), write: func(string) {},
@@ -176,11 +179,12 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		{name: "a record without the job's run", prs: current(10), write: func(sha string) {
 			r.webhook(repo, sha, "acme-lint", 100, "completed", "success", at)
 		}, want: map[string]ciStateWant{"k3": no(model.PassSubjectReasonNoResult, "absent")}},
-		{name: "a read that fails at a commit one number's current and former rows share",
-			prs:    []checkStatePullRequest{{number: 5}, {number: 5, rowRepo: "upstream/widgets", isFormer: true}},
-			write:  func(string) {},
-			reader: failingCIReader{err: errors.New("the CI record's tables do not answer")},
-			want:   map[string]ciStateWant{"k3": readFailed}, failed: true, detail: "of acme/widgets #5 at "},
+		{name: "a read that fails at a parent's pull request whose head is the fork's",
+			pullRepo: "upstream/widgets",
+			prs:      []checkStatePullRequest{{number: 5}, {number: 5, isFormer: true}},
+			write:    func(string) {},
+			reader:   failingCIReader{err: errors.New("the CI record's tables do not answer")},
+			want:     map[string]ciStateWant{"k3": readFailed}, failed: true, detail: "of upstream/widgets #5 at "},
 		{name: "a rerun in progress after a success", prs: current(11), write: func(sha string) {
 			r.webhook(repo, sha, "acme-unit", 110, "completed", "success", at)
 			r.webhook(repo, sha, "acme-unit", 111, "in_progress", "", at)
@@ -283,7 +287,10 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		if read == nil {
 			read = reader
 		}
-		head := checkStateHead{repo: repo, sha: sha, checks: checks, pullRequests: row.prs}
+		head := checkStateHead{repo: repo, headRepo: repo, sha: sha, checks: checks, pullRequests: row.prs}
+		if row.pullRepo != "" {
+			head.repo = row.pullRepo
+		}
 		answers, err := checkStatesCIAt(t.Context(), read, cievents.DispatchChecks{}, head)
 		if failed := err != nil; failed != row.failed {
 			t.Fatalf("%s: the read answered %v, want failed %t", row.name, err, row.failed)
@@ -993,35 +1000,36 @@ func TestTheSettlerReadsEveryCheckUnreadAtAHeadWithNoRow(t *testing.T) {
 }
 
 // A parent's pull request Dispatch keeps under the parent's own repository (acme-upstream/widgets)
-// and reads as the commit of the fork it was learned through (read_via, the rig's repository) is
-// settled by the row's own key, while its CI record is the fork's, under the commit's repository:
+// whose head is the fork's commit (head_repo and read_via the rig's repository) is settled and
+// published by the row's own key, while its CI record, where Dispatch holds none of the head under
+// the parent, is the fork's:
 //
 //   - a: a batch of the CI lane at the fork's commit marks the issue the parent's row is attributed
-//     to, through the row's read_via (check_states_owe_commit), and the settle publishes k3 yes at
-//     the subject, the fork's commit, naming the parent's pull request;
+//     to, through the row's head repository (check_states_owe_commit), and the settle publishes k3
+//     yes under the parent, naming its pull request;
 //   - b: the former heads of an open parent pull request are read by the row's own key, and their
-//     subject is the commit of the fork, carrying the row's key beside its number.
+//     subject is the parent's pull request, carrying the fork as its head repository.
 //
-// Mutants: the batch's mark reads no read_via (no mark, k3 stays unknown); the former heads'
-// statement reads the subject's repository (no subject at the former head); a former head's
-// subject counts as current (b, its current flag); a subject's pull request carries no row key (b).
+// Mutants: the batch's mark reads no head repository (no mark, k3 stays unknown); the former heads'
+// statement reads the head's repository (no subject at the former head); a former head's subject
+// counts as current (b, its current flag).
 func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 	t.Parallel()
 	const parent = "acme-upstream/widgets"
 	rig := newCheckStatesRig(t, checkStatesWithCI)
 	writeHead(t, rig.database, parent, 70, eachHeadH3, "open", rig.issue)
-	rig.exec(t, `update pull_request_heads set read_via = $2 where repo = $1 and number = 70`, parent, ciJobRepository)
+	rig.exec(t, `update pull_request_heads set read_via = $2, head_repo = $2, head_repo_id = 4242 where repo = $1 and number = 70`, parent, ciJobRepository)
 	wantEvents(t, "the fork's commit with no row", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH3), stateWant{"k3", eachHeadH3, "unknown", "read_failed"})
 
 	t.Run("a a batch at the fork's commit", func(t *testing.T) {
 		rig.ci.webhook(ciJobRepository, eachHeadH3, checkStatesJob, 961, "completed", "success", ciRunCompletedAt)
 		if marks := dueMarksHeld(t, rig.database, rig.issue); marks == 0 {
-			t.Fatalf("the batch at %s's commit left no mark of %s, whose %s#70 reads it through read_via", ciJobRepository, rig.issue, parent)
+			t.Fatalf("the batch at %s's commit left no mark of %s, whose %s#70 has its head there", ciJobRepository, rig.issue, parent)
 		}
 		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH3)
 		wantCISuccess(t, "the fork's success", events, eachHeadH3)
-		if events[0].Payload.Repo != ciJobRepository || !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
-			t.Fatalf("k3's event names %s %v, want the fork's %s and the parent's #70", events[0].Payload.Repo, events[0].Payload.PullRequests, ciJobRepository)
+		if events[0].Payload.Repo != parent || !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
+			t.Fatalf("k3's event names %s %v, want the parent's %s and its #70", events[0].Payload.Repo, events[0].Payload.PullRequests, parent)
 		}
 	})
 
@@ -1030,7 +1038,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
 		subjects, err := rig.settler.subjectsOf(t.Context(), []delivery.AttributedHead{{
-			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true, Proven: true,
+			Repo: parent, HeadRepo: ciJobRepository, Number: 70, HeadSHA: eachHeadH3, Open: true, Proven: true,
 		}})
 		if err != nil {
 			t.Fatalf("read the subjects of %s#70: %v", parent, err)
@@ -1039,15 +1047,15 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 			pull    checkStatePullRequest
 			current bool
 		}{
-			formerH5:   {checkStatePullRequest{number: 70, isFormer: true, rowRepo: parent}, false},
-			eachHeadH3: {checkStatePullRequest{number: 70, isFormer: false, rowRepo: parent}, true},
+			formerH5:   {checkStatePullRequest{number: 70, isFormer: true}, false},
+			eachHeadH3: {checkStatePullRequest{number: 70, isFormer: false}, true},
 		}
 		seen := map[string]bool{}
 		for _, subject := range subjects {
 			wanted, held := want[subject.head]
-			if !held || seen[subject.head] || subject.repo != ciJobRepository || subject.current != wanted.current ||
+			if !held || seen[subject.head] || subject.repo != parent || subject.headRepo != ciJobRepository || subject.current != wanted.current ||
 				len(subject.pullRequests) != 1 || subject.pullRequests[0] != wanted.pull {
-				t.Errorf("a subject of %s#70 = %+v, want one subject at each of %s (current) and %s (former), the commit of %s holding %+v, current %v",
+				t.Errorf("a subject of %s#70 = %+v, want one subject at each of %s (current) and %s (former), the parent's, head %s, holding %+v, current %v",
 					parent, subject, eachHeadH3, formerH5, ciJobRepository, wanted.pull, wanted.current)
 			}
 			seen[subject.head] = true
@@ -1059,30 +1067,60 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 }
 
 // TestTheSettlerReadsSharedCIOnce: #70 of the rig's repository and #70 of its parent,
-// acme-upstream/widgets, which Dispatch reads through the fork (read_via), are open at one commit
-// H1 and attributed to ACME-1, so one subject holds two pull request rows of one number. The settle
-// reads Dispatch's CI record of H1 once and publishes k3 at H1 yes, naming #70 once. Mutants: a
-// read for each pull request row (two reads); a head's pull requests not folded by number ([70 70]).
+// acme-upstream/widgets, whose head is the fork's, are open at one commit H1 and attributed to
+// ACME-1: two subjects, one under each repository. The settle chooses one head for k3 at H1
+// (CIHeadFor: both apply and are proven, one number, the parent's repository first in byte order),
+// asks the parent's record for a fact of H1 once and reads the fork's once, and publishes k3 yes at
+// both keys, each naming #70 once. Mutants: a read for each subject (a record read twice); a
+// subject's pull requests not folded by number ([70 70]).
 func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "acme-upstream/widgets"
 	rig := newCheckStatesRig(t, checkStatesWithCI)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	writeHead(t, rig.database, parent, 70, eachHeadH1, "open", rig.issue)
-	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+	rig.exec(t, `update pull_request_heads set read_via = $1, head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, ciJobRepository, parent)
 
 	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
-	counting := &countingCIReader{reader: cievents.StoreReader{Queryer: rig.database.Pool}}
+	counting := &readsByRepository{reader: cievents.StoreReader{Queryer: rig.database.Pool}, reads: map[string]int{}}
 	rig.settler.evidence = counting
 	events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
 
-	if reads := counting.reads.Load(); reads != 1 {
-		t.Errorf("settling the shared head read %d CI records, want 1", reads)
+	if want := map[string]int{parent: 1, ciJobRepository: 1}; !maps.Equal(counting.held(), want) {
+		t.Errorf("settling the shared head read the CI records %v, want %v", counting.held(), want)
 	}
-	wantCISuccess(t, "k3 at the shared head", events, eachHeadH1)
-	if !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
-		t.Errorf("k3's event at the shared head names the pull requests %v, want [70]", events[0].Payload.PullRequests)
+	for _, key := range []string{ciJobRepository, parent} {
+		var at []checkStatesEvent
+		for _, event := range events {
+			if event.Payload.Repo == key {
+				at = append(at, event)
+			}
+		}
+		wantCISuccess(t, "k3 at the shared head under "+key, at, eachHeadH1)
+		if !slices.Equal(at[0].Payload.PullRequests, []int{70}) {
+			t.Errorf("k3's event at the shared head under %s names the pull requests %v, want [70]", key, at[0].Payload.PullRequests)
+		}
 	}
+}
+
+// readsByRepository counts the reads of reader by the repository each names.
+type readsByRepository struct {
+	reader cievents.Reader
+	mu     sync.Mutex
+	reads  map[string]int
+}
+
+func (r *readsByRepository) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	r.mu.Lock()
+	r.reads[repo]++
+	r.mu.Unlock()
+	return r.reader.Read(ctx, repo, sha)
+}
+
+func (r *readsByRepository) held() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.reads)
 }
 
 type legacyCheckStatesRig struct {

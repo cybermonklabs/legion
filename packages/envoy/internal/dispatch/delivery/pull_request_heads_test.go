@@ -63,7 +63,7 @@ func seedGadgetsIssue(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	return key
 }
 
-type storedHead struct {
+type readHeadRow struct {
 	PullRequestHead
 	attributionRule int
 }
@@ -77,9 +77,9 @@ func stampLegacyAttributionRule(t *testing.T, ctx context.Context, pool *store.P
 	}
 }
 
-func readHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) storedHead {
+func readHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) readHeadRow {
 	t.Helper()
-	var head storedHead
+	var head readHeadRow
 	if err := pool.QueryRow(ctx, `
 		select repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 			checked_at, attribution_rule
@@ -1042,14 +1042,14 @@ func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 	writeHead(909, newerMerged, "merged", issue)
 	writeHead(912, closed, "closed", issue)
 	writeHead(920, othersOpen, "open", other)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 909, HeadSHA: newerMerged}) {
+	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 909, HeadSHA: newerMerged}) {
 		t.Fatalf("NewestPullRequestHead(%s) with no open pull request = %+v, %v; want the merged #909 at %s",
 			issue, head, found, newerMerged)
 	}
 
 	writeHead(903, olderOpen, "open", issue)
 	writeHead(907, newerOpen, "open", issue)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 907, HeadSHA: newerOpen}) {
+	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 907, HeadSHA: newerOpen}) {
 		t.Fatalf("NewestPullRequestHead(%s) = %+v, %v; want the open #907 at %s over the merged #909 and the closed #912",
 			issue, head, found, newerOpen)
 	}
@@ -2984,5 +2984,372 @@ func TestAHeadAnswersCloneKeepsItsAnswersAsEitherTakesMore(t *testing.T) {
 	clone.Add(head(43, at(5)))
 	if got := fmt.Sprint(answers.args()...); got != original {
 		t.Errorf("the original's answers changed as the clone took more:\nwas %s\nnow %s", original, got)
+	}
+}
+
+// identityRows' names of repositories: P the pull request's repository (the row key), fork the
+// head's repository, renamed the fork after a rename (same GitHub id), and the ids GitHub gives them.
+const (
+	identityParent  = "upstream/widgets"
+	identityFork    = "acme/widgets"
+	identityRenamed = "acme/omp"
+	identityForkID  = int64(4242)
+	identityOtherID = int64(9999)
+	identityBaseID  = int64(1111)
+	identityIssue   = "HEAD-3"
+	identityMoved   = "HEAD-5"
+)
+
+func identityStored(name string, id int64, issue string) storedHead {
+	return storedHead{name: name, id: id, issueKey: issue}
+}
+
+// identityWant is the outputs of headIdentity a row of the tables decides.
+type identityWant struct {
+	answer              identityAnswer
+	fork                bool
+	heldName, keptIssue string
+	writeName           string
+	writeID             int64
+}
+
+func (w identityWant) check(t *testing.T, row string, got identityOut) {
+	t.Helper()
+	if got.answer != w.answer || got.fork != w.fork || got.heldName != w.heldName || got.keptIssue != w.keptIssue ||
+		got.writeName != w.writeName || got.writeID != w.writeID {
+		t.Errorf("%s: headIdentity = %+v, want %+v", row, got, w)
+	}
+}
+
+// TestHeadIdentityOfABaseHeadNamingNoHeadRepositoryIsNeverSame pins the answer for a case the
+// signed tables leave out (review of 274c8866, "Sites"): the payload names no head repository and
+// the stored head name is the row's own key. No source may answer same there, or a payload that
+// names nothing would be credited as the row's own head (A24's letter). An event's answer is
+// unknown, so its write is incomplete and changes nothing of the row; a read of GitHub, whose
+// answer names no head repository only for a deleted fork, answers other and credits nobody. Every
+// source keeps the stored name and id and holds no name or issue.
+//
+// Mutant: that case answers same with the stored name held (M-NoHeadOwnKey).
+func TestHeadIdentityOfABaseHeadNamingNoHeadRepositoryIsNeverSame(t *testing.T) {
+	t.Parallel()
+	const ownID = 1111
+	for _, tc := range []struct {
+		source identitySource
+		name   string
+		want   identityAnswer
+	}{
+		{identityEvent, "an event", identityUnknown},
+		{identityGitHubRead, "a read of GitHub", identityOther},
+		{identityStoredPass, "the stored pass", identityOther},
+	} {
+		in := identityIn{rowKey: identityParent, pullRepo: identityParent, stored: identityStored(identityParent, ownID, identityIssue), source: tc.source}
+		got := headIdentity(in)
+		if got.answer != tc.want || got.heldName != "" || got.keptIssue != "" || got.writeName != identityParent || got.writeID != ownID {
+			t.Errorf("%s naming no head repository at a row storing its own key: %+v; want answer %d, no held name or kept issue, and the stored %s (id %d) kept",
+				tc.name, got, tc.want, identityParent, ownID)
+		}
+	}
+}
+
+// TestHeadIdentityAnswersEveryTableRow holds headIdentity, the one function that decides a head's
+// identity, to each row of the signed tables (planB-tables.md): Table A's rows A1 to A34b for the
+// live writers and its stored-pass rows S1 to S11, one case for each, named by the row. A recheck
+// row calls it twice, with the writer's read and then the locked row, and asserts what "The
+// recheck" decides. A row whose "picked held" alone differs from its pair (A2 from A1) gives the
+// function the same inputs: that column is the attribution's, which its writer test holds.
+func TestHeadIdentityAnswersEveryTableRow(t *testing.T) {
+	t.Parallel()
+	live := func(headName string, headID int64, stored storedHead, source identitySource) identityIn {
+		return identityIn{rowKey: identityParent, pullRepo: identityParent, headName: headName, headID: headID, stored: stored, source: source}
+	}
+	forkSame := func(held, kept, writeName string, writeID int64) identityWant {
+		return identityWant{answer: identitySame, fork: true, heldName: held, keptIssue: kept, writeName: writeName, writeID: writeID}
+	}
+	baseSame := func(writeID int64) identityWant {
+		return identityWant{answer: identitySame, heldName: identityParent, writeName: identityParent, writeID: writeID}
+	}
+	rows := []struct {
+		row  string
+		in   identityIn
+		want identityWant
+	}{
+		{"A1", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
+			forkSame(identityFork, identityIssue, identityFork, identityForkID)},
+		{"A2", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
+			forkSame(identityFork, identityIssue, identityFork, identityForkID)},
+		{"A3", live(identityRenamed, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
+			forkSame(identityRenamed, identityIssue, identityRenamed, identityForkID)},
+		{"A4", live(identityRenamed, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
+			forkSame(identityRenamed, identityIssue, identityRenamed, identityForkID)},
+		{"A6", live(identityFork, identityForkID, identityStored(identityFork, identityOtherID, identityIssue), identityGitHubRead),
+			identityWant{answer: identityOther, fork: true, writeName: identityFork, writeID: identityOtherID}},
+		{"A6 renamed", live(identityRenamed, identityForkID, identityStored(identityFork, identityOtherID, identityIssue), identityEvent),
+			identityWant{answer: identityOther, fork: true, writeName: identityFork, writeID: identityOtherID}},
+		{"A8", live(identityFork, identityForkID, identityStored(identityFork, 0, identityIssue), identityGitHubRead),
+			forkSame(identityFork, "", identityFork, identityForkID)},
+		{"A8 none recorded", live(identityFork, identityForkID, identityStored("", 0, ""), identityGitHubRead),
+			forkSame(identityFork, "", identityFork, identityForkID)},
+		{"A9", live(identityFork, identityForkID, identityStored(identityFork, 0, ""), identityEvent),
+			forkSame(identityFork, "", identityFork, identityForkID)},
+		{"A10", live(identityRenamed, identityForkID, identityStored(identityFork, 0, identityIssue), identityGitHubRead),
+			forkSame(identityRenamed, "", identityRenamed, identityForkID)},
+		{"A11", live(identityRenamed, identityForkID, identityStored(identityFork, 0, identityIssue), identityEvent),
+			forkSame(identityRenamed, "", identityRenamed, identityForkID)},
+		{"A13", live(identityFork, 0, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
+			forkSame(identityFork, identityIssue, identityFork, identityForkID)},
+		{"A13 other case", live("Acme/Widgets", 0, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
+			forkSame("Acme/Widgets", identityIssue, "Acme/Widgets", identityForkID)},
+		{"A14", live(identityFork, 0, identityStored(identityFork, identityForkID, ""), identityEvent),
+			forkSame(identityFork, "", identityFork, identityForkID)},
+		{"A16", live(identityRenamed, 0, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
+			identityWant{answer: identityUnknown, fork: true, writeName: identityFork, writeID: identityForkID}},
+		{"A17", live(identityFork, 0, identityStored(identityFork, 0, identityIssue), identityEvent),
+			forkSame(identityFork, "", identityFork, 0)},
+		{"A17 none recorded", live(identityFork, 0, identityStored("", 0, ""), identityEvent),
+			forkSame(identityFork, "", identityFork, 0)},
+		{"A18", live(identityFork, 0, identityStored("", 0, ""), identityEvent),
+			forkSame(identityFork, "", identityFork, 0)},
+		{"A20", live(identityRenamed, 0, identityStored(identityFork, 0, identityIssue), identityEvent),
+			identityWant{answer: identityUnknown, fork: true, writeName: identityFork}},
+		{"A21", live("", 0, identityStored(identityRenamed, identityForkID, identityIssue), identityGitHubRead),
+			forkSame(identityRenamed, identityIssue, identityRenamed, identityForkID)},
+		{"A22", live("", 0, identityStored(identityFork, identityForkID, ""), identityEvent),
+			forkSame(identityFork, "", identityFork, identityForkID)},
+		{"A24", live("", 0, identityStored(identityFork, 0, identityIssue), identityGitHubRead),
+			forkSame(identityFork, "", identityFork, 0)},
+		{"A25", live("", 0, identityStored(identityFork, 0, ""), identityEvent),
+			forkSame(identityFork, "", identityFork, 0)},
+		{"A26", live("", 0, identityStored("", 0, identityIssue), identityGitHubRead),
+			identityWant{answer: identityOther, fork: true}},
+		{"A27", live("", 0, identityStored("", 0, identityIssue), identityEvent),
+			identityWant{answer: identityUnknown, fork: true}},
+		{"A28", live(identityParent, identityBaseID, identityStored(identityParent, identityBaseID, identityIssue), identityGitHubRead),
+			baseSame(identityBaseID)},
+		{"A29", live(identityParent, identityBaseID, identityStored(identityParent, identityBaseID, identityIssue), identityEvent),
+			baseSame(identityBaseID)},
+		{"A30", live(identityParent, identityBaseID, identityStored(identityParent, identityOtherID, identityIssue), identityGitHubRead),
+			baseSame(identityBaseID)},
+		{"A31", live(identityParent, 0, identityStored(identityParent, identityBaseID, identityIssue), identityEvent),
+			baseSame(identityBaseID)},
+		{"A32 id present", live(identityParent, identityBaseID, identityStored("", 0, ""), identityEvent), baseSame(identityBaseID)},
+		{"A32 id absent", live("Upstream/Widgets", 0, identityStored("", 0, ""), identityEvent), baseSame(0)},
+		{"A28 after a base rename", identityIn{rowKey: "acme/gadgets", pullRepo: "acme/gizmos", headName: "acme/gizmos", headID: identityBaseID,
+			stored: identityStored("acme/gadgets", identityBaseID, identityIssue), source: identityGitHubRead},
+			identityWant{answer: identitySame, heldName: "acme/gadgets", writeName: "acme/gadgets", writeID: identityBaseID}},
+	}
+	for _, row := range rows {
+		row.want.check(t, row.row, headIdentity(row.in))
+	}
+
+	stored := func(row string, deliveryRepo string, attributionHeadRepo *string, head storedHead, want identityWant) {
+		t.Helper()
+		in, judged := storedPassIdentity(deliveryRepo, attributionHeadRepo, head)
+		if !judged {
+			t.Errorf("%s: the stored pass judges nothing, want headIdentity's answer", row)
+			return
+		}
+		if in.source != identityStoredPass || in.headID != 0 || in.rowKey != deliveryRepo || in.pullRepo != deliveryRepo {
+			t.Errorf("%s: the stored pass's inputs are %+v, want source storedPass, no id, row key and pull repository %s", row, in, deliveryRepo)
+		}
+		want.check(t, row, headIdentity(in))
+	}
+	named := func(name string) *string { return &name }
+	stored("S1", identityParent, named(identityFork), identityStored(identityFork, identityForkID, identityIssue),
+		forkSame(identityFork, identityIssue, identityFork, identityForkID))
+	stored("S2", identityParent, named(identityFork), identityStored(identityFork, identityForkID, ""),
+		forkSame(identityFork, "", identityFork, identityForkID))
+	stored("S3", identityParent, named(identityFork), identityStored(identityFork, 0, identityIssue), forkSame(identityFork, "", identityFork, 0))
+	stored("S3 no head row", identityParent, named(identityFork), storedHead{}, forkSame(identityFork, "", identityFork, 0))
+	stored("S4", identityParent, named(identityFork), identityStored("", 0, ""), forkSame(identityFork, "", identityFork, 0))
+	stored("S5", identityParent, named(identityRenamed), identityStored(identityFork, identityForkID, identityIssue),
+		identityWant{answer: identityUnknown, fork: true, writeName: identityFork, writeID: identityForkID})
+	stored("S5 no id", identityParent, named(identityRenamed), identityStored(identityFork, 0, identityIssue),
+		identityWant{answer: identityUnknown, fork: true, writeName: identityFork})
+	stored("S6", identityParent, named(""), identityStored(identityFork, identityForkID, identityIssue),
+		forkSame(identityFork, identityIssue, identityFork, identityForkID))
+	stored("S7", identityParent, named(""), identityStored(identityFork, 0, identityIssue), forkSame(identityFork, "", identityFork, 0))
+	stored("S8", identityParent, named(""), identityStored("", 0, identityIssue), identityWant{answer: identityOther, fork: true})
+	stored("S9", identityParent, named(identityParent), identityStored(identityParent, identityBaseID, identityIssue), baseSame(identityBaseID))
+	stored("S9 none recorded", identityParent, named(identityParent), identityStored("", 0, ""), baseSame(0))
+	stored("S11", identityParent, named(identityParent), identityStored(identityFork, identityForkID, identityIssue),
+		forkSame(identityFork, identityIssue, identityFork, identityForkID))
+	stored("S11 no id", identityParent, named(identityParent), identityStored(identityFork, 0, identityIssue),
+		forkSame(identityFork, "", identityFork, 0))
+	if in, judged := storedPassIdentity(identityParent, nil, identityStored(identityFork, identityForkID, identityIssue)); judged {
+		t.Errorf("S10: a delivery row with no attribution_head_repo is judged with %+v, want no call: the backfill reads it first", in)
+	}
+
+	// The recheck rows: the writer's first call, then the second on the locked row.
+	agree := func(string, string) bool { return true }
+	recheck := func(row string, in identityIn, locked storedHead, guarded bool, judged func(string, string) bool, want recheckOutcome, wantWrite identityWant) {
+		t.Helper()
+		first := headIdentity(in)
+		again := in
+		again.stored = locked
+		second := headIdentity(again)
+		if got := identityRecheck(first, second, in.stored, locked, guarded, judged); got != want {
+			t.Errorf("%s: the recheck decides %v, want %v (first %+v, second %+v)", row, got, want, first, second)
+		}
+		if want != recheckOvertaken {
+			wantWrite.check(t, row+" second call", second)
+		}
+	}
+	recheck("A5a", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, ""), identityGitHubRead),
+		identityStored(identityFork, identityForkID, identityIssue), false, agree, recheckAgrees,
+		forkSame(identityFork, identityIssue, identityFork, identityForkID))
+	recheck("A5b", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
+		identityStored(identityFork, identityOtherID, identityIssue), false, agree, recheckOvertaken, identityWant{})
+	recheck("A5b judged again to another issue", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
+		identityStored(identityFork, identityForkID, identityMoved), false, func(string, string) bool { return false }, recheckOvertaken, identityWant{})
+	recheck("A6 changed, still another id", live(identityFork, identityForkID, identityStored(identityFork, identityOtherID, identityIssue), identityGitHubRead),
+		identityStored(identityFork, 7777, ""), false, agree, recheckAgrees,
+		identityWant{answer: identityOther, fork: true, writeName: identityFork, writeID: 7777})
+	recheck("A7", live(identityFork, identityForkID, identityStored(identityFork, identityOtherID, identityIssue), identityGitHubRead),
+		identityStored(identityFork, identityForkID, identityIssue), false, agree, recheckOvertaken, identityWant{})
+	recheck("A12a", live(identityFork, identityForkID, identityStored(identityFork, 0, ""), identityGitHubRead),
+		identityStored(identityFork, identityForkID, ""), false, agree, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
+	recheck("A12b", live(identityFork, identityForkID, identityStored(identityFork, 0, ""), identityGitHubRead),
+		identityStored(identityFork, identityOtherID, ""), false, agree, recheckOvertaken, identityWant{})
+	recheck("A12b no commits read, the locked row keeps an issue", live(identityFork, identityForkID, identityStored(identityFork, 0, ""), identityGitHubRead),
+		identityStored(identityFork, identityForkID, identityIssue), true, agree, recheckOvertaken, identityWant{})
+	recheck("A15a", live(identityFork, 0, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
+		identityStored(identityFork, identityForkID, identityMoved), false, agree, recheckAgrees,
+		forkSame(identityFork, identityMoved, identityFork, identityForkID))
+	recheck("A15b", live(identityFork, 0, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
+		identityStored(identityRenamed, identityForkID, identityIssue), false, agree, recheckOvertaken, identityWant{})
+	recheck("A19a", live(identityFork, 0, identityStored("", 0, ""), identityEvent),
+		identityStored(identityFork, identityForkID, ""), false, agree, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
+	recheck("A19b", live(identityFork, 0, identityStored("", 0, ""), identityEvent),
+		identityStored(identityRenamed, 0, ""), false, agree, recheckOvertaken, identityWant{})
+	recheck("A23a", live("", 0, identityStored(identityRenamed, identityForkID, identityIssue), identityGitHubRead),
+		identityStored(identityRenamed, identityForkID, identityMoved), false, agree, recheckAgrees,
+		forkSame(identityRenamed, identityMoved, identityRenamed, identityForkID))
+	recheck("A23b", live("", 0, identityStored(identityRenamed, identityForkID, identityIssue), identityGitHubRead),
+		identityStored("", 0, ""), false, agree, recheckOvertaken, identityWant{})
+	recheck("A34a", live("", 0, identityStored(identityFork, 0, ""), identityGitHubRead),
+		identityStored(identityFork, identityForkID, ""), false, agree, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
+	recheck("A34b", live("", 0, identityStored(identityFork, 0, ""), identityGitHubRead),
+		identityStored("", 0, ""), false, agree, recheckOvertaken, identityWant{})
+	recheck("A33", live(identityParent, identityBaseID, identityStored(identityParent, identityBaseID, identityIssue), identityGitHubRead),
+		identityStored(identityParent, 5555, identityMoved), false, agree, recheckAgrees, baseSame(identityBaseID))
+	recheck("A33 no id", live(identityParent, 0, identityStored(identityParent, identityBaseID, identityIssue), identityEvent),
+		identityStored(identityParent, 5555, identityMoved), false, agree, recheckAgrees, baseSame(5555))
+	recheck("same row", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
+		identityStored(identityFork, identityForkID, identityIssue), false, agree, recheckSameRow, forkSame(identityFork, identityIssue, identityFork, identityForkID))
+	recheck("same row judged again to another issue", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
+		identityStored(identityFork, identityForkID, identityIssue), false, func(string, string) bool { return false }, recheckOvertaken, identityWant{})
+}
+
+func TestAHeadNamesEitherRepository(t *testing.T) {
+	t.Parallel()
+	parent := AttributedHead{Repo: "acme-upstream/widgets", HeadRepo: "acme/widgets", Number: 70, HeadSHA: "h1"}
+	own := AttributedHead{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 5, HeadSHA: "h1"}
+	for _, tc := range []struct {
+		head AttributedHead
+		repo string
+		want bool
+	}{
+		{parent, "acme-upstream/widgets", true}, {parent, "ACME/Widgets", true}, {parent, "acme/third", false}, {parent, "", false},
+		{own, "acme/widgets", true}, {own, "acme-upstream/widgets", false},
+	} {
+		if got := tc.head.Names(tc.repo); got != tc.want {
+			t.Errorf("%+v.Names(%q) = %v, want %v", tc.head, tc.repo, got, tc.want)
+		}
+		if got := tc.head.Newest().Names(tc.repo); got != tc.want {
+			t.Errorf("%+v.Newest().Names(%q) = %v, want %v", tc.head, tc.repo, got, tc.want)
+		}
+	}
+	if newest := parent.Newest(); newest.Repo != parent.Repo || newest.HeadRepo != parent.HeadRepo || newest.Number != 70 || newest.HeadSHA != "h1" {
+		t.Errorf("%+v.Newest() = %+v, want both repositories, the number and the commit", parent, newest)
+	}
+	if scoped := parent.Newest().ScopedRepo("acme/widgets"); scoped != "acme/widgets" {
+		t.Errorf("ScopedRepo(acme/widgets) = %q, want the head's own spelling", scoped)
+	}
+	if scoped := parent.Newest().ScopedRepo("acme/third"); scoped != "acme/third" {
+		t.Errorf("ScopedRepo(acme/third) = %q, want the scope itself", scoped)
+	}
+}
+
+func TestTheCIRecordOfAHeadIsThePullRequestsWhereItHoldsAFact(t *testing.T) {
+	t.Parallel()
+	own := NewestHead{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 5, HeadSHA: "h1"}
+	parent := NewestHead{Repo: "acme-upstream/widgets", HeadRepo: "acme/widgets", Number: 70, HeadSHA: "h1"}
+	calls := 0
+	if got := own.CIRecordRepo(func(string) (bool, error) { calls++; return false, nil }); got != own.Repo || calls != 0 {
+		t.Errorf("a head of its own repository reads %q after %d fact reads, want %q and none", got, calls, own.Repo)
+	}
+	for _, tc := range []struct {
+		name string
+		fact bool
+		err  error
+		want string
+	}{
+		{"a fact of the pull request's repository", true, nil, parent.Repo},
+		{"a failed read of it", false, errors.New("read failed"), parent.Repo},
+		{"no fact of it", false, nil, parent.HeadRepo},
+	} {
+		var asked []string
+		got := parent.CIRecordRepo(func(repo string) (bool, error) { asked = append(asked, repo); return tc.fact, tc.err })
+		if got != tc.want || fmt.Sprint(asked) != "["+parent.Repo+"]" {
+			t.Errorf("%s: CIRecordRepo = %q after asking %v, want %q after asking [%s]", tc.name, got, asked, tc.want, parent.Repo)
+		}
+	}
+}
+
+func TestTheHeadAtACommitOfSeveralPullRequestsIsTheLowestNumber(t *testing.T) {
+	t.Parallel()
+	heads := []NewestHead{
+		{Repo: "acme-upstream/widgets", HeadRepo: "acme/widgets", Number: 70, HeadSHA: "h1"},
+		{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 5, HeadSHA: "h1"},
+		{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 3, HeadSHA: "h2"},
+		{Repo: "acme-upstream/widgets", HeadRepo: "acme/widgets", Number: 5, HeadSHA: "h1"},
+	}
+	if got, found := HeadAt(heads, "h1"); !found || got.Number != 5 || got.Repo != "acme-upstream/widgets" {
+		t.Errorf("HeadAt(h1) = %+v, %v; want #5 of acme-upstream/widgets, the lowest number, ties by repository in byte order", got, found)
+	}
+	if _, found := HeadAt(heads, "h9"); found {
+		t.Error("HeadAt(h9) found a head, want none")
+	}
+	attributed := []AttributedHead{{Repo: "b/x", Number: 9, HeadSHA: "h1"}, {Repo: "a/x", Number: 9, HeadSHA: "h1"}, {Repo: "c/x", Number: 2, HeadSHA: "h2"}}
+	if got, found := AttributedHeadAt(attributed, "h1"); !found || got.Repo != "a/x" {
+		t.Errorf("AttributedHeadAt(h1) = %+v, %v; want a/x#9", got, found)
+	}
+}
+
+func TestCIHeadForChoosesAnApplyingProvenHeadOfTheLowestNumber(t *testing.T) {
+	t.Parallel()
+	head := func(repo, headRepo string, number int, proven bool) NewestHead {
+		return NewestHead{Repo: repo, HeadRepo: headRepo, Number: number, HeadSHA: "h1", Proven: proven}
+	}
+	fork5 := head("acme/widgets", "acme/widgets", 5, true)
+	parent70 := head("acme-upstream/widgets", "acme/widgets", 70, true)
+	third3 := head("acme/third", "acme/third", 3, true)
+	all := func(NewestHead) bool { return true }
+	proven := func(h NewestHead) bool { return h.Proven }
+	for _, tc := range []struct {
+		name             string
+		heads            []NewestHead
+		scope            string
+		applies, current func(NewestHead) bool
+		want             string
+	}{
+		{"the lowest number", []NewestHead{parent70, fork5}, "", all, all, "acme/widgets#5"},
+		{"an applying head before a lower one it does not apply to", []NewestHead{fork5, parent70}, "", func(h NewestHead) bool { return h.Number == 70 }, all, "acme-upstream/widgets#70"},
+		{"a head in the scope before a lower one out of it", []NewestHead{third3, parent70}, "acme-upstream/widgets", all, all, "acme-upstream/widgets#70"},
+		{"a fork scope names the parent's pull request by its head", []NewestHead{third3, parent70}, "acme/widgets", all, all, "acme-upstream/widgets#70"},
+		{"a current head before a lower former one", []NewestHead{fork5, parent70}, "", all, func(h NewestHead) bool { return h.Number == 70 }, "acme-upstream/widgets#70"},
+		{"a proven head before a lower unproven one", []NewestHead{head("acme/widgets", "acme/widgets", 5, false), parent70}, "", all, all, "acme-upstream/widgets#70"},
+		{"ties by repository in byte order", []NewestHead{head("b/x", "b/x", 5, true), head("a/x", "a/x", 5, true)}, "", all, all, "a/x#5"},
+		{"none applying", []NewestHead{fork5, parent70}, "", func(NewestHead) bool { return false }, all, ""},
+		{"none in scope", []NewestHead{fork5}, "acme/third", all, all, ""},
+	} {
+		got, found := CIHeadFor(tc.heads, tc.scope, tc.applies, tc.current, proven)
+		answer := ""
+		if found {
+			answer = fmt.Sprintf("%s#%d", got.Repo, got.Number)
+		}
+		if answer != tc.want {
+			t.Errorf("%s: CIHeadFor = %q, want %q", tc.name, answer, tc.want)
+		}
 	}
 }

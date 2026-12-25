@@ -59,9 +59,13 @@ type Reconcile struct {
 	mergedHeadRecords CIRecords
 	clock             reconcileClock
 	parentReadEvery   time.Duration
-	parentFailures    parentReadFailures
-	buildCommit       string
-	log               *slog.Logger
+	// parentStatesOwed is whether this process has owed the check states of the open parent rows
+	// read through a fork once, at its first pass that found the fleet serving one build
+	// (ReadParentPullRequests): their published key moved from the fork to the parent.
+	parentStatesOwed bool
+	parentFailures   parentReadFailures
+	buildCommit      string
+	log              *slog.Logger
 }
 
 type reconcileClock interface {
@@ -155,10 +159,11 @@ const deliveryReconcileLease = "delivery-reconcile"
 // Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
 // It first runs the parent pull requests step (ReadParentPullRequests), whatever the settings say:
 // it reads each open pull request of a fork's parent that Dispatch learned from the fork's commit
-// and keeps under the parent (pull_request_heads.read_via), once its last read is an hour old
-// (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation token, since no
-// event of the parent reaches Dispatch; one whose read failed is stamped, only while it is still
-// that open row at the head the step listed, and read again an hour on.
+// and keeps under the parent, where the App is not installed on the parent
+// (pull_request_heads.read_via), once its last read is an hour old (ParentPullRequestReadEvery), at
+// most 50 a pass, with the head repository's installation token (the fork's), since no event of the
+// parent reaches Dispatch; one whose read failed is stamped, only while it is still that open row at
+// the head the step listed, and read again an hour on.
 // It also reads each merged such row that no read has stamped, which a read-through leaves where
 // its attribution was incomplete, a read leaves where its history went unanswered and this step
 // leaves where its read failed, at each pass until a read stamps it; a closed one is never read

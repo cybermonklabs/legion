@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Where a fork's commit names its parent's pull request and the App is installed on the parent,
+  Dispatch now reads that pull request's commits from the parent with the parent's installation
+  token, and the reconcile's refresh of the row reads the pull request and its commits from the
+  parent too. Before, both asked the fork for the parent's number (`GET /repos/{fork}/pulls/{n}` and
+  `/commits`), so the issue could be credited from the commits of another pull request of the fork,
+  or the row credited nobody where the fork had no pull request of that number. The close step and the merge window, which act on the fork's own pull
+  request of the number, still read the fork's.
+time: 2026-12-24T14:36:38Z
+custom:
+  Issue: INFRA-3663

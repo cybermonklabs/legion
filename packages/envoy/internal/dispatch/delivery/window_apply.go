@@ -191,6 +191,9 @@ func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]strin
 	}
 	if pr.Head.Repo != nil {
 		p["head_repo"] = pr.Head.Repo.FullName
+		if pr.Head.Repo.ID != 0 {
+			p["head_repo_id"] = strconv.FormatInt(pr.Head.Repo.ID, 10)
+		}
 	}
 	if pr.Stack != nil && pr.Stack.Number > 0 {
 		p["stack_number"] = strconv.FormatInt(pr.Stack.Number, 10)
