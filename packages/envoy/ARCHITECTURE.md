@@ -134,7 +134,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before any effect, the raise of the fence excepted.
   Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.
-  The key's own row, which then holds the write's 409; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display and version trees of a document version, a read mark); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
+  The key's own row, which then holds the write's 409; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
   A raise to a higher epoch returns only after each transaction of that project that passed its check under an older epoch has committed or rolled back; when that wait is longer than 5 s, it answers `503 FENCE_BUSY` and changes nothing.
   No option of the store package that adds or removes a commit step, taken by a daemon write's transaction, removes the check.
   The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.

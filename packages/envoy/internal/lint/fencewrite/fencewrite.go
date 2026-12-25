@@ -1,6 +1,9 @@
 // Package fencewrite holds the rule that each write a Legion daemon's write route reaches runs in a
-// transaction of the shared pool begun on the request's context, or in a function Allowed names,
-// since only there does the fence's check run before the commit.
+// transaction of the shared pool begun on a context that carries the request's fence step (the
+// request's context, one derived from it, or one store.WithFenceStep gives the request's step),
+// since only there does the fence's check run before the commit. A function Allowed names may
+// write outside such a transaction, each for a reason that its write is no change a raise must
+// order.
 package fencewrite
 
 import (

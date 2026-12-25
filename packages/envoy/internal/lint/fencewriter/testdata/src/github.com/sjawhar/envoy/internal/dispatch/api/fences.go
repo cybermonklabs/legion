@@ -40,7 +40,6 @@ func names(query func(string, ...any)) {
 // fenceTable is the table's name, as a call returns it at run time.
 func fenceTable() string { return "legion_fences" }
 
-// An identifier that names the table, which the rule reports, and one that names another table.
 var (
 	fences = pgx.Identifier{"legion_fences"}         // want `^fencewriter: a pgx\.Identifier naming legion_fences, which a CopyFrom writes rows into, outside legion\.RaiseFence`
 	others = pgx.Identifier{"legion_fences_archive"} // allowed: an identifier naming another table

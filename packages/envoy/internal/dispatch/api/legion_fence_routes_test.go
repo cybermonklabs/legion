@@ -348,10 +348,10 @@ func TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute(t *testing.T) {
 	}
 }
 
-// A raise of the fence of a project Dispatch does not hold answers 403 to every caller, since the
-// route refuses the caller before it reads the project: PROJECT_SCOPE for the daemon of that key
-// and FENCE_WRITER for a person.
-func TestARaiseOfAMissingProjectsFenceIsForbiddenToEveryCaller(t *testing.T) {
+// A raise of the fence of a project Dispatch does not hold never reaches the raise's handler: the
+// daemon of that key answers 403 PROJECT_SCOPE, as the read of its scope's project finds no row,
+// and a person 403 FENCE_WRITER, before any read of the project.
+func TestARaiseOfAMissingProjectsFenceNeverReachesItsHandler(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	const missing = "NOPE"
