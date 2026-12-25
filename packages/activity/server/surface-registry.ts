@@ -23,7 +23,8 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
         throw new Error(`Duplicate Activity history callback for ${surface}.`);
       history.add(surface);
     }
-    return (steps = configured);
+    steps = configured;
+    return steps;
   }
   const processes = new Map<string, SurfaceProcess>();
   for (const { surfaceProcess } of surfaces) {
@@ -44,9 +45,7 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
       if (!found) throw new Error(`No Activity surface process is named ${name}.`);
       return found;
     },
-    // Migration-only opens run in the web process, which need not have the writer's settings.
-    openWriter(path: string, { validateSteps = false } = {}) {
-      if (validateSteps) refreshSteps();
+    openWriter(path: string) {
       const model = openModel(path, migrations);
       return {
         ...model,

@@ -228,7 +228,7 @@ export function writerSetup(
 async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
   const { sources, registry } = writerSetup(env, surfaces);
-  const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH), { validateSteps: true });
+  const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
   process.once("SIGINT", stop);

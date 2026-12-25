@@ -26,7 +26,7 @@ const sources: Sources = {
   },
 };
 
-function writer(path: string, steps: readonly RefreshStep[], validateSteps = false) {
+function writer(path: string, steps: readonly RefreshStep[]) {
   return registerSurfaces(
     [
       {
@@ -43,7 +43,7 @@ function writer(path: string, steps: readonly RefreshStep[], validateSteps = fal
     () => {
       throw new Error("No store reads in the scheduler fixture.");
     }
-  ).openWriter(path, { validateSteps });
+  ).openWriter(path);
 }
 
 function parts(db: Database) {
@@ -300,7 +300,7 @@ test("each partial surface gets a full turn when a part takes more than half a w
   }
 });
 
-test("the writer rejects two history callbacks sharing one surface checkpoint at startup", async () => {
+test("the writer rejects duplicate history callbacks before reading the first refresh", async () => {
   const path = join(await directories(), "duplicate.sqlite");
   const step: RefreshStep = {
     surface: "probe",
@@ -311,7 +311,24 @@ test("the writer rejects two history callbacks sharing one surface checkpoint at
       return null;
     },
   };
-  expect(() => writer(path, [step, { ...step }], true).close()).toThrow("probe");
+  let reads = 0;
+  const model = writer(path, [step, { ...step }]);
+  try {
+    const traced: Sources = {
+      ...sources,
+      async *issues() {
+        reads++;
+        yield* sources.issues({ ...range, previous: null }, signal);
+      },
+    };
+    await expect(model.refresh(traced, range, signal)).rejects.toThrow(
+      "Activity refresh failed while reading the surface settings."
+    );
+    expect(reads).toBe(0);
+    expect(model.current()).toBeNull();
+  } finally {
+    model.close();
+  }
 });
 
 test("a completed surface hands off spare time without counting a failed full turn", async () => {
