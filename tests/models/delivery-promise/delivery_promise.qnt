@@ -26,9 +26,10 @@ module promise {
   type OwnerKey = { term: int, phase: str, rev: int }
   type Activation = { term: int, at: int, rev: int }
   type Checkpoint = { seq: int, applied: Set[int], term: int, rev: int }
+  type Ack = { src: int, cp: int }
   type Fanout = {
     owner: OwnerKey, ownerLog: List[OwnerKey], cp: Checkpoint, cpRevs: int -> int, lastOwnerRev: int,
-    copyFences: List[Fence], procs: int -> Proc, acked: int,
+    copyFences: List[Fence], procs: int -> Proc, acked: int, ack: Ack,
     copied: Set[int], cpBefore: int, rebuildAt: int, rebuildTo: int, rebuildKept: int, progress: int, contextRecordsThrough: int,
     activation: Activation, barredFrom: int, control: List[Src], passing: Src, witness: Witness,
   }
@@ -79,7 +80,7 @@ module promise {
   pure val START_FANOUT: Fanout = {
     owner: START_OWNER, ownerLog: [START_OWNER], cp: { seq: 0, applied: Set(), term: 1, rev: 0 }, cpRevs: Map(0 -> 1), lastOwnerRev: 1,
     copyFences: [{ term: 1, at: 0 }],
-    procs: START_PROCS, acked: 0, copied: Set(), cpBefore: 0, rebuildAt: 0, rebuildTo: 0, rebuildKept: NO_RESTORE, progress: 0,
+    procs: START_PROCS, acked: 0, ack: { src: 0, cp: 0 }, copied: Set(), cpBefore: 0, rebuildAt: 0, rebuildTo: 0, rebuildKept: NO_RESTORE, progress: 0,
     contextRecordsThrough: NO_RESTORE,
     activation: { term: 1, at: 0, rev: 1 }, barredFrom: NEVER,
     control: [], passing: NO_SRC, witness: { copy: 0, through: 0 },
@@ -159,7 +160,7 @@ module promise {
       },
       fanout' = if (restoreProfile(b)) {
         ...START_FANOUT,
-        cp: { seq: 2, applied: Set(), term: 1, rev: 2 }, cpRevs: Map(0 -> 1, 1 -> 2, 2 -> 2), acked: 2, copied: Set(1, 2),
+        cp: { seq: 2, applied: Set(), term: 1, rev: 2 }, cpRevs: Map(0 -> 1, 1 -> 2, 2 -> 2), acked: 2, ack: { src: 2, cp: 2 }, copied: Set(1, 2),
         procs: START_PROCS.set(1, { ...START_PROCS.get(1), cur: 3 }),
       } else START_FANOUT,
       clients' = CONTEXTS.mapBy(c =>
@@ -356,12 +357,13 @@ module promise {
 
   action commitStep(t: int): bool =
     val p = proc(t)
+    val c = { seq: p.cur, applied: p.applied, term: t, rev: checkpointRev }
     all {
       commitEnabled(t),
       fanout' = if (fanout.owner.rev == p.orev) {
         ...setProc(t, { ...p, cur: p.cur + 1, step: "copy" }),
-        cp: { seq: p.cur, applied: p.applied, term: t, rev: checkpointRev },
-        acked: max2(fanout.acked, p.cur),
+        cp: c,
+        acked: max2(fanout.acked, p.cur), ack: { src: p.cur, cp: c.seq },
         cpRevs: if (fanoutRestoreAhead) fanout.cpRevs.put(p.cur, checkpointRev) else fanout.cpRevs,
       } else setProc(t, { ...p, role: "stopped" }),
       env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
@@ -447,6 +449,7 @@ module promise {
       else COPY_ORDER.foldl([], (acc, c) =>
         if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)) else acc)
     val out = appendItems(ws)
+    val last = { seq: fanout.rebuildTo - 1, applied: p.applied, term: t, rev: checkpointRev }
     all {
       rebuildEnabled(t),
       if (ws.length() > 0 and not(holdsMboxFence(t))) all {
@@ -458,7 +461,7 @@ module promise {
           ...setProc(t, rebuilt(p, at)), rebuildAt: at + 1, copied: fanout.copied.union(Set(at)),
         } else {
           ...fanout, rebuildAt: 0, rebuildTo: 0, rebuildKept: NO_RESTORE, progress: 0,
-          cp: { seq: fanout.rebuildTo - 1, applied: p.applied, term: t, rev: checkpointRev }, acked: max2(fanout.acked, fanout.rebuildTo - 1),
+          cp: last, acked: max2(fanout.acked, fanout.rebuildTo - 1), ack: { src: fanout.rebuildTo - 1, cp: last.seq },
           cpRevs: if (fanoutRestoreAhead) fanout.cpRevs.put(fanout.rebuildTo - 1, checkpointRev) else fanout.cpRevs,
         },
         mailbox' = { ...mailbox, items: out._1 },
@@ -972,8 +975,13 @@ module promise {
   def rolledBackOwnerStoresNothingHolds: bool =
     items.indices().forall(a => a >= fanout.barredFrom implies items[a].term != fanout.activation.term)
 
-  def ackAfterDurableHolds: bool =
-    fanout.acked <= max2(fanout.cp.seq, fanout.cpBefore) and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
+  def ackAtCheckpointHolds: bool =
+    fanout.ack.src <= fanout.ack.cp and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
+
+  def forcedRestartRebuildOpen: bool = fanout.rebuildTo > 0 and fanout.rebuildKept == NO_RESTORE
+
+  def ackedCoveredHolds: bool =
+    fanout.acked <= max2(fanout.cp.seq, fanout.cpBefore) or (forcedRestartRebuildOpen and fanout.acked < fanout.rebuildTo)
 
   def rebuildProgressStoredHolds: bool = fanout.rebuildTo > 0 implies fanout.progress < fanout.rebuildAt
 
@@ -1036,7 +1044,8 @@ module deliveryPromise {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1398,7 +1407,8 @@ module restoreStreamsDirectUnregisteredRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1419,7 +1429,8 @@ module restoreStreamsDirectRegisteredRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1440,7 +1451,8 @@ module restoreStreamsTopicRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1461,7 +1473,8 @@ module restoreFanoutRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1481,7 +1494,8 @@ module notificationsRestoreDirectRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1502,7 +1516,8 @@ module notificationsRestoreTopicRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1523,7 +1538,8 @@ module restartRestoreDirectKeptRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1544,7 +1560,8 @@ module restartRestoreDirectOlderUnregisteredRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1565,7 +1582,8 @@ module restartRestoreDirectOlderRegisteredCopyLostRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1586,7 +1604,8 @@ module restartRestoreDirectOlderRegisteredCopyKeptK0Row {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1607,7 +1626,8 @@ module restartRestoreDirectOlderRegisteredCopyKeptK1Row {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1628,7 +1648,8 @@ module restartRestoreDirectOlderRegisteredCopyKeptK2UpRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1649,7 +1670,8 @@ module restartRestoreTopicKeptRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1670,7 +1692,8 @@ module restartRestoreTopicOlderCopyLostRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1691,7 +1714,8 @@ module restartRestoreTopicOlderCopyKeptK0Row {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1712,7 +1736,8 @@ module restartRestoreTopicOlderCopyKeptK1UpRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1733,7 +1758,8 @@ module restartFanoutRestoreDirectRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1753,7 +1779,8 @@ module restartFanoutRestoreTopicRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
@@ -1773,7 +1800,8 @@ module notificationsRestoreAuthorityRow {
   invariant windowNoLoss = windowNoLossHolds
   invariant quietFollowApplies = quietFollowAppliesHolds
   invariant formerOwnerRefused = formerOwnerRefusedHolds
-  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant ackAtCheckpoint = ackAtCheckpointHolds
+  invariant ackedCovered = ackedCoveredHolds
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds

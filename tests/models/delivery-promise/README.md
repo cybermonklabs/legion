@@ -41,10 +41,12 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
   The model lands every lost context record again in the restore's own step, so that read follows the landing wait; a restored stream keeps the positions of the records it lost, so Through is never below the rebuild's start.
   The rebuild copies every source up to Through in source order, as normal copying does: those that the restored mailbox stream may lack and those that the owner had not reached when the restore came.
   It applies the context records it passes and stores the registration marker of each registration it applies, with the `stream_replaced` marker that follows it, and the mailbox stream drops each copy or marker whose id its duplicate window holds, which a restore keeps.
-  So the rebuild stores again only a copy or marker that the restore lost, or a copy that expired, which is then a repeat that the receiver's digest record answers as already applied.
+  So the rebuild stores again only a copy or marker that the restore lost, or a copy that expired.
+  A copy that expired is stored again more than 72 hours after its source's first store, past the suppression window of dispatch://INFRA-7053's spec, so a receiver may show it again, which that spec allows ("A retry after the guaranteed window can be delivered again"); the model's digest record, which keeps every source, counts it as a repeat.
   Only once it has passed Through does fan-out write a `rebuild_complete` marker in each mailbox registered at Through, and the rebuild's last step commits the checkpoint at Through and acknowledges through it, so the owner copies a source above Through only after that commit.
   While the rebuild runs, the owner commits as fan-out does: a live owner's recovery, after any of the three forms, commits the source it had reached before the restore, with the rebuild's decision, in the restore's own step and before the rebuild's first marker, and each commit during that rebuild names that source again; the forced restart's owner commits the rebuild's progress, the last source the rebuild has stored.
   Each such commit stores the rebuild's progress, after which the partition's next owner would resume, and acknowledges no source, since the rebuild reads its sources itself.
+  The forced restart's commit may name a source below the checkpoint its activation recovered, and so below a source the owner acknowledged before the stop; the rebuild that commit records copies every source up to Through again, so each acknowledged source above that checkpoint lies within it.
   A registration whose record a restore of ENVOY_NOTIFICATIONS lost and that the source lands again gets its registration marker at its new position, before `rebuild_complete`; a lost registration that a replacing registration took the place of gets no marker, and the replacing registration gets its own.
 
 - A restart of the owner's process with the streams kept: neither stream nor `envoy_fanout` is restored or replaced, and there is no takeover.
@@ -113,12 +115,12 @@ A split runs as its base profile, but publishes only one of its messages, takes 
 Those are a snapshot of ENVOY_MAILBOXES that keeps the owner's mailbox fence in force, or one that puts an older fence back; a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, the newest one, or one that loses it; and a snapshot of ENVOY_MAILBOXES that keeps a number of messages, the restore's `k`, in a given range.
 The `restartRestore` restores that put an older mailbox fence back but keep the restart's copy fence split further by `k`: after N's registration with a direct message into none, one, and two or more messages kept, and with a B message into none, and one or more.
 A base profile allows one message, one restore and one registration of N, and each of them, and the snapshots of each restore, are divided among its splits, so its splits' runs together are its runs.
-Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties, or the first nine of them, over its profile.
+Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties, or the first eleven of them, over its profile.
 Every row's module takes each property's body from `promise` and imports no other row's module, since `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that imports `deliveryPromise` under a name.
 
 | Row | Module | Profile | Witnesses | Planted faults |
 | --- | --- | --- | --- | --- |
-| `delivery-promise` | `deliveryPromise` | `window`, `takeover`, `move`, `authority`, `absence` | `deliveredSeen`, `retentionGapSeen`, `contextRetiredGapSeen`, `repositoryWithheldGapSeen`, `quietFollowAfterTakeoverSeen`, `mergedViewSeen` | the first eight of the table below, `watermark-of-registration-alone`, `freshness-by-landing-time`, `copy-with-notification-chain-fields` and `covered-pair-changed-on-copy` |
+| `delivery-promise` | `deliveryPromise` | `window`, `takeover`, `move`, `authority`, `absence` | `deliveredSeen`, `retentionGapSeen`, `contextRetiredGapSeen`, `repositoryWithheldGapSeen`, `quietFollowAfterTakeoverSeen`, `mergedViewSeen` | the first nine of the table below, `watermark-of-registration-alone`, `freshness-by-landing-time`, `copy-with-notification-chain-fields` and `covered-pair-changed-on-copy` |
 | `delivery-promise-restore-streams-direct-unregistered` | `restoreStreamsDirectUnregisteredRow` | `restoreStreamsDirectUnregistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `floor-under-old-stream-id`, `rebuild-from-newer-checkpoint`, `rebuild-stores-held-copy`, `rebuild-commit-past-unstored-write` |
 | `delivery-promise-restore-streams-direct-registered` | `restoreStreamsDirectRegisteredRow` | `restoreStreamsDirectRegistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint`, `activation-at-kept-marker`, `rebuild-stores-held-copy`, `rebuild-commit-past-unstored-write` |
 | `delivery-promise-restore-streams-topic` | `restoreStreamsTopicRow` | `restoreStreamsTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint`, `rebuild-stores-held-copy`, `rebuild-commit-past-unstored-write` |
@@ -150,7 +152,7 @@ It also breaks the forced restart after a restore of `envoy_fanout` that puts an
 `rebuild-stores-held-copy` changes the rebuild that follows every restore, so every split row lists it but the two `copy-kept-k0` rows: their restore keeps no mailbox message, so the rebuild finds no copy that the mailbox stream holds.
 `rebuild-commit-past-unstored-write` changes the commits during the rebuild that follows every restore, and every rebuild takes a step before its last, after which it may commit, so every row of a restore profile lists it.
 
-Every row checks the ten hold properties; `delivery-promise` and `delivery-promise-notifications-restore-authority` also check the seven of the repository authority and the control store, from `latePassDecidesNothing` on, since only their profiles write a pass or publish a repository source, and `delivery-promise` runs `tracesDecode` and the scenario tests.
+Every row checks the eleven hold properties; `delivery-promise` and `delivery-promise-notifications-restore-authority` also check the seven of the repository authority and the control store, from `latePassDecidesNothing` on, since only their profiles write a pass or publish a repository source, and `delivery-promise` runs `tracesDecode` and the scenario tests.
 Every split row other than the `envoy_fanout` ones also sees `deliveredSeen`, `retentionGapSeen` and `storeLossGapSeen`; a restore of `envoy_fanout` loses no record, so `delivery-promise-restore-fanout` and the two `restart-fanout-restore` rows reach no `store_loss` gap.
 
 ## Properties
@@ -164,7 +166,8 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 | `windowNoLoss` | hold | No context's `mailbox_seq` passes a copy of its own mailbox that its session neither handled nor has a gap for. |
 | `quietFollowApplies` | hold | Each process that believes it is active holds every follow record below its position, so an accepted quiet follow applies after takeover. |
 | `formerOwnerRefused` | hold | The checkpoint stored after the owner key's last write is the owner's, each fan-out write in either stream carries the term of the fence in force where it landed, and each stream's fences rise, each fence's term above the one before it. |
-| `ackAfterDurable` | hold | The acknowledged sources are at or below the newest checkpoint stored, which a restore of `envoy_fanout` can return to an older one, and their copy steps completed. |
+| `ackAtCheckpoint` | hold | Each acknowledgement acknowledges no source above the checkpoint its own step stores, and the acknowledged sources' copy steps completed. |
+| `ackedCovered` | hold | Each acknowledged source is at or below the newest checkpoint stored, which a restore of `envoy_fanout` can return to an older one, or lies, below its Through, within the open rebuild of a forced restart that the checkpoint records, whose commits name the rebuild's progress. |
 | `sourceOrder` | hold | Each session's copies and source markers appear in its mailboxes in source order, apart from the repeats fan-out stores once an earlier copy expired. |
 | `copiesOnce` | hold | No mailbox holds two unexpired messages of one kind for one source: the mailbox stream drops a write whose id its duplicate window holds, across a restore too, so fan-out stores again only a copy that expired. |
 | `rolledBackOwnerStoresNothing` | hold | An owner that activated, by takeover or by a restart, after the point to which a restore returns `envoy_fanout` or ENVOY_NOTIFICATIONS stores no copy or marker from that restore on until it activates again. |
@@ -218,7 +221,8 @@ A pass's covered epoch is the epoch of the newest record ENVOY_NOTIFICATIONS hol
 
 Message ids: a copy's id is its mailbox, its kind and its source, and the mailbox stream drops a write whose id its duplicate window holds, an unexpired message of the same mailbox, kind and source; normal copying and the rebuild after a restore follow this one rule, so each stores again a copy that expired, which the window no longer holds.
 The duplicate window holds across a restore through a snapshot (`TestTheDuplicateWindowHoldsAcrossASnapshotRestore` in [`packages/envoy/internal/testnats`](../../../packages/envoy/internal/testnats/duplicate_window_live_test.go) pins it on three replicas of nats-server 2.15.4), so the rebuild after a restore also drops a copy that the stream holds unexpired, and stores again only a copy that the restore lost or that expired.
-Each session's digest record is keyed by the source, so a copy handled through another mailbox, or a copy that expired and that fan-out stored again, is a repeat.
+Each session's digest record is keyed by the source and keeps every source, so a copy handled through another mailbox, or a copy that expired and that fan-out stored again, is a repeat.
+A copy that expired is stored again after the suppression window of dispatch://INFRA-7053's spec, 72 hours from its publication's first store, which a receiver's handled record need not outlast, so in the system it can be delivered again, as that spec allows; the model counts it as a repeat.
 The records fan-out stores carry no message id; the fences condition them instead.
 
 Repository authority: an epoch of the clock is the 60 seconds of the freshness rule, so a pass whose covered record is of the source's epoch read its names at most 60 seconds before the source, and one whose covered record is of an older epoch more than 60 seconds before it, whenever it landed.
@@ -264,7 +268,8 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | Fault | Property | What it breaks |
 | --- | --- | --- |
 | `full-window-loses-work` | `windowNoLoss` | A full window advances the position past the frames it discards. |
-| `ack-before-copy` | `ackAfterDurable` | The source is acknowledged before its copy step. |
+| `ack-before-copy` | `ackAtCheckpoint` | The source is acknowledged before its copy step. |
+| `ack-above-checkpoint` | `ackedCovered` | The commit step acknowledges its source but stores the checkpoint at the source before it, with no rebuild open, so the source stays acknowledged above every checkpoint stored. |
 | `quiet-follow-on-later-traffic` | `quietFollowApplies` | The state batch carries eligibility changes only with message traffic. |
 | `stale-owner-commit` | `formerOwnerRefused` | The state batch does not check the owner key's revision. |
 | `tail-without-heartbeat` | `deliveredOrGap` | The heartbeat does not compare the tail with the position, so a lost tail republish is never read. |
