@@ -62,7 +62,8 @@ func (e *Engine) TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		}
 	}
 	if final {
-		return e.enterVerifying(ctx, tx, s, TriggerPullRequestMerged, place, record.PhaseRow{}, pr)
+		_, _, err := e.arrive(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, place, record.PhaseRow{}, pr, "")
+		return err
 	}
 	merger, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleMerger)
 	if err != nil {
@@ -98,5 +99,6 @@ func (e *Engine) EnterMergedVerification(ctx context.Context, tx pgx.Tx, issue r
 	if err != nil {
 		return err
 	}
-	return e.enterVerifying(ctx, tx, s, TriggerPullRequestMerged, s.walk.Place, record.PhaseRow{}, nil)
+	_, _, err = e.arrive(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, s.walk.Place, record.PhaseRow{}, nil, "")
+	return err
 }
