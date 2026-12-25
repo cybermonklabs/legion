@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -106,17 +105,17 @@ func mapsCloneWebsocket(ws map[string]any) map[string]any {
 func requireAuthFailure(t *testing.T, server *natsserver.Server, name, kind string, err error, what string) {
 	t.Helper()
 	require.Error(t, err, what)
-	testwait.Eventually(t, fmt.Sprintf("the server's recorded authentication failure for %s", what), func() bool {
+	testwait.Until(t, fmt.Sprintf("the server's recorded authentication failure for %s", what), func() (*natsserver.ConnInfo, bool) {
 		closed, err := server.Connz(&natsserver.ConnzOptions{State: natsserver.ConnClosed})
 		if err != nil {
-			return false
+			return nil, false
 		}
 		for _, entry := range closed.Conns {
 			if entry.Name == name && (kind == "" || entry.Type == kind) && entry.Reason == "Authentication Failure" {
-				return true
+				return entry, true
 			}
 		}
-		return false
+		return nil, false
 	})
 }
 
@@ -170,7 +169,9 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	args := websocketArgs(t, keys, staticKey, fallbackKey)
 	r := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	certDir, _ := websocketTLS(t)
-	server := websocketServer(t, r.authConf, websocketConfig(t, r), certDir)
+	server := websocketServer(t, r.authConf, websocketConfig(t, r), certDir, func(opts *natsserver.Options) {
+		require.Equal(t, 2*time.Second, opts.Websocket.HandshakeTimeout, "the rendered hub's websocket handshake_timeout")
+	})
 	logged := &serverErrors{}
 	server.SetLogger(logged, false, false)
 
@@ -190,25 +191,18 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 		t.Fatalf("server left an incomplete TLS handshake open for %s, until the test's give-up", elapsed)
 	}
-	// The handshake's read deadline is the only one net/http sets before a TLS handshake: its
-	// tlsHandshakeTimeout, here the ReadTimeout that nats-server sets from handshake_timeout. When it
-	// passes, net/http logs this line through nats-server's Errorf, then closes the connection.
 	from := "websocket: TLS handshake error from " + conn.LocalAddr().String() + ": "
-	testwait.Until(t, "the server's line that its handshake bound closed "+conn.LocalAddr().String(), func() (string, bool) {
-		return logged.find(from, "i/o timeout")
+	testwait.Next(t, "the server's line that its handshake bound closed "+conn.LocalAddr().String(), &logged.Stream, func(line string) bool {
+		return strings.HasPrefix(line, from) && strings.HasSuffix(line, "i/o timeout")
 	})
 }
 
-// serverErrors is a nats-server Logger that keeps the lines the server logs as errors.
 type serverErrors struct {
-	mu    sync.Mutex
-	lines []string
+	testwait.Stream[string]
 }
 
 func (l *serverErrors) Errorf(format string, v ...any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.lines = append(l.lines, strings.TrimSuffix(fmt.Sprintf(format, v...), "\n"))
+	l.Add(strings.TrimSuffix(fmt.Sprintf(format, v...), "\n"))
 }
 
 func (l *serverErrors) Noticef(string, ...any) {}
@@ -216,17 +210,6 @@ func (l *serverErrors) Warnf(string, ...any)   {}
 func (l *serverErrors) Fatalf(string, ...any)  {}
 func (l *serverErrors) Debugf(string, ...any)  {}
 func (l *serverErrors) Tracef(string, ...any)  {}
-
-func (l *serverErrors) find(prefix, suffix string) (string, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, line := range l.lines {
-		if strings.HasPrefix(line, prefix) && strings.HasSuffix(line, suffix) {
-			return line, true
-		}
-	}
-	return "", false
-}
 
 func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	t.Parallel()
@@ -350,7 +333,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 				opts = append(opts, natsgo.Secure(tlsConfig))
 			}
 			errs := make(chan error, 8)
-			ctx := testwait.Context(t)
+			ctx := testnats.Context(t)
 			opts = append(opts, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 			conn, err := natsgo.Connect(address, opts...)
 			require.NoError(t, err)

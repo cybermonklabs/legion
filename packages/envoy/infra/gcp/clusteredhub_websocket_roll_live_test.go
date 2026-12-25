@@ -470,6 +470,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	route := startRollRoute(t, backends)
 	var badDial atomic.Int64
 	measurements := newRollMeasurements()
+	replies := testnats.Context(t)
 	for _, session := range sessions {
 		session := session
 		conn, err := natsgo.Connect("wss://nats.internal.example:443/", natsgo.Secure(tlsConfig),
@@ -511,14 +512,14 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 				measurements.recordReplyFailure()
 				return
 			}
-			if err := conn.FlushTimeout(5 * time.Second); err != nil {
+			if err := conn.FlushWithContext(replies); err != nil {
 				measurements.recordReplyFailure()
 				return
 			}
 			measurements.recordDone(session.id, seq)
 		})
 		require.NoError(t, err)
-		require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	}
 	if !t.Run("register sessions", func(t *testing.T) {
 		for _, session := range sessions {
@@ -537,12 +538,10 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		session.runRegistration(t, listenerPort, streamID, measurements)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, 2*testwait.CleanupShare()))
-	defer cancel()
-	end, _ := ctx.Deadline()
+	ctx := testnats.Context(t)
 	await := func(what string, condition func() bool) {
 		t.Helper()
-		require.True(t, testwait.Holds(time.Until(end), testwait.Poll, condition), "did not observe %s before the roll's cleanup reserve", what)
+		testwait.Until(t, what, func() (struct{}, bool) { return struct{}{}, condition() })
 	}
 	publishNumber := 0
 	publish := func(session *rollSession, phase string) uint64 {
@@ -653,7 +652,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 					name, ok := bus.SessionConsumerName(session.id)
 					require.True(t, ok)
 					testnats.AwaitConsumerCopies(t, js, bus.Stream, name, len(cluster.Servers))
-					require.NoError(t, session.conn.FlushWithContext(testwait.Context(t)))
+					require.NoError(t, session.conn.FlushWithContext(testnats.Context(t)))
 					require.NoError(t, registerRollSession(testwait.Context(t), listenerPort, session, measurements, streamID))
 				})
 			}
