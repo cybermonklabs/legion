@@ -750,9 +750,7 @@ omp_launch() {
   agent_pid "$pidfile" "$2"
 }
 
-rpc_answered() {
-  [ -n "$(jq -r -R --arg id "$2" 'fromjson? | objects | select(.id == $id) | @json' "$1" | sed -n 1p)" ]
-}
+rpc_answered() { [ -n "$(rpc_answer "$1" "$2")" ]; }
 
 rpc_answer() { jq -r -R --arg id "$2" 'fromjson? | objects | select(.id == $id) | @json' "$1" | sed -n 1p; }
 
