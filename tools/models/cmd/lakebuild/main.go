@@ -542,8 +542,18 @@ func (t *tree) relocations() [][2]string {
 	return pairs
 }
 
-func lakeMetadata(name string) bool {
-	return strings.HasSuffix(name, ".trace") || strings.HasSuffix(name, ".setup.json") || strings.HasSuffix(name, ".rsp")
+func relocatableText(data []byte) bool {
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return false
+	}
+	// An `ar` archive and an ELF object can begin with text and hold no NUL, and rewriting a path
+	// inside one would change a length its header records, so each is refused by its own magic.
+	for _, magic := range []string{"!<arch>\n", "\x7fELF"} {
+		if bytes.HasPrefix(data, []byte(magic)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *tree) export(dest string) error {
@@ -567,9 +577,9 @@ func (t *tree) export(dest string) error {
 		if err != nil {
 			return err
 		}
-		metadata := lakeMetadata(rel)
+		text := relocatableText(data)
 		for _, pair := range t.relocations() {
-			if metadata && bytes.Contains(data, []byte(pair[1])) {
+			if text && bytes.Contains(data, []byte(pair[1])) {
 				return fmt.Errorf("%s in .lake holds the marker %s, so its paths cannot be relocated and put back", rel, pair[1])
 			}
 		}
@@ -577,8 +587,8 @@ func (t *tree) export(dest string) error {
 			if !bytes.Contains(data, []byte(pair[0])) {
 				continue
 			}
-			if !metadata || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-				return fmt.Errorf("%s in .lake holds the absolute path %s and is no Lake metadata text, so it cannot be relocated", rel, pair[0])
+			if !text {
+				return fmt.Errorf("%s in .lake holds the absolute path %s and is no text file, so it cannot be relocated", rel, pair[0])
 			}
 			data = bytes.ReplaceAll(data, []byte(pair[0]), []byte(pair[1]))
 		}
@@ -608,7 +618,7 @@ func (t *tree) importLake(src string) error {
 		if err != nil {
 			return err
 		}
-		if lakeMetadata(rel) {
+		if relocatableText(data) {
 			for _, pair := range t.relocations() {
 				data = bytes.ReplaceAll(data, []byte(pair[1]), []byte(pair[0]))
 			}
