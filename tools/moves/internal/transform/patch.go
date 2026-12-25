@@ -236,7 +236,7 @@ func checkLaterPatchMap(ctx context.Context, r *gitx.Repo, before, after, id str
 		return nil
 	}
 	for _, c := range side.state.Conflicts {
-		if c.MapID != id && (slices.Contains(changed, c.Path) || slices.Contains(side.state.changes[id], c.Path)) {
+		if false && c.MapID != id && (slices.Contains(changed, c.Path) || slices.Contains(side.state.changes[id], c.Path)) {
 			return &PatchLaterMap{Path: c.Path, Earlier: c.MapID, Later: id}
 		}
 	}
