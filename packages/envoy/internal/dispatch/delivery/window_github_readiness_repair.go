@@ -116,7 +116,8 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Dura
 			where f.repo = $1 and (
 				f.github_readiness_invalidated_at >= `+windowReadinessReadAt+`
 				or f.github_readiness_fence->>'retry' = 'true'
-				or `+windowReadinessStagedUnresolved+` and `+windowReadinessTriedAt+` < $3)
+				or `+windowReadinessStagedUnresolved+` and (`+windowReadinessTriedAt+` < $3
+					or f.github_readiness->>'base' is distinct from w.base_sha and coalesce(w.base_moved_at > `+windowReadinessTriedAt+`, false)))
 			order by coalesce(s.landing, false) desc, s.number is not null desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number
 			limit $2`, full, windowRepairReads+1, retried)
 		if err != nil {
