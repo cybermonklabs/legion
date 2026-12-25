@@ -172,7 +172,7 @@ A socket operation is a call of a function or method outside the repository, by 
   Every method of a type of those packages called on a value of a connection that is not in-process is one: `*nats.Conn`'s, `JetStream`, `KeyValue`, `Subscription`, `Msg.Ack` and the rest.
   A NATS value belongs to the connections of the NATS values it was made from: `jetstream.New(nc)` and `nc.JetStream()` to `nc`'s, a message a subscription on `nc` delivers to its callback to `nc`'s, and a field read from a NATS value to that value's.
   A NATS value made from none, such as a message the test builds, belongs to no connection, and its methods are none; one whose origin the walk cannot see belongs to a connection that is not in-process.
-  A method of such a type called through a method value, with no receiver at the call, is one whatever its connection.
+  A method of such a type called through a method value is judged by the connection of the value the method value was taken from, through SSA's bound method and, for a method promoted through an embedded field, its wrapper, and one whose receiver the walk cannot see is one whatever its connection.
   So is a call of a method of an interface the repository declares on a value that holds a NATS value of a connection that is not in-process, and passing a `*nats.Conn` of one to code outside the repository.
   A `nats.Connect` to a server's address in a bubble is a finding.
 

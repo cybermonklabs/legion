@@ -136,7 +136,10 @@ func (s *state) onRealConnection(srcs []source) bool {
 	return false
 }
 
-func (s *state) socketCall(site *callSite, fn *types.Func) string {
+// socketCall is the label of a socket operation that a call of fn at site is, or "". A method of
+// the NATS client is one on a connection that is not in-process: the receiver a method value holds
+// where the call is of one, and else the call's own receiver.
+func (s *state) socketCall(site *callSite, fn *types.Func, bound *node) string {
 	if label := s.p.socketOp(fn); label != "" {
 		return label
 	}
@@ -149,6 +152,10 @@ func (s *state) socketCall(site *callSite, fn *types.Func) string {
 			return ""
 		}
 	case recv == "Options" && fn.Name() == "Connect":
+	case recv != "" && bound != nil:
+		if !s.onRealConnection([]source{{node: bound}}) {
+			return ""
+		}
 	case recv != "":
 		if site.hasRecv && !s.onRealConnection(site.recv) {
 			return ""
@@ -1052,7 +1059,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		}
 		if o.kind == objFunc {
 			fn := o.fn
-			if label := s.socketCall(site, fn); label != "" {
+			if label := s.socketCall(site, fn, o.recv); label != "" {
 				add(kindSocket, site.call.Pos(), label, name, "")
 			}
 			if fn.Pkg() != nil && fn.Pkg().Path() == "os/exec" && recvTypeName(fn) == "" && (fn.Name() == "Command" || fn.Name() == "CommandContext") {
