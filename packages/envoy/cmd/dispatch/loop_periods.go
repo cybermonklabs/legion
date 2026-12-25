@@ -64,7 +64,7 @@ func (boot *bootConfig) loopPeriods() dispatchPeriods {
 		keptExpiry:             capped(outbox.KeptExpiryReadEvery),
 		missingStoreLog:        capped(missingStoreLogEvery),
 		retryMax:               capped(retry.MaxDelay),
-		ciReconcileBound:       capped(ciReconcile),
+		ciReconcileBound:       ciReconcile,
 		deliveryReconcileBound: deliveryReconcile,
 	}
 }
