@@ -72,24 +72,29 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "check_private_names_terms_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-terms.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
+[
+    tool_harness_test(
+        name = "check_private_names_terms%s_test" % suffix,
+        size = "small",
+        src = ".github/scripts/check-private-names-terms.test.sh",
+        args = [part],
+        data = [
+            ".github/scripts/check-pr-text.sh",
+            ".github/scripts/check-pr-title.sh",
+            ".github/scripts/check-private-names.sh",
+            ".github/scripts/check-private-names-test-lib.sh",
+            ".github/scripts/check-private-names-terms-pr-cases.sh",
+            ".github/scripts/gh-read.sh",
+            "//bazel/sh:test-lib.sh",
+        ],
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "jq",
+        ],
+    )
+    for part, suffix in [("scan", ""), ("pr-text", "_pr_text")]
+]
 
 # The public-only private-name scan over every file of //:tree. The case-cap files (bazel/casecap/
 # fragments and bazel/test-case-exceptions.tsv) are left out: bazel/casecap/graph.py lets no
