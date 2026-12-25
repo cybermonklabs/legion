@@ -14,12 +14,17 @@ export type ExploreRows = {
   columns: readonly string[];
   rows: readonly (readonly Value[])[];
 };
+export type ComputedRows = Pick<ExploreRows, "name" | "columns"> & {
+  read: (db: Database) => ExploreRows["rows"];
+  requiresSessionSpans?: true;
+};
 export type ReadRequest = {
   generation: string;
   statements: readonly ReadStatement[];
   explore?: {
     tables: readonly ExploreTable[];
     rows: readonly ExploreRows[];
+    built?: readonly ComputedRows[];
     sql: string;
     limit: number;
   };
@@ -131,18 +136,27 @@ const deniedFunctions =
 
 /** Admits model SQL only when SQLite itself shows it is one statement that only reads: it must
  * compile as a subquery, and its plan, compiled on an empty copy of the candidate tables, may use
- * only read opcodes. Returns the statement to run and the tables its plan opens, so a string
- * literal or a CTE with a table's name is not a read. */
+ * only read opcodes. Returns the statement to run, its opened tables, the columns it reads from
+ * each, and every candidate table's declared columns, so a table name or a span endpoint in a
+ * string literal cannot be mistaken for a read. */
 export function admit(
   model: ReadModel,
   tables: readonly ExploreTable[],
   given: readonly Pick<ExploreRows, "name" | "columns">[],
   text: string
-): { sql: string; tables: string[] } {
+): {
+  sql: string;
+  tables: string[];
+  columns: ReadonlyMap<string, ReadonlySet<string>>;
+  declared: ReadonlyMap<string, readonly string[]>;
+} {
   const sql = text.trim().replace(/;\s*(?:--[^\n]*)?$/, "");
   using schema = new Database(":memory:");
-  const create = (name: string, columns: readonly string[]) =>
+  const tableColumns = new Map<string, readonly string[]>();
+  const create = (name: string, columns: readonly string[]) => {
+    tableColumns.set(name, columns);
     schema.run(`CREATE TABLE ${quote(name)} (${columns.map(quote).join(", ")})`);
+  };
   for (const table of tables) create(table.name, columnsOf(model, table.sql));
   for (const table of given) create(table.name, table.columns);
   const roots = new Map(
@@ -153,7 +167,7 @@ export function admit(
       .all()
       .map(({ rootpage, tbl_name }) => [rootpage, tbl_name])
   );
-  type Step = { opcode: string; p2: number; p3: number; p4: unknown };
+  type Step = { opcode: string; p1: number; p2: number; p3: number; p4: unknown };
   let program: Step[];
   try {
     // A subquery admits only one SELECT, VALUES or WITH statement; the newline ends a -- comment.
@@ -163,8 +177,9 @@ export function admit(
     if (cause instanceof SQLiteError) throw new ReaderError("invalid_sql", cause.message);
     throw cause;
   }
-  const opened = new Set<string>();
-  for (const { opcode, p2, p3, p4 } of program) {
+  const opened = new Map<string, Set<string>>();
+  const cursors = new Map<number, string>();
+  for (const { opcode, p1, p2, p3, p4 } of program) {
     const refused =
       !readOpcodes.has(opcode) ||
       (opcode === "Transaction" && p2 !== 0) ||
@@ -174,10 +189,21 @@ export function admit(
         "invalid_sql",
         `Use one SELECT statement that only reads the tables (SQLite step ${opcode} is not allowed).`
       );
-    const table = opcode === "OpenRead" && p3 === 0 ? roots.get(p2) : undefined;
-    if (table) opened.add(table);
+    if (opcode.startsWith("Open")) {
+      const table = opcode === "OpenRead" && p3 === 0 ? roots.get(p2) : undefined;
+      if (table === undefined) cursors.delete(p1);
+      else {
+        cursors.set(p1, table);
+        if (!opened.has(table)) opened.set(table, new Set());
+      }
+    } else if (opcode === "Column") {
+      const table = cursors.get(p1);
+      if (table === undefined) continue;
+      const column = tableColumns.get(table)?.[p2];
+      if (column !== undefined) opened.get(table)?.add(column);
+    }
   }
-  return { sql, tables: [...opened] };
+  return { sql, tables: [...opened.keys()], columns: opened, declared: tableColumns };
 }
 
 /** Runs every statement, and copies every exploration table, inside one read of one generation. */
@@ -187,6 +213,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
   // This SQLite build writes temporary data to files unless told otherwise (TEMP_STORE=1); in
   // memory it counts toward the process's memory limit instead.
   memory.run("PRAGMA temp_store = MEMORY");
+  const built = request.explore?.built ?? [];
   const read = model.db.transaction(() => {
     const current = model.db
       .query<{ id: string | null; spans: string | null }, []>(
@@ -200,7 +227,11 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     const sql = [...request.statements, ...(request.explore?.tables ?? [])].map(
       ({ sql: text }) => text
     );
-    if (current.spans !== request.generation && sql.some((text) => text.includes("session_spans")))
+    if (
+      current.spans !== request.generation &&
+      (built.some(({ requiresSessionSpans }) => requiresSessionSpans) ||
+        sql.some((text) => text.includes("session_spans")))
+    )
       throw new ReaderError("spans_unavailable", "Session spans are not ready for this snapshot.");
     const results: Record<string, Rows> = {};
     for (const statement of request.statements) {
@@ -220,6 +251,8 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     }
     for (const table of request.explore?.rows ?? [])
       counts[table.name] = build(memory, table.name, table.columns, table.rows);
+    for (const table of built)
+      counts[table.name] = build(memory, table.name, table.columns, table.read(model.db));
     memory.run("COMMIT");
     return { results, counts };
   })();
@@ -227,7 +260,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
   if (!explore) return { generation: request.generation, results: read.results };
   memory.run("PRAGMA query_only = ON");
   try {
-    const admitted = admit(model, explore.tables, explore.rows, explore.sql);
+    const admitted = admit(model, explore.tables, [...explore.rows, ...built], explore.sql);
     const query = memory.query<Record<string, unknown>, []>(admitted.sql);
     return {
       generation: request.generation,

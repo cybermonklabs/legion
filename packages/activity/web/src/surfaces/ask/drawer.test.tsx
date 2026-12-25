@@ -350,15 +350,22 @@ test("a requested question waits in the composer until the person asks it", asyn
   expect(sent[0]?.body).toEqual({ question: "What happened on DEMO-7?", mode: "scoped" });
 });
 
-// Fails if the drawer offers a question on an experiment selection, or names it as all projects.
-test("on an experiment selection, the drawer says why Ask cannot answer instead of the composer", () => {
+// Fails if an experiment starter does not fill the composer.
+test("an experiment selection offers a starter that fills the composer", () => {
   const page = renderDrawer({
-    selection: { ...selection, scope: { kind: "experiments", ids: ["exp-1", "exp-2"] } },
+    selection: { ...selection, scope: { kind: "experiments", ids: ["exp-alpha", "exp-beta"] } },
   });
-  page.getByText("Ask reads issue scopes. Select issues or a project to ask a question.");
-  expect(page.queryAllByRole("textbox")).toHaveLength(0);
-  expect(page.queryAllByRole("button", { name: /^(Ask|Send follow-up)$/ })).toHaveLength(0);
-  expect(page.getByText("Scope").nextElementSibling?.textContent).toBe("exp-1 + exp-2");
+  const [starter] = within(page.getByRole("region", { name: "Starter questions" })).getAllByRole(
+    "button"
+  );
+  if (!starter) throw new Error("The experiment drawer has no starter.");
+  const composer = page.getByRole("textbox");
+  expect(composer).toHaveProperty("value", "");
+  fireEvent.click(starter);
+  expect(composer).toHaveProperty("value", starter.textContent?.trim());
+  expect(page.getByText("Scope").nextElementSibling?.textContent).toBe(
+    "Experiments: exp-alpha + exp-beta"
+  );
 });
 
 // Fails if the mode control loses its label or its warning about model-written SQL.
@@ -422,6 +429,21 @@ test("each answer's header shows the scope and window from its own receipt", () 
   const from = page.getByText("2025-01-02 00:00:00.000 UTC");
   expect(from.closest("details")).toBeNull();
   expect(page.queryByText("DEMO-3 + DEMO-11")).toBeNull();
+});
+
+// Fails if the experiment receipt label or the bounds read disappear into the collapsed evidence.
+test("an experiment answer shows its receipt's label and bounds above the collapsed evidence", () => {
+  const page = renderAnswer({
+    ...answer,
+    receipt: {
+      ...receipt,
+      scope: { kind: "experiments", ids: ["exp-alpha", "exp-beta"] },
+      label: "Experiments: exp-beta + exp-alpha",
+    },
+  });
+  expect(page.getByText("Experiments: exp-beta + exp-alpha").closest("details")).toBeNull();
+  expect(page.getByText("2025-01-01 00:00:00.000 UTC").closest("details")).toBeNull();
+  expect(page.getByText("2025-01-01 18:00:00.000 UTC").closest("details")).toBeNull();
 });
 
 // Fails if an exploratory answer loses its badge or the note that a model wrote its SQL.

@@ -1,5 +1,5 @@
 import { EmptyState } from "@legion/design/compositions";
-import { Button, Popover, PopoverPopup, PopoverTrigger, Tooltip } from "@legion/design/ui";
+import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, useCallback, useEffect, useState } from "react";
 import {
   type Scope,
@@ -9,9 +9,10 @@ import {
   type Window,
 } from "../../shared/contract";
 import { pageHref, readAddress, replaceParameters } from "./address";
+import { watchActivityRevision } from "./api";
 import { resolveSurface, surfaces } from "./routes";
 import type { SurfaceProps } from "./surface";
-import { AskDrawer, type AskRequest, askRefusal } from "./surfaces/ask/drawer";
+import { AskDrawer, type AskRequest } from "./surfaces/ask/drawer";
 import { WarmingNotice } from "./warming-notice";
 
 function currentAddress() {
@@ -242,6 +243,8 @@ const windowKeys = ["hours", "from", "to"];
 export function App() {
   const [address, setAddress] = useState(currentAddress);
   const [windowRead, setWindowRead] = useState<Parameters<SurfaceProps["onWindowRead"]>[0]>();
+  const [updated, setUpdated] = useState(false);
+  useEffect(() => watchActivityRevision(() => setUpdated(true)), []);
   const surface = resolveSurface(address.pathname);
   const View = surface?.Component;
   useEffect(() => {
@@ -278,9 +281,8 @@ export function App() {
 
   const selection = address.selection;
   const askOpen = asking?.open ?? false;
-  const refusal = selection ? askRefusal(selection.scope) : undefined;
   useEffect(() => {
-    if (!selection || refusal !== undefined) return;
+    if (!selection) return;
     const shortcut = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
       if (!event.metaKey && !event.ctrlKey) return;
@@ -290,7 +292,7 @@ export function App() {
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [ask, askOpen, refusal, selection]);
+  }, [ask, askOpen, selection]);
 
   function scopeReset(scope: Scope) {
     return selection && JSON.stringify(scope) !== JSON.stringify(selection.scope)
@@ -338,19 +340,21 @@ export function App() {
               availableWindow={windowRead?.selection === selection ? windowRead.window : undefined}
               commit={(values) => update(windowKeys, values)}
             />
-            {refusal === undefined ? (
-              <Button aria-keyshortcuts="Control+K Meta+K" onClick={() => ask(selection)}>
-                Ask
-              </Button>
-            ) : (
-              <Tooltip label={refusal}>
-                <Button refused={refusal}>Ask</Button>
-              </Tooltip>
-            )}
+            <Button aria-keyshortcuts="Control+K Meta+K" onClick={() => ask(selection)}>
+              Ask
+            </Button>
           </div>
         )}
       </header>
       <WarmingNotice />
+      {updated && (
+        <div className="load-error" role="status">
+          <span>The app was updated. Reload the page.</span>
+          <Button variant="secondary-compact" onClick={() => location.reload()}>
+            Reload
+          </Button>
+        </div>
+      )}
       {selection && View ? (
         <View
           selection={selection}
@@ -379,7 +383,7 @@ export function App() {
       {asking && (
         <AskDrawer
           request={asking.request}
-          open={asking.open}
+          open={asking.open && !updated}
           onOpenChange={(open) => setAsking((current) => current && { ...current, open })}
         />
       )}

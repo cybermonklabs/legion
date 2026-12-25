@@ -1,9 +1,14 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { z } from "zod";
+import { receiptSchema, selectionFrom } from "../../shared/contract";
 import { registerDom } from "../test/dom";
+import { readActivity } from "./api";
 import type { SurfaceDescriptor, SurfaceProps } from "./surface";
+import { startAsk } from "./surfaces/ask/api";
 
-const { fireEvent, render, waitFor, within } = await registerDom(
+const { act, fireEvent, getConfig, render, waitFor, within } = await registerDom(
   "http://activity.test/probe?root=DEMO-3&related=DEMO-11&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z"
 );
 
@@ -42,8 +47,7 @@ afterEach(() => {
 });
 
 const experimentAddress =
-  "/probe?experiment=exp-1&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
-const experimentNote = "Ask reads issue scopes. Select issues or a project to ask a question.";
+  "/probe?experiment=exp-alpha&experiment=exp-beta&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
 
 function renderShell() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -121,24 +125,176 @@ test("closing the drawer returns focus to the header Ask button", async () => {
   expect(document.activeElement).toBe(button);
 });
 
-// Fails if the header button opens Ask on an experiment selection, or does not say why it cannot.
-test("on an experiment selection, the header Ask button says why it does not open", () => {
+// Fails if the header Ask button refuses the experiment selection.
+test("the header Ask button opens the drawer on the experiment selection", async () => {
   history.replaceState(null, "", experimentAddress);
   const page = renderShell();
   const button = page.getByRole("button", { name: "Ask" });
   fireEvent.click(button);
-  expect(page.queryAllByRole("dialog")).toHaveLength(0);
-  expect(button.getAttribute("aria-disabled")).toBe("true");
-  const reasons = (button.getAttribute("aria-describedby") ?? "")
-    .split(" ")
-    .map((id) => document.getElementById(id)?.textContent);
-  expect(reasons).toContain(experimentNote);
+  await page.findByRole("dialog", { name: "Ask Activity" });
+  expect(drawerSelection()).toBe("Experiments: exp-alpha + exp-beta");
 });
 
-// Fails if Ctrl+K opens Ask on an experiment selection, or keeps the key from the browser.
-test("on an experiment selection, Ctrl+K does nothing", () => {
+// Fails if Ctrl+K leaves an experiment selection without the Ask drawer.
+test("Ctrl+K opens the drawer on the experiment selection", async () => {
   history.replaceState(null, "", experimentAddress);
   const page = renderShell();
-  expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(true);
-  expect(page.queryAllByRole("dialog")).toHaveLength(0);
+  expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(false);
+  await page.findByRole("dialog", { name: "Ask Activity" });
+  expect(drawerSelection()).toBe("Experiments: exp-alpha + exp-beta");
+});
+
+const revisionNotice = "The app was updated. Reload the page.";
+const revisionHeader = "Activity-Revision";
+
+// Fails if the shell misses a new revision or a schema rejection from a tagged Activity or Ask response.
+test.each([
+  { response: "a different revision", next: "build-b", invalid: false, ask: false, reload: true },
+  {
+    response: "a different revision on Ask start",
+    next: "build-b",
+    invalid: false,
+    ask: true,
+    reload: true,
+  },
+  {
+    response: "an invalid tagged surface response",
+    next: "build-a",
+    invalid: true,
+    ask: false,
+    reload: true,
+  },
+  {
+    response: "an invalid tagged Ask response",
+    next: "build-a",
+    invalid: true,
+    ask: true,
+    reload: true,
+  },
+  {
+    response: "a valid response from the same revision",
+    next: "build-a",
+    invalid: false,
+    ask: false,
+    reload: false,
+  },
+  {
+    response: "an invalid headerless response",
+    next: null,
+    invalid: true,
+    ask: false,
+    reload: false,
+  },
+])("the shell checks $response", async ({ next, invalid, ask, reload }) => {
+  const page = renderShell();
+  const selection = selectionFrom(new URLSearchParams(location.search));
+  const snapshot = {
+    receipt: {
+      scope: selection.scope,
+      window: { from: "2025-01-01T00:00:00.000Z", to: "2025-01-02T00:00:00.000Z" },
+      label: "Demo",
+      generation: "fixture",
+      publishedAt: "2025-01-02T00:00:00.000Z",
+      refreshError: null,
+      coverage: [
+        { source: "read model", host: null, through: null, state: "unknown", detail: null },
+      ],
+    },
+  };
+  fetchSpy.mockResolvedValueOnce(
+    Response.json(snapshot, { headers: { [revisionHeader]: "build-a" } })
+  );
+  const body = invalid
+    ? { unexpected: true }
+    : ask
+      ? { id: "0194224e-0000-7000-8000-000000000001", status: "planning", elapsedMs: 0 }
+      : snapshot;
+  fetchSpy.mockResolvedValueOnce(
+    Response.json(body, {
+      headers: next === null ? undefined : { [revisionHeader]: next },
+    })
+  );
+  const read = () =>
+    readActivity(
+      "/api/probe",
+      z.strictObject({ receipt: receiptSchema }),
+      selection,
+      new AbortController().signal
+    );
+  await act(async () => {
+    await read();
+  });
+  expect(page.queryByText(revisionNotice)).toBeNull();
+  await act(async () => {
+    const request = ask ? startAsk(selection, { question: "How many sessions ran?" }) : read();
+    if (invalid) await expect(request).rejects.toThrow(/invalid/i);
+    else await request;
+  });
+  expect(page.queryAllByText(revisionNotice).length).toBe(reload ? 1 : 0);
+  if (reload) {
+    const reloadPage = spyOn(location, "reload").mockImplementation(() => undefined);
+    try {
+      fireEvent.click(page.getByRole("button", { name: "Reload" }));
+      expect(reloadPage).toHaveBeenCalledTimes(1);
+    } finally {
+      reloadPage.mockRestore();
+    }
+  }
+});
+
+// Fails if a proxy error or an unreadable body raises a reload notice or prevents checking progress again.
+test.each([
+  {
+    problem: "a proxy HTML 502",
+    status: 502,
+    body: "<html><h1>Bad Gateway</h1></html>",
+    tagged: false,
+  },
+  { problem: "an empty 504", status: 504, body: null, tagged: false },
+  { problem: "a cut-off JSON body", status: 200, body: '{"status":', tagged: false },
+  { problem: "a tagged cut-off JSON body", status: 200, body: '{"status":', tagged: true },
+])("Ask keeps its retry after $problem", async ({ status, body, tagged }) => {
+  const id = "0194224e-0000-7000-8000-000000000001";
+  const headers = { [revisionHeader]: "build-a" };
+  fetchSpy.mockResolvedValueOnce(
+    Response.json({ id, status: "planning", elapsedMs: 0 }, { headers })
+  );
+  fetchSpy.mockResolvedValueOnce(
+    new Response(body, { status, headers: tagged ? headers : undefined })
+  );
+  const retryStarted = Promise.withResolvers<void>();
+  const retryResponse = Promise.withResolvers<Response>();
+  fetchSpy.mockImplementationOnce(
+    Object.assign(
+      () => {
+        retryStarted.resolve();
+        return retryResponse.promise;
+      },
+      { preconnect: fetch.preconnect }
+    )
+  );
+  const page = renderShell();
+  fireEvent.click(page.getByRole("button", { name: "Ask" }));
+  const drawer = within(await page.findByRole("dialog", { name: "Ask Activity" }));
+  fireEvent.change(drawer.getByRole("textbox"), {
+    target: { value: "How many issues are there?" },
+  });
+  fireEvent.click(drawer.getByRole("button", { name: "Ask" }));
+  const outcome = await getConfig().asyncWrapper(() =>
+    until(
+      "the poll error to render",
+      () => page.queryByText(revisionNotice) ?? page.queryAllByText("Progress unavailable.")[0]
+    )
+  );
+  expect(outcome.textContent).toContain("Progress unavailable.");
+  expect(page.queryByText(revisionNotice)).toBeNull();
+  fireEvent.click(drawer.getByRole("button", { name: "Check progress" }));
+  await retryStarted.promise;
+  // The cancelled status can render before React flushes the poll's effect cleanup.
+  await act(async () => {
+    retryResponse.resolve(Response.json({ id, status: "cancelled", elapsedMs: 600 }, { headers }));
+  });
+  expect(drawer.getByRole("status").textContent).toBe("Question cancelled.");
+  expect(fetchSpy).toHaveBeenCalledTimes(3);
+  expect(page.queryByText(revisionNotice)).toBeNull();
 });

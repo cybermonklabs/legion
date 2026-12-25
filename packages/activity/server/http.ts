@@ -137,6 +137,11 @@ function respond(
   });
 }
 
+function withActivityRevision(response: Response, revision: string): Response {
+  response.headers.set("Activity-Revision", revision);
+  return response;
+}
+
 /** The service's state for `/healthz`: degraded while some read workers are not loaded. */
 export type Health =
   | { state: "ready" }
@@ -187,6 +192,7 @@ export function warmingHandler(
     unavailable?: () => string | undefined;
   }
 ) {
+  const revision = options.revision ?? "unversioned";
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
     const progress = Math.min(1, Math.max(0, options.progress()));
@@ -206,11 +212,18 @@ export function warmingHandler(
       return respond(
         errorResult(401, "identity_required", "Sign in on the private network to use Activity.")
       );
+    return withActivityRevision(await serve(request, path, caller, progress, failing), revision);
+  };
+
+  async function serve(
+    request: Request,
+    path: string,
+    caller: string,
+    progress: number,
+    failing: string | undefined
+  ): Promise<Response> {
     if (request.method === "GET" && path === "/api/preview")
-      return Response.json(
-        { revision: options.revision ?? "unversioned", caller },
-        { headers: jsonHeaders }
-      );
+      return Response.json({ revision, caller }, { headers: jsonHeaders });
     if (request.method === "GET" && path === "/api" && options.guide)
       return new Response(options.guide, {
         headers: { ...jsonHeaders, "Content-Type": "text/markdown; charset=utf-8" },
@@ -221,7 +234,7 @@ export function warmingHandler(
         : warmingResponse(progress);
     if (request.method === "GET" && options.asset) return options.asset(request, path);
     return respond(errorResult(404, "not_found", "This request path does not exist."));
-  };
+  }
 }
 
 function content(schema: z.ZodType) {
@@ -398,12 +411,13 @@ export function createHandler(
   routes: readonly Route[] | RouteRunner | readonly RouteRunner[],
   options: HandlerOptions = {}
 ) {
+  const revision = options.revision ?? "unversioned";
   const preview = routeRunner([
     defineRoute({
       path: "/api/preview",
       summary: "Read the packaged revision and authenticated caller.",
       schema: z.strictObject({ revision: z.string().min(1), caller: z.string().min(1) }),
-      handle: ({ caller }) => ({ revision: options.revision ?? "unversioned", caller }),
+      handle: ({ caller }) => ({ revision, caller }),
     }),
   ]);
   const surfaces: readonly RouteRunner[] =
@@ -425,7 +439,8 @@ export function createHandler(
   const document = openApi([preview, ...surfaces].flatMap((runner) => runner.operations));
   const deadlineMs = options.deadlineMs ?? 4_000;
   return async (request: Request): Promise<Response> => {
-    if (new URL(request.url).pathname === healthPath) {
+    const path = new URL(request.url).pathname;
+    if (path === healthPath) {
       const health = options.health?.() ?? { state: "ready" };
       // A degraded service still serves, so the probe keeps it in rotation; a warming or
       // unavailable one does not.
@@ -445,8 +460,10 @@ export function createHandler(
         errorResult(401, "identity_required", "Sign in on the private network to use Activity.")
       );
     }
-    const url = new URL(request.url);
-    const path = url.pathname;
+    return withActivityRevision(await serve(request, path, caller), revision);
+  };
+
+  async function serve(request: Request, path: string, caller: string): Promise<Response> {
     if (request.method === "GET" && path === "/api" && options.guide) {
       return new Response(options.guide, {
         headers: { ...jsonHeaders, "Content-Type": "text/markdown; charset=utf-8" },
@@ -470,5 +487,5 @@ export function createHandler(
     // A read past its deadline gets 503 `busy` and a time to try again, never a bare 504.
     if (result.status === 504) return respond(overdueResult());
     return respond(result);
-  };
+  }
 }
