@@ -127,6 +127,7 @@ import {
   PUBLISH_ACK_WINDOW_MS,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
+  RESULT_CARRY_REASON_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -823,6 +824,9 @@ const PostHistoryPageLimit = ${POST_HISTORY_PAGE_LIMIT}
 // PATCH /api/v1/issues/{key} accept. Generated from ISSUE_TITLE_MAX in packages/contracts so the
 // server's refusal and the dashboard's title fields cannot drift apart.
 const IssueTitleMax = ${ISSUE_TITLE_MAX}
+
+// ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
+const ResultCarryReasonMax = ${RESULT_CARRY_REASON_MAX}
 
 // PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.

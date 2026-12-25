@@ -449,6 +449,9 @@ const PostHistoryPageLimit = 200
 // server's refusal and the dashboard's title fields cannot drift apart.
 const IssueTitleMax = 1000
 
+// ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
+const ResultCarryReasonMax = 300
+
 // PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's

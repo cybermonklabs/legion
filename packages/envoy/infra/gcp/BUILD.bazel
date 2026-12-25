@@ -257,7 +257,10 @@ go_test(
 _ROUTE_CHECK_PEERS = "TestRouteCheckPeers"
 
 _ROUTE_CHECK_SHARED_PARTS = {
-    "gcp_natslive_routecheck_log_test": ["TestRouteCheckLogs"],
+    "gcp_natslive_routecheck_log_test": [
+        "TestRouteCheckLogs",
+        "-test.parallel=8",
+    ],
     "gcp_natslive_routecheck_connections_test": [
         "TestRouteCheckConnections",
         "-test.parallel=4",
@@ -319,6 +322,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_PEERS]),
+        "-test.parallel",
+        "8",
     ],
     shared_inner = True,
     tools = ["clustered_hub"],
