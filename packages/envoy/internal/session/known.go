@@ -56,10 +56,11 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded bool        `json:"principal_recorded,omitempty"`
-	Scope             *KnownScope `json:"scope,omitempty"`
-	KeyThumbprint     string      `json:"key_thumbprint,omitempty"`
-	ProofHash         string      `json:"proof_hash,omitempty"`
+	PrincipalRecorded bool                     `json:"principal_recorded,omitempty"`
+	Scope             *KnownScope              `json:"scope,omitempty"`
+	KeyThumbprint     string                   `json:"key_thumbprint,omitempty"`
+	ProofHash         string                   `json:"proof_hash,omitempty"`
+	PendingMove       *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
 }
 
 type KnownScope struct {
@@ -132,6 +133,7 @@ func (k KnownSession) scopeProjects() []string {
 func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
 	k.KeyThumbprint, k.ProofHash = registration.KeyThumbprint, registration.ProofHash
+	k.PendingMove = registration.PendingMove
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
