@@ -128,6 +128,11 @@ jobs:
             base_checker=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/check-inventory.sh)
             head_checker=$(git ls-tree HEAD -- bazel/check-inventory.sh)
             if [[ -z "$base_checker" && -z "$head_checker" ]]; then
+              git -c protocol.version=2 fetch --no-tags --filter=blob:none origin "$GITHUB_WORKFLOW_SHA"
+              helpers=$(mktemp -d "$RUNNER_TEMP/ci-helpers.XXXXXXXX")
+              git archive "$GITHUB_WORKFLOW_SHA" .github/scripts/ci-selection-inputs.py \
+                .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh | tar -x -C "$helpers"
+              printf 'LEGION_CI_HELPER_ROOT=%s\n' "$helpers" >> "$GITHUB_ENV"
               echo '::notice::Skipping test inventory comparison because neither the pull request head nor its comparison base contains bazel/check-inventory.sh.'
               exit 0
             fi
@@ -145,7 +150,7 @@ jobs:
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
           # the step rather than selecting less.
-          shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+          shared=$(python3 "${LEGION_CI_HELPER_ROOT:-.}/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
           if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
             printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
             printf '//...\n' > "$selected"
@@ -172,7 +177,7 @@ jobs:
               --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
             # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
             # it: when the selection holds that program's rule, every test is affected.
-            run_under=$(python3 .github/scripts/ci-selection-inputs.py run-under "$TESTED_SHA")
+            run_under=$(python3 "${LEGION_CI_HELPER_ROOT:-.}/.github/scripts/ci-selection-inputs.py" run-under "$TESTED_SHA")
             runner_match=1
             if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
               sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
@@ -200,7 +205,7 @@ jobs:
         id: test-docker
         run: |
           set -euo pipefail
-          settings=$(bash bazel/tools/test-docker.sh start)
+          settings=$(bash "${LEGION_CI_HELPER_ROOT:-.}/bazel/tools/test-docker.sh" start)
           if [[ -z "$settings" ]]; then
             echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
             exit 1
@@ -213,7 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"
-          .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          bash "${LEGION_CI_HELPER_ROOT:-.}/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
           # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
@@ -249,7 +254,7 @@ jobs:
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
-        run: bash bazel/tools/test-docker.sh stop
+        run: bash "${LEGION_CI_HELPER_ROOT:-.}/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
         if: always()
@@ -259,7 +264,7 @@ jobs:
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
-            .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+            bash "${LEGION_CI_HELPER_ROOT:-.}/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
           fi
           # Keep the last Bazel invocation at bep.json even when a PR fails before it can test.
           if [[ ! -f "$BEP_DIR/bep.json" && -f "$BEP_DIR/build.json" ]]; then
