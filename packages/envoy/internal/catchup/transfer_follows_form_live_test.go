@@ -23,10 +23,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// transferredSet is a context whose registration activated a transfer, on a gate replica whose clock
-// is clock.
+// transferredSet is a context whose registration activated the transfer of key, on a gate replica
+// whose clock is clock.
 type transferredSet struct {
 	g       *gate
+	key     native.Transfer
 	c       *contextClient
 	clock   *collectionClock
 	request listenerwire.CatchupRegisterRequest
@@ -47,23 +48,24 @@ func activateDistinctSet(t *testing.T) transferredSet {
 	key := g.put(g.key(native.TransferOpen, transferID, ""))
 	c := r.contextOf(1, rigSession, 0)
 	answer, request := c.admit(c.registerRequest(betaTopic))
-	return transferredSet{g: g, c: c, clock: clock, request: request, result: g.activation(c, answer, key)}
+	return transferredSet{g: g, key: key, c: c, clock: clock, request: request, result: g.activation(c, answer, key)}
 }
 
 func TestAnActivationAnswersItsDescriptorAcceptedSet(t *testing.T) {
 	s := activateDistinctSet(t)
 	want := topicDigests(t, transferFollowed)
 	slices.Sort(want)
-	if s.result.Transfer == nil || !slices.Equal(s.result.Accepted, want) {
-		t.Fatalf("the activation answered transfer %+v and accepted %v, want its descriptor's %v", s.result.Transfer, s.result.Accepted, want)
+	if s.result.Transfer == nil || s.result.Place == nil || !slices.Equal(s.result.Accepted, want) {
+		t.Fatalf("the activation answered %s, want its transfer, its place and its descriptor's accepted %v", jsonText(t, s.result), want)
 	}
+	place := *s.result.Place
 	recovery := func(what string) {
 		t.Helper()
 		bucketBefore := s.g.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 		before := s.g.r.writer.Head(s.c.sid, s.c.ctx).Revision
 		recovered := admitted(t, what, s.c.registerWith(s.c.registerRequest(transferFollowed...)))
-		if !sameCommit(recovered.Commit, s.result.Commit) || !reflect.DeepEqual(recovered.Transfer, s.result.Transfer) || !slices.Equal(recovered.Accepted, want) {
-			t.Errorf("%s answered %+v, want the activation's transfer and accepted %v", what, recovered, want)
+		if !sameCommit(recovered.Commit, s.result.Commit) || !reflect.DeepEqual(recovered.Transfer, s.result.Transfer) || !at(recovered.Place, place) || !slices.Equal(recovered.Accepted, want) {
+			t.Errorf("%s answered %s, want the activation's transfer, its place %d and accepted %v", what, jsonText(t, recovered), place, want)
 		}
 		committedNothing(t, s.g.r, s.c, what, before, bucketBefore)
 	}
@@ -72,14 +74,14 @@ func TestAnActivationAnswersItsDescriptorAcceptedSet(t *testing.T) {
 	retry := s.request
 	retry.RequestID = newRequestID()
 	found := admitted(t, "the activation's retry after a follow", s.c.registerWith(retry))
-	if !sameCommit(found.Commit, s.result.Commit) || !reflect.DeepEqual(found.Transfer, s.result.Transfer) || !slices.Equal(found.Accepted, want) {
-		t.Errorf("the found registration answered %+v, want its original transfer and accepted %v", found, want)
+	if !sameCommit(found.Commit, s.result.Commit) || !reflect.DeepEqual(found.Transfer, s.result.Transfer) || !at(found.Place, place) || !slices.Equal(found.Accepted, want) {
+		t.Errorf("the found registration answered %s, want its original transfer, its place %d and accepted %v", jsonText(t, found), place, want)
 	}
 	s.c.unfollowed(betaTopic)
 	recovery("the recovery registration of the transferred set once it is followed again")
 	ordinary := admitted(t, "the ordinary replacement", s.c.registerWith(s.c.registerRequest(betaTopic)))
-	if ordinary.Transfer != nil || ordinary.Accepted != nil {
-		t.Errorf("the ordinary registration answered transfer %+v and accepted %v, want neither", ordinary.Transfer, ordinary.Accepted)
+	if ordinary.Transfer != nil || ordinary.Place != nil || ordinary.Accepted != nil {
+		t.Errorf("the ordinary registration answered %s, want no transfer, no place and no accepted", jsonText(t, ordinary))
 	}
 }
 
@@ -119,6 +121,11 @@ func TestATailCheckReturnsTheRegistrationSetOnlyWhenRequested(t *testing.T) {
 	s := activateDistinctSet(t)
 	want := topicDigests(t, transferFollowed)
 	slices.Sort(want)
+	slots, _ := slotRecord(t, s.g.r, s.c.sid)
+	if slots.Latch == nil {
+		t.Fatal("the activation left no latch in the session's slot record")
+	}
+	latch := *slots.Latch
 	for _, flag := range []*bool{nil, new(false), new(true)} {
 		request := listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: flag}
 		before := s.g.r.writer.Head(s.c.sid, s.c.ctx).Revision
@@ -139,15 +146,15 @@ func TestATailCheckReturnsTheRegistrationSetOnlyWhenRequested(t *testing.T) {
 			if answer.Registration.NewestChange != head.Value.Change.ID || !slices.Equal(answer.Registration.Follows, slices.Sorted(slices.Values(head.Value.Follows))) {
 				t.Errorf("the flagged tail check answered newest %q and follows %v, want %s and %v", answer.Registration.NewestChange, answer.Registration.Follows, head.Value.Change.ID, head.Value.Follows)
 			}
-			if answer.Registration.SessionTransfer != s.result.Transfer.ID {
-				t.Errorf("the flagged tail check answered session_transfer %q, want %s", answer.Registration.SessionTransfer, s.result.Transfer.ID)
+			if answer.Registration.SessionTransfer != latch.Transfer || !at(answer.Registration.SessionPlace, latch.Place) {
+				t.Errorf("the flagged tail check answered session_transfer %q at session_place %s, want the latch %+v", answer.Registration.SessionTransfer, jsonText(t, answer.Registration.SessionPlace), latch)
 			}
-			if !reflect.DeepEqual(answer.Registration.Transfer, s.result.Transfer) || !slices.Equal(answer.Registration.Accepted, want) {
-				t.Errorf("the flagged tail check answered %+v, want the activation's set %v", answer.Registration, want)
+			if !reflect.DeepEqual(answer.Registration.Transfer, s.result.Transfer) || !at(answer.Registration.Place, latch.Place) || !slices.Equal(answer.Registration.Accepted, want) {
+				t.Errorf("the flagged tail check answered %s, want the activation's transfer at place %d and its set %v", jsonText(t, answer.Registration), latch.Place, want)
 			}
 		} else {
-			if answer.Registration.RegistrationSet != nil || answer.Registration.NewestChange != "" || answer.Registration.Follows != nil || answer.Registration.Transfer != nil || answer.Registration.Accepted != nil || answer.Registration.SessionTransfer != "" {
-				t.Errorf("the unflagged tail check answered registration_set, transfer or accepted: %+v", answer.Registration)
+			if answer.Registration.RegistrationSet != nil || answer.Registration.NewestChange != "" || answer.Registration.Follows != nil || answer.Registration.Transfer != nil || answer.Registration.Place != nil || answer.Registration.Accepted != nil || answer.Registration.SessionTransfer != "" || answer.Registration.SessionPlace != nil {
+				t.Errorf("the unflagged tail check answered a field of the registration set: %s", jsonText(t, answer.Registration))
 			}
 			// The registration member is the result's last, so it runs from its key to the two braces
 			// that close the result and the answer.
@@ -162,8 +169,8 @@ func TestATailCheckReturnsTheRegistrationSetOnlyWhenRequested(t *testing.T) {
 	admitted(t, "the ordinary replacement", s.c.registerWith(s.c.registerRequest(betaTopic)))
 	ordinary := registeredTail(t, "the flagged ordinary tail check", requestTail(t, s.c, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)}))
 	current := s.g.r.writer.Head(s.c.sid, s.c.ctx).Value
-	if ordinary.Registration.RegistrationSet == nil || !*ordinary.Registration.RegistrationSet || ordinary.Registration.Transfer != nil || ordinary.Registration.Accepted != nil || ordinary.Registration.SessionTransfer != s.result.Transfer.ID || !slices.Equal(ordinary.Registration.Follows, slices.Sorted(slices.Values(current.Follows))) {
-		t.Errorf("the ordinary tail check answered transfer %+v and accepted %v, want neither", ordinary.Registration.Transfer, ordinary.Registration.Accepted)
+	if ordinary.Registration.RegistrationSet == nil || !*ordinary.Registration.RegistrationSet || ordinary.Registration.Transfer != nil || ordinary.Registration.Place != nil || ordinary.Registration.Accepted != nil || ordinary.Registration.SessionTransfer != latch.Transfer || !at(ordinary.Registration.SessionPlace, latch.Place) || !slices.Equal(ordinary.Registration.Follows, slices.Sorted(slices.Values(current.Follows))) {
+		t.Errorf("the ordinary tail check answered %s, want the latch %+v and none of transfer, place and accepted", jsonText(t, ordinary.Registration), latch)
 	}
 	putContextHold(t, s.g.r, s.c, listenerwire.CatchupContextHold{Replica: "1111111111111111", Attempt: "2222222222222222"}, 0)
 	revision := s.g.r.writer.Head(s.c.sid, s.c.ctx).Revision
