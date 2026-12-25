@@ -61,11 +61,6 @@ type intakeMessage struct {
 	work     func(context.Context)
 }
 
-func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
-	handling, abandon := context.WithCancel(context.Background())
-	return d.subscribeWith(handling, abandon, deliverSubject)
-}
-
 func (d *heldDurable) subscribeWith(handling context.Context, abandon context.CancelFunc, deliverSubject string) (*natsgo.Subscription, error) {
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,

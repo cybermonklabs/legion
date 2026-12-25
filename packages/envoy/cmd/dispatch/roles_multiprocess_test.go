@@ -1186,8 +1186,8 @@ var workerTakeovers = []workerTakeover{
 	{name: cireconcile.Lease},
 	{name: cireconcile.VerifyLease},
 	{name: "merge-window-reconcile", unitTest: "TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused"},
-	{name: "merge-window-github-readiness-repair", unitTest: "TestGitHubReadinessRepairsWhileCensusWaits"},
-	{name: "merge-window-github-readiness-sweep", unitTest: "TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage"},
+	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
+	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
@@ -2104,6 +2104,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",
 		"TestAPullRequestNoEventReachedGetsItsHeadRow",
+		"TestGitHubReadinessRepairsWhileCensusWaits",
+		"TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage",
 	}},
 	{job: jobMergeWindow, unitTests: []string{
 		"TestEventsRecomputeTouchedVerdicts",
@@ -2137,7 +2139,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobDeliveryResume, wait: 2 * time.Second, seed: (*workerAloneRig).seedResume, check: (*workerAloneRig).checkResume},
 	{job: jobRegistryPrune, wait: 2 * time.Second, seed: (*workerAloneRig).seedRegistry, check: (*workerAloneRig).checkRegistry},
 	{job: jobEventStoreMigrations, unitTests: []string{
-		"TestDispatchEventStore/TestDispatchAppliesTheEventStoreAtBoot",
+		"TestDispatchAppliesTheEventStoreAtBoot",
 		"TestRunTriesAgainUntilARunAppliesEveryMigration",
 		"TestRunStoresTheBootSnapshotAfterTheMigrations",
 	}},
@@ -4271,13 +4273,6 @@ func roleSweepProbesGone(ctx context.Context, database *store.Store, keys []stri
 	return set, nil
 }
 
-func roleSweepPassLogged(p *dispatchProcess, planted, deadline time.Time) bool {
-	return slices.ContainsFunc(p.logLines(leaseRan, "lease=suggestion-outcomes"), func(line string) bool {
-		at := workerLogTime(line)
-		return !at.Before(planted.Truncate(time.Millisecond)) && !at.After(deadline)
-	})
-}
-
 func waitRoleSweepProbe(t *testing.T, ctx context.Context, database *store.Store, p *dispatchProcess, name, key string, planted, deadline time.Time) {
 	t.Helper()
 	testwait.WithinPolling(t, time.Until(deadline), 20*time.Millisecond,
@@ -4286,7 +4281,7 @@ func waitRoleSweepProbe(t *testing.T, ctx context.Context, database *store.Store
 			if err != nil {
 				t.Fatalf("read expired key and spent proof %s: %v", key, err)
 			}
-			return gone[key] && roleSweepPassLogged(p, planted, deadline)
+			return gone[key] && roleSweepDeleter([]roleSweeper{{tag: name, proc: p}}, planted, deadline) != ""
 		})
 }
 

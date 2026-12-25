@@ -44,28 +44,15 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		cause := fmt.Sprintf("the read of the merge queue failed: %v", err)
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		tx, writeErr := duty.BeginFenced(writeCtx, r.pool, pgx.TxOptions{})
-		if writeErr != nil {
-			err = errors.Join(err, writeErr)
-			return
-		}
-		defer rollbackOnItsOwnContext(writeCtx, tx)
-		rows, writeErr := tx.Query(writeCtx, `
+		marked, writeErr := duty.CollectFenced(writeCtx, r.pool, pgx.RowTo[int], `
 			update pull_request_window_facts
 			set `+unreadSet("$2", "$3", "$5")+`,
 				queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
 			where repo = $1 and (queued or queue_request is not null)
 			returning number`,
 			repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue))
-		if writeErr == nil {
-			var marked []int
-			marked, writeErr = pgx.CollectRows(rows, pgx.RowTo[int])
-			for _, number := range marked {
-				cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
-			}
-		}
-		if writeErr == nil {
-			writeErr = tx.Commit(writeCtx)
+		for _, number := range marked {
+			cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
 		}
 		err = errors.Join(err, writeErr)
 	}()

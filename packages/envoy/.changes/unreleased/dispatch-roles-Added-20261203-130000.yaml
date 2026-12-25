@@ -31,10 +31,11 @@ body: |-
   `dispatchConnectionsPerPod` is 140 to match. A CI test lane needs 1,151
   connections, under CI's ceiling of 1,255, and the worker image's test Postgres allows 1,143. Each pass of the maintenance sweep and of the delivery resume
   starts no statement, round or send after one interval, and each delete of the four sweeps
-  removes at most 1,000 rows. A process that lost the lease of the merge window reconcile or of the
-  check states settler, or the hold of the Legion state intake, writes nothing more of that loop
-  once another process has taken it over: each of those writes checks a generation that the new
-  holder advances (`duty_lease_generations`). `envoy-infra`'s
+  removes at most 1,000 rows. Once another process has taken the lease of the merge window
+  reconcile or of the check states settler from a process that lost it, the old holder writes
+  nothing more of that loop, and an old holder of the Legion state intake's hold records no more
+  whole reads: each of those writes checks a generation that the new holder advances
+  (`duty_lease_generations`). `envoy-infra`'s
   `gcp:Dispatch` takes `roles`, a list of entries, each rendered as a Deployment of its own with
   its replica count or a HorizontalPodAutoscaler. The Deployment of the entry that runs `api`
   waits for each other entry's Deployment, so an apply makes the other entries' pods ready before

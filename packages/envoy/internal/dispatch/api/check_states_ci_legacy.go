@@ -5,14 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -122,24 +126,14 @@ func (c *checkStatesSettler) recordLegacyCIExpiry(ctx context.Context, computed 
 		expiry := expiries[pr.number]
 		givenUp := false
 		if !pr.isFormer && !expiry.latest.IsZero() {
-			rows, err := c.pool.Query(ctx, `
+			refused, err := duty.CollectFenced(ctx, c.pool, pgx.RowTo[bool], `
 				update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $3::timestamptz)
 				where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
 				returning coalesce(ci_gave_up_sha = head_sha, false)`, pr.rowRepo, pr.number, expiry.latest, head.sha)
 			if err != nil {
 				return err
 			}
-			for rows.Next() {
-				var refused bool
-				if err := rows.Scan(&refused); err != nil {
-					rows.Close()
-					return err
-				}
-				givenUp = givenUp || refused
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
+			givenUp = slices.Contains(refused, true)
 		}
 		if (pr.isFormer || expiry.multiKey || givenUp || c.currentHeadExpiry) && !expiry.earliest.IsZero() &&
 			(computed.expiresAt.IsZero() || expiry.earliest.Before(computed.expiresAt)) {

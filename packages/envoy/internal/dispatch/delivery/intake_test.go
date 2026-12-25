@@ -268,6 +268,11 @@ func loggedRecords(buffer *lockedBuffer) []map[string]any {
 
 type lockedBuffer = logtest.Buffer
 
+func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
+	handling, abandon := context.WithCancel(context.Background())
+	return d.subscribeWith(handling, abandon, deliverSubject)
+}
+
 func pathBaseForTest(workflowPath string) string {
 	if i := strings.LastIndex(workflowPath, "/"); i >= 0 {
 		return workflowPath[i+1:]
