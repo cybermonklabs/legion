@@ -149,8 +149,8 @@ function respond(url: URL): { status: number; body: unknown } {
       quietMinutes: 60,
       repeatWindow: { from, to },
       counts: empty
-        ? { total: 0, quiet: 0, unknown: 0 }
-        : { total: all ? 51 : 3, quiet: 1, unknown: 2 },
+        ? { total: 0, quiet: 0, unknown: 0, noTranscript: 0 }
+        : { total: all ? 51 : 3, quiet: 1, unknown: 2, noTranscript: 1 },
       hosts: empty
         ? []
         : [
@@ -265,7 +265,7 @@ try {
   assert.match(String(await roster(quiet.title)), /Quiet.*Checked through/s);
   assert.match(
     String(await roster(missing.title)),
-    /Unknown.*No file receipt.*Host import time unknown.*old-check.*Repeat count unknown/s
+    /Unknown.*No imported transcript.*No file receipt.*Host import time unknown.*old-check.*Repeat count unknown/s
   );
   assert.equal(
     await evaluate(

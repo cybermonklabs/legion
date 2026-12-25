@@ -49,6 +49,7 @@ export const fleetSchema = z.strictObject({
     total: z.int().nonnegative(),
     quiet: z.int().nonnegative(),
     unknown: z.int().nonnegative(),
+    noTranscript: z.int().nonnegative(),
   }),
   repeatWindow: windowSchema,
   hosts: z.array(

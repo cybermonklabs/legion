@@ -87,7 +87,7 @@ export function ActivityEvidence({
   cut: number;
   hostImport: Fleet["hosts"][number] | undefined;
 }) {
-  const { activity, fileThrough, state } = row;
+  const { activity, fileThrough, state, importHost } = row;
   const stale = fileThrough !== null && Date.parse(fileThrough) < cut;
   return (
     <>
@@ -99,6 +99,8 @@ export function ActivityEvidence({
           <>
             {activity.kind.replaceAll("_", " ")} · <Utc at={activity.at} />
           </>
+        ) : importHost === null ? (
+          "No imported transcript"
         ) : (
           "No activity recorded"
         )}

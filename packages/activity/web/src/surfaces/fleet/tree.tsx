@@ -19,11 +19,8 @@ interface TreeContext {
   reload: () => void;
 }
 
-const dollars = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 6,
-});
+const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const whole = new Intl.NumberFormat("en-US");
 
 function TreeMember({
   node,
@@ -128,13 +125,15 @@ function TreeLevel({
                 <div>
                   <h3>Recorded price estimate</h3>
                   <strong className="fleet-price">
-                    {first.spend.usd === null
-                      ? "No price recorded"
-                      : dollars.format(first.spend.usd)}
+                    {first.spend.usd === null ? (
+                      "No price recorded"
+                    ) : (
+                      <data value={first.spend.usd}>{dollars.format(first.spend.usd)}</data>
+                    )}
                   </strong>
                   <p>
-                    {first.spend.pricedMembers} of {first.spend.members} sessions priced ·{" "}
-                    {first.spend.responses} priced responses
+                    {whole.format(first.spend.pricedMembers)} of {whole.format(first.spend.members)}{" "}
+                    sessions priced · {whole.format(first.spend.responses)} priced responses
                   </p>
                   {first.spend.unread > 0 && (
                     <p className="fleet-evidence" data-stale>

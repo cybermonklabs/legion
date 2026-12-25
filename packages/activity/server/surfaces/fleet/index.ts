@@ -55,6 +55,7 @@ interface Counts {
   total: number;
   quiet: number;
   unknown: number;
+  noTranscript: number;
 }
 
 function snapshotFor(db: Database, read: SelectionRead): Snapshot {
@@ -166,7 +167,8 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
             const counts = db
               .query<Counts, Bindings>(`${roster} SELECT count(*) AS total,
             count(*) FILTER (WHERE activity_state = 'quiet') AS quiet,
-            count(*) FILTER (WHERE activity_state = 'unknown') AS unknown FROM roster`)
+            count(*) FILTER (WHERE activity_state = 'unknown') AS unknown,
+            count(*) FILTER (WHERE source_host IS NULL) AS noTranscript FROM roster`)
               .get(read.bindings)!;
             const hosts = hostRows(db, roster, read, snapshot);
             const participating = new Set(

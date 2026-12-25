@@ -257,6 +257,9 @@ function FleetView({ selection, setSelection, onWindowRead }: SurfaceProps) {
               </strong>
               {" · "}
               {first.counts.quiet} quiet · {first.counts.unknown} unknown
+              {first.counts.noTranscript > 0 && (
+                <> · {first.counts.noTranscript} with no imported transcript</>
+              )}
               {focused && <> · {first.receipt.label}</>}
             </p>
             <CoverageNotice receipt={first.receipt} />
