@@ -2,7 +2,8 @@
 /// INFRA-3570's brief (tasks-replace-steps-brief-md version 34), rule 13: "The receiver only hands
 /// over. ... A fixed number of workers reads and decides, one worker for one issue at a time, and one
 /// busy issue cannot take all of them. ... the receiver never waits for an issue's decision", and
-/// "Admission alone orders rank changes, slot grants, its pending work and controller notices". Three
+/// "Admission alone orders rank changes, slot grants, its pending work and controller notices";
+/// version 36: "A worker takes the run that has waited longest; rank orders only slot grants". Three
 /// issues P, Q and R, two workers (fewer than the issues that can be runnable at once). The receiver
 /// hands each event over as a run of its issue: one turn of that issue's worker, a read and its
 /// decisions. Agent slots are not modelled. README.md names each rule and property. RULES holds the
@@ -46,10 +47,17 @@ module task_pool {
     val mine = startable(st).select(r => r.issue == st.last.get(w))
     if (not(on("TURN")) and mine.length() > 0) mine else startable(st)
   }
-  /// ORDERED: one order decides which run a free worker starts, the order in which the receiver
-  /// handed the runs over (at the boot, admission's rank order). Without ORDERED the workers race for
-  /// issues and any candidate can start.
-  def orderedPick(st: State, w: int): Run = if (candidates(st, w).length() > 0) candidates(st, w)[0] else NO_RUN
+  /// ORDERED: one order decides which run a free worker starts; the workers do not race for issues.
+  /// Without ORDERED any candidate can start.
+  /// OLDEST (brief version 36, "Workers and rank"): that order is the time a run has waited: a worker
+  /// takes the run that has waited longest, and rank orders only slot grants. Without OLDEST (the
+  /// mutant) rank orders the worker queue: the oldest run of the highest-ranked issue first.
+  pure def rankOf(i: str): int = RANK.indices().fold(-1, (a, k) => if (RANK[k] == i) k else a)
+  def pickFirst(c: List[Run]): Run =
+    if (c.length() == 0) NO_RUN
+    else if (on("OLDEST")) c[0]
+    else c.foldl(NO_RUN, (a, r) => if (a.id < 0 or rankOf(r.issue) < rankOf(a.issue)) r else a)
+  def orderedPick(st: State, w: int): Run = pickFirst(candidates(st, w))
 
   pure def startRun(st: State, w: int, r: Run): State =
     { ...st, queue: st.queue.select(x => x != r), running: st.running.set(w, r) }
@@ -101,7 +109,7 @@ module task_pool {
     val fw = WORKERS.filter(w => free(st, w))
     val w = fw.fold(-1, (a, x) => if (a < 0 or x < a) x else a)
     val c = if (w >= 0) candidates(st, w) else []
-    val r = if (c.length() == 0) NO_RUN else if (on("ORDERED")) c[0] else c[c.length() - 1]
+    val r = if (c.length() == 0) NO_RUN else if (on("ORDERED")) pickFirst(c) else c[c.length() - 1]
     val busyW = WORKERS.filter(x => not(free(st, x)))
     val oldest = busyW.fold(-1, (a, x) => if (a < 0 or st.running.get(x).id < st.running.get(a).id) x else a)
     val st1 = if (r.id >= 0) startRun(st, w, r) else if (oldest >= 0) finishRun(st, oldest) else st
