@@ -1,0 +1,128 @@
+name: 'INFRA-7369: the targets that fail on main and need a GitHub runner, at 9d0c103c'
+permissions:
+  contents: read
+env:
+  HEAD_SHA: 9d0c103c869378c563800d4971f5640c8caffd62
+  BASE_SHA: 3f670058875b23225304324b64a540573f77a738
+jobs:
+  labels:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+        - name: launcher_test, 8 shards
+          labels: //packages/daemon/internal/launcher:launcher_test //packages/daemon/internal/launcher:launcher_test_shard_2 //packages/daemon/internal/launcher:launcher_test_shard_3 //packages/daemon/internal/launcher:launcher_test_shard_4 //packages/daemon/internal/launcher:launcher_test_shard_5 //packages/daemon/internal/launcher:launcher_test_shard_6 //packages/daemon/internal/launcher:launcher_test_shard_7 //packages/daemon/internal/launcher:launcher_test_shard_8
+          patch: ''
+        - name: 'launcher_test, 8 shards, with #13380''s patch'
+          labels: //packages/daemon/internal/launcher:launcher_test //packages/daemon/internal/launcher:launcher_test_shard_2 //packages/daemon/internal/launcher:launcher_test_shard_3 //packages/daemon/internal/launcher:launcher_test_shard_4 //packages/daemon/internal/launcher:launcher_test_shard_5 //packages/daemon/internal/launcher:launcher_test_shard_6 //packages/daemon/internal/launcher:launcher_test_shard_7 //packages/daemon/internal/launcher:launcher_test_shard_8
+          patch: '13380'
+        - name: five browser shards
+          labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2011 //packages/dispatch:e2e_full_shard_2059 //packages/dispatch:e2e_full_shard_2062 //packages/dispatch:e2e_full_shard_2162
+          patch: ''
+        - name: host_pulumilive_test
+          labels: //packages/envoy/infra/host:host_pulumilive_test
+          patch: ''
+    steps:
+    - name: Free disk space
+      run: 'sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+        df -h /
+
+        '
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.HEAD_SHA }}
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Name the head and its comparison base
+      run: "set -euo pipefail\nhead=$(git rev-parse HEAD)\n[[ \"$head\" == \"$HEAD_SHA\" ]] || { echo \"::error::checked out $head, want $HEAD_SHA\"; exit 1; }\ngit merge-base --is-ancestor \"$BASE_SHA\" \"$head\" || { echo \"::error::$BASE_SHA is not an ancestor of $head\"; exit 1; }\nprintf 'Testing %s against %s\\n' \"$head\" \"$BASE_SHA\"\n{\n  printf 'LEGION_BASE_SHA=%s\\n' \"$BASE_SHA\"\n  printf 'LEGION_BASE_KIND=pull-request\\n'\n  printf 'REGISTRY_MODE=head\\n'\n  printf 'REGISTRY_BASE_SHA=%s\\n' \"$BASE_SHA\"\n  printf 'REGISTRY_HEAD_SHA=%s\\n' \"$head\"\n  printf 'BEP_DIR=%s/bazel-bep\\n' \"$RUNNER_TEMP\"\n  printf 'TESTED_SHA=%s\\n' \"$head\"\n} >> \"$GITHUB_ENV\"\n"
+    - name: 'Apply #13380''s patch, for the job that names it'
+      if: matrix.patch == '13380'
+      env:
+        PATCH: "diff --git a/bazel/go/BUILD.bazel b/bazel/go/BUILD.bazel\nindex 6f7831abd076..facfd319e807 100644\n--- a/bazel/go/BUILD.bazel\n+++ b/bazel/go/BUILD.bazel\n@@ -135,6 +135,13 @@ go_test(\n     shared_inner = True,\n )\n \n+go_test(\n+    name = \"case_cap_reexec_test\",\n+    size = \"small\",\n+    srcs = [\"testdata/case_cap_reexec_test.go\"],\n+    deps = [\"//packages/envoy/testwait\"],\n+)\n+\n sh_test(\n     name = \"shard_partition_check_test\",\n     size = \"small\",\ndiff --git a/bazel/go/testdata/case_cap_reexec_test.go b/bazel/go/testdata/case_cap_reexec_test.go\nnew file mode 100644\nindex 000000000000..b5d47a114ffe\n--- /dev/null\n+++ b/bazel/go/testdata/case_cap_reexec_test.go\n@@ -0,0 +1,56 @@\n+package reexec\n+\n+import (\n+\t\"os\"\n+\t\"os/exec\"\n+\t\"testing\"\n+\n+\t\"github.com/sjawhar/envoy/testwait\"\n+)\n+\n+const roleEnv = \"CASE_CAP_REEXEC_ROLE\"\n+\n+func TestMain(m *testing.M) {\n+\tif os.Getenv(roleEnv) != \"\" {\n+\t\tos.Exit(testwait.Run(m))\n\
+          +\t}\n+\texe, err := os.Executable()\n+\tif err != nil {\n+\t\tpanic(err)\n+\t}\n+\trun := exec.Command(exe, os.Args[1:]...)\n+\trun.Stdout, run.Stderr = os.Stdout, os.Stderr\n+\trun.Env = append(os.Environ(), roleEnv+\"=run\")\n+\tif err := run.Run(); err != nil {\n+\t\tif exit, ok := err.(*exec.ExitError); ok {\n+\t\t\tos.Exit(exit.ExitCode())\n+\t\t}\n+\t\tpanic(err)\n+\t}\n+\tos.Exit(0)\n+}\n+\n+func TestRunsInTheReexecutedCopy(t *testing.T) {\n+\tif got := os.Getenv(roleEnv); got != \"run\" {\n+\t\tt.Fatalf(\"%s=%q, want run\", roleEnv, got)\n+\t}\n+}\n+\n+func TestHelperSharesTheRunsOutput(t *testing.T) {\n+\texe, err := os.Executable()\n+\tif err != nil {\n+\t\tt.Fatal(err)\n+\t}\n+\thelper := exec.Command(exe, \"-test.run=^TestHelperBody$\")\n+\thelper.Stdout, helper.Stderr = os.Stdout, os.Stderr\n+\thelper.Env = append(os.Environ(), roleEnv+\"=helper\")\n+\tif err := helper.Run(); err != nil {\n+\t\tt.Fatalf(\"helper: %v\", err)\n+\t}\n+}\n+\n+func TestHelperBody(t *testing.T)\
+          \ {\n+\tif os.Getenv(roleEnv) != \"helper\" {\n+\t\tt.Skip(\"runs only as the helper\")\n+\t}\n+}\ndiff --git a/patches/rules_go-case-cap.patch b/patches/rules_go-case-cap.patch\nindex 7d3d97f5165b..c9d58ece4eab 100644\n--- a/patches/rules_go-case-cap.patch\n+++ b/patches/rules_go-case-cap.patch\n@@ -1,8 +1,22 @@\n diff --git a/go/tools/builders/generate_test_main.go b/go/tools/builders/generate_test_main.go\n-index 0326b3b..a5ead1c 100644\n+index 0326b3b..909a544 100644\n --- a/go/tools/builders/generate_test_main.go\n +++ b/go/tools/builders/generate_test_main.go\n-@@ -166,7 +166,7 @@ func main() {\n+@@ -132,6 +132,13 @@ var examples = []testing.InternalExample{\n+ {{end}}\n+ }\n+ \n++type caseFrameDeps struct{ testdeps.TestDeps }\n++\n++func (d caseFrameDeps) ImportPath() string {\n++\tbzltestutil.EndCaseFraming()\n++\treturn d.TestDeps.ImportPath()\n++}\n++\n+ func testsInShard() []testing.InternalTest {\n+ \ttotalShards, err := strconv.Atoi(os.Getenv(\"TEST_TOTAL_SHARDS\"\
+          ))\n+ \tif err != nil || totalShards <= 1 {\n+@@ -166,7 +173,7 @@ func main() {\n  \t_ = os.Unsetenv(\"GO_TEST_RUN_FROM_BAZEL\")\n  \n  \tif bzltestutil.ShouldWrap() {\n@@ -11,10 +25,12 @@ index 0326b3b..a5ead1c 100644\n  \t\texitCode := 0\n  \t\tif xerr, ok := err.(*exec.ExitError); ok {\n  \t\t\texitCode = xerr.ExitCode()\n-@@ -193,6 +193,7 @@ func main() {\n+@@ -192,7 +199,8 @@ func main() {\n+ \t\ttestdeps.CoverMarkProfileEmittedFunc = cfile.MarkProfileEmitted\n  \t{{end}}\n  \n- \tm := testing.MainStart(testdeps.TestDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)\n+-\tm := testing.MainStart(testdeps.TestDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)\n++\tm := testing.MainStart(caseFrameDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)\n +\tbzltestutil.ForceCaseFraming()\n  \n  \tif filter := os.Getenv(\"TESTBRIDGE_TEST_ONLY\"); filter != \"\" {\n@@ -86,10 +102,10 @@ index 0000000..49f9872\n +}\n diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go\n\
+          \ new file mode 100644\n-index 0000000..bc3bc13\n+index 0000000..559d986\n --- /dev/null\n +++ b/go/tools/bzltestutil/casecap.go\n-@@ -0,0 +1,182 @@\n+@@ -0,0 +1,187 @@\n +package bzltestutil\n +\n +import (\n@@ -260,18 +276,23 @@ index 0000000..bc3bc13\n +func (framedVerbosity) Set(string) error { return nil }\n +func (framedVerbosity) IsBoolFlag() bool { return true }\n +\n++const caseFrameEnv = \"GO_TEST_CASE_FRAME\"\n++\n +// Set the testing flag before user TestMain, and reserve it even when TestMain parses flags.\n +func ForceCaseFraming() {\n-+\tif os.Getenv(\"LEGION_GO_CASE_FRAME\") != \"1\" {\n++\tif os.Getenv(caseFrameEnv) != \"1\" {\n +\t\treturn\n +\t}\n-+\tos.Unsetenv(\"LEGION_GO_CASE_FRAME\")\n +\tf := flag.Lookup(\"test.v\")\n +\tif err := f.Value.Set(\"test2json\"); err != nil {\n +\t\tpanic(err)\n +\t}\n +\tf.Value = framedVerbosity{f.Value}\n +}\n++\n++func EndCaseFraming() {\n++\tos.Unsetenv(caseFrameEnv)\n++}\n diff --git a/go/tools/bzltestutil/casecap_test.go\
+          \ b/go/tools/bzltestutil/casecap_test.go\n new file mode 100644\n index 0000000..1552de2\n@@ -421,7 +442,7 @@ index b1d8fc4..e274288 100644\n  \tif c.mode&Timestamp != 0 {\n  \t\tt := time.Now()\n diff --git a/go/tools/bzltestutil/wrap.go b/go/tools/bzltestutil/wrap.go\n-index e2079fc..3de5032 100644\n+index e2079fc..c12c14a 100644\n --- a/go/tools/bzltestutil/wrap.go\n +++ b/go/tools/bzltestutil/wrap.go\n @@ -72,6 +72,7 @@ type streamMerger struct {\n@@ -578,12 +599,12 @@ index e2079fc..3de5032 100644\n  \tcmd := exec.Command(exePath, args...)\n  \tcmd.Env = append(os.Environ(), \"GO_TEST_WRAP=0\")\n +\tif record != \"\" {\n-+\t\t// The generated child consumes the framing request before calling TestMain. No\n++\t\t// The generated child consumes the framing request when its tests start. No\n +\t\t// subprocess of a test may inherit the output path or arm another observation.\n-+\t\tcmd.Env = append(cmd.Env, \"LEGION_GO_CASE_RECORD=\", \"LEGION_GO_CASE_FRAME=\",\n++\t\tcmd.Env\
+          \ = append(cmd.Env, \"LEGION_GO_CASE_RECORD=\", caseFrameEnv+\"=\",\n +\t\t\t\"LEGION_GO_CASE_EVENTS=\", \"LEGION_GO_CASE_EVENT_PACKAGE=\")\n +\t\tif !list && !native {\n-+\t\t\tcmd.Env = append(cmd.Env, \"LEGION_GO_CASE_FRAME=1\")\n++\t\t\tcmd.Env = append(cmd.Env, caseFrameEnv+\"=1\")\n +\t\t}\n +\t}\n  \t// On Windows, any current directory value longer than MAX_PATH(260 chars)\n"
+      run: 'set -euo pipefail
+
+        printf ''%s\n'' "$PATCH" > "$RUNNER_TEMP/13380.diff"
+
+        git apply "$RUNNER_TEMP/13380.diff"
+
+        git status --short
+
+        '
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'false'
+        host-go: 'true'
+        export-go-env: 'true'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Stage the base files used by sandboxed tests
+      run: 'set -euo pipefail
+
+        snapshots="$RUNNER_TEMP/change-base"
+
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+
+        printf ''LEGION_BASE_SNAPSHOTS=%s\n'' "$snapshots" >> "$GITHUB_ENV"
+
+        '
+    - name: Write this job's labels
+      env:
+        LABELS: ${{ matrix.labels }}
+      run: 'set -euo pipefail
+
+        tr '' '' ''\n'' <<< "$LABELS" | sed ''/^$/d'' > "$RUNNER_TEMP/labels.txt"
+
+        printf ''This job runs %s labels:\n'' "$(wc -l < "$RUNNER_TEMP/labels.txt")"
+
+        cat "$RUNNER_TEMP/labels.txt"
+
+        '
+    - name: Locate Bazel test reports
+      run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+    - name: Start isolated test Docker
+      id: test-docker
+      run: "set -euo pipefail\nsettings=$(bash bazel/tools/test-docker.sh start)\nif [[ -z \"$settings\" ]]; then\n  echo '::error::The GitHub runner did not start the isolated test Docker.' >&2\n  exit 1\nfi\nprintf '%s\\n' \"$settings\" >> \"$GITHUB_ENV\"\nnet=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< \"$settings\")\n[[ -n \"$net\" ]] || { echo '::error::the setup names no LEGION_TEST_NET_CGROUP'; exit 1; }\nprintf 'build --sandbox_writable_path=/sys/fs/cgroup%s\\n' \"$net\" >> \"$HOME/.bazelrc\"\n"
+    - name: Build and test
+      timeout-minutes: 280
+      run: "set -euo pipefail\nmkdir -p \"$BEP_DIR\"\nbazel_flags=(--config=ci --remote_download_minimal\n  --skip_incompatible_explicit_targets\n  \"--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA\"\n  \"--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND\"\n  \"--repo_env=REGISTRY_MODE=$REGISTRY_MODE\"\n  \"--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA\"\n  \"--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA\"\n  \"--build_metadata=COMMIT_SHA=$TESTED_SHA\"\n  --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)\nbazel test \"${bazel_flags[@]}\" --keep_going --target_pattern_file=\"$RUNNER_TEMP/labels.txt\" --build_tests_only --nocache_test_results \\\n  --test_timeout=60,300,900,4200 \\\n  --build_event_json_file=\"$BEP_DIR/bep.json\" \\\n  --execution_log_compact_file=\"$BEP_DIR/test-exec.binpb.zst\"\n"
+    - name: Stop isolated test Docker
+      if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+      run: bash bazel/tools/test-docker.sh stop
+    - name: Collect test reports
+      if: always()
+      continue-on-error: true
+      timeout-minutes: 4
+      run: "set -euo pipefail\nexport BEP_DIR=\"$RUNNER_TEMP/bazel-bep\"\n# Run after a failure or step timeout as well as after a successful Bazel exit.\nif [[ -s \"$RUNNER_TEMP/oom-kills-before\" ]]; then\n  .github/scripts/ci-oom-kills.sh \"$RUNNER_TEMP/oom-kills-before\" > \"$BEP_DIR/oom-kills.json\"\nfi\n# Keep the last Bazel invocation at bep.json even when a PR fails before it can test.\nif [[ ! -f \"$BEP_DIR/bep.json\" && -f \"$BEP_DIR/build.json\" ]]; then\n  mv -- \"$BEP_DIR/build.json\" \"$BEP_DIR/bep.json\"\nfi\n[[ -f \"$BEP_DIR/bep.json\" ]] || exit 0\n[[ -s \"$RUNNER_TEMP/testlogs-path\" ]] || exit 0\nTESTLOGS=$(<\"$RUNNER_TEMP/testlogs-path\")\nexport TESTLOGS\npython3 - <<'PY'\nimport hashlib\nimport http.client\nimport json\nimport os\nimport re\nimport shutil\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\nfrom urllib.parse import unquote, urlsplit\n\ndest = Path(os.environ['BEP_DIR'])\ntestlogs = Path(os.environ['TESTLOGS']).resolve()\nreports\
+        \ = {'test.log', 'test.xml'}\ncache_uri = re.compile(r'bytestream://127\\.0\\.0\\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')\n\ndef copy_cached_report(uri, report):\n    match = cache_uri.fullmatch(uri)\n    if not match:\n        return False\n    digest, size = match.groups()\n    cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)\n    report.parent.mkdir(parents=True, exist_ok=True)\n    partial = report.with_suffix('.part')\n    try:\n        cache.request('GET', f'/cas/{digest}')\n        with cache.getresponse() as response:\n            if response.status != 200:\n                print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')\n                return False\n            with partial.open('wb') as output:\n                shutil.copyfileobj(response, output)\n        with partial.open('rb') as output:\n            actual = hashlib.file_digest(output, 'sha256').hexdigest()\n        if partial.stat().st_size != int(size) or actual\
+        \ != digest:\n            raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')\n        partial.replace(report)\n        return True\n    finally:\n        cache.close()\n        partial.unlink(missing_ok=True)\n\nfailed = set()\nattempts = []\nwith (dest / 'bep.json').open() as events:\n    for line in events:\n        try:\n            event = json.loads(line)\n        except json.JSONDecodeError:\n            if line.endswith('\\n'):\n                raise\n            print('::warning::Bazel stopped before it wrote the last build event.')\n            break\n        summary = event.get('testSummary')\n        if summary and summary.get('overallStatus') != 'PASSED':\n            failed.add(event['id']['testSummary']['label'])\n        result = event.get('testResult')\n        if result:\n            attempts.append((event['id']['testResult'], result))\n\ndef collect(entry):\n    identity, result = entry\n    label = identity['label']\n    package, sep, target\
+        \ = label.removeprefix('//').partition(':')\n    relative = Path(package) / target\n    if (not label.startswith('//') or not sep or not target\n        or relative.is_absolute() or '..' in relative.parts):\n        return\n    logs = (testlogs / relative).resolve()\n    if not logs.is_relative_to(testlogs):\n        return\n    failed_attempt = label in failed or result.get('status') != 'PASSED'\n    root = dest / ('failed-tests' if failed_attempt else 'test-reports')\n    run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))\n    if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):\n        return\n    # Only the first unsharded attempt uses the historical unsuffixed path.\n    suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()\n    for output in result.get('testActionOutput', []):\n        name = output.get('name')\n        if name not in reports or (name == 'test.log'\
+        \ and not failed_attempt):\n            continue\n        uri = output.get('uri', '')\n        report = root / relative / suffix / name\n        parsed = urlsplit(uri)\n        if parsed.scheme == 'file' and not parsed.netloc:\n            source = Path(unquote(parsed.path)).resolve()\n            if source.is_relative_to(logs) and source.is_file():\n                report.parent.mkdir(parents=True, exist_ok=True)\n                shutil.copyfile(source, report)\n                continue\n        if not copy_cached_report(uri, report):\n            print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')\n\n# Fetch independent XML blobs concurrently without downloading passing logs.\nwith ThreadPoolExecutor(max_workers=12) as workers:\n    for _ in workers.map(collect, attempts):\n        pass\nPY\n"
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: bazel-bep-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: warn
+'on':
+  push:
+    branches:
+    - legion/INFRA-7369-scratch-ci4
+concurrency:
+  group: infra-7369-scratch-ci4
+  cancel-in-progress: true
