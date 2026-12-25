@@ -395,7 +395,11 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 
 func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create CreateFunc, operation Operation) (Selection, error) {
 	record := sel.Record.clone()
-	record.Op = &Op{Kind: OpCreate, Owner: n.cfg.Owner, Candidate: FreshName(n.cfg.Prefix(sel.Logical)), Native: start.Native, CreateWithin: n.cfg.CreateBound, ReservedAt: n.cfg.Now()}
+	candidate := FreshName(n.cfg.Prefix(sel.Logical))
+	if operation == OperationMissingCurrent {
+		candidate = sel.Record.Current
+	}
+	record.Op = &Op{Kind: OpCreate, Owner: n.cfg.Owner, Candidate: candidate, Native: start.Native, CreateWithin: n.cfg.CreateBound, ReservedAt: n.cfg.Now()}
 	record.Start = start.Seq
 	next, err := n.write(ctx, sel, record)
 	if err != nil {
