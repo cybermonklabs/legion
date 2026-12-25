@@ -410,6 +410,11 @@ if [ -s "$scratch/test-case-problems" ]; then
   done < "$scratch/test-case-problems"
   failed=1
 fi
+for kind in size case; do
+  while IFS= read -r warning; do
+    echo "::warning::test $kind ratchet: $warning"
+  done < "$scratch/test-$kind-warnings"
+done
 if [ -f "$scratch/deadline-problems" ]; then
   failed=1
 fi
