@@ -110,7 +110,7 @@ func dropActivationLatch(t *testing.T) droppedLatch {
 func dropActivationLatchWith(t *testing.T, hooks catchup.Hooks) droppedLatch {
 	t.Helper()
 	r := newRig(t, rigConfig{})
-	g, reads := startSightingsWith(t, r, 0, hooks)
+	g, reads := startSightingsWith(t, r, 0, replicaConfig{hooks: hooks})
 	transferID := id.New()
 	history := moved(t, transferID)
 	g.histories.Set(rigSession, history)
