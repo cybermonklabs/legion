@@ -1850,12 +1850,11 @@ function report(): number {
       `| ${cell.id} | ${cell.plan} | ${stored.server.label} ${stored.server.commit.slice(0, 12)} | ${[...new Set(stored.reads.map((read) => `${read.client.label} ${read.client.version}`))].join(", ")} | ${stored.delay_ms} | ${stored.fault ?? ""} | ${stored.reads.map((read) => read.code).join(", ")} | ${stored.reads.map((read) => read.wall_ms).join(", ")} | ${github.join(", ")} | ${verdict} |`
     );
   }
+  for (const name of cases) if (!unrun.has(name)) reportCase(name);
   const controls = negativeControls(manifest);
   for (const control of controls) {
     if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);
   }
-  for (const name of cases) if (!unrun.has(name)) reportCase(name);
-  if (controls.length > 0) reportCase("c8");
   writeJson(join(evidenceDir, "summary.json"), {
     cells: rows,
     control_delay_ms: controlDelayMs,

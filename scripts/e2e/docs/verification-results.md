@@ -27,6 +27,8 @@ DATABASE_URL='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
 ```
 
 Set `VERIFICATION_RESULTS_E2E_CASES` to a comma-separated list to run only named cases.
+It is for a direct run.
+A build Job holds a run to the `Cases:` field above, and the client takes that name through `--env`, since no step owns it: such a Job renders, runs, and then ends with no verdict and exit 3, naming each case the run left out ([Script steps](daemon-go-job.md#script-steps)).
 `DISPATCH_BIN` and `VERIFICATION_RESULTS_E2E_DISPATCH_CLI` can select a prebuilt server or another checkout's command for a control.
 A server that gives a body trailer precedence over an eligible title key must fail the first attribution case.
 The script prints the retained log directory on failure.
