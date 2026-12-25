@@ -593,6 +593,61 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE XX001", corrupt.name, pgErr)
 		}
 	}
+	t.Run("task run refill isolates unreadable text", func(t *testing.T) {
+		db := storetest.Open(t)
+		earlier := seedDocument(t, db, "COR", "COR-1", 1, "first-plan")
+		later := seedDocument(t, db, "COR", "COR-1", 1, "second-plan")
+		if later < earlier {
+			earlier, later = later, earlier
+		}
+		const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+		for number := 1; number <= 4; number++ {
+			insertWholeVersion(t, db, earlier, number, task, 1)
+		}
+		insertWholeVersion(t, db, earlier, 5, "é\n\n"+task, 1)
+		insertWholeVersion(t, db, later, 1, task, 1)
+		insertWholeVersion(t, db, later, 2, task, 1)
+		convertToDelta(t, db, later, 1, task, task)
+		shapeSum := sha256.Sum256([]byte(task))
+		plantDelta(t, db, earlier, 2, 3, `{}`, shapeSum[:], len(task))
+		invalidUTF8 := []byte{0xc3}
+		encodingSum := sha256.Sum256(invalidUTF8)
+		plantDelta(t, db, earlier, 4, 5, `[[0,1]]`, encodingSum[:], len(invalidUTF8))
+		for _, corrupt := range []struct {
+			version int
+			code    string
+		}{{2, "XX001"}, {4, "22021"}} {
+			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !store.ReadSQLState(err).Is(corrupt.code) {
+				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
+			}
+		}
+		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("XX001", "22021") {
+			t.Fatalf("strict fill wrote %d versions and returned %v, want no writes and a reconstruction error", written, err)
+		}
+		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
+			t.Fatalf("tolerant fill wrote %d versions and returned %v, want five readable versions", written, err)
+		}
+		for _, document := range []struct {
+			id, want string
+		}{
+			{earlier, `[{"review": 1}, null, {"review": 3}, null, {"review": 5}]`},
+			{later, `[{"review": 1}, {"review": 1}]`},
+		} {
+			var got string
+			if err := db.Pool.QueryRow(ctx, `
+				select jsonb_agg(f.task_run_starts order by v.number)::text
+				from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+				where v.artifact_id = $1`, document.id).Scan(&got); err != nil || got != document.want {
+				t.Errorf("document %s starts = %s, want %s: %v", document.id, got, document.want, err)
+			}
+		}
+		if _, err := db.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
+			t.Fatalf("remove the column to test an unrelated database error: %v", err)
+		}
+		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("42703") {
+			t.Fatalf("fill without the column wrote %d versions and returned %v, want undefined column", written, err)
+		}
+	})
 }
 
 func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {

@@ -56,7 +56,12 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		var formID string
 		if migration.Name == taskRunStartsMigration {
 			t.Run("task run starts migration yields to an open form read", func(t *testing.T) {
-				formID = requireTaskRunStartsMigrationDoesNotQueue(t, read, migration)
+				formID = seedVersionFormForLockTest(t, read)
+				locking := read.locking
+				locking.Timeout = time.Minute
+				requireTaskRunStartsMigrationDoesNotQueue(t, read, formID, func(ctx context.Context, tx pgx.Tx) error {
+					return locking.Exec(ctx, tx, migration, read.Pool.Config().BeforeConnect)
+				})
 			})
 		}
 		if err := read.MigrateThrough(ctx, migration.Version); err != nil {
@@ -67,6 +72,27 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			if err := read.Pool.QueryRow(ctx, `select task_run_starts is null from artifact_version_forms where version_id = $1`, formID).Scan(&empty); err != nil || !empty {
 				t.Errorf("read the new column on the existing form: null=%t, err=%v", empty, err)
 			}
+			t.Run("task run starts rollback yields to an open form read", func(t *testing.T) {
+				if migration.Down == "" {
+					t.Fatal("the task run starts migration has no rollback")
+				}
+				requireTaskRunStartsMigrationDoesNotQueue(t, read, formID, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `set local lock_timeout = '1min'`); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, migration.Down)
+					return err
+				})
+				if err := pgx.BeginFunc(t.Context(), read.Pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), migration.Down)
+					return err
+				}); err != nil {
+					t.Fatalf("apply the rollback after the reader releases its lock: %v", err)
+				}
+				if _, err := read.Pool.Exec(t.Context(), `select task_run_starts from artifact_version_forms`); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+					t.Fatalf("read the rollback's removed column: %v, want undefined column", err)
+				}
+			})
 		}
 	}
 
@@ -188,7 +214,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	}
 }
 
-func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, migration pgmigrate.Migration) string {
+func seedVersionFormForLockTest(t *testing.T, store *Store) string {
 	t.Helper()
 	ctx := t.Context()
 	var formID string
@@ -199,6 +225,12 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, migra
 		returning version_id::text`).Scan(&formID); err != nil {
 		t.Fatalf("seed the version form before the migration: %v", err)
 	}
+	return formID
+}
+
+func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formID string, execute func(context.Context, pgx.Tx) error) {
+	t.Helper()
+	ctx := t.Context()
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -224,8 +256,6 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, migra
 		t.Fatalf("reader %d does not hold the form table: held=%t, err=%v", holderPID, held, err)
 	}
 
-	locking := store.locking
-	locking.Timeout = time.Minute
 	attempt, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +267,7 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, migra
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
-		finished <- locking.Exec(probeCtx, attempt, migration, store.Pool.Config().BeforeConnect)
+		finished <- execute(probeCtx, attempt)
 	}()
 	defer func() {
 		cancel()
@@ -271,7 +301,6 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, migra
 	if err := observer.QueryRow(probeCtx, readForm, formID).Scan(&freshID); err != nil || freshID != formID {
 		t.Fatalf("read form %s while the original reader remains open: read %q, err=%v", formID, freshID, err)
 	}
-	return formID
 }
 
 func versionFormSet(t *testing.T) []pgmigrate.Migration {
