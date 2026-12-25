@@ -91,6 +91,24 @@ tool_harness_test(
 )
 
 harness_test(
+    name = "daemon_go_job_fixtures_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "daemon_go_job_fixtures_test",
+    ],
+    data = [
+        "daemon-go-job-fixtures.py",
+        "daemon_go_job_fixtures_test.py",
+        "daemon_go_job_test_selection.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
+    ],
+)
+
+harness_test(
     name = "go_caches_test",
     size = "small",
     src = "go-caches.test.sh",
