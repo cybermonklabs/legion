@@ -107,6 +107,13 @@ func TestAStopWhileAStartWaitsAtThePodsGateLeavesTheStartUnlaunched(t *testing.T
 type leavesAfterTheLaunchCheck struct {
 	*memStore
 	leave bool
+	retro bool
+}
+
+func (s *leavesAfterTheLaunchCheck) AdmitTry(ctx context.Context, token claim.Token) (TryFacts, error) {
+	facts, err := s.memStore.AdmitTry(ctx, token)
+	facts.RetainedPhaseRetro = s.retro
+	return facts, err
 }
 
 func (s *leavesAfterTheLaunchCheck) CheckLaunch(ctx context.Context, c Claim) error {
@@ -130,10 +137,14 @@ func TestAnIssueThatLeftTheWorkflowAfterTheLaunchCheckLaunchesNothing(t *testing
 	for _, tc := range []struct {
 		name   string
 		leave  bool
+		held   bool
+		retro  bool
 		starts int
 	}{
-		{"the issue moves to backlog after the launch check", true, 0},
-		{"the control: the issue stays in the workflow", false, 1},
+		{"the issue moves to backlog after the launch check", true, false, false, 0},
+		{"the control: the issue stays in the workflow", false, false, false, 1},
+		{"the issue moves to backlog while the claim holds a task whose step still stands", true, true, false, 1},
+		{"the issue moves to backlog while the store keeps a retro opened after the close", true, false, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -141,15 +152,24 @@ func TestAnIssueThatLeftTheWorkflowAfterTheLaunchCheckLaunchesNothing(t *testing
 			h := newBareHarness(t)
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
-			h.deps.Store = &leavesAfterTheLaunchCheck{memStore: h.store, leave: tc.leave}
-			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			h.deps.Store = &leavesAfterTheLaunchCheck{memStore: h.store, leave: tc.leave, retro: tc.retro}
+			c := queuedClaim()
+			if tc.held {
+				c.Pending = &Delivery{ID: "outbox:47", Task: "test the change", Phase: startOfPhase.Phase, Generation: startOfPhase.Generation}
+			}
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
-			h.start(queuedClaim())
+			if c.Pending != nil {
+				if err := h.store.PutDelivery(h.ctx, testToken, *c.Pending); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.start(c)
 
 			_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 			h.wantStarts(testToken, tc.starts)
-			if got := h.claim(); tc.leave && (got.State != StateQueued || got.Locator != nil) {
+			if got := h.claim(); tc.starts == 0 && (got.State != StateQueued || got.Locator != nil) {
 				t.Fatalf("after the launch over the issue that left the workflow the claim is %s with process %+v, want it queued with none",
 					got.State, got.Locator)
 			}
@@ -172,6 +192,40 @@ func TestASpecialStartOfAnIssueStillInTheWorkflowLaunchesWhateverItsSpecialReadA
 		t.Fatalf("the retro's start on an issue still in the workflow answered %v, want it launched", err)
 	}
 	h.wantStarts(testToken, 1)
+}
+
+func TestASpecialStartWhoseIssueLeftTheWorkflowAfterTheLaunchCheckLaunchesOnlyWhileItsOwnRecordHolds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		holds  bool
+		starts int
+	}{
+		{"its own record no longer holds", false, 0},
+		{"the control: its own record holds", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			h.deps.LeftWorkflow = func(status string) bool { return status != "in_progress" }
+			h.deps.SpecialStartHolds = func(context.Context, string, claim.Token, StartWork) (bool, error) { return tc.holds, nil }
+			h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
+			h.deps.Store = &leavesAfterTheLaunchCheck{memStore: h.store, leave: true}
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queuedClaim())
+			start := StartWork{Fence: StartFence{Role: claim.RoleImplementer, Special: StartRetro, RetroRun: 1}}
+			err := h.handle(RequestSpawn{Claim: testToken, Start: start, From: WorkflowLaunch(7)})
+			switch {
+			case tc.starts == 0 && !errors.Is(err, ErrStartLeft):
+				t.Fatalf("the retro's start over the issue that left the workflow after the launch check answered %v, want the gate's ErrStartLeft", err)
+			case tc.starts > 0 && err != nil:
+				t.Fatalf("the retro's start over the issue that left the workflow after the launch check answered %v, want it launched", err)
+			}
+			h.wantStarts(testToken, tc.starts)
+		})
+	}
 }
 
 // A person's retry of a claim an operator stopped launches it (dispatch://INFRA-956 R3).
@@ -306,6 +360,56 @@ func TestTheLateGateDoesNotAdmitAMemoryCopyOfAnotherStoredLaunch(t *testing.T) {
 	h.wantState(StateQueued)
 }
 
+type movedInLaunchRow struct {
+	*testSpecs
+	store *memStore
+	move  func(*Claim)
+	tried uint64
+}
+
+func (s *movedInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	s.tried = c.Generation
+	stored := s.store.load(c.Token)
+	s.move(&stored)
+	if _, err := s.store.PutClaim(ctx, stored); err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	return s.testSpecs.SpawnSpec(ctx, c)
+}
+
+func TestTheLateGateStartsNothingOverARowThatMovedAfterItsTryWasWritten(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		move func(*Claim)
+	}{
+		{"the row is no longer launching", func(c *Claim) { c.State = StateQueued }},
+		{"the row is at another generation", func(c *Claim) { c.Generation++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			holds := true
+			h := newBareHarness(t)
+			stepStandsAnswering(&holds, nil)(&h.deps)
+			specs := &movedInLaunchRow{testSpecs: h.specs, store: h.store, move: tc.move}
+			h.deps.Specs = specs
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queuedClaim())
+			h.startedBy(h.m, 19)
+			_ = h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase, From: WorkflowLaunch(19)})
+			got, read := h.store.lastTry(h.token)
+			if !read || got.LaunchFrom != WorkflowLaunch(19) || (got.State == StateLaunching && got.Generation == specs.tried) {
+				t.Fatalf("setup: the gate read %t in %s at generation %d with pair %+v; want (started, 19) on a row moved from launching at generation %d",
+					read, got.State, got.Generation, got.LaunchFrom, specs.tried)
+			}
+			h.wantStarts(h.token, 0)
+			h.wantState(StateQueued)
+		})
+	}
+}
+
 func writtenStart(t *testing.T) (*harness, *pauseFlag, *refusingStore) {
 	t.Helper()
 	flag := &pauseFlag{}
@@ -357,6 +461,29 @@ func TestRecoveryKeepsTheOriginalWorkflowStart(t *testing.T) {
 				t.Fatalf("the recovered launch names (%q, %d), want (started, 7)", got, row)
 			}
 		})
+	}
+}
+
+func TestARebuildKeepsTheAskedLaunchOfAnIssueThatLeftTheWorkflow(t *testing.T) {
+	t.Parallel()
+	c := queuedClaim()
+	c.State, c.Generation, c.LaunchFrom = StateLaunching, 1, AskedLaunch()
+	holds := true
+	h, store := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+	h.store.setIssueStatus(c.Issue, "backlog")
+	store.refuseCalls("PutClaim")
+	if err := h.m.StartedBy(h.ctx, StartRow{ID: 23}); writeFailureOf(err) != WriteRefused {
+		t.Fatalf("recording row 23 answered %v; want a refused write and rebuild", err)
+	}
+	store.refuseWhere(nil)
+	h.wantStarts(h.token, 0)
+	h.advance(testProbe)
+	if got, read := h.store.lastTry(h.token); !read || got.LaunchFrom != AskedLaunch() {
+		t.Fatalf("the rebuilt launch's gate read %t with pair %+v over the issue that left the workflow, want (asked, 0)", read, got.LaunchFrom)
+	}
+	h.wantStarts(h.token, 1)
+	if got, row := lastLaunch(h, h.token); got != "asked" || row != 0 {
+		t.Fatalf("the rebuilt launch names (%q, %d), want (asked, 0)", got, row)
 	}
 }
 
