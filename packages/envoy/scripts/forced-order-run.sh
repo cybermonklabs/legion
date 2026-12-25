@@ -53,6 +53,8 @@ run_case() {
 }
 
 pids=() logs=()
+only=${FORCED_ORDER_ONLY:-}
+excluded=" ${FORCED_ORDER_EXCLUDE:-} "
 seen=0 ran=0 failed=0 matrix_found=0
 for package; do
   path=${package#./}
@@ -74,6 +76,8 @@ for package; do
       index=$seen
       seen=$((seen + 1))
       (( index % shards == shard )) || continue
+      [[ -z $only || $name == "$only" ]] || continue
+      [[ $excluded != *" $name "* ]] || continue
       log=$(mktemp "$TEST_TMPDIR/$name.XXXXXX.log")
       run_case "$path" "$binary" "$name" >"$log" 2>&1 &
       pids+=("$!")
@@ -88,6 +92,10 @@ for index in "${!pids[@]}"; do
 done
 if (( ran == 0 )) || [[ -n $matrix && $matrix_found == 0 ]]; then
   echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
+  exit 1
+fi
+if [[ -n $only ]] && (( ran != 1 )); then
+  echo "FAIL $import_prefix (expected exactly one selected case, ran $ran)" >&2
   exit 1
 fi
 exit "$failed"
