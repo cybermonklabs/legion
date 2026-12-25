@@ -34,7 +34,9 @@
 // from the typed tree of github.com/pganalyze/pg_query_go/v6: that package compiles under cgo with
 // libpg_query's C parser, whose init would run in every Dispatch and broker binary and test that
 // links this package. Code that needs the typed tree lives in a package of its own, as
-// columnsource does, and runs its parse under [GuardParse].
+// columnsource does, and runs its parse under [GuardParse]; the code rule pgmigrateimports
+// (internal/lint) fails the build of this package when a non-test file imports a package that
+// reaches the typed tree's package or go-pgquery's root package.
 //
 // Both stores embed with all:, which includes names starting with an underscore or a dot.
 // An embedded editor swap file therefore fails the load until it is removed and the binary is

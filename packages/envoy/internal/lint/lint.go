@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/livecommits"
 	"github.com/sjawhar/envoy/internal/lint/lockwaits"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
+	"github.com/sjawhar/envoy/internal/lint/pgmigrateimports"
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
@@ -97,6 +98,7 @@ var Analyzers = []*analysis.Analyzer{
 	livecommits.Analyzer,
 	lockwaits.Analyzer,
 	ownerlocks.Analyzer,
+	pgmigrateimports.Analyzer,
 	projectionwrites.Analyzer,
 	querykeys.Analyzer,
 	regexguard.Analyzer,
