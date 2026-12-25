@@ -27,7 +27,7 @@ func TestClaudeInnerCommand(t *testing.T) {
 	want := "/opt/legion/legion claude-bridge -- /opt/claude/bin/claude -p --input-format stream-json --output-format stream-json --verbose" +
 		" --replay-user-messages" +
 		" --thinking-display summarized" +
-		" --permission-mode bypassPermissions --strict-mcp-config --mcp-config /state/claude/c/mcp.json" +
+		" --permission-mode bypassPermissions --disallowed-tools AskUserQuestion --strict-mcp-config --mcp-config /state/claude/c/mcp.json" +
 		" --plugin-dir /opt/legion/claude-envoy --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/legion" +
 		" --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/superpowers" +
 		" --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/compound-engineering" +

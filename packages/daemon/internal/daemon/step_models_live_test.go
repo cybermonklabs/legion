@@ -1689,7 +1689,7 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", "bypassPermissions", "--session-id", claudelaunch.NewSessionID())
+		"--permission-mode", "bypassPermissions", "--disallowed-tools", "AskUserQuestion", "--session-id", claudelaunch.NewSessionID())
 	cmd.Dir = cwd
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}, claudelaunch.Environment(configDir)...)
 	cmd.Env = append(cmd.Env, claudeStandinEnvironment(standin.url)...)

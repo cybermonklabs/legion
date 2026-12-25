@@ -103,7 +103,7 @@ const (
 		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-2-implementer\x00" +
 		"--\x00/opt/legion/legion\x00claude-bridge\x00--\x00/opt/claude/bin/claude\x00-p\x00" +
 		"--input-format\x00stream-json\x00--output-format\x00stream-json\x00--verbose\x00--replay-user-messages\x00" +
-		"--thinking-display\x00summarized\x00--permission-mode\x00bypassPermissions\x00--strict-mcp-config\x00" +
+		"--thinking-display\x00summarized\x00--permission-mode\x00bypassPermissions\x00--disallowed-tools\x00AskUserQuestion\x00--strict-mcp-config\x00" +
 		"--mcp-config\x00/state/claude/legion-t1-legion-2-implementer/mcp.json\x00--plugin-dir\x00/opt/claude-envoy\x00--plugin-dir\x00/opt/claude-envoy/legion/roles/implementer/legion\x00" +
 		"--plugin-dir\x00/opt/claude-envoy/legion/roles/implementer/superpowers\x00--plugin-dir\x00/opt/claude-envoy/legion/roles/implementer/compound-engineering\x00" +
 		"--session-id\x00a1917bc9-2989-441e-9eef-c65e0d51bfbf\x00" +
