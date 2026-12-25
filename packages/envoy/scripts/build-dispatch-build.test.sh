@@ -12,7 +12,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../../../bazel/sh/test-lib.sh"
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+rwx "$work"; rm -rf "$work"' EXIT
 
 clean_git() {
   env -i PATH="$PATH" HOME="$work/setup-home" GIT_CONFIG_NOSYSTEM=1 git -c user.name=test -c user.email=test@example.com \
