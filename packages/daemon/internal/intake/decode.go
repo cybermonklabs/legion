@@ -133,7 +133,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		var dispatched dispatchDecoded
 		dispatched, err = decodeDispatchIssueEvent(key, project, []byte(envelope.Payload))
 		if dispatched.ackOnly {
-			return decodedMessage{AckOnly: true}, nil
+			return decodedMessage{EnvelopeID: envelope.EventID, AckOnly: true}, nil
 		}
 		fact, unread, issueKey, claimedSeq = dispatched.fact, dispatched.unread, key, dispatched.seq
 	case strings.HasPrefix(subject, projectTopicPrefix):

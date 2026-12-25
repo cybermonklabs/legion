@@ -90,7 +90,7 @@ func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor str
 
 func (c *Consumers) holdEventPending(ctx context.Context, key string, message *jetstream.RawStreamMsg) (bool, error) {
 	decoded, err := decodeMessage(message.Subject, c.spec.Project, nil, nil, message.Data, nil)
-	if err != nil || decoded.Fact == nil {
+	if err != nil || (decoded.Fact == nil && !decoded.AckOnly) {
 		return false, err
 	}
 	id, ok := dispatchEventNumber(decoded.EnvelopeID)
@@ -102,7 +102,7 @@ func (c *Consumers) holdEventPending(ctx context.Context, key string, message *j
 	if err != nil || applied[eventID] {
 		return false, err
 	}
-	if _, check := decoded.Fact.(DispatchCheckState); !check {
+	if !decoded.AckOnly {
 		return true, nil
 	}
 	raw, found, err := c.spec.ReadDispatchEvent(ctx, key, id)
@@ -113,7 +113,7 @@ func (c *Consumers) holdEventPending(ctx context.Context, key string, message *j
 	if err != nil {
 		return false, err
 	}
-	return stored.id != id || affectsAdmission(stored.fact), nil
+	return stored.id != id || stored.fact != nil, nil
 }
 
 func (c *Consumers) holdListingCaughtUp(ctx context.Context, key string, applied, listed int64, read dispatchHistoryPage) (bool, error) {
@@ -140,7 +140,7 @@ func (c *Consumers) holdListingCaughtUp(ctx context.Context, key string, applied
 			if _, issue := event.fact.(DispatchIssue); issue {
 				return false, nil
 			}
-			if affectsAdmission(event.fact) {
+			if event.fact != nil {
 				needReceipts = append(needReceipts, DispatchEventID(event.id))
 			}
 			at = event.seq
@@ -159,13 +159,4 @@ func (c *Consumers) holdListingCaughtUp(ctx context.Context, key string, applied
 		}
 	}
 	return true, nil
-}
-
-func affectsAdmission(fact Fact) bool {
-	switch fact.(type) {
-	case nil, DispatchCheckState:
-		return false
-	default:
-		return true
-	}
 }
