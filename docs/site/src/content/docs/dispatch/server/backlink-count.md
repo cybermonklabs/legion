@@ -77,7 +77,11 @@ two servers never count one issue at once, since each count takes that issue's o
   It lists one owed issue more for each issue so cut and, only in a pass whose others do not fill its batch of 500, tries them after those until one is counted or cut again, passing one another worker holds; it passes again at once while another is due.
   While only such issues are owed, the loop waits for the next mark's notice or the first retry, and its 5-second read still runs: it finds the cut issue's own mark, so the loop passes every 5 seconds, counts any issue whose mark's notice was lost, and leaves the cut issue to its retry.
   A count of the issue, or a pass that finds it no longer owed, starts its waits anew; a restart forgets them, and the issue leads by its oldest mark again.
-  Any other failed count ends the pass, which is retried as above.
+  Any other failed count but a refused one (below) ends the pass, which is retried as above.
+
+- **A refused count.**
+  A count of the mark loop or the fill, or a comparison of the sweep, refused by a serialization failure, a deadlock or a unique violation (SQLSTATE 40001, 40P01 or 23505), as one whose snapshot is older than another count's commit is refused at its claim, stores nothing and keeps the issue's marks, and its pass, round or sweep goes on to the next issue, as past an issue another worker's claim holds, so a later pass, round or sweep takes the issue.
+  Any other failure of a count or a comparison, but a cut at the 170 s bound, ends its pass, round or sweep.
 
 - **The fill.**
   After a deploy whose definition has no stored counts, the first deploy of this count among them, each server counts every issue that has none, the issues with the most links first, beside the mark loop.

@@ -62,8 +62,16 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Every relation the issue backlink count reads carries the count's mark triggers (`TestTriggerInventoryFromIssueStatement`).
 
-- A read answers only a stored backlink count of its own build's definition (`.dispatch/architecture/dispatch-backlink-count.md`).
+- A read answers only a stored backlink count of its own build's definition (`docs/site/src/content/docs/dispatch/server/backlink-count.md`).
   Rewriting `internal/dispatch/refs/backlink_credential_rule.txt` changes the definition, so the fill counts every issue again on deploy.
+
+- Each pass that counts an issue, of any process or definition, first updates that issue's one claim row in its REPEATABLE READ snapshot, so no two passes count one issue at once, and a pass whose snapshot is older than another pass's commit is refused at the claim: a count never replaces the count of a later snapshot (`TestAnEarlierSnapshotNeverReplacesALaterCount`).
+  A count runs under the bound of the issue read's own count rather than the role's default, since a count of the largest issues can rightly run past that default.
+  A count or a comparison that bound cuts, or that meets a serialization failure, a deadlock or a unique violation, the refusal at the claim among them, stores nothing and leaves its issue's marks, and its pass goes on to the next issue; any other error of a count or a comparison ends the pass, since it says something about the process rather than one issue.
+  The fill counts the issues with the most links first, since their live count costs most.
+  The daily sweep is the count's one timer that rescans: it compares every stored count with the count made now, for a mark lost after its write committed, which no change source names.
+
+- Once a minute each process logs the age of the oldest mark its definition has not yet counted, and a queue-age alert outside this repository reads that line through a log-based metric, so the line's words and fields change only with that alert (`TestTheQueueLineIsTheFormTheAlertReads`).
 
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
