@@ -22,11 +22,11 @@ body: |-
   worker's activity report names it as background work. A top-level session writes a
   `session_activation` custom entry at each process start and at each new session, switch, fork or
   branch, which Legion's transcript readers pass over, and `omp --restore` continues only the
-  subagents active in the session's last run, none for a session an older omp last ran; Legion
-  passes no `--restore`. Extensions get `ctx.backgroundToolCall` and the auth broker reads an
-  optional `OMP_AUTH_BROKER_TOKEN_FILE`; Legion uses neither. The session database's tables and
-  indexes are unchanged, so a deployment needs no run of the database owner's login before this
-  pin.
+  subagents active in the session's last run, and none at all for a session that holds no
+  activation entry before the restoring process's own; Legion passes no `--restore`. Extensions get
+  `ctx.backgroundToolCall` and the auth broker reads an optional `OMP_AUTH_BROKER_TOKEN_FILE`;
+  Legion uses neither. The session database's tables and indexes are unchanged, so a deployment
+  needs no run of the database owner's login before this pin.
 time: 2026-12-25T17:44:39Z
 custom:
   Issue: pr14056
