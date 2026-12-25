@@ -273,11 +273,18 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					contract.holdRefusal(t, route, response, apicode.NoIdentity)
 				})
 			}
-			t.Run("an undeclared query key", func(t *testing.T) {
-				request := setup
-				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-				contract.holdRefusal(t, route, tour.send(t, route, request, ""), apicode.QueryKeyUnknown)
-			})
+			// An authenticated request can bind a broker session even when its query is refused.
+			if route.ProjectScopedCallers && len(step.Missing) > 0 {
+				var tied bool
+				if err := tour.database.Pool.QueryRow(t.Context(), `
+					select exists(select 1 from session_owners where session_id = $1)
+				`, legionDaemonSessionPrefix+setup.Path["key"]).Scan(&tied); err != nil {
+					t.Fatalf("read the project daemon's session owner before first use: %v", err)
+				}
+				if tied {
+					t.Fatal("the first missing-project request must start with an unbound daemon session")
+				}
+			}
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
 					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
@@ -303,6 +310,11 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					contract.holdRefusal(t, route, response, missing.Code)
 				})
 			}
+			t.Run("an undeclared query key", func(t *testing.T) {
+				request := setup
+				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+				contract.holdRefusal(t, route, tour.send(t, route, request, ""), apicode.QueryKeyUnknown)
+			})
 		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {

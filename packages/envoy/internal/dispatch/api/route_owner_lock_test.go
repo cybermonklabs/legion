@@ -453,18 +453,21 @@ func readyRoleHolders(t *testing.T, base routeFixture) lockedItemWrite {
 func readyProjectDefaultAssignee(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Default assignee")
+	if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_assignee = 'alice'`, fixture.projectKey); set != 1 {
+		t.Fatal("the fixture must default to alice before the route changes it")
+	}
 	write := fixture.routeWrite(t, "the project's default assignee",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+fixture.projectKey+"/default-assignee",
-				map[string]any{"assignee": "alice"}, "alice")
+				map[string]any{"assignee": "bob"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("set the default assignee once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_assignee is not null`, fixture.projectKey); set != 1 {
-				t.Fatal("the project names no default assignee after the route answered 200")
+			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_assignee = 'bob'`, fixture.projectKey); set != 1 {
+				t.Fatal("the route answered 200 after the lock was released without changing the default assignee to bob")
 			}
 		})
 	write.owner = store.ProjectOwner(fixture.projectKey)
