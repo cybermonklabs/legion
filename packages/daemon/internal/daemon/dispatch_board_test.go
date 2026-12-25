@@ -65,6 +65,8 @@ type liveDispatch struct {
 	retainedWrites    map[string]bool
 	results           map[string]dispatch.IssueResults
 	replyHolds        map[string]*liveStatusReplyHold
+	orderRevision     int64
+	orderKeys         []string
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -712,6 +714,7 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 		body["blocked_by"] = slices.Clone(issue.blockedBy)
 	}
 	body["unmet_blockers"] = b.unmetOf(issue)
+	body["eligible"] = len(b.unmetOf(issue)) == 0
 	if issue.primary != "" {
 		body["primary_artifact_id"] = issue.primary
 	}
@@ -1200,14 +1203,18 @@ func (b *liveDispatch) serveRankOrder(w http.ResponseWriter, req *http.Request) 
 			open = append(open, ranked{key, rank})
 		}
 	}
-	b.mu.Unlock()
 	slices.SortFunc(open, func(x, y ranked) int { return cmp.Or(cmp.Compare(x.rank, y.rank), cmp.Compare(x.key, y.key)) })
 	keys := make([]string, len(open))
 	for i, issue := range open {
 		keys[i] = issue.key
 	}
+	if b.orderRevision == 0 || !slices.Equal(keys, b.orderKeys) {
+		b.orderRevision, b.orderKeys = b.orderRevision+1, keys
+	}
+	order := dispatch.RankOrder{Project: b.project, Revision: b.orderRevision, Keys: keys}
+	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(dispatch.RankOrder{Project: b.project, Revision: 1, Keys: keys}); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(order); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the committed order: %v", err)
 	}
 	return true
