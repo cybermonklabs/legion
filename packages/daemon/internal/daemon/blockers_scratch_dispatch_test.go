@@ -669,20 +669,29 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			free, namedTakenBack, body)
 	}
 	for _, key := range []string{child, unlinked} {
-		if waits, ok := blockedOn(state, key); !ok || !slices.Equal(waits, []string{elsewhere}) || slices.Contains(state.Admission.Active, key) {
-			t.Fatalf("the state that admitted %s shows %s blocked by %v (named %t) and active = %v; want it still waiting on %s: only the "+
-				"tree Legion takes back is exempt\nstate %s", free, key, waits, ok, state.Admission.Active, elsewhere, body)
-		}
-	}
-
-	setDispatchStatus(t, baseURL, elsewhere, "done")
-	for _, key := range []string{child, unlinked} {
-		if waits, ok := blockedOn(state, key); ok && slices.Contains(state.Admission.Active, key) {
-			t.Fatalf("%s is active while blocked by %v, want it stopped by the backlog of %s above it\nstate %s", key, waits, free, body)
+		if slices.Contains(state.Admission.Active, key) {
+			t.Fatalf("the state that admitted %s shows %s active = %v; want it stopped by the backlog of %s above it\nstate %s",
+				free, key, state.Admission.Active, free, body)
 		}
 		setDispatchStatus(t, baseURL, key, "backlog")
 		setDispatchStatus(t, baseURL, key, "todo")
 	}
+	state, body = settled(t, d, "hold "+child+" and "+unlinked+" on "+elsewhere+" once each was resumed by its own move", func(s api.State) bool {
+		for _, key := range []string{child, unlinked} {
+			if waits, ok := blockedOn(s, key); !ok || !slices.Equal(waits, []string{elsewhere}) {
+				return false
+			}
+		}
+		return true
+	})
+	t.Logf("the state once %s and %s, stopped by the backlog of %s, were each resumed by its own backlog and todo:\n%s", child, unlinked, free, body)
+	for _, key := range []string{child, unlinked} {
+		if slices.Contains(state.Admission.Active, key) {
+			t.Fatalf("%s is active while it waits on %s; want it held: only the tree Legion takes back is exempt\nstate %s", key, elsewhere, body)
+		}
+	}
+
+	setDispatchStatus(t, baseURL, elsewhere, "done")
 	state, body = settled(t, d, "admit "+child+" and "+unlinked+" once "+elsewhere+" closed", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, child) && slices.Contains(s.Admission.Active, unlinked)
 	})
