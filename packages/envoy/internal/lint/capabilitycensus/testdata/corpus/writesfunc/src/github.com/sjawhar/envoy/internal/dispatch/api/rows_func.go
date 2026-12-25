@@ -9,11 +9,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sources"
 )
 
 // judgeFunc judges a step of POST /api/v2/writes/func: it registers the compressor of the step's
 // archives, makes the step's ledger once, pulls the step's cursors, counts the fields of the step's
-// key, and gathers the step's key and its note in builders from a pool.
+// key, gathers the step's key and its note in builders from a pool, and counts the sources of the
+// step's key.
 func (s *server) judgeFunc(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {
 	compressStep(step)
 	_ = ledgerOnce(step)
@@ -21,6 +24,7 @@ func (s *server) judgeFunc(ctx context.Context, q queryer, step ruleStep) (*rule
 	_ = countStepFields(step)
 	_ = gatherStep(step)
 	_ = noteStep(step)
+	_ = sources.Total([]int{len(step.key)})
 	return nil, nil
 }
 

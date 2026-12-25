@@ -23,9 +23,8 @@ var walkStops = map[string]WalkStop{
 		"and commit reads, the branch's commits, the check states it moves to a head's new key, the effects it applies once (applied_deliveries), and the " +
 		"owner locks and events that record them", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
-		"delivery.Attributor.resolveAttributionCandidates":                    "9130625d62298b6e",
 		"delivery.upsertHeadRow":                                              "5ff26d94cb26ee00",
-		"delivery.upsertPullRequestHeadInTx":                                  "a0495ca6bc84535f",
+		"delivery.upsertPullRequestHeadInTx":                                  "8d9767a8ad4a0e76",
 		"events.Broker.QueueAppendWithLogins":                                 "672cb24eaa3d6606",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
 		"store.QueueLockWait":                                                 "49a2074b1385fbcc",

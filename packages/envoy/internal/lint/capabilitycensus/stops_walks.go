@@ -6,7 +6,7 @@ var depsReads = map[string]map[string]string{
 	"api.Deps.ResolveWriteDestinations": {
 		"api.closureBudget.Query":           "5f72903054c4bbce",
 		"main.startupState.buildAppContext": "d2cd98e882d4d2f9",
-		"outbox.SelectWriteDestinations":    "5deb7ef6a00de825",
+		"outbox.SelectWriteDestinations":    "908931eb02ac4731",
 		"outbox.loadCommentRecipients":      "ed4438c1e6862b74",
 		"outbox.loadDocumentSessionAuthors": "3186512c62ec765d",
 		"outbox.loadEventIntents":           "1f412beb369eaea0",
@@ -504,7 +504,7 @@ var builtReads = map[SiteKey]BuiltRead{
 	{Function: "refs.heldItemBlockLinks", Form: "Query", Ordinal: 1}: {Code: "a9dee6cf4945b353",
 		Reason: "it reads the mentions the item's blocks hold: a select over its refs table (heldItemBlockLinksQuery), named by itemTables.refs and " +
 			"itemTables.item, constants of ItemKind.tables, and for an ask a select of ask_block_refs and refs (item_blocks.go)"},
-	{Function: "api.server.loadIssueWithProgress", Form: "QueryRow", Ordinal: 1}: {Code: "544392fc3ceec3d3",
+	{Function: "api.server.loadIssueWithProgress", Form: "QueryRow", Ordinal: 1}: {Code: "a9a80b5cb5478ba6",
 		Reason: "it reads one issue with its progress: the select issueRowSelect writes over the issue, its advances, components, repository and " +
 			"priority terms (issue_queries.go), through issueRowSelectForViewer, whose viewer branch, which issueRowSelect never takes (it hands no " +
 			"viewer parameter), wraps the parent and priority-source keys in visibleIssueKeyColumn's case expression over issueKeyHiddenSQL's " +

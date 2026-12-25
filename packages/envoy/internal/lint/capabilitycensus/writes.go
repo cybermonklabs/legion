@@ -108,10 +108,7 @@ type writeStatement struct {
 }
 
 type writeUse struct {
-	n     *node
-	c     *call
 	site  writeSite
-	index int
 	arity int
 }
 
@@ -178,7 +175,7 @@ type writesWalk struct {
 	gate                typeGate[heldCall]
 	rowReads            []*rowRead
 	reach               *walk
-	uses                map[*node][]writeUse
+	useSites            map[*call]writeUse
 	ran                 map[string]bool
 	scanned             map[string]sqlRead
 	valueMet            map[string]bool
@@ -329,7 +326,7 @@ func (c *checker) newWritesWalk(r *run, table Census, mode walkMode) *writesWalk
 		c: c, table: table, mode: mode, sql: c.pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
 		reached: map[*node]bool{}, judged: map[*node]bool{}, sites: map[*node][]writeSite{},
 		items: map[string]int{}, resolved: map[int]bool{}, called: map[SiteKey]bool{}, builtMet: map[SiteKey]bool{},
-		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{}, ran: map[string]bool{}, scanned: map[string]sqlRead{},
+		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), useSites: map[*call]writeUse{}, ran: map[string]bool{}, scanned: map[string]sqlRead{},
 		valueMet: map[string]bool{}, handed: map[string]bool{}, forwards: map[*node][]forwardUse{}, paramMet: map[string]bool{},
 	}
 	if mode != routeWalk && r.layers != nil {

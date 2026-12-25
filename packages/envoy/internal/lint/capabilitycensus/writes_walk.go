@@ -82,11 +82,10 @@ func (w *writesWalk) arrive(callee *node, site writeSite) {
 		return
 	}
 	args.incoming[callee] = append(args.incoming[callee], e)
-	for _, use := range slices.Clone(w.uses[callee]) {
-		for _, fn := range w.reach.argumentAt(use.n, use.c, e, use.index, map[argued]bool{}) {
-			w.edge(fn, shifted(fn, use.site, use.arity))
-		}
-	}
+	w.reach.replayUses(e, func(use paramUse, fn *node) {
+		at := w.useSites[use.call]
+		w.edge(fn, shifted(fn, at.site, at.arity))
+	})
 }
 
 func (w *writesWalk) report(n *node, where place, fault, advice string) {
@@ -561,7 +560,9 @@ func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
 }
 
 func (w *writesWalk) paramUse(n *node, c *call, site writeSite, key paramKey, arity int) {
-	w.uses[key.fn] = append(w.uses[key.fn], writeUse{n: n, c: c, site: site, index: key.param, arity: arity})
+	args := w.reach.arguments()
+	args.uses[key.fn] = append(args.uses[key.fn], paramUse{index: key.param, in: n, call: c})
+	w.useSites[c] = writeUse{site: site, arity: arity}
 	for _, fn := range w.reach.paramCallees(n, c, key) {
 		w.edge(fn, shifted(fn, site, arity))
 	}

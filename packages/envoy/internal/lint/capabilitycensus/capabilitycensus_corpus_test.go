@@ -638,6 +638,7 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "admitted-func-of-no-module-value", check: ckAdmitted, tree: "writesfunc"},
 	{kind: "writes", form: "pool-new-writes", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "admitted-pool-new-writes-nothing", check: ckAdmitted, tree: "writesfunc"},
+	{kind: "writes", form: "admitted-later-call-hands-a-reached-literal-a-func-value", check: ckAdmitted, tree: "writesfunc"},
 	{kind: "writes", form: "pool-new-unread", check: ckWrites, tree: "writespool"},
 	{kind: "writes", form: "method-expression-module-reader", check: ckWrites, tree: "writesmethodexpr"},
 	{kind: "writes", form: "admitted-method-expression-receiver", check: ckAdmitted, tree: "writesmethodexpr"},

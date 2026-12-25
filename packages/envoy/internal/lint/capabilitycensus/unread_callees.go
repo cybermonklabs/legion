@@ -115,15 +115,21 @@ func (w *walk) argue(e edge) {
 	}
 	args.incoming[e.callee] = append(args.incoming[e.callee], e)
 	w.watchIncoming(e)
-	for _, use := range slices.Clone(args.uses[e.callee]) {
+	w.replayUses(e, func(use paramUse, fn *node) {
+		held := edge{caller: use.in, call: use.call, callee: fn}
+		if !slices.Contains(w.edges, held) {
+			w.edges = append(w.edges, held)
+			args.through[held] = true
+			w.argue(held)
+			w.walk(fn)
+		}
+	})
+}
+
+func (w *walk) replayUses(e edge, reach func(use paramUse, fn *node)) {
+	for _, use := range slices.Clone(w.arguments().uses[e.callee]) {
 		for _, fn := range w.argumentAt(use.in, use.call, e, use.index, map[argued]bool{}) {
-			held := edge{caller: use.in, call: use.call, callee: fn}
-			if !slices.Contains(w.edges, held) {
-				w.edges = append(w.edges, held)
-				args.through[held] = true
-				w.argue(held)
-				w.walk(fn)
-			}
+			reach(use, fn)
 		}
 	}
 }
