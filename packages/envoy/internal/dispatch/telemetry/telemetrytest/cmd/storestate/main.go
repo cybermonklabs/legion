@@ -83,7 +83,7 @@ func run() error {
 	url := "http://127.0.0.1:" + ports[0]
 	ctx := context.Background()
 	admin := telemetry.NewClient(url, telemetrytest.Admin)
-	migrate := func() error {
+	migrate := func(<-chan error) error {
 		if err := telemetrytest.ResetStore(ctx, admin, []helper.Server{{Name: "clickhouse", URL: url}}); err != nil {
 			return err
 		}
@@ -112,20 +112,11 @@ func run() error {
 		}
 		return nil
 	}
-	settle := func() error {
-		deadline := time.Now().Add(2 * time.Minute)
-		for {
-			ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
-			if err != nil {
-				return err
-			}
-			if ready {
-				break
-			}
-			if time.Now().After(deadline) {
-				return errors.New("the events database did not take DDL within 2 minutes of its restart")
-			}
-			time.Sleep(100 * time.Millisecond)
+	settle := func(ended <-chan error) error {
+		if err := await(ended, "taken DDL in the events database after its restart", func(ctx context.Context) (bool, error) {
+			return telemetrytest.PrebuiltStoreReady(ctx, admin)
+		}); err != nil {
+			return err
 		}
 		broken, err := admin.Query(ctx, "SELECT name FROM system.databases WHERE name LIKE 'events\\_broken%' FORMAT TabSeparated")
 		if err != nil {
@@ -136,7 +127,7 @@ func run() error {
 		}
 		return nil
 	}
-	for _, work := range []func() error{migrate, settle} {
+	for _, work := range []func(<-chan error) error{migrate, settle} {
 		if err := serve(*launcher, env, log, url, work); err != nil {
 			return err
 		}
@@ -144,7 +135,7 @@ func run() error {
 	return keep(filepath.Join(*out, "clickhouse-"+ports[0]), *out)
 }
 
-func serve(launcher string, env []string, log *os.File, url string, work func() error) error {
+func serve(launcher string, env []string, log *os.File, url string, work func(ended <-chan error) error) error {
 	server := exec.Command("bash", launcher)
 	server.Env = env
 	server.Stdout, server.Stderr = log, log
@@ -152,10 +143,13 @@ func serve(launcher string, env []string, log *os.File, url string, work func() 
 		return fmt.Errorf("start ClickHouse: %w", err)
 	}
 	ended := make(chan error, 1)
-	go func() { ended <- server.Wait() }()
+	go func() {
+		ended <- server.Wait()
+		close(ended)
+	}()
 	err := awaitServer(url, ended)
 	if err == nil {
-		err = work()
+		err = work(ended)
 	}
 	if err != nil {
 		_ = server.Process.Kill()
@@ -180,22 +174,44 @@ func serve(launcher string, env []string, log *os.File, url string, work func() 
 
 func awaitServer(url string, ended <-chan error) error {
 	client := http.Client{Timeout: time.Second}
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
+	return await(ended, "answered /ping", func(ctx context.Context) (bool, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/ping", nil)
+		if err != nil {
+			return false, err
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return false, err
+		}
+		return response.StatusCode == http.StatusOK, response.Body.Close()
+	})
+}
+
+func await(ended <-chan error, fact string, read func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	pace := time.NewTicker(100 * time.Millisecond)
+	defer pace.Stop()
+	for {
+		held, err := read(ctx)
+		if held {
+			return nil
+		}
+		if err == nil {
+			err = errors.New("not yet")
+		}
+		var refused *telemetry.Error
+		if errors.As(err, &refused) {
+			return err
+		}
 		select {
-		case err := <-ended:
-			return fmt.Errorf("ClickHouse ended before it answered /ping: %v", err)
-		default:
+		case end := <-ended:
+			return fmt.Errorf("ClickHouse ended before it had %s: %v", fact, end)
+		case <-ctx.Done():
+			return fmt.Errorf("ClickHouse had not %s within 2 minutes; the last read: %v", fact, err)
+		case <-pace.C:
 		}
-		if response, err := client.Get(url + "/ping"); err == nil {
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return nil
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
 	}
-	return errors.New("ClickHouse did not answer /ping within 2 minutes")
 }
 
 func keep(server, out string) error {
