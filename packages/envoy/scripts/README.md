@@ -2107,7 +2107,8 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch. The archive is read from an empty bare repository, made with no template, that
-borrows the checkout's objects, and its promisor remote where the checkout is a partial clone. Its
+borrows the checkout's objects and, where the checkout is a partial clone, each remote it fetches
+missing objects from (`remote.<name>.promisor`, or `extensions.partialClone`). Its
 `git init`, `git config` and `git archive` run under `env -i` with `PATH` alone, no `HOME`, and
 `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1` and
 `GIT_NO_REPLACE_OBJECTS=1`, so git reads no configuration, attributes or replace ref but the bare

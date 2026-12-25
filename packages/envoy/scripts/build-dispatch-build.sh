@@ -203,15 +203,23 @@ else
   env -i "${archive_env[@]}" git init -q --bare --template= "$archive_git" ||
     fail "git could not make the repository the archive of $sha is read from."
   printf '%s\n' "$objects" >"$archive_git/objects/info/alternates"
+  promisors=()
+  while read -r key value; do
+    [[ "$value" == true ]] || continue
+    key=${key#remote.}
+    promisors+=("${key%.promisor}")
+  done < <(git -C "$source_repo" config --type=bool --get-regexp '^remote\..+\.promisor$' || true)
   if promisor=$(git -C "$source_repo" config --get extensions.partialClone); then
+    promisors+=("$promisor")
+  fi
+  for promisor in ${promisors[@]+"${promisors[@]}"}; do
     promisor_url=$(git -C "$source_repo" remote get-url "$promisor") ||
-      fail "$source_repo is a partial clone of the remote $promisor, which names no URL."
-    for setting in core.repositoryformatversion=1 extensions.partialClone="$promisor" \
-      "remote.$promisor.url=$promisor_url" "remote.$promisor.promisor=true"; do
+      fail "$source_repo fetches missing objects from the remote $promisor, which names no URL."
+    for setting in "remote.$promisor.url=$promisor_url" "remote.$promisor.promisor=true"; do
       env -i "${archive_env[@]}" git --git-dir="$archive_git" config "${setting%%=*}" "${setting#*=}" ||
         fail "git could not set ${setting%%=*} in the repository the archive of $sha is read from."
     done
-  fi
+  done
   env -i "${archive_env[@]}" git --git-dir="$archive_git" archive "$sha" | tar -x -C "$out/src" ||
     fail "the archive of $sha did not extract into $out/src."
 fi
