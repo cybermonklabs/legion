@@ -528,7 +528,7 @@ func (l *launch) readiness(t testing.TB, s *started, stop <-chan struct{}) <-cha
 			if read.count == 0 {
 				read.first = began
 			}
-			read.count, read.last = read.count+1, began
+			read.count, read.last = 0, began
 			mu.Unlock()
 			at := began.Sub(s.began).Round(time.Millisecond)
 			inFlight.Go(func() {
