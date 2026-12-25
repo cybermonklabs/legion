@@ -420,7 +420,12 @@ const replyChainQuery = `
 			from comments c where c.%s = $1
 			union
 			select ` + inboxsql.CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + inboxsql.CommentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + inboxsql.CommentColumns + `
 		from replies
