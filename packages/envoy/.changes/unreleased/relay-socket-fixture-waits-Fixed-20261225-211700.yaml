@@ -1,0 +1,5 @@
+kind: Fixed
+body: Relay socket tests use held check and expiry timers and test-scoped flush, broker-check, close and receipt waits instead of treating a late local fixture as a disconnected or revoked session.
+time: 2026-12-25T21:17:00Z
+custom:
+    Issue: INFRA-8446

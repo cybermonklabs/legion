@@ -13,7 +13,7 @@ import (
 func TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	const closed = "listener: the relay socket could not reach NATS; it is closed"
-	rig := newRelaySocketRig(t, withSocketNATSProxy())
+	rig := newRelaySocketRig(t, withSocketNATSProxy(), withFlushWait(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun))
 	const session = "ses_edge_receipt_reconnect"
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
 	client, _ := rig.open(t, session)

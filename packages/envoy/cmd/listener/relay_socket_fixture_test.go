@@ -79,6 +79,7 @@ type relaySocketRigConfig struct {
 	closeGrace                time.Duration
 	writeWait                 time.Duration
 	flushWait                 time.Duration
+	ownerReceiptWait          time.Duration
 	held                      *heldWrites
 	socketClock               *clocktest.Fake
 	controlWrites             *controlWrites
@@ -129,6 +130,10 @@ func withFlushWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.flushWait = wait }
 }
 
+func withOwnerReceiptWait(wait time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.ownerReceiptWait = wait }
+}
+
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
@@ -168,6 +173,9 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 		t.Fatalf("the owner's edge grant: %v", err)
 	}
 	owner := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	if config.ownerReceiptWait > 0 {
+		owner.relays.receiptWait = config.ownerReceiptWait
+	}
 	owner.relays.setOwned(true)
 
 	url := owner.url
