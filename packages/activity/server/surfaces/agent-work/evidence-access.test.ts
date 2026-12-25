@@ -1,0 +1,116 @@
+import { expect, test } from "bun:test";
+import { createHandler } from "../../http";
+import type { Params, StoreReader } from "../../sources/store";
+import type { Sources } from "../../sources/types";
+import { loadSurfaceModules } from "../../surface-modules";
+import { registerSurfaces } from "../../surface-registry";
+
+const from = Date.UTC(2026, 0, 2);
+const at = from + 10;
+const to = from + 100;
+const sources: Sources = {
+  async *issues() {
+    yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    yield { key: "OTHER-1", project: "OTHER", title: null, status: null, ancestors: [] };
+  },
+  async *memberships() {
+    for (const [issueKey, sessionId] of [
+      ["DEMO-1", "selected"],
+      ["OTHER-1", "foreign"],
+    ] as const) {
+      yield {
+        issueKey,
+        sessionId,
+        host: "fixture-host",
+        title: null,
+        role: null,
+        startedAt: from,
+        endedAt: to,
+        evidence: ["title"],
+      };
+    }
+  },
+  async *transcriptSpans() {
+    yield { host: "fixture-host", sessionId: "selected", from, to: to - 1 };
+    yield { host: "fixture-host", sessionId: "foreign", from, to: to - 1 };
+  },
+  async *activity() {},
+  async *intervals() {},
+  async *markers() {},
+  async coverage() {
+    return [];
+  },
+  async transcript() {
+    return [];
+  },
+};
+
+test("only a focused evidence request for an event in scope reads session text", async () => {
+  const reads: Params[] = [];
+  const store: StoreReader = async function* (_sql, params) {
+    reads.push(params);
+    yield* [];
+  };
+  const registry = registerSurfaces(await loadSurfaceModules(), store);
+  const model = registry.openWriter(":memory:");
+  const signal = new AbortController().signal;
+  try {
+    const { id } = await model.refresh(sources, { from, to }, signal);
+    reads.length = 0;
+    const event = model.db.query(`INSERT INTO agent_work_events
+      (host, session_id, at, id, kind, name, detail)
+      VALUES ('fixture-host', ?, ?, 'command-example', 'command', 'git', 'fixture excerpt')`);
+    event.run("selected", at);
+    event.run("foreign", at);
+    const handle = createHandler(registry.routes({ model, sources }));
+    const request = (path: string, extra: Record<string, string>, authorized = true) => {
+      const params = new URLSearchParams({
+        root: "DEMO-1",
+        generation: id,
+        section: "command",
+        ...extra,
+      });
+      return handle(
+        new Request(`http://localhost/api/agent-work/${path}?${params}`, {
+          headers: authorized ? { "Tailscale-User-Login": "fixture" } : {},
+        })
+      );
+    };
+    const list = await request("detail", {});
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({
+      events: {
+        rows: [{ id: "command-example", session: "selected", detail: null }],
+      },
+    });
+    expect(reads).toHaveLength(0);
+    const selected = {
+      entryHost: "fixture-host",
+      entrySession: "selected",
+      entryAt: new Date(at).toISOString(),
+      entryId: "command-example",
+    };
+    const denied = await request("evidence", selected, false);
+    expect(denied.status).toBe(401);
+    expect(reads).toHaveLength(0);
+    const outside = await request("evidence", { ...selected, entrySession: "foreign" });
+    expect(outside.status).toBe(404);
+    expect(await outside.json()).toMatchObject({ error: { code: "evidence_not_in_scope" } });
+    expect(reads).toHaveLength(0);
+    const stale = await request("evidence", { ...selected, generation: "another-generation" });
+    expect(stale.status).toBe(409);
+    expect(reads).toHaveLength(0);
+    const allowed = await request("evidence", selected);
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({ receipt: { generation: id }, detail: null });
+    expect(reads.length).toBeGreaterThan(0);
+    for (const params of reads) {
+      const value = JSON.stringify(params);
+      expect(value).toContain("fixture-host");
+      expect(value).toContain("selected");
+      expect(value).not.toContain("foreign");
+    }
+  } finally {
+    model.close();
+  }
+});

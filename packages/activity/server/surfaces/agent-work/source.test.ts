@@ -1,12 +1,15 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { createHandler } from "../../http";
 import type { WriteGeneration } from "../../model";
-import type { Params, StoreReader } from "../../sources/store";
+import { type Params, type StoreReader, StoreResponseError } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import * as timeline from "../timeline";
 import * as agentWork from "./index";
+import { readAgentWork, readAgentWorkEvidence } from "./source";
 import { migrations, refresh } from "./storage";
 
 const signal = new AbortController().signal;
@@ -18,97 +21,90 @@ const allSessions = [
 const cut = { from: 0, to: 100, observedAt: 200, previous: null };
 
 function fixtureReader(reads: Params[]): StoreReader {
-  const commands = [
+  const metadata = {
+    peerSession: null,
+    peerHost: null,
+    channel: null,
+    durationMs: null,
+    outputTokens: null,
+  };
+  const facts = [
     {
-      host: "host-a",
-      at: 20,
-      id: "command-1",
-      kind: "command",
-      label: "bash",
-      detail: "sleep 5",
-      metric: null,
-    },
-    {
+      ...metadata,
       host: "host-b",
       at: 10,
       id: "command-2",
       kind: "command",
-      label: "bash",
-      detail: "git status",
-      metric: "3",
+      name: "git",
+      durationMs: "3",
+    },
+    { ...metadata, host: "host-a", at: 20, id: "command-1", kind: "command", name: "sleep" },
+    {
+      ...metadata,
+      host: "host-a",
+      at: 25,
+      id: "model-1",
+      kind: "model",
+      name: "model-example",
+      outputTokens: "31",
+    },
+    {
+      ...metadata,
+      host: "host-a",
+      at: 25,
+      id: "model-1",
+      kind: "model",
+      name: "model-example",
+      outputTokens: "31",
+    },
+    {
+      ...metadata,
+      host: "host-a",
+      at: 30,
+      id: "message-envoy-first-0",
+      kind: "message",
+      name: "Unknown sender",
+      channel: "envoy",
+    },
+    {
+      ...metadata,
+      host: "host-a",
+      at: 30,
+      id: "message-envoy-second-0",
+      kind: "message",
+      name: "ses_sender",
+      channel: "envoy-agent",
+      peerSession: "ses_sender",
+    },
+    {
+      ...metadata,
+      host: "host-a",
+      at: 32,
+      id: "message-alias",
+      kind: "message",
+      name: "Reviewer (unresolved)",
+      channel: "irc",
+    },
+    {
+      ...metadata,
+      host: "host-a",
+      at: 35,
+      id: "compaction-compact",
+      kind: "compaction",
+      name: "Context compacted",
     },
   ];
-  const usage = {
-    host: "host-a",
-    at: 25,
-    id: "model-1",
-    kind: "model",
-    label: "model-example",
-    detail: null,
-    metric: "31",
-  };
   return async function* (sql, params, decode, readSignal) {
     expect(readSignal).toBe(signal);
     reads.push(params);
     const hosts = params.hosts as readonly string[];
-    const sessions = params.sessions as readonly string[];
-    const visible = (row: { host: string; at: number }) =>
-      hosts.includes(row.host) && row.at >= Number(params.from) && row.at < Number(params.to);
+    const sessions = params.sessions as readonly string[] | undefined;
+    const visible = ({ host, at }: { host: string; at: number }) =>
+      hosts.includes(host) && at >= Number(params.from) && at < Number(params.to);
     if (sql.includes("entryId AS id")) {
-      const rows = [
-        ...commands,
-        usage,
-        usage,
-        {
-          host: "host-a",
-          at: 30,
-          id: "delivery",
-          kind: "message",
-          label: "developer:harness",
-          detail: [
-            "Harness delivery",
-            "envoy:",
-            "  from: agent",
-            "  id: evt-one",
-            "  message: A reference to ses_unrelated.",
-            "envoy:",
-            "  from: ses_sender (Example)",
-            "  id: evt-two",
-            "  message: A recorded sender.",
-          ].join("\n"),
-          metric: null,
-        },
-        {
-          host: "host-a",
-          at: 31,
-          id: "brief",
-          kind: "message",
-          label: "user:agent",
-          detail: "Task brief",
-          metric: null,
-        },
-        {
-          host: "host-a",
-          at: 32,
-          id: "alias",
-          kind: "message",
-          label: "custom:irc:incoming",
-          detail: "<irc>\nIncoming IRC message from agent `Reviewer`:\n\nEvidence.\n</irc>",
-          metric: null,
-        },
-        {
-          host: "host-a",
-          at: 35,
-          id: "compact",
-          kind: "compaction",
-          label: "compaction",
-          detail: "Summary",
-          metric: null,
-        },
-      ];
-      for (const row of rows) {
-        if (visible(row) && sessions.includes("session"))
-          yield decode({ ...row, sessionId: "session", extra: null });
+      for (const row of facts) {
+        if (visible(row) && sessions?.includes("session"))
+          yield decode({ ...row, sessionId: "session" });
       }
     } else if (sql.includes("AS beforeAt")) {
       yield decode({
@@ -121,7 +117,17 @@ function fixtureReader(reads: Params[]): StoreReader {
         afterAt: 36,
         afterText: "Write",
       });
-    } else if (sql.includes("FROM children c")) {
+    } else if (sql.includes("captureId IN")) {
+      if (params.eventAt === 35)
+        yield decode({
+          host: "host-a",
+          sessionId: "session",
+          at: 35,
+          id: "compact",
+          channel: "compaction",
+          text: "Summary",
+        });
+    } else if (sql.includes("session_id AS id, title")) {
       const row = {
         host: "host-a",
         sessionId: "session",
@@ -130,25 +136,25 @@ function fixtureReader(reads: Params[]): StoreReader {
         title: null,
         role: "Worker",
         format: "omp",
-        brief: "Check the build.",
       };
-      if (visible(row)) yield decode(row);
-    } else if (sql.includes("AS origin")) {
-      const row = {
+      if (visible(row) && sessions?.includes("session")) yield decode(row);
+    } else if (sql.includes("AS origin") && Number(params.observedAt) >= 250) {
+      yield decode({
         host: "host-a",
         sessionId: "session",
         at: 85,
         id: "task-return",
         origin: "custom:async-result",
         text: '<task-result id="Worker" status="completed"><output>The build succeeded.</output></task-result>',
-      };
-      if (visible(row) && Number(params.observedAt) >= 250) yield decode(row);
+      });
     } else if (
       sql.includes("AS parentSession") &&
       hosts.includes("host-a") &&
-      sessions.includes("child")
+      sessions?.includes("child")
     ) {
       yield decode({ host: "host-a", sessionId: "child", parentSession: "session" });
+    } else if (sql.includes("task_context") && sessions?.includes("child")) {
+      yield decode({ detail: "Check the build." });
     }
   };
 }
@@ -257,7 +263,33 @@ test("publishes keyed evidence and replaces only dirty sessions after the initia
   });
   expect(
     db.query("SELECT before_at, after_at FROM agent_work_events WHERE kind = 'compaction'").get()
-  ).toEqual({ before_at: 33, after_at: 36 });
+  ).toEqual({ before_at: null, after_at: null });
+  expect(
+    db
+      .query(
+        "SELECT count,timed,duration_ms,output_tokens FROM agent_work_buckets WHERE kind='model'"
+      )
+      .get()
+  ).toEqual({ count: 1, timed: 0, duration_ms: null, output_tokens: 31 });
+  expect(
+    db
+      .query(
+        "SELECT count,timed,duration_ms,output_tokens FROM agent_work_buckets WHERE name='git'"
+      )
+      .get()
+  ).toEqual({ count: 1, timed: 1, duration_ms: 3, output_tokens: null });
+  const opened = await readAgentWorkEvidence(
+    fixtureReader([]),
+    cut,
+    { host: "host-a", sessionId: "session", at: 35, id: "compaction-compact", kind: "compaction" },
+    signal
+  );
+  expect(opened).toEqual({
+    detail: "Summary",
+    result: null,
+    before: { at: 33, text: "Read" },
+    after: { at: 36, text: "Write" },
+  });
 
   reads.length = 0;
   const next = await step.prepare({ ...cut, from: 15, previous: 200, observedAt: 250 }, signal, {
@@ -268,9 +300,24 @@ test("publishes keyed evidence and replaces only dirty sessions after the initia
   });
   apply("next", next);
   expect(db.query("SELECT result FROM agent_work_events WHERE kind = 'subagent'").get()).toEqual({
+    result: null,
+  });
+  const openedChild = await readAgentWorkEvidence(
+    fixtureReader([]),
+    { ...cut, observedAt: 250 },
+    { host: "host-a", sessionId: "session", at: 40, id: "subagent-child", kind: "subagent" },
+    signal
+  );
+  expect(openedChild).toEqual({
+    detail: "Check the build.",
     result: "The build succeeded.",
+    before: null,
+    after: null,
   });
   expect(db.query("SELECT host FROM agent_work_events WHERE host = 'host-b'").all()).toEqual([]);
+  expect(
+    db.query("SELECT count(*) AS n FROM agent_work_buckets WHERE host='host-b'").get()
+  ).toEqual({ n: 0 });
   expect(db.query("SELECT name FROM agent_work_events WHERE kind = 'model'").get()).toEqual({
     name: "model-example",
   });
@@ -360,4 +407,104 @@ test("a registered writer publishes Agent work for the keys of its generation", 
   } finally {
     model.close();
   }
+});
+
+test("refresh refuses transcript text instead of storing it with compact facts", async () => {
+  const store: StoreReader = async function* (sql, _params, decode) {
+    if (!sql.includes("FROM transcripts.tool_calls")) return;
+    yield decode({
+      host: "host-a",
+      sessionId: "session",
+      at: 20,
+      id: "command-1",
+      kind: "command",
+      name: "sleep",
+      durationMs: null,
+      outputTokens: null,
+      peerSession: null,
+      peerHost: null,
+      channel: null,
+      label: "bash",
+      detail: "sleep 5",
+      extra: null,
+      metric: null,
+    });
+  };
+  const [step] = refresh(store);
+  await expect(step.prepare(cut, signal, { allSessions, changedSessions: [] })).rejects.toThrow(
+    "invalid Agent work"
+  );
+});
+
+const modelDirectory = temporaryDirectories("activity-agent-work");
+
+test("a restarted writer resumes the stamped generation without a cold transcript fetch", async () => {
+  const path = join(modelDirectory(), "model.sqlite");
+  using db = new Database(path);
+  for (const migration of migrations) db.exec(migration.sql);
+  db.exec(`CREATE TABLE generation (id TEXT, start_at INTEGER, end_at INTEGER, observed_at INTEGER);
+    CREATE TABLE memberships (host TEXT, session_id TEXT);
+    CREATE TABLE experiment_memberships (host TEXT, session_id TEXT);
+    INSERT INTO generation VALUES ('saved', 0, 100, 200);`);
+  for (const pair of allSessions) db.run("INSERT INTO memberships VALUES (?, ?)", [...pair]);
+  const [first] = refresh(fixtureReader([]), path);
+  const full = await first.prepare(cut, signal, { allSessions, changedSessions: [] });
+  db.transaction(() => full(db, "saved"))();
+  const reads: Params[] = [];
+  const [restarted] = refresh(fixtureReader(reads), path);
+  const warm = await restarted.prepare({ ...cut, previous: 200, observedAt: 250 }, signal, {
+    allSessions,
+    changedSessions: [],
+    previousGeneration: "saved",
+    previousTo: 100,
+  });
+  expect(reads.length).toBe(1);
+  expect(reads[0]?.sessions).toBeUndefined();
+  db.transaction(() => {
+    warm(db, "next");
+    db.run("UPDATE generation SET id = 'next', observed_at = 250");
+  })();
+  expect(db.query("SELECT id,buckets_id FROM agent_work_generation").get()).toEqual({
+    id: "next",
+    buckets_id: "next",
+  });
+  expect(db.query("SELECT sum(count) AS n FROM agent_work_buckets").get()).toEqual({ n: 8 });
+});
+
+test("a compact batch can split before any row and never retries a partly consumed stream", async () => {
+  let partial = false;
+  const calls: number[] = [];
+  const store: StoreReader = async function* (_sql, params, decode, _signal, seconds) {
+    const hosts = params.hosts as readonly string[];
+    const sessions = params.sessions as readonly string[];
+    calls.push(hosts.length);
+    expect(seconds).toBe(30);
+    if (!partial && hosts.length > 1) throw new StoreResponseError(500, 241);
+    yield decode({
+      host: hosts[0],
+      sessionId: sessions[0],
+      at: 20,
+      id: "command-1",
+      kind: "command",
+      name: "sleep",
+      durationMs: null,
+      outputTokens: null,
+      peerSession: null,
+      peerHost: null,
+      channel: null,
+    });
+    if (partial) throw new StoreResponseError(500, 241);
+  };
+  expect(
+    (await Array.fromAsync(readAgentWork(store, cut, allSessions.slice(0, 2), signal))).map(
+      ({ host }) => host
+    )
+  ).toEqual(["host-a", "host-b"]);
+  expect(calls).toEqual([2, 1, 1]);
+  calls.length = 0;
+  partial = true;
+  await expect(
+    Array.fromAsync(readAgentWork(store, cut, allSessions.slice(0, 2), signal))
+  ).rejects.toThrow("ClickHouse 241");
+  expect(calls).toEqual([2]);
 });

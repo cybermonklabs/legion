@@ -8,13 +8,13 @@ import {
 import { defineRoute, HttpError, type Route, type RouteContext } from "../../http";
 import type { WriteGeneration } from "../../model";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
-import { withSelection } from "../../selection";
+import { iso, staleGeneration, withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import type { SurfaceDependencies } from "../../surface-modules";
-import { detailSchema, sections, summarySchema } from "./contract";
+import { detailSchema, evidenceSchema, sections, summarySchema } from "./contract";
 import { AgentWorkRead, type EventFilter, type Focus, presentEvent } from "./read";
-import type { AgentWorkKeys } from "./source";
+import { type AgentWorkKeys, readAgentWorkEvidence } from "./source";
 import { refresh as refreshSource, migrations as sourceMigrations } from "./storage";
 import { publishSummaries, readPreparedSummary, summaryMigration } from "./summary-snapshot";
 
@@ -61,6 +61,19 @@ const detailParameters = [
   { name: "sender", description: "The sender label from the summary or message evidence." },
   { name: "name", description: "The command kind or model name from the summary." },
   cursorParameter,
+];
+const evidenceParameters = [
+  ...focusParameters,
+  { name: "section", required: true, description: "The evidence type from the event." },
+  {
+    name: "generation",
+    required: true,
+    description: "The generation from the event page receipt.",
+  },
+  { name: "entryHost", required: true, description: "The host of the event's session." },
+  { name: "entrySession", required: true, description: "The event's session ID." },
+  { name: "entryAt", required: true, description: "The event time in UTC." },
+  { name: "entryId", required: true, description: "The ID from the event page." },
 ];
 const position = z.tuple([z.int(), identifier, identifier, identifier]);
 
@@ -109,7 +122,7 @@ function readFilter(url: URL): EventFilter {
   return { section, bucket, sender, name };
 }
 
-export function routes({ model }: SurfaceDependencies): Route[] {
+export function routes({ model, store }: SurfaceDependencies): Route[] {
   return [
     defineRoute({
       path: "/api/agent-work",
@@ -154,6 +167,71 @@ export function routes({ model }: SurfaceDependencies): Route[] {
           },
           generation
         );
+      },
+    }),
+    defineRoute({
+      path: "/api/agent-work/evidence",
+      experiments: true,
+      readsStore: true,
+      schema: evidenceSchema,
+      parameters: evidenceParameters,
+      summary: "Read transcript evidence for one event in the selected generation.",
+      async handle(context) {
+        const { url, signal, selection } = context;
+        const key = {
+          host: param(url, "entryHost", identifier, true),
+          session: param(url, "entrySession", identifier, true),
+          at: Date.parse(param(url, "entryAt", timestampSchema, true)),
+          id: param(url, "entryId", identifier, true),
+          section: sections.parse(param(url, "section", sections, true)),
+        };
+        const expectedGeneration = param(url, "generation", identifier, true);
+        const verified = withSelection(
+          model,
+          selection,
+          (read) => {
+            const reader = new AgentWorkRead(model.db, read, readFocus(context), {
+              host: key.host,
+              session: key.session,
+            });
+            if (!reader.eventInScope(key))
+              throw new HttpError(
+                404,
+                "evidence_not_in_scope",
+                "This event is outside the selection or window."
+              );
+            const generation = model.current();
+            if (!generation) throw staleGeneration();
+            const cut: ReadCut = {
+              from: generation.from,
+              to: generation.to,
+              observedAt: generation.observedAt,
+              previous: null,
+            };
+            return { receipt: reader.receipt, cut };
+          },
+          expectedGeneration
+        );
+        const evidence = await readAgentWorkEvidence(
+          store,
+          verified.cut,
+          {
+            host: key.host,
+            sessionId: key.session,
+            at: key.at,
+            id: key.id,
+            kind: key.section === "between" ? "message" : key.section,
+          },
+          signal
+        );
+        const { detail, result, before, after } = evidence;
+        return {
+          receipt: verified.receipt,
+          detail,
+          result,
+          before: before && { at: iso(before.at), text: before.text },
+          after: after && { at: iso(after.at), text: after.text },
+        };
       },
     }),
   ];
