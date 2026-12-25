@@ -31,7 +31,7 @@ func RecordSuperseding(ctx context.Context, q versionTable, table string, set []
 		insert into ` + pgx.Identifier{table}.Sanitize() + ` (version, name, checksum, applied_checksum)
 		values ($1::bigint, $2, $3, $4) returning applied_checksum
 	) insert into ` + pgx.Identifier{table}.Sanitize() + ` (version, name, checksum, applied_checksum)
-		select $5::bigint, $6, $7, applied_checksum from applied on conflict (version) do nothing`
+		select $5::bigint, $6, $7, null::text from applied on conflict (version) do nothing`
 	if _, err := q.Exec(ctx, insert, pgx.QueryExecModeExec, migration.Version, newID.Name, newID.Checksum, migration.AppliedChecksum(), old.Version, oldID.Name, oldID.Checksum); err != nil {
 		return fmt.Errorf("record migration %s and its superseded file %s: %w", migration.Name, old.Name, err)
 	}
