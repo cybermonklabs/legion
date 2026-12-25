@@ -42,8 +42,8 @@ func openAnswersMeasurement(t *testing.T) *store.Store {
 
 	// Model an active three days without increasing the corpus or the deliveries to any
 	// session. The time-only scan must contend with the other traffic in the window.
-	seedMeasurementBackground(t, database, start, since, 1_230_000, 232_000)
-	seedMeasurementBackground(t, database, since, end, 100_000, 18_000)
+	seedMeasurementBackground(t, database, start, since, 1_080_000, 202_000)
+	seedMeasurementBackground(t, database, since, end, 250_000, 48_000)
 	oldEnd := since.Add(-96 * time.Hour)
 	seedMeasurementDeliveries(t, database, oldEnd.AddDate(0, 0, -60), oldEnd, 10_000, 0, true)
 	seedMeasurementDeliveries(t, database, since, end, 1_959, 10_000, false)
