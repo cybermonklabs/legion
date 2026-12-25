@@ -20,7 +20,7 @@ related_issues:
   - "LEGION-201"
   - "sjawhar/legion#1208"
 symptoms:
-  - "A pull request the reviewer approved by SHA and the merger posted READY for receives a `VERDICT: fail` review from sjawhar-agent[bot] naming findings the reviewer's two lenses did not"
+  - "A pull request the reviewer approved by SHA and the merger posted READY for receives a `VERDICT: fail` review from the merge queue’s review App naming findings the reviewer's two lenses did not"
   - "The implementer is revived for a corrective round on a branch whose `.legion/` is already deleted and whose retro docs are already committed"
   - "CI at the corrective head fails tests that pass locally under the exact CI recipe, twice, with the same timings"
   - "A test file appears in the CI job's ##[group] list that does not exist on the branch"
@@ -32,7 +32,7 @@ symptoms:
 
 The lifecycle ran to its documented end: tester green, reviewer approved the `.legion/` deletion
 head `7db2b5db` by SHA, retro committed `docs/solutions/` at `ba7a1dc8`, the merger posted READY.
-Then the merge queue ran its own review — **`sjawhar-agent[bot]`, model `openai/gpt-5.5`, a
+Then the merge queue ran its own review — **the merge queue’s review App, model `openai/gpt-5.5`, a
 thermonuclear deep review it runs on every pull request that changes daemon behaviour, whoever
 authored or reviewed it** — and answered `VERDICT: fail for ba7a1dc8…` with one blocker and one
 should-fix that the reviewer's two lenses (run twice, at two heads), the tester's independent

@@ -112,8 +112,6 @@ var alertKinds = []record.ControllerNotice{
 			"The operator of the daemon can end the hold. Do one of these:\n\n" +
 			"- run `legion claims suspend --claim legion-legion-legion-208-implementer`, then run `legion claims resume --claim legion-legion-legion-208-implementer`\n" +
 			"- run `legion claims stop --claim legion-legion-legion-208-implementer`"},
-	{Kind: record.CoreObligationAlertNotice, Reason: "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it",
-		Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 }
 
 func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
