@@ -103,11 +103,8 @@ function askReadKinds(
   });
 }
 
-/** The owed reads of one gap between model requests, keyed by the model requests before it. */
 export interface OwedGap {
-  /** The gap ends a turn, whose turn end reads exactly these answers before its activity report. */
   readonly turnEnd?: readonly LegionOwed[];
-  /** The answer of the first owed read a timer makes in the gap, which must come. */
   readonly timer?: LegionOwed;
 }
 
@@ -117,14 +114,6 @@ export interface OwedGapReads {
   readonly timer: readonly LegionOwed[];
 }
 
-/**
- * The owed answers of each gap between model requests. In each gap of `turnEnds` they split at the
- * turn end's activity report: a turn end reads owed while it settles and reports after that, and
- * only a timer reads owed later. That report is the gap's last activity report before the run's
- * turn-outcome report or the gap's first task read, whichever comes first: the host reports the
- * outcome only once the turn end has reported, and a timer reads the task right after its owed
- * read. An activity report before it is the plugin's periodic one.
- */
 export function owedReadsByGap(
   pane: Pick<LegionPaneProgress, "requests" | "turns">,
   answers: readonly LegionOwed[],
@@ -193,10 +182,6 @@ function gapLine(gap: number, reads: OwedGapReads, turnEnd: boolean): string {
   return `${after}, before its turn-end report: ${JSON.stringify(reads.turnEnd)}; after it: ${JSON.stringify(reads.timer)}`;
 }
 
-/**
- * A gap that `expected` leaves out holds no owed read. In a gap it names, every timer read but a
- * named first one owes nothing.
- */
 export function expectOwedAnswers(
   pane: Pick<LegionPaneProgress, "requests" | "turns">,
   answers: readonly LegionOwed[],
