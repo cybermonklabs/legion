@@ -308,7 +308,7 @@ func TestAContextStoresAtMostBPlusCTimesItsWindow(t *testing.T) {
 	}
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now, BucketWritten: storedHook}})
 	b := r.start("b", 2, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now, BucketWritten: storedHook}})
-	catchup.StopContextEndpointsForTest(b.service)
+	r.standDown(b)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	setBudget(t, r, c, 20157440, clock.now())
@@ -389,6 +389,6 @@ func mustContextKey(t *testing.T, c *contextClient) string {
 func standbyBudgetReplica(t *testing.T, r *rig, config replicaConfig) *replica {
 	t.Helper()
 	b := r.start("b", 2, config)
-	catchup.StopContextEndpointsForTest(b.service)
+	r.standDown(b)
 	return b
 }
