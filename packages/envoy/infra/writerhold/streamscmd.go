@@ -462,6 +462,9 @@ func (w *heldWord) run(ctx context.Context, c HeldCommand) (string, error) {
 			fmt.Fprintln(w.stdout, line)
 		}
 		for _, page := range w.result.Pages {
+			if mutation == "pages" {
+				break
+			}
 			fmt.Fprintf(w.stderr, "%s: %s\n", w.program, page)
 		}
 	}

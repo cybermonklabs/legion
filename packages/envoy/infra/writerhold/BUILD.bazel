@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//packages/envoy/infra:retired_controls.bzl", "retired_controls")
 load(":writerhold_cases.bzl", "NAMED", "writerhold_test_parts")  # keep
 
 # gazelle:build_tags odatrace
@@ -252,3 +253,13 @@ go_test(
 
 # keep
 writerhold_test_parts()
+
+retired_controls("writerhold_test", {
+    "early": "TestHeldRouteDeletesOnlyARetiredStream",
+    "overlap": "TestHeldRouteDeletesOnlyARetiredStream",
+    "pages": "TestHoldTheCensusNamesOnStandardErrorWhatAPersonMustSeeTo",
+    "late": "TestHeldRouteDeletesOnlyARetiredStream",
+    "successor": "TestHeldRouteDeletesOnlyARetiredStream",
+    "stop": "TestHoldARetiredStreamsDeleteCutShortEndsOnTheRerun",
+    "unrecorded": "TestHoldARetiredStreamsDeleteCutShortEndsOnTheRerun",
+})

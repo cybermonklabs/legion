@@ -146,6 +146,9 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 			return id, stop(err, holdrecord.LeftUnchanged)
 		}
 	}
+	if mutation == "early" {
+		_, _ = deleteRetired(ctx, nc, due, stdout)
+	}
 	admitting, cancel := uninterrupted(ctx, recordWithin)
 	_, err = records.Admit(admitting, id, holdrecord.Request{Command: c.Command}, withRetired(c.Inputs, "delete", due))
 	cancel()
@@ -153,8 +156,15 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, stop(err, holdrecord.LeftUnchanged)
 	}
 	pending = true
-	if deleted, err = deleteRetired(ctx, nc, due, stdout); err != nil {
-		return id, stop(err, holdrecord.LeftUnchanged)
+	switch mutation {
+	case "early", "late":
+	default:
+		if deleted, err = deleteRetired(ctx, nc, due, stdout); err != nil {
+			return id, stop(err, holdrecord.LeftUnchanged)
+		}
+		if mutation == "stop" {
+			deleted = ""
+		}
 	}
 	before, err := ReadProtectedStreams(ctx, nc, c.Absent)
 	if err != nil {
@@ -162,6 +172,9 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	}
 	reads = append(reads, "the protected streams")
 	changes, outputs, err := c.Change(ctx, nc, id)
+	if mutation == "late" && err == nil {
+		_, _ = deleteRetired(ctx, nc, due, stdout)
+	}
 	if err != nil {
 		left := holdrecord.LeftUnchanged
 		var changed *Left
