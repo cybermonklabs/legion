@@ -32,7 +32,8 @@ var errNodeNotRunning = errors.New("the server is not running")
 // continues, reloads, restarts and shuts it down, and reads its container's cgroup and its
 // /proc files. Args is the server's command line; Grace is how long Shutdown waits after SIGTERM
 // before SIGKILL (DefaultNodeGrace where 0); CgroupDir and ProcRoot are /sys/fs/cgroup and /proc
-// where empty.
+// where empty. StoreDir is where the server keeps its store, on a disk whose counts a read-cgroup
+// answer carries; empty reads no disk.
 type NodeSupervisor struct {
 	Args      []string
 	Stdout    io.Writer
@@ -40,6 +41,7 @@ type NodeSupervisor struct {
 	Grace     time.Duration
 	CgroupDir string
 	ProcRoot  string
+	StoreDir  string
 
 	mu          sync.Mutex
 	proc        *nodeProcess
@@ -230,6 +232,7 @@ type nodeAnswer struct {
 	Error       string          `json:"error,omitempty"`
 	Cgroup      *CgroupSnapshot `json:"cgroup,omitempty"`
 	Proc        *ProcSnapshot   `json:"proc,omitempty"`
+	Disk        string          `json:"disk,omitempty"`
 }
 
 // RunNodeCommand is `loadgen envoy-node`: it starts one server of the cluster and serves the
@@ -247,6 +250,7 @@ func RunNodeCommand(args []string) error {
 	logFile := fs.String("log", "", "the server's log file; empty logs to standard error")
 	cgroupDir := fs.String("cgroup-dir", defaultCgroupDir, "the container's cgroup v2 directory")
 	procRoot := fs.String("proc-root", defaultProcRoot, "the proc file system")
+	storeDir := fs.String("store-dir", "", "the directory of the server's store, whose disk the node reads the counts of; empty reads none")
 	grace := fs.Duration("grace", DefaultNodeGrace, "how long a shutdown waits after SIGTERM before SIGKILL")
 	poll := fs.Duration("poll", 200*time.Millisecond, "how often the control directory is read")
 	if err := fs.Parse(args); err != nil {
@@ -259,7 +263,7 @@ func RunNodeCommand(args []string) error {
 	if *logFile != "" {
 		serverArgs = append(serverArgs, "-l", *logFile)
 	}
-	s := &NodeSupervisor{Args: serverArgs, Stdout: os.Stdout, Stderr: os.Stderr, Grace: *grace, CgroupDir: *cgroupDir, ProcRoot: *procRoot}
+	s := &NodeSupervisor{Args: serverArgs, Stdout: os.Stdout, Stderr: os.Stderr, Grace: *grace, CgroupDir: *cgroupDir, ProcRoot: *procRoot, StoreDir: *storeDir}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	if err := s.Start(); err != nil {
@@ -339,7 +343,11 @@ func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err
 		if procErr == nil && !a.PlannedDown {
 			a.Proc = &proc
 		}
-		cmdErr = errors.Join(cgroupErr, procErr)
+		var diskErr error
+		if s.StoreDir != "" {
+			a.Disk, diskErr = readDiskLine(cmp.Or(s.ProcRoot, defaultProcRoot), s.StoreDir)
+		}
+		cmdErr = errors.Join(cgroupErr, procErr, diskErr)
 	case "stop-supervisor":
 		end = true
 	default:

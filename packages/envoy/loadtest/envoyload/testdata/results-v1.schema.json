@@ -1469,6 +1469,13 @@
         }
       }
     },
+    "disk": {
+      "$comment": "What the disk that holds a server's store has completed since it was attached: reads, writes and their bytes after the kernel merged neighbouring requests, the writes it merged into another, and the time the disk was busy. null where it was not read.",
+      "type": ["object", "null"],
+      "required": ["device", "reads", "read_bytes", "writes", "writes_merged", "write_bytes", "busy_ms"],
+      "properties": { "device": { "type": "string", "minLength": 1 } },
+      "additionalProperties": { "$ref": "#/$defs/count" }
+    },
     "nats_container": {
       "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit), memory.events, io.stat and io.pressure, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's.",
       "type": "object",
@@ -1489,6 +1496,7 @@
         "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
         "io_stat": { "$ref": "#/$defs/io_stat" },
         "io_pressure": { "$ref": "#/$defs/io_pressure" },
+        "disk": { "$ref": "#/$defs/disk" },
         "gomemlimit": { "type": ["string", "null"] },
         "lost_at": { "$ref": "#/$defs/nullable_time" }
       }
@@ -1565,6 +1573,8 @@
         "io_pressure": { "$ref": "#/$defs/read" },
         "io_stat_values": { "$ref": "#/$defs/io_stat" },
         "io_pressure_values": { "$ref": "#/$defs/io_pressure" },
+        "diskstats": { "$ref": "#/$defs/read" },
+        "diskstats_values": { "$ref": "#/$defs/disk" },
         "memstats": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/memstats" }] },
         "memstats_sum_holds": { "type": ["boolean", "null"] },
         "advisory_subscribers": {

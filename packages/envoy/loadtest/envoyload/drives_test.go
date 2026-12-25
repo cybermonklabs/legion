@@ -439,6 +439,14 @@ func webhookLines(lines ...string) []byte {
 	return b.Bytes()
 }
 
+func refusedPublishLines(times ...string) []byte {
+	var b bytes.Buffer
+	for _, at := range times {
+		fmt.Fprintf(&b, "time=%s level=ERROR msg=%q event_id=41 error=\"publish denied\"\n", at, outboxPublishFailed)
+	}
+	return b.Bytes()
+}
+
 // Each drive's parser finds its pass read in lines written in the programs' own formats,
 // and does not find it in its control's lines. Real-run fixtures under
 // testdata/captured/logs/<drive>.txt are checked separately where present.
@@ -455,11 +463,13 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 		refused int
 		check   func(*testing.T, DriveLogMatch)
 	}{
-		{name: "a reaper pass that collects chunks", drive: "interest_registration", shown: true, lines: map[string]int{"chunks_collected": 1},
+		{name: "a reaper pass that collects none", drive: "interest_registration", shown: true, lines: map[string]int{"chunks_collected": 1},
 			log: listenerLines(func(l *slog.Logger) {
-				l.Info("reaper cycle", slog.Int("reaped", 1), slog.Int("stopped", 0), slog.Int("chunks_collected", 3), slog.Int64("elapsed_ms", 4))
+				l.Info("reaper cycle", slog.Int("reaped", 1), slog.Int("stopped", 0), slog.Int("chunks_collected", 0), slog.Int64("elapsed_ms", 4))
 			})},
-		{name: "a reaper pass that collects none, and one that failed", drive: "interest_registration", lines: map[string]int{"chunks_collected": 1}, refused: 1,
+		{name: "no reaper pass", drive: "interest_registration", lines: map[string]int{},
+			log: listenerLines(func(l *slog.Logger) { l.Info("listener unsubscribe", slog.String("session_id", "ses-a")) })},
+		{name: "a reaper pass, and one that failed", drive: "interest_registration", lines: map[string]int{"chunks_collected": 1}, refused: 1,
 			log: listenerLines(func(l *slog.Logger) {
 				l.Info("reaper cycle", slog.Int("reaped", 0), slog.Int("stopped", 0), slog.Int("chunks_collected", 0), slog.Int64("elapsed_ms", 4))
 				l.Error("reaper cycle failed", slog.String("error", "nats: timeout"), slog.Int("chunks_collected", 0))
@@ -479,10 +489,18 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 			log: listenerLines(func(l *slog.Logger) {
 				l.Warn(heldMentionLine, "owner", "ACME-1", "held_for", 90*time.Second)
 			})},
+		{name: "a fallback copy of a mention held a minute", drive: "held_first_delivery_mention", shown: true, lines: map[string]int{"held_send": 1},
+			log: dispatchLines(func(l *slog.Logger) {
+				l.Warn(heldFallbackLine, "owner", "ACME-1", "comment_id", "c-1", "destination", "notifications.agent.ses-a", "event_id", 41, "publish_error", "", "held_for", 60*time.Second)
+			})},
 		{name: "a mention's send held less than a minute", drive: "held_first_delivery_mention", lines: map[string]int{"held_send": 1},
 			log: dispatchLines(func(l *slog.Logger) {
 				l.Warn(heldMentionLine, "owner", "ACME-1", "held_for", 20*time.Second)
 			})},
+		{name: "the held event's publish refused for a minute", drive: "held_first_delivery_mention", shown: true, lines: map[string]int{"held_event": 3},
+			log: refusedPublishLines("2026-12-25T13:00:00.250Z", "2026-12-25T13:00:01.300Z", "2026-12-25T13:01:03.300Z")},
+		{name: "the held event's publish refused for less than a minute", drive: "held_first_delivery_mention", lines: map[string]int{"held_event": 2},
+			log: refusedPublishLines("2026-12-25T13:00:00.250Z", "2026-12-25T13:00:59.300Z")},
 		{name: "a take-over copy pass that copied", drive: "role_holder_kill", shown: true, lines: map[string]int{"takeover_copy": 1},
 			log: listenerLines(func(l *slog.Logger) {
 				l.Info(takeoverCopyLine, slog.String("role", "reviewer"), slog.String("previous_session_id", "ses-a"), slog.Int("copied", 2))
@@ -503,11 +521,6 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 				l.Info(recoveredLine, slog.Int("prior_consecutive_failures", 1))
 				l.Warn(probeFailedLine, slog.Int("consecutive", 1), inactive)
 			})},
-		{name: "a resend's in-process line", drive: "resend_in_process", shown: true, lines: map[string]int{"in_process_lines": 1},
-			log: listenerLines(func(l *slog.Logger) {
-				l.Warn(exceptionInProcessLine, slog.String("error", "a publish under the same message id is still in process"))
-			})},
-		{name: "a resend answered with no line", drive: "resend_in_process", shown: true, lines: map[string]int{}},
 		{name: "a replay and an exception in process", drive: "webhook_replay_in_process", shown: true, lines: map[string]int{"in_process_lines": 2},
 			log: bytes.Join([][]byte{
 				webhookLines("github publish in process: a publish under the same message id is still in process"),
@@ -663,83 +676,157 @@ func driveCatalogueReads(t *testing.T) map[string][]string {
 const (
 	driveTestBuild        = "0123456789abcdef0123456789abcdef01234567"
 	driveTestRole         = "acme.reviewer"
-	driveTestOtherSubject = "notifications.agent.acme.ses-other"
+	driveTestOtherSubject = "notifications.agent.ses-other"
 )
 
+// driveTestPrograms are two listeners, m0, which the drives act on, and m1, and a Dispatch. left are
+// the interest keys a deregistration leaves, and onPass acts for a reaper pass and answers how many
+// chunks it collected.
 type driveTestPrograms struct {
 	logs      map[string]*bytes.Buffer
 	listener  *slog.Logger
+	second    *slog.Logger
 	dispatch  *slog.Logger
 	webhook   *log.Logger
 	published map[string][]byte
 	keys      []string
+	left      []string
+	onPass    func(pass int) int
 	calls     []string
+}
+
+func (p *driveTestPrograms) reaped(collected int) {
+	p.listener.Info("reaper cycle", slog.Int("reaped", 0), slog.Int("stopped", 0), slog.Int("chunks_collected", collected), slog.Int64("elapsed_ms", 1))
+}
+
+// eventContext runs on a clock only its sleeps move, on which m0's reaper passes every 5 minutes.
+func (p *driveTestPrograms) eventContext() *EventContext {
+	clock := &eventTestClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	started, passes := clock.Now(), 0
+	return &EventContext{Now: clock.Now, SettleBound: time.Minute, Sleep: func(ctx context.Context, d time.Duration) error {
+		err := clock.Sleep(ctx, d)
+		for clock.Now().Sub(started) >= time.Duration(passes+1)*5*time.Minute {
+			passes++
+			collected := 0
+			if p.onPass != nil {
+				collected = p.onPass(passes)
+			}
+			p.reaped(collected)
+		}
+		return err
+	}}
 }
 
 func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 	t.Helper()
-	p := &driveTestPrograms{logs: map[string]*bytes.Buffer{"listener": {}, "dispatch": {}}, published: map[string][]byte{}}
-	p.listener = slog.New(slog.NewJSONHandler(p.logs["listener"], nil)).With(slog.String("machine_id", "m0"))
+	p := &driveTestPrograms{logs: map[string]*bytes.Buffer{"m0": {}, "m1": {}, "dispatch": {}}, published: map[string][]byte{}}
+	p.listener = slog.New(slog.NewJSONHandler(p.logs["m0"], nil)).With(slog.String("machine_id", "m0"))
+	p.second = slog.New(slog.NewJSONHandler(p.logs["m1"], nil)).With(slog.String("machine_id", "m1"))
 	p.dispatch = slog.New(slog.NewTextHandler(p.logs["dispatch"], nil))
-	p.webhook = log.New(p.logs["listener"], "", log.LstdFlags)
+	p.webhook = log.New(p.logs["m0"], "", log.LstdFlags)
 	inactive := slog.String("error", roleLaneInactive)
-	p.listener.Info("reaper cycle", slog.Int("reaped", 0), slog.Int("stopped", 0), slog.Int("chunks_collected", 5), slog.Int64("elapsed_ms", 1))
+	takeover := func(l *slog.Logger, role string, copied int) {
+		l.Info(takeoverCopyLine, slog.String("role", role), slog.String("previous_session_id", "ses-holder"), slog.Int("copied", copied))
+	}
+	refusedPublish := func(event int, subject string) {
+		p.dispatch.Error(outboxPublishFailed, "event_id", event, "error", `route "ses": publish denied: Permissions Violation for Publish to "`+subject+`"`)
+	}
+	p.reaped(5)
 	p.listener.Warn(probeFailedLine, slog.Int("consecutive", 1), inactive)
-	p.listener.Info(takeoverCopyLine, slog.Int("copied", 9))
+	takeover(p.second, driveTestRole, 9)
 	p.webhook.Print("slack publish in process: a publish under the same message id is still in process")
 	p.dispatch.Warn(heldMentionLine, "owner", "ACME-0", "held_for", 2*time.Minute)
+	refusedPublish(40, driveTestOtherSubject)
 
 	server := startHandbackServer(t)
 	client := &handbackClient{t: t, server: server, handBack: handbackPUB(4 << 10)}
+	revision := uint64(7)
 	hooks := &DriveHooks{
 		Build: driveTestBuild,
-		Log: func(_ context.Context, program string) ([]byte, error) {
-			b, ok := p.logs[program]
-			if !ok {
-				return nil, fmt.Errorf("no program %s", program)
+		Logs: func(_ context.Context, program string) ([]ProgramLog, error) {
+			instances := map[string][]string{"listener": {"m0", "m1"}, "dispatch": {"dispatch"}}[program]
+			var logs []ProgramLog
+			for _, instance := range instances {
+				logs = append(logs, ProgramLog{InstanceID: instance, Data: bytes.Clone(p.logs[instance].Bytes())})
 			}
-			return bytes.Clone(b.Bytes()), nil
+			return logs, nil
 		},
 		ProcNetTCP: func(context.Context) ([]byte, error) { return client.socketLine(4096) },
-		Publish: func(_ context.Context, subject string, data []byte) error {
+		Publish: func(_ context.Context, subject, mark string, data []byte) (uint64, error) {
+			if !bytes.Contains(data, []byte(mark)) {
+				return 0, fmt.Errorf("the frame on %s holds no mark %q", subject, mark)
+			}
 			p.published[subject] = data
+			unreadable := slog.String("error", "the message's role cannot be read: its topic is a JSON array, not a string")
 			switch subject {
 			case bus.KeptRoleSubject(driveTestRole):
-				p.listener.Error(keptUndecodableLine, slog.String("role", driveTestRole), slog.Uint64("sequence", 7), slog.String("error", "the message's role cannot be read: its topic is a JSON array, not a string"))
+				p.listener.Error(keptUndecodableLine, slog.String("role", driveTestRole), slog.Uint64("sequence", 6), unreadable)
+				p.second.Error(keptUndecodableLine, slog.String("role", driveTestRole), slog.Uint64("sequence", 7), unreadable)
 			case driveTestOtherSubject:
-				p.listener.Info(sessionRelayCopyLine+": another session holds the role, or none does", slog.String("session_id", "ses-other"), slog.String("role", driveTestRole), slog.String("holder", "ses-holder"))
+				for i, l := range []*slog.Logger{p.listener, p.second} {
+					l.Info(sessionRelayCopyLine+": another session holds the role, or none does", slog.String("session_id", "ses-other"), slog.String("role", driveTestRole), slog.String("holder", "ses-holder"), slog.Int("stream_seq", 6+i))
+				}
 			}
-			return nil
+			return 7, nil
 		},
-		Role: DriveRole{Key: driveTestRole, OtherSessionSubject: driveTestOtherSubject},
+		Role: func(context.Context) (DriveRole, func(), error) {
+			return DriveRole{Key: driveTestRole, Holder: "ses-holder", OtherSession: "ses-other"}, func() { p.calls = append(p.calls, "release") }, nil
+		},
 		Interest: InterestDriveHooks{
 			Register: func(_ context.Context, topics, totalBytes int) (DriveAnswer, error) {
 				p.calls = append(p.calls, fmt.Sprintf("register %d %d", topics, totalBytes))
-				p.keys = []string{"ses-interest", "ses-interest=chunk.1.0", "ses-interest=chunk.1.1"}
+				p.keys = []string{"=chunk.A.0", "=chunk.A.1", "ses-interest"}
 				return DriveAnswer{Request: "register", Subject: "/v1/interests/subscribe", Status: 200}, nil
 			},
+			Claim: func(context.Context) error {
+				p.calls = append(p.calls, "claim")
+				return nil
+			},
+			ClaimRevision: func(context.Context) (uint64, error) { return revision, nil },
 			Heartbeat: func(context.Context) (DriveAnswer, error) {
 				p.calls = append(p.calls, "heartbeat")
+				revision++
 				return DriveAnswer{Request: "heartbeat", Subject: "/v1/interests/subscribe", Status: 200}, nil
 			},
 			RemoveInterest: func(context.Context) (DriveAnswer, error) {
 				p.calls = append(p.calls, "deregister")
-				p.keys = nil
-				p.listener.Info("reaper cycle", slog.Int("reaped", 1), slog.Int("stopped", 0), slog.Int("chunks_collected", 2), slog.Int64("elapsed_ms", 3))
+				p.keys = p.left
 				return DriveAnswer{Request: "deregister", Status: 200}, nil
 			},
-			Keys: func(context.Context) ([]string, error) { return slices.Clone(p.keys), nil },
+			Record: func(context.Context) (InterestRecordRead, error) {
+				return InterestRecordRead{Topics: 302, TopicsBytes: 1182682, RecordBytes: 1183000, Generation: "A", Chunks: 2}, nil
+			},
+			Keys: func(context.Context) ([]string, error) {
+				if len(p.keys) == 0 {
+					return nil, nil
+				}
+				return slices.Clone(p.keys), nil
+			},
+			SecondCopy: func(context.Context) (InterestCopyRead, error) {
+				return InterestCopyRead{Listener: "m1", Topics: 302}, nil
+			},
 		},
-		HeldMention: func(context.Context) (HeldMentionReads, error) {
-			p.dispatch.Warn(heldMentionLine, "owner", "ACME-1", "comment", "c-1", "target", "ses-a", "session", "ses-a", "event_id", "evt-1", "publish_error", "", "held_for", 70*time.Second)
+		HeldMention: func(ctx context.Context, refused AwaitRefusedPublish) (HeldMentionReads, error) {
+			refusedPublish(41, "notifications.agent.ses-a")
+			line, err := refused(ctx, "notifications.agent.ses-a")
+			if err != nil {
+				return HeldMentionReads{}, err
+			}
+			refusedPublish(42, "notifications.agent.ses-b")
+			p.dispatch.Warn(heldMentionLine, "owner", "ACME-2", "held_for", 80*time.Second)
+			p.dispatch.Warn(heldMentionLine, "owner", "ACME-1", "comment", "c-1", "target", "ses-a", "session", "ses-a", "event_id", 41, "publish_error", "", "held_for", 70*time.Second)
 			return HeldMentionReads{
-				HeldDelivery:  []DriveMessage{{EventID: "evt-1", Receiver: "ses-a"}},
-				StoredMention: []DriveMessage{{EventID: "evt-2", Receiver: "ses-a", Path: "api_send"}},
+				Issue: "ACME-1", HeldEvent: line.Attrs["event_id"],
+				Order:         []HeldMentionMoment{{Step: heldEventStored, At: time.Unix(1, 0)}},
+				HeldDelivery:  []DriveMessage{{EventID: "dispatch-41", Receiver: "ses-a"}},
+				StoredMention: []DriveMessage{{EventID: "evt-2", Receiver: "ses-a", Path: "mention_send"}},
 			}, nil
 		},
 		RoleHolderKill: func(context.Context) (RoleHolderKillReads, error) {
-			p.listener.Info(takeoverCopyLine, slog.String("role", driveTestRole), slog.String("previous_session_id", "ses-holder"), slog.Int("copied", 2))
-			return RoleHolderKillReads{Owed: []string{"evt-1", "evt-2"}, Received: []DriveMessage{{EventID: "evt-1", Receiver: "ses-next"}, {EventID: "evt-2", Receiver: "ses-next"}}}, nil
+			takeover(p.listener, "acme.other", 1)
+			takeover(p.second, driveTestRole, 2)
+			return RoleHolderKillReads{Role: driveTestRole, FormerHolder: "ses-holder", Owed: []string{"evt-1", "evt-2"},
+				Received: []DriveMessage{{EventID: "evt-1", Receiver: "ses-next"}, {EventID: "evt-2", Receiver: "ses-next"}}}, nil
 		},
 		Handback: HandbackDriveHooks{
 			NATSURL:  "nats://" + server.addr,
@@ -765,6 +852,7 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 			},
 			Restore: func(context.Context) error {
 				p.listener.Info(recoveredLine, slog.Int("prior_consecutive_failures", 3))
+				p.second.Info(recoveredLine, slog.Int("prior_consecutive_failures", 1))
 				return nil
 			},
 		},
@@ -776,18 +864,22 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 		},
 		ResendInProcess: func(context.Context) ([]DriveAnswer, error) {
 			return []DriveAnswer{
-				{Request: "team_publish", Status: 200},
-				{Request: "captured_publish", Status: 503, Code: "maybe_stored", RetryAfter: "1"},
+				{Request: "team_publish", Status: 200}, {Request: "captured_publish", Status: 200},
+				{Request: "team_publish_resend", Status: 200}, {Request: "captured_publish_resend", Status: 503, Code: "maybe_stored", RetryAfter: "1"},
 			}, nil
 		},
-		WebhookReplayInProcess: func(context.Context) ([]DriveAnswer, error) {
-			p.webhook.Print("github publish in process: a publish under the same message id is still in process")
+		WebhookReplayInProcess: func(context.Context) (InProcessReads, error) {
+			p.webhook.Print("github publish failed: nats: timeout delivery=\"load-7\" event=\"push\"")
+			p.webhook.Print("github publish in process: a publish under the same message id is still in process delivery=\"load-drive\" event=\"push\"")
 			p.listener.Warn(exceptionInProcessLine, slog.String("topic", "notifications.load.drive"), slog.String("error", "a publish under the same message id is still in process"))
-			return []DriveAnswer{{Request: "github_webhook", Subject: "/webhooks/github", Status: 503}}, nil
+			return InProcessReads{
+				Answers: []DriveAnswer{{Request: "webhook_replay", Subject: "/webhooks/github", Status: 503}},
+				Own:     func(l DriveLogLine) bool { return !strings.Contains(l.Msg, `delivery="load-7"`) },
+			}, nil
 		},
-		RoleCopies: func(_ context.Context, eventID string) (RoleCopies, error) {
-			p.calls = append(p.calls, "copies "+eventID)
-			return RoleCopies{KeptLane: []DriveMessage{{EventID: eventID, Receiver: "ses-holder", Path: "kept_lane"}}}, nil
+		RoleCopies: func(_ context.Context, role DriveRole, mark string) (RoleCopies, error) {
+			p.calls = append(p.calls, "copies "+role.Holder+" "+mark)
+			return RoleCopies{KeptLane: []DriveMessage{{EventID: mark, Receiver: role.Holder, Path: "kept_lane"}}}, nil
 		},
 	}
 	return p, hooks
@@ -795,7 +887,8 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 
 // Each of the ten drives of the README's catalogue has a registered drive maker, which, on hooks
 // over programs, records the build and each read the catalogue names for it, in reads with its time
-// and under its own name, and reads only the lines its program logged while it ran.
+// and under its own name, and reads only the lines of its own requests, whichever listener wrote
+// them, among those its program logged while it ran.
 func TestAllTenDriveMakersRunAndRecordTheirFields(t *testing.T) {
 	t.Parallel()
 	catalogue := driveCatalogueReads(t)
@@ -810,9 +903,7 @@ func TestAllTenDriveMakersRunAndRecordTheirFields(t *testing.T) {
 			}
 			maker, _ := LookupEventMaker(drive)
 			p, hooks := newDriveTestHooks(t)
-			clock := &eventTestClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-			e := &EventContext{Now: clock.Now, Sleep: clock.Sleep, SettleBound: time.Minute}
-			record, err := maker(WithDriveHooks(context.Background(), hooks), e, ScheduledEvent{Name: drive, Phase: "drives", At: time.Minute})
+			record, err := maker(WithDriveHooks(context.Background(), hooks), p.eventContext(), ScheduledEvent{Name: drive, Phase: "drives", At: time.Minute})
 			if err != nil || record.Outcome != "made" || record.EndedAt == nil {
 				t.Fatalf("the drive was %s (%v): %+v", record.Outcome, err, record.Fields)
 			}
@@ -879,6 +970,51 @@ func TestAllTenDriveMakersRunAndRecordTheirFields(t *testing.T) {
 	})
 }
 
+// A chunk whose own delete failed is the listener's collection's to take, which no pass does before
+// its grace has run out: the drive reads the keys after each reaper pass until one leaves none, and
+// reads the chunk as left only where its declared wait ran out first.
+func TestTheInterestDriveWaitsForTheCollectionOfAChunkLeftBehind(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		takenAt   int
+		want      []string
+		least     time.Duration
+		wantLines int
+	}{
+		{"the third pass takes it", 3, []string{}, 15 * time.Minute, 3},
+		{"no pass takes it", 0, []string{"=chunk.A.1"}, 15 * time.Minute, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p, hooks := newDriveTestHooks(t)
+			p.left = []string{"=chunk.A.1"}
+			p.onPass = func(pass int) int {
+				if pass != row.takenAt {
+					return 0
+				}
+				p.keys = nil
+				return 1
+			}
+			event := ScheduledEvent{Name: "interest_registration", Phase: "drives"}
+			record, err := RunEvent(WithDriveHooks(context.Background(), hooks), p.eventContext(), event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if left := record.Fields["interest_keys_after_deregister"].([]string); !slices.Equal(left, row.want) {
+				t.Errorf("the drive read the keys %q after the deregistration, want %q", left, row.want)
+			}
+			took, declared := record.EndedAt.Sub(record.StartedAt), eventWaitTime(event, EventRun{Settle: time.Minute})
+			if took < row.least || took > declared {
+				t.Errorf("the drive took %s, want at least %s and at most the %s it declares", took, row.least, declared)
+			}
+			if lines := record.Fields["log"].(DriveLogMatch).Lines[reaperChunksAttr]; len(lines) != row.wantLines {
+				t.Errorf("the record holds %d reaper passes, want %d", len(lines), row.wantLines)
+			}
+		})
+	}
+}
+
 func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record EventRecord) {
 	t.Helper()
 	logged := func(read string) []DriveLogLine {
@@ -890,28 +1026,28 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 	}
 	switch drive {
 	case "interest_registration":
-		if !slices.Equal(p.calls, []string{"register 302 1182682", "heartbeat", "deregister"}) {
+		if !slices.Equal(p.calls, []string{"register 302 1182682", "claim", "heartbeat", "deregister"}) {
 			t.Errorf("the hooks were asked %q", p.calls)
-		}
-		if after := record.Fields["interest_keys_after_register"].([]string); !slices.ContainsFunc(after, func(k string) bool { return strings.Contains(k, "=chunk.") }) {
-			t.Errorf("the keys after the registration are %q", after)
 		}
 		if after := record.Fields["interest_keys_after_deregister"].([]string); after == nil || len(after) != 0 {
 			t.Errorf("the keys after the deregistration are %q, want none", after)
 		}
-		if lines := logged("chunks_collected"); len(lines) != 1 || lines[0].Attrs["chunks_collected"] != "2" {
+		if lines := logged("chunks_collected"); len(lines) != 1 || lines[0].Attrs["chunks_collected"] != "0" {
 			t.Errorf("the drive read reaper lines %+v, want only the pass after its deregistration", lines)
 		}
 	case "held_first_delivery_mention":
 		if lines := logged("held_send"); len(lines) != 1 || lines[0].Attrs["owner"] != "ACME-1" {
 			t.Errorf("the drive read held-send lines %+v, want only the drive's", lines)
 		}
+		if lines := logged("held_event"); len(lines) != 1 || lines[0].Attrs["event_id"] != "41" {
+			t.Errorf("the drive read refused publishes %+v, want only the held event's", lines)
+		}
 	case "role_holder_kill":
 		if reads := record.Fields["deliveries_to_next_holder"].(RoleHolderKillReads); len(reads.Owed) != 2 || len(reads.Received) != 2 {
 			t.Errorf("deliveries_to_next_holder is %+v", reads)
 		}
-		if lines := logged("takeover_copy"); len(lines) != 1 || lines[0].Attrs["copied"] != "2" {
-			t.Errorf("the drive read take-over lines %+v, want only the drive's", lines)
+		if lines := logged("takeover_copy"); len(lines) != 1 || lines[0].Attrs["copied"] != "2" || lines[0].Log != "m1" {
+			t.Errorf("the drive read take-over lines %+v, want only the drive's, of the second listener", lines)
 		}
 	case "takeover_stalled_handback":
 		if record.Fields["handback_proxy"] != "stalling" || record.Fields["client_send_queue"] != uint64(4096) || record.Fields["bytes_held_in_client_send_queue"] != true {
@@ -932,8 +1068,8 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 			t.Errorf("the drive read %d answers, want 2", len(answers))
 		}
 	case "resend_in_process":
-		if lines := record.Fields["in_process_lines"].([]DriveLogLine); lines == nil || len(lines) != 0 {
-			t.Errorf("the drive read in-process lines %+v, want none of the line before it", lines)
+		if answers := record.Fields["answers"].([]DriveAnswer); len(answers) != 4 {
+			t.Errorf("the drive read %d answers, want the 2 publishes' and their 2 resends'", len(answers))
 		}
 	case "webhook_replay_in_process":
 		if lines := record.Fields["in_process_lines"].([]DriveLogLine); len(lines) != 2 {
@@ -950,7 +1086,7 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 		if frame["topic"] != contracts.RoleTopicPrefix+driveTestRole || !isNumber {
 			t.Errorf("the frame is %v, want the role's topic and an event id written as a number", frame)
 		}
-		if !slices.Contains(p.calls, "copies "+eventID.String()) {
+		if !slices.Contains(p.calls, "copies ses-holder envoyload-drive-"+eventID.String()) || !strings.Contains(string(p.published[driveTestOtherSubject]), `"source_event_id":"envoyload-drive-`+eventID.String()+`"`) {
 			t.Errorf("the drive read the copies of no frame it published: %q", p.calls)
 		}
 		if session := record.Fields["session_copies"].([]DriveMessage); session == nil || len(session) != 0 {
@@ -958,6 +1094,9 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 		}
 		if kept := record.Fields["kept_lane_copy"].([]DriveMessage); len(kept) != 1 {
 			t.Errorf("kept_lane_copy is %+v", kept)
+		}
+		if lines := logged("kept_lane_copy_line"); len(lines) != 1 || lines[0].Log != "m1" {
+			t.Errorf("the drive read relay lines %+v, want the second listener's line of the drive's frame", lines)
 		}
 	case "unreadable_role_frame_kept":
 		published := p.published[bus.KeptRoleSubject(driveTestRole)]
@@ -968,8 +1107,8 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 		if topic, _ := frame["topic"].([]any); len(topic) != unreadableTopicItems || len(published) >= 1<<20 {
 			t.Errorf("the kept frame is %d bytes with a topic of %d items, want a JSON array under 1 MiB", len(published), len(topic))
 		}
-		if lines := record.Fields["kept_lane_error_line"].([]DriveLogLine); len(lines) != 1 {
-			t.Errorf("kept_lane_error_line is %+v", lines)
+		if lines := record.Fields["kept_lane_error_line"].([]DriveLogLine); len(lines) != 1 || lines[0].Log != "m1" {
+			t.Errorf("kept_lane_error_line is %+v, want the second listener's line of the drive's frame", lines)
 		}
 	default:
 		t.Errorf("no check of drive %s", drive)

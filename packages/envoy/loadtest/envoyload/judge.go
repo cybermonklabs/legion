@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +20,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // ClauseStatus is one clause's verdict. not_available is a comparison a build before the delivery
@@ -1068,12 +1072,13 @@ type jvFault struct {
 }
 
 type jvDrive struct {
-	Outcome       string      `json:"outcome"`
-	Error         *string     `json:"error"`
-	Build         string      `json:"build"`
-	Reads         []DriveRead `json:"reads"`
-	HandbackProxy string      `json:"handback_proxy"`
-	BytesHeld     *bool       `json:"bytes_held_in_client_send_queue"`
+	Outcome       string         `json:"outcome"`
+	Error         *string        `json:"error"`
+	Params        map[string]any `json:"params"`
+	Build         string         `json:"build"`
+	Reads         []DriveRead    `json:"reads"`
+	HandbackProxy string         `json:"handback_proxy"`
+	BytesHeld     *bool          `json:"bytes_held_in_client_send_queue"`
 }
 
 type jvReplay struct {
@@ -3197,14 +3202,15 @@ var driveClauses = []struct {
 	id, drive string
 	reads     []string
 }{
-	{"drives.registration", "interest_registration", []string{"interest_keys_after_register", "interest_keys_after_heartbeat", "interest_keys_after_deregister", "log"}},
-	{"drives.first-delivery", "held_first_delivery_mention", []string{"held_delivery", "stored_mention", "log"}},
+	{"drives.registration", "interest_registration", []string{"answers", "interest_record", "interest_keys_after_register", "interest_keys_after_heartbeat",
+		"claim_revisions", "second_listener", "interest_keys_after_deregister", "log"}},
+	{"drives.first-delivery", "held_first_delivery_mention", []string{"order", "held_delivery", "stored_mention", "log"}},
 	{"drives.role-kill", "role_holder_kill", []string{"deliveries_to_next_holder", "log"}},
 	{"drives.handback", "takeover_stalled_handback", []string{"client_send_queue", "deliveries", "naks"}},
 	{"drives.refused-role", "role_lane_refused_revoked", []string{"self_health_probe", "log"}},
 	{"drives.revoked-role", "role_lane_refused_revoked", []string{"rebind", "log"}},
 	{"drives.failed-requests", "two_failed_requests", []string{"answers"}},
-	{"drives.resends", "resend_in_process", []string{"answers", "in_process_lines", "log"}},
+	{"drives.resends", "resend_in_process", []string{"answers"}},
 	{"drives.replay-inflight", "webhook_replay_in_process", []string{"answers", "in_process_lines", "log"}},
 	{"drives.bad-envelope", "undecodable_role_envelope", []string{"session_copies", "kept_lane_copy", "log"}},
 	{"drives.unreadable-role", "unreadable_role_frame_kept", []string{"kept_lane_error_line", "log"}},
@@ -3295,13 +3301,11 @@ func driveSpecificIssues(id, at string, d jvDrive) []string {
 	read := func(name string) any { value, _ := driveRead(d, name); return value }
 	switch id {
 	case "drives.registration":
-		if listLen(read("interest_keys_after_register")) == 0 {
-			issues.addf("%s's registration left no interest key", at)
-		}
+		issues = append(issues, registrationIssues(at, d)...)
 	case "drives.first-delivery":
-		if listLen(read("stored_mention")) == 0 {
-			issues.addf("%s stored no mention", at)
-		}
+		issues = append(issues, heldMentionIssues(at, d)...)
+	case "drives.role-kill":
+		issues = append(issues, nextHolderIssues(at, d)...)
 	case "drives.handback":
 		if d.HandbackProxy != "stalling" {
 			issues.addf("%s ran behind the %q proxy, not the stalling one", at, d.HandbackProxy)
@@ -3328,18 +3332,194 @@ func driveSpecificIssues(id, at string, d jvDrive) []string {
 		if len(answers) < 2 || len(subjects) < 2 {
 			issues.addf("%s holds %d answers on %d subjects, not two failed requests on different subjects", at, len(answers), len(subjects))
 		}
-	case "drives.resends", "drives.replay-inflight":
-		if listLen(read("answers")) == 0 || listLen(read("in_process_lines")) == 0 {
-			issues.addf("%s holds no answer or no in-process line", at)
+	case "drives.resends":
+		issues = append(issues, resendIssues(at, d)...)
+	case "drives.replay-inflight":
+		if listLen(read("in_process_lines")) == 0 {
+			issues.addf("%s holds no in-process line", at)
 		}
+		issues = append(issues, webhookReplayIssues(at, d)...)
 	case "drives.bad-envelope":
-		if listLen(read("kept_lane_copy")) == 0 {
-			issues.addf("%s's frame has no kept-lane copy", at)
+		if n := listLen(read("session_copies")); n > 0 {
+			issues.addf("%s's session that does not hold the role received %d copies of the frame", at, n)
+		}
+		if n := listLen(read("kept_lane_copy")); n != 1 {
+			issues.addf("%s's holder received %d copies of the frame from the kept lane, not one", at, n)
 		}
 	case "drives.unreadable-role":
 		if listLen(read("kept_lane_error_line")) == 0 {
 			issues.addf("%s's log holds no kept-lane ERROR line", at)
 		}
+	}
+	return issues
+}
+
+// driveReadAs is a drive's read as the type its maker recorded, its zero value where the record
+// holds none.
+func driveReadAs[T any](d jvDrive, name string) (T, error) {
+	var read T
+	value, _ := driveRead(d, name)
+	raw, err := json.Marshal(value)
+	if err == nil {
+		err = json.Unmarshal(raw, &read)
+	}
+	if err != nil {
+		return read, fmt.Errorf("read %s: %w", name, err)
+	}
+	return read, nil
+}
+
+func registrationIssues(at string, d jvDrive) []string {
+	var issues issueList
+	answers, answersErr := driveReadAs[[]DriveAnswer](d, "answers")
+	record, recordErr := driveReadAs[InterestRecordRead](d, "interest_record")
+	registered, registeredErr := driveReadAs[[]string](d, "interest_keys_after_register")
+	beat, beatErr := driveReadAs[[]string](d, "interest_keys_after_heartbeat")
+	left, leftErr := driveReadAs[[]string](d, "interest_keys_after_deregister")
+	claim, claimErr := driveReadAs[map[string]uint64](d, "claim_revisions")
+	second, secondErr := driveReadAs[InterestCopyRead](d, "second_listener")
+	if err := errors.Join(answersErr, recordErr, registeredErr, beatErr, leftErr, claimErr, secondErr); err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	for _, request := range []string{"register", "heartbeat", "remove_interest"} {
+		i := slices.IndexFunc(answers, func(a DriveAnswer) bool { return a.Request == request })
+		switch {
+		case i < 0:
+			issues.addf("%s holds no answer to its %s", at, request)
+		case !answers[i].accepted():
+			issues.addf("%s's %s was answered %d with Retry-After %q, not 200 with none: %s", at, request, answers[i].Status, answers[i].RetryAfter, answers[i].Error)
+		}
+	}
+	for _, stated := range []struct {
+		param string
+		value int
+	}{{"topics", record.Topics}, {"total_bytes", record.TopicsBytes}} {
+		if want, err := eventCount(d.Params, stated.param, stated.value); err != nil || stated.value <= 0 || stated.value != want {
+			issues.addf("%s's record states %d %s, not the %v its event names", at, stated.value, stated.param, d.Params[stated.param])
+		}
+	}
+	if record.Chunks == 0 {
+		issues.addf("%s's interest record of %d bytes was stored in no chunks", at, record.RecordBytes)
+	}
+	for _, key := range append(kvchunk.Layout{Generation: record.Generation, Chunks: record.Chunks}.Keys(), driveInterestSession) {
+		if !slices.Contains(registered, key) {
+			issues.addf("%s's registration left no interest key %s", at, key)
+		}
+	}
+	if !slices.Contains(beat, driveInterestSession) || !slices.ContainsFunc(beat, kvchunk.IsChunkKey) {
+		issues.addf("%s's heartbeat left no interest record with its chunks: keys %v", at, beat)
+	}
+	if claim["before_heartbeat"] == 0 || claim["after_heartbeat"] <= claim["before_heartbeat"] {
+		issues.addf("%s's heartbeat renewed no role claim: revision %d, then %d", at, claim["before_heartbeat"], claim["after_heartbeat"])
+	}
+	if second.Topics == 0 || second.Topics != record.Topics || second.Missing != 0 {
+		issues.addf("%s's second listener %q answered %d of the session's %d topics", at, second.Listener, second.Topics, record.Topics)
+	}
+	if len(left) > 0 {
+		issues.addf("%s's deregistration left interest keys behind: %v", at, left)
+	}
+	return issues
+}
+
+func heldMentionIssues(at string, d jvDrive) []string {
+	var issues issueList
+	order, orderErr := driveReadAs[[]HeldMentionMoment](d, "order")
+	copies, copiesErr := driveReadAs[[]DriveMessage](d, "stored_mention")
+	if err := errors.Join(orderErr, copiesErr); err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	moments := map[string]time.Time{}
+	for _, moment := range order {
+		moments[moment.Step] = moment.At
+	}
+	last := ""
+	for _, step := range heldMentionSteps {
+		when, shown := moments[step]
+		if !shown || when.IsZero() {
+			issues.addf("%s shows no %s", at, step)
+			continue
+		}
+		if last != "" && when.Before(moments[last]) {
+			issues.addf("%s's %s, at %s, came before its %s, at %s", at, step, when.Format(time.RFC3339Nano), last, moments[last].Format(time.RFC3339Nano))
+		}
+		last = step
+	}
+	if stored, released := moments[heldMentionStored], moments[heldDeliveryReleased]; !stored.IsZero() && !released.IsZero() && released.Sub(stored) < time.Minute {
+		issues.addf("%s held the event for %s after it stored the mention, less than a minute", at, released.Sub(stored))
+	}
+	if len(copies) != 1 {
+		issues.addf("%s's session received %d copies of the mention, not one", at, len(copies))
+	}
+	return issues
+}
+
+func nextHolderIssues(at string, d jvDrive) []string {
+	var issues issueList
+	reads, err := driveReadAs[RoleHolderKillReads](d, "deliveries_to_next_holder")
+	if err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	if len(reads.Owed) == 0 {
+		issues.addf("%s's killed holder was owed no role message", at)
+	}
+	for _, id := range reads.Owed {
+		if !slices.ContainsFunc(reads.Received, func(m DriveMessage) bool { return m.EventID == id }) {
+			issues.addf("%s's next holder received no copy of owed message %s", at, id)
+		}
+	}
+	return issues
+}
+
+// resendIssues judges each resend of resend_in_process: sent before its first was answered, it is
+// answered with the first's stored copy, or, where the route's time ran out, that the stream may yet
+// store it.
+func resendIssues(at string, d jvDrive) []string {
+	var issues issueList
+	answers, err := driveReadAs[[]DriveAnswer](d, "answers")
+	if err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	byRequest := map[string]DriveAnswer{}
+	for _, answer := range answers {
+		byRequest[answer.Request] = answer
+	}
+	for _, request := range []string{"team_publish", "captured_publish"} {
+		first, sent := byRequest[request]
+		resend, resent := byRequest[request+driveResendSuffix]
+		if !sent || !resent {
+			issues.addf("%s holds no answer to its %s and its resend", at, request)
+			continue
+		}
+		if !resend.SentAt.Before(first.At) {
+			issues.addf("%s resent its %s at %s, once the first was answered", at, request, resend.SentAt.Format(time.RFC3339Nano))
+		}
+		switch {
+		case resend.accepted() && resend.Stored && (!resend.Duplicate || first.Status != http.StatusOK || first.EventID == resend.EventID):
+		case resend.Status == http.StatusServiceUnavailable && resend.Code == listenerwire.CodeMaybeStored && resend.RetryAfter == "1":
+		default:
+			issues.addf("%s's resend of its %s was answered %d %q (event %q, the stream's one copy: %t), not the first's stored copy (event %q) nor 503 %s with Retry-After 1: %s",
+				at, request, resend.Status, resend.Code, resend.EventID, resend.Stored, first.EventID, listenerwire.CodeMaybeStored, resend.Error)
+		}
+	}
+	return issues
+}
+
+func webhookReplayIssues(at string, d jvDrive) []string {
+	var issues issueList
+	answers, err := driveReadAs[[]DriveAnswer](d, "answers")
+	if err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	if !slices.ContainsFunc(answers, func(a DriveAnswer) bool { return a.Request == "webhook_replay" && a.Status != 0 }) {
+		issues.addf("%s holds no answer to its replay", at)
+	}
+	if !slices.ContainsFunc(answers, func(a DriveAnswer) bool { return a.Request == "delivery_exception" && a.Stored }) {
+		issues.addf("%s's delivery exception was not stored", at)
 	}
 	return issues
 }

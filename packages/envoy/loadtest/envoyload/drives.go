@@ -9,10 +9,12 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,59 +22,138 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/stallrelay"
 )
 
 // DriveHooks are the run's programs as the drives act on them and read them. The Job's runtime
 // supplies hooks over its real processes; a test supplies its own. A hook a drive needs that is nil
-// fails that drive: an absent hook is never evidence that a drive was made.
+// fails that drive: an absent hook is never evidence that a drive was made. Logs answers the log of
+// each running generation of a program, the one the drives act on first. Publish stores data on
+// subject and answers its sequence in the stream, found by mark, a text only data holds. Role holds
+// the role's holder and the other session from the load until release.
 type DriveHooks struct {
 	Build      string
 	Knobs      map[string]any
-	Log        func(ctx context.Context, program string) ([]byte, error)
+	Logs       func(ctx context.Context, program string) ([]ProgramLog, error)
 	ProcNetTCP func(ctx context.Context) ([]byte, error)
-	Publish    func(ctx context.Context, subject string, data []byte) error
-	Role       DriveRole
+	Publish    func(ctx context.Context, subject, mark string, data []byte) (uint64, error)
+	Role       func(ctx context.Context) (role DriveRole, release func(), err error)
 
 	Interest               InterestDriveHooks
-	HeldMention            func(ctx context.Context) (HeldMentionReads, error)
+	HeldMention            func(ctx context.Context, refused AwaitRefusedPublish) (HeldMentionReads, error)
 	RoleHolderKill         func(ctx context.Context) (RoleHolderKillReads, error)
 	Handback               HandbackDriveHooks
 	RoleLane               RoleLaneDriveHooks
 	TwoFailedRequests      func(ctx context.Context) ([]DriveAnswer, error)
 	ResendInProcess        func(ctx context.Context) ([]DriveAnswer, error)
-	WebhookReplayInProcess func(ctx context.Context) ([]DriveAnswer, error)
-	RoleCopies             func(ctx context.Context, eventID string) (RoleCopies, error)
+	WebhookReplayInProcess func(ctx context.Context) (InProcessReads, error)
+	RoleCopies             func(ctx context.Context, role DriveRole, mark string) (RoleCopies, error)
+}
+
+// ProgramLog is what one generation of a program has logged so far, whole.
+type ProgramLog struct {
+	InstanceID string
+	Data       []byte
 }
 
 // DriveRole is the role of the role-frame drives: its claim key, the bare name or
-// <project>.<role> as contracts.RoleTopicPrefix writes it, and the subject of a session that does
-// not hold it.
+// <project>.<role> as contracts.RoleTopicPrefix writes it, the session that holds it, and another
+// that does not.
 type DriveRole struct {
-	Key                 string
-	OtherSessionSubject string
+	Key          string
+	Holder       string
+	OtherSession string
 }
 
-// InterestDriveHooks are the steps of interest_registration on one session of its own.
+// InterestDriveHooks are the steps of interest_registration on one session of its own. Claim gives
+// that session a role of its own, and ClaimRevision reads the claim's revision. Record reads the
+// session's interest record and Keys the interest store's keys that the drive caused. SecondCopy
+// reads the session's topics from another listener than the one that registered them.
 type InterestDriveHooks struct {
 	Register       func(ctx context.Context, topics, totalBytes int) (DriveAnswer, error)
+	Claim          func(ctx context.Context) error
+	ClaimRevision  func(ctx context.Context) (uint64, error)
 	Heartbeat      func(ctx context.Context) (DriveAnswer, error)
 	RemoveInterest func(ctx context.Context) (DriveAnswer, error)
+	Record         func(ctx context.Context) (InterestRecordRead, error)
 	Keys           func(ctx context.Context) ([]string, error)
+	SecondCopy     func(ctx context.Context) (InterestCopyRead, error)
 }
 
-// HeldMentionReads are the reads of held_first_delivery_mention: each copy the session received
-// of the held delivery, and of the stored mention, in the order it received them.
+// InterestRecordRead is the read interest_record: how many topics the drive registered and the
+// bytes of their JSON list, the first of them, a wildcard, and how many others it covers, and how
+// the interest store holds the record, in Chunks chunks of Generation, or whole where Chunks is 0.
+type InterestRecordRead struct {
+	Topics        int    `json:"topics"`
+	TopicsBytes   int    `json:"topics_bytes"`
+	CoveringTopic string `json:"covering_topic"`
+	CoveredTopics int    `json:"covered_topics"`
+	RecordBytes   int    `json:"record_bytes"`
+	Generation    string `json:"generation"`
+	Chunks        int    `json:"chunks"`
+}
+
+// InterestCopyRead is the read second_listener: how many of the drive's topics the listener
+// Listener answers for the session, and how many it lacks.
+type InterestCopyRead struct {
+	Listener string `json:"listener"`
+	Topics   int    `json:"topics"`
+	Missing  int    `json:"missing"`
+}
+
+// AwaitRefusedPublish waits until Dispatch logs that NATS refused its publish of an event on
+// subject, and answers that line.
+type AwaitRefusedPublish func(ctx context.Context, subject string) (DriveLogLine, error)
+
+// HeldMentionReads are the reads of held_first_delivery_mention: the moments of the drive, each
+// copy the session received of the held event and of the stored mention, and the issue and the
+// held event's id in Dispatch, which name the drive's own log lines.
 type HeldMentionReads struct {
-	HeldDelivery  []DriveMessage `json:"held_delivery"`
-	StoredMention []DriveMessage `json:"stored_mention"`
+	Order         []HeldMentionMoment `json:"order"`
+	HeldDelivery  []DriveMessage      `json:"held_delivery"`
+	StoredMention []DriveMessage      `json:"stored_mention"`
+	Issue         string              `json:"issue"`
+	HeldEvent     string              `json:"held_event"`
 }
 
-// RoleHolderKillReads is the read deliveries_to_next_holder: the event ids of the role messages
-// the killed holder owed, and each copy the next holder received.
+// HeldMentionMoment is one moment of held_first_delivery_mention: its step (heldMentionSteps), its
+// time and what shows it.
+type HeldMentionMoment struct {
+	Step   string    `json:"step"`
+	At     time.Time `json:"at"`
+	Detail string    `json:"detail"`
+}
+
+// The moments of held_first_delivery_mention.
+const (
+	heldEventStored      = "event_stored"
+	heldDeliveryRefused  = "event_delivery_held"
+	heldMentionStored    = "mention_stored"
+	heldMentionWaiting   = "mention_waiting"
+	heldDeliveryReleased = "event_delivery_released"
+	heldEventReceived    = "event_received"
+	heldMentionReceived  = "mention_received"
+)
+
+// heldMentionSteps are those moments in the order the drive must show them.
+var heldMentionSteps = []string{heldEventStored, heldDeliveryRefused, heldMentionStored, heldMentionWaiting,
+	heldDeliveryReleased, heldEventReceived, heldMentionReceived}
+
+// RoleHolderKillReads is the read deliveries_to_next_holder: the role, its killed holder, the event
+// ids of the role messages that holder owed, and each copy the next holder received.
 type RoleHolderKillReads struct {
-	Owed     []string       `json:"owed"`
-	Received []DriveMessage `json:"received"`
+	Role         string         `json:"role"`
+	FormerHolder string         `json:"former_holder"`
+	Owed         []string       `json:"owed"`
+	Received     []DriveMessage `json:"received"`
+}
+
+// InProcessReads are the answers of webhook_replay_in_process, and which lines of the listener's
+// log are of its own requests.
+type InProcessReads struct {
+	Answers []DriveAnswer
+	Own     func(DriveLogLine) bool
 }
 
 // HandbackDriveHooks are the steps of takeover_stalled_handback. The drive puts its proxy between
@@ -109,24 +190,38 @@ type RoleCopies struct {
 	KeptLane []DriveMessage `json:"kept_lane"`
 }
 
-// DriveAnswer is one answer a drive reads: an HTTP route's, or a NATS request's.
+// driveResendSuffix ends the name of a resend's request, after the name of the first's.
+const driveResendSuffix = "_resend"
+
+// DriveAnswer is one answer a drive reads: an HTTP route's, or a NATS request's. EventID is the
+// message the answer names, and Duplicate says that the stream already held it. Stored says that
+// the stream holds the message the request made, where the drive reads it there: once, for a
+// message that was sent again.
 type DriveAnswer struct {
 	Request    string    `json:"request"`
 	Subject    string    `json:"subject,omitempty"`
 	Status     int       `json:"status,omitempty"`
 	RetryAfter string    `json:"retry_after,omitempty"`
+	EventID    string    `json:"event_id,omitempty"`
+	Duplicate  bool      `json:"duplicate,omitempty"`
 	Code       string    `json:"code,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	Unanswered bool      `json:"unanswered,omitempty"`
+	Stored     bool      `json:"stored,omitempty"`
+	SentAt     time.Time `json:"sent_at,omitzero"`
 	At         time.Time `json:"at"`
 }
 
-// DriveMessage is one copy of a message where a drive read it arrive.
+func (a DriveAnswer) accepted() bool { return a.Status == http.StatusOK && a.RetryAfter == "" }
+
+// DriveMessage is one copy of a message where a drive read it arrive. StreamSeq is the place of the
+// stored message the copy came from, where the drive reads it.
 type DriveMessage struct {
-	EventID  string    `json:"event_id"`
-	Receiver string    `json:"receiver"`
-	Path     string    `json:"path,omitempty"`
-	At       time.Time `json:"at"`
+	EventID   string    `json:"event_id"`
+	Receiver  string    `json:"receiver"`
+	Path      string    `json:"path,omitempty"`
+	StreamSeq uint64    `json:"stream_seq,omitempty"`
+	At        time.Time `json:"at"`
 }
 
 // DriveRead is one read of a drive record (drive_record.reads).
@@ -160,10 +255,21 @@ var (
 	connectOverrun = FixedWait(drivePoll + driveRequestWait)
 )
 
+const (
+	// driveReaperPeriod is how often a listener's interest reaper runs, and driveKeptSweepPeriod how
+	// often its sweep walks the kept lanes (cmd/listener's main.go).
+	driveReaperPeriod    = 5 * time.Minute
+	driveKeptSweepPeriod = 5 * time.Minute
+	// driveCollectionWait holds the first reaper pass that can take a chunk whose own delete failed:
+	// the collection leaves a chunk alone for kvchunk.Grace, and a pass may have just run then.
+	driveCollectionWait = kvchunk.Grace + driveReaperPeriod
+)
+
 var driveSteps = map[string]driveStep{
-	"interest_registration": {(*driveRun).interestRegistration, []EventWait{SettleWait}},
+	"interest_registration": {(*driveRun).interestRegistration, []EventWait{SettleWait, settleOverrun, FixedWait(driveCollectionWait), SettleWait}},
 	"held_first_delivery_mention": {(*driveRun).heldFirstDeliveryMention, []EventWait{
-		FixedWait(driveHeldMentionHold), SettleWait, settleOverrun, SettleWait,
+		SettleWait, settleOverrun, authLockWait, SettleWait, FixedWait(driveHeldMentionHold), authLockWait,
+		FixedWait(driveHeldRetryWait), SettleWait, settleOverrun, FixedWait(driveSecondCopyWait), SettleWait,
 	}},
 	"role_holder_kill": {(*driveRun).roleHolderKill, []EventWait{SettleWait, settleOverrun, SettleWait}},
 	"takeover_stalled_handback": {(*driveRun).takeoverStalledHandback, []EventWait{
@@ -176,14 +282,18 @@ var driveSteps = map[string]driveStep{
 		authLockWait, FixedWait(driveConnectWait), connectOverrun, FixedWait(driveRequestWait),
 	}},
 	"resend_in_process": {(*driveRun).resendInProcess, []EventWait{
-		DriveWait, leaderOverrun, FixedWait(driveInProcessPause), FixedWait(driveFreezeHold), DriveWait, SettleWait,
+		DriveWait, leaderOverrun, FixedWait(driveInProcessPause), FixedWait(driveFreezeHold), DriveWait, SettleWait, settleOverrun,
 	}},
 	"webhook_replay_in_process": {(*driveRun).webhookReplayInProcess, []EventWait{
 		FixedWait(driveRegistryWait), DriveWait, leaderOverrun, DriveWait, leaderOverrun,
-		FixedWait(driveInProcessPause), FixedWait(driveFreezeHold), DriveWait, SettleWait,
+		FixedWait(driveInProcessPause), FixedWait(driveFreezeHold), DriveWait, SettleWait, settleOverrun, SettleWait,
 	}},
-	"undecodable_role_envelope":  {(*driveRun).undecodableRoleEnvelope, []EventWait{SettleWait, SettleWait, settleOverrun}},
-	"unreadable_role_frame_kept": {(*driveRun).unreadableRoleFrameKept, []EventWait{SettleWait}},
+	"undecodable_role_envelope": {(*driveRun).undecodableRoleEnvelope, []EventWait{
+		SettleWait, settleOverrun, SettleWait, SettleWait, settleOverrun,
+	}},
+	"unreadable_role_frame_kept": {(*driveRun).unreadableRoleFrameKept, []EventWait{
+		SettleWait, settleOverrun, FixedWait(driveKeptSweepPeriod), SettleWait,
+	}},
 }
 
 func init() {
@@ -192,12 +302,15 @@ func init() {
 	}
 }
 
+// driveRun is one drive as its maker runs it. own tells the drive's own lines from those the load
+// beside it causes in the same log; nil takes every line.
 type driveRun struct {
 	e      *EventContext
 	hooks  *DriveHooks
 	event  ScheduledEvent
 	record *EventRecord
 	reads  []DriveRead
+	own    func(DriveLogLine) bool
 }
 
 func (d *driveRun) read(name string, value any) {
@@ -228,33 +341,65 @@ func makeDrive(ctx context.Context, e *EventContext, event ScheduledEvent) (reco
 	return record, step.run(d, ctx)
 }
 
-const driveLogPoll = time.Second
+const (
+	driveLogPoll = time.Second
+	// driveLongLogPoll spaces the reads of a wait of minutes: each read is of the whole log.
+	driveLongLogPoll = 10 * time.Second
+)
 
-func (d *driveRun) logStart(ctx context.Context) (int, error) {
-	program := driveLogRules[d.event.Name].program
-	if d.hooks.Log == nil {
-		return 0, fmt.Errorf("%s: the run supplies no reader of the %s log", d.event.Name, program)
+// logMarks is how many bytes each generation's log held when a drive began to read it.
+type logMarks map[string]int
+
+func (d *driveRun) logs(ctx context.Context) ([]ProgramLog, error) {
+	rule := driveLogRules[d.event.Name]
+	if d.hooks.Logs == nil {
+		return nil, fmt.Errorf("%s: the run supplies no reader of the %s log", d.event.Name, rule.program)
 	}
-	data, err := d.hooks.Log(ctx, program)
+	logs, err := d.hooks.Logs(ctx, rule.program)
 	if err != nil {
-		return 0, fmt.Errorf("%s: read the %s log: %w", d.event.Name, program, err)
+		return nil, fmt.Errorf("%s: read the %s log: %w", d.event.Name, rule.program, err)
 	}
-	return len(data), nil
+	if len(logs) == 0 {
+		return nil, fmt.Errorf("%s: no running %s logs", d.event.Name, rule.program)
+	}
+	if !rule.every {
+		logs = logs[:1]
+	}
+	return logs, nil
 }
 
-func (d *driveRun) awaitLog(ctx context.Context, from int, done func(DriveLogMatch) bool) (DriveLogMatch, error) {
-	program := driveLogRules[d.event.Name].program
-	deadline := d.e.now().Add(d.e.bound())
-	var logged driveLogLines
+func (d *driveRun) logStart(ctx context.Context) (logMarks, error) {
+	logs, err := d.logs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	marks := logMarks{}
+	for _, log := range logs {
+		marks[log.InstanceID] = len(log.Data)
+	}
+	return marks, nil
+}
+
+func (d *driveRun) awaitLog(ctx context.Context, from logMarks, wait, poll time.Duration, done func(DriveLogMatch) bool) (DriveLogMatch, error) {
+	deadline := d.e.now().Add(wait)
+	read := map[string]*driveLogLines{}
 	for {
-		data, err := d.hooks.Log(ctx, program)
+		logs, err := d.logs(ctx)
 		if err != nil {
-			return DriveLogMatch{}, fmt.Errorf("%s: read the %s log: %w", d.event.Name, program, err)
+			return DriveLogMatch{}, err
 		}
-		if len(data) < from {
-			return DriveLogMatch{}, fmt.Errorf("%s: the %s log holds %d bytes, fewer than the %d it held as the drive began", d.event.Name, program, len(data), from)
+		var lines []DriveLogLine
+		for _, log := range logs {
+			start := from[log.InstanceID]
+			if len(log.Data) < start {
+				return DriveLogMatch{}, fmt.Errorf("%s: the log of %s holds %d bytes, fewer than the %d it held as the drive began", d.event.Name, log.InstanceID, len(log.Data), start)
+			}
+			if read[log.InstanceID] == nil {
+				read[log.InstanceID] = &driveLogLines{log: log.InstanceID, own: d.own}
+			}
+			lines = append(lines, read[log.InstanceID].read(log.Data[start:])...)
 		}
-		match, err := judgeDriveLog(d.event.Name, logged.read(data[from:]))
+		match, err := judgeDriveLog(d.event.Name, lines)
 		if err != nil {
 			return match, err
 		}
@@ -262,13 +407,15 @@ func (d *driveRun) awaitLog(ctx context.Context, from int, done func(DriveLogMat
 		if done(match) || left <= 0 {
 			return match, nil
 		}
-		if err := d.e.sleep(ctx, min(driveLogPoll, left)); err != nil {
+		if err := d.e.sleep(ctx, min(poll, left)); err != nil {
 			return match, err
 		}
 	}
 }
 
 type driveLogLines struct {
+	log    string
+	own    func(DriveLogLine) bool
 	lines  []DriveLogLine
 	parsed int
 	number int
@@ -277,14 +424,31 @@ type driveLogLines struct {
 func (p *driveLogLines) read(log []byte) []DriveLogLine {
 	gained := log[p.parsed:]
 	complete := bytes.LastIndexByte(gained, '\n') + 1
-	p.lines, p.number = appendDriveLogLines(p.lines, p.number, gained[:complete])
+	p.lines, p.number = p.take(p.lines, gained[:complete])
 	p.parsed += complete
-	lines, _ := appendDriveLogLines(p.lines[:len(p.lines):len(p.lines)], p.number, gained[complete:])
+	lines, _ := p.take(p.lines[:len(p.lines):len(p.lines)], gained[complete:])
 	return lines
 }
 
-func (d *driveRun) logged(ctx context.Context, from int) (DriveLogMatch, error) {
-	match, err := d.awaitLog(ctx, from, func(m DriveLogMatch) bool { return m.Shown })
+func (p *driveLogLines) take(lines []DriveLogLine, data []byte) ([]DriveLogLine, int) {
+	held := len(lines)
+	lines, number := appendDriveLogLines(lines, p.number, data)
+	kept := lines[:held]
+	for _, line := range lines[held:] {
+		if p.own == nil || p.own(line) {
+			line.Log = p.log
+			kept = append(kept, line)
+		}
+	}
+	return kept, number
+}
+
+func (d *driveRun) logged(ctx context.Context, from logMarks) (DriveLogMatch, error) {
+	return d.loggedWithin(ctx, from, d.e.bound(), driveLogPoll)
+}
+
+func (d *driveRun) loggedWithin(ctx context.Context, from logMarks, wait, poll time.Duration) (DriveLogMatch, error) {
+	match, err := d.awaitLog(ctx, from, wait, poll, func(m DriveLogMatch) bool { return m.Shown })
 	if err != nil {
 		return match, err
 	}
@@ -302,39 +466,93 @@ func (d *driveRun) interestRegistration(ctx context.Context) error {
 		return err
 	}
 	h := d.hooks.Interest
-	if h.Register == nil || h.Heartbeat == nil || h.RemoveInterest == nil || h.Keys == nil {
-		return errors.New("interest_registration: the run supplies no registration, heartbeat, interest removal or interest-key read")
+	if h.Register == nil || h.Claim == nil || h.ClaimRevision == nil || h.Heartbeat == nil || h.RemoveInterest == nil || h.Record == nil || h.Keys == nil || h.SecondCopy == nil {
+		return errors.New("interest_registration: the run supplies no registration, role claim, heartbeat, interest removal, record, interest-key or second listener's read")
 	}
+	d.own = func(l DriveLogLine) bool { _, ok := l.Attrs[reaperChunksAttr]; return ok }
+	answers := []DriveAnswer{}
+	keysAfter := func(step, read string, act func(context.Context) (DriveAnswer, error)) (accepted bool, err error) {
+		answer, err := act(ctx)
+		if err != nil {
+			return false, fmt.Errorf("interest_registration: %s: %w", step, err)
+		}
+		answers = append(answers, answer)
+		if read == "" {
+			return answer.accepted(), nil
+		}
+		keys, err := h.Keys(ctx)
+		if err != nil {
+			return false, fmt.Errorf("interest_registration: read the interest keys for %s: %w", read, err)
+		}
+		d.read(read, nonNilSlice(keys))
+		return answer.accepted(), nil
+	}
+	registered, err := keysAfter("register", "interest_keys_after_register", func(ctx context.Context) (DriveAnswer, error) { return h.Register(ctx, topics, totalBytes) })
+	if err != nil {
+		return err
+	}
+	stored, err := h.Record(ctx)
+	if err != nil {
+		return fmt.Errorf("interest_registration: read the interest record: %w", err)
+	}
+	d.read("interest_record", stored)
+	// A session whose registration was refused can claim no role, and its refusal is the read.
+	var before, after uint64
+	if registered {
+		if err := h.Claim(ctx); err != nil {
+			return fmt.Errorf("interest_registration: claim a role for the session: %w", err)
+		}
+		if before, err = h.ClaimRevision(ctx); err != nil {
+			return fmt.Errorf("interest_registration: read the role claim before the heartbeat: %w", err)
+		}
+	}
+	if _, err := keysAfter("heartbeat", "interest_keys_after_heartbeat", h.Heartbeat); err != nil {
+		return err
+	}
+	if registered {
+		if after, err = h.ClaimRevision(ctx); err != nil {
+			return fmt.Errorf("interest_registration: read the role claim after the heartbeat: %w", err)
+		}
+	}
+	d.read("claim_revisions", map[string]uint64{"before_heartbeat": before, "after_heartbeat": after})
+	second, err := h.SecondCopy(ctx)
+	if err != nil {
+		return fmt.Errorf("interest_registration: read the topics from a second listener: %w", err)
+	}
+	d.read("second_listener", second)
+	if _, err := keysAfter("remove the interest", "", h.RemoveInterest); err != nil {
+		return err
+	}
+	d.read("answers", answers)
+	return d.interestCollected(ctx)
+}
+
+// interestCollected reads the interest keys after the first reaper pass that logs since the
+// removal. The removal deletes the record's chunks itself, so that read normally holds none; one
+// whose delete failed is the collection's, so while a chunk is left the drive waits for the passes
+// that may take it.
+func (d *driveRun) interestCollected(ctx context.Context) error {
 	from, err := d.logStart(ctx)
 	if err != nil {
 		return err
 	}
-	for _, step := range []struct {
-		read         string
-		act          func(context.Context) (DriveAnswer, error)
-		awaitsReaper bool
-	}{
-		{read: "interest_keys_after_register", act: func(ctx context.Context) (DriveAnswer, error) { return h.Register(ctx, topics, totalBytes) }},
-		{read: "interest_keys_after_heartbeat", act: h.Heartbeat},
-		{read: "interest_keys_after_deregister", act: h.RemoveInterest, awaitsReaper: true},
-	} {
-		answer, err := step.act(ctx)
+	deadline := d.e.now().Add(driveCollectionWait + d.e.bound())
+	for passes := 0; ; {
+		match, err := d.awaitLog(ctx, from, deadline.Sub(d.e.now()), driveLongLogPoll, func(m DriveLogMatch) bool { return len(m.Lines[reaperChunksAttr]) > passes })
 		if err != nil {
-			return fmt.Errorf("interest_registration before %s: %w", step.read, err)
+			return err
 		}
-		d.e.evidence(d.record, "answer", answer)
-		if step.awaitsReaper {
-			if _, err := d.logged(ctx, from); err != nil {
-				return err
-			}
-		}
-		keys, err := h.Keys(ctx)
+		passes = len(match.Lines[reaperChunksAttr])
+		keys, err := d.hooks.Interest.Keys(ctx)
 		if err != nil {
-			return fmt.Errorf("interest_registration: read the interest keys for %s: %w", step.read, err)
+			return fmt.Errorf("interest_registration: read the interest keys after the reaper's pass: %w", err)
 		}
-		d.read(step.read, nonNilSlice(keys))
+		if !slices.ContainsFunc(keys, kvchunk.IsChunkKey) || !d.e.now().Before(deadline) {
+			d.read("log", match)
+			d.read("interest_keys_after_deregister", nonNilSlice(keys))
+			return nil
+		}
 	}
-	return nil
 }
 
 func (d *driveRun) heldFirstDeliveryMention(ctx context.Context) error {
@@ -345,12 +563,28 @@ func (d *driveRun) heldFirstDeliveryMention(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	reads, err := d.hooks.HeldMention(ctx)
+	reads, err := d.hooks.HeldMention(ctx, func(ctx context.Context, subject string) (DriveLogLine, error) {
+		d.own = func(l DriveLogLine) bool {
+			return l.Msg == outboxPublishFailed && strings.Contains(l.Attrs["error"], `"`+subject+`"`)
+		}
+		match, err := d.awaitLog(ctx, from, d.e.bound(), driveLogPoll, func(m DriveLogMatch) bool { return len(m.Lines["held_event"]) > 0 })
+		if err != nil {
+			return DriveLogLine{}, err
+		}
+		if len(match.Lines["held_event"]) == 0 {
+			return DriveLogLine{}, fmt.Errorf("Dispatch logged no refused publish on %s within %s", subject, d.e.bound())
+		}
+		return match.Lines["held_event"][0], nil
+	})
 	if err != nil {
 		return fmt.Errorf("held_first_delivery_mention: %w", err)
 	}
+	d.read("order", nonNilSlice(reads.Order))
 	d.read("held_delivery", nonNilSlice(reads.HeldDelivery))
 	d.read("stored_mention", nonNilSlice(reads.StoredMention))
+	d.own = func(l DriveLogLine) bool {
+		return l.Attrs["owner"] == reads.Issue || l.Msg == outboxPublishFailed && l.Attrs["event_id"] == reads.HeldEvent
+	}
 	_, err = d.logged(ctx, from)
 	return err
 }
@@ -367,7 +601,11 @@ func (d *driveRun) roleHolderKill(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("role_holder_kill: %w", err)
 	}
-	d.read("deliveries_to_next_holder", RoleHolderKillReads{Owed: nonNilSlice(reads.Owed), Received: nonNilSlice(reads.Received)})
+	reads.Owed, reads.Received = nonNilSlice(reads.Owed), nonNilSlice(reads.Received)
+	d.read("deliveries_to_next_holder", reads)
+	d.own = func(l DriveLogLine) bool {
+		return l.Attrs["role"] == reads.Role && l.Attrs["previous_session_id"] == reads.FormerHolder
+	}
 	_, err = d.logged(ctx, from)
 	return err
 }
@@ -496,20 +734,20 @@ func (d *driveRun) roleLaneRefusedRevoked(ctx context.Context) error {
 	if err := h.Refuse(ctx); err != nil {
 		return fmt.Errorf("role_lane_refused_revoked: refuse the role lane: %w", err)
 	}
-	refused, err := d.awaitLog(ctx, from, func(m DriveLogMatch) bool { return probes(m) >= 2 })
+	refused, err := d.awaitLog(ctx, from, d.e.bound(), driveLogPoll, func(m DriveLogMatch) bool { return probes(m) >= 2 })
 	if err != nil {
 		return err
 	}
 	if err := h.Revoke(ctx); err != nil {
 		return fmt.Errorf("role_lane_refused_revoked: revoke the role lane: %w", err)
 	}
-	if _, err := d.awaitLog(ctx, from, func(m DriveLogMatch) bool { return probes(m) > probes(refused) }); err != nil {
+	if _, err := d.awaitLog(ctx, from, d.e.bound(), driveLogPoll, func(m DriveLogMatch) bool { return probes(m) > probes(refused) }); err != nil {
 		return err
 	}
 	if err := h.Restore(ctx); err != nil {
 		return fmt.Errorf("role_lane_refused_revoked: restore the role lane's grant: %w", err)
 	}
-	match, err := d.awaitLog(ctx, from, func(m DriveLogMatch) bool { return m.Shown })
+	match, err := d.awaitLog(ctx, from, d.e.bound(), driveLogPoll, func(m DriveLogMatch) bool { return m.Shown })
 	if err != nil {
 		return err
 	}
@@ -533,26 +771,31 @@ func (d *driveRun) twoFailedRequests(ctx context.Context) error {
 }
 
 func (d *driveRun) resendInProcess(ctx context.Context) error {
-	return d.answeredInProcess(ctx, d.hooks.ResendInProcess)
+	if d.hooks.ResendInProcess == nil {
+		return errors.New("resend_in_process: the run supplies no publishes and resends")
+	}
+	answers, err := d.hooks.ResendInProcess(ctx)
+	d.read("answers", nonNilSlice(answers))
+	if err != nil {
+		return fmt.Errorf("resend_in_process: %w", err)
+	}
+	return nil
 }
 
 func (d *driveRun) webhookReplayInProcess(ctx context.Context) error {
-	return d.answeredInProcess(ctx, d.hooks.WebhookReplayInProcess)
-}
-
-func (d *driveRun) answeredInProcess(ctx context.Context, requests func(context.Context) ([]DriveAnswer, error)) error {
-	if requests == nil {
-		return fmt.Errorf("%s: the run supplies no requests", d.event.Name)
+	if d.hooks.WebhookReplayInProcess == nil {
+		return errors.New("webhook_replay_in_process: the run supplies no delivery and replay")
 	}
 	from, err := d.logStart(ctx)
 	if err != nil {
 		return err
 	}
-	answers, err := requests(ctx)
+	reads, err := d.hooks.WebhookReplayInProcess(ctx)
 	if err != nil {
-		return fmt.Errorf("%s: %w", d.event.Name, err)
+		return fmt.Errorf("webhook_replay_in_process: %w", err)
 	}
-	d.read("answers", nonNilSlice(answers))
+	d.read("answers", nonNilSlice(reads.Answers))
+	d.own = reads.Own
 	match, err := d.logged(ctx, from)
 	if err != nil {
 		return err
@@ -562,11 +805,16 @@ func (d *driveRun) answeredInProcess(ctx context.Context, requests func(context.
 }
 
 func (d *driveRun) undecodableRoleEnvelope(ctx context.Context) error {
-	role := d.hooks.Role
-	if d.hooks.Publish == nil || d.hooks.RoleCopies == nil || role.Key == "" || role.OtherSessionSubject == "" {
-		return errors.New("undecodable_role_envelope: the run supplies no publisher, copy read, role or session that does not hold it")
+	if d.hooks.Publish == nil || d.hooks.RoleCopies == nil || d.hooks.Role == nil {
+		return errors.New("undecodable_role_envelope: the run supplies no publisher, copy read, or role and session that does not hold it")
 	}
+	role, release, err := d.hooks.Role(ctx)
+	if err != nil {
+		return fmt.Errorf("undecodable_role_envelope: %w", err)
+	}
+	defer release()
 	eventID := d.e.now().UnixNano()
+	mark := driveFrameMark(eventID)
 	frame, err := undecodableRoleFrame(role.Key, eventID)
 	if err != nil {
 		return err
@@ -575,14 +823,17 @@ func (d *driveRun) undecodableRoleEnvelope(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := d.hooks.Publish(ctx, role.OtherSessionSubject, frame); err != nil {
-		return fmt.Errorf("undecodable_role_envelope: publish the frame on %s: %w", role.OtherSessionSubject, err)
+	subject := contracts.LegacyAgentSubject(role.OtherSession)
+	seq, err := d.hooks.Publish(ctx, subject, mark, frame)
+	if err != nil {
+		return fmt.Errorf("undecodable_role_envelope: publish the frame on %s: %w", subject, err)
 	}
-	d.e.evidence(d.record, "publish", map[string]any{"subject": role.OtherSessionSubject, "event_id": eventID, "bytes": len(frame)})
+	d.e.evidence(d.record, "publish", map[string]any{"subject": subject, "event_id": eventID, "stream_seq": seq, "bytes": len(frame)})
+	d.own = func(l DriveLogLine) bool { return l.Attrs["stream_seq"] == strconv.FormatUint(seq, 10) }
 	if _, err := d.logged(ctx, from); err != nil {
 		return err
 	}
-	copies, err := d.hooks.RoleCopies(ctx, strconv.FormatInt(eventID, 10))
+	copies, err := d.hooks.RoleCopies(ctx, role, mark)
 	if err != nil {
 		return fmt.Errorf("undecodable_role_envelope: read the frame's copies: %w", err)
 	}
@@ -591,23 +842,32 @@ func (d *driveRun) undecodableRoleEnvelope(ctx context.Context) error {
 	return nil
 }
 
+// driveFrameMark is the text a drive finds its own frame by. The listener's copy of a frame its
+// decoder refuses keeps only the fields that decode, so the frame carries the mark in one that does.
+func driveFrameMark(eventID int64) string { return "envoyload-drive-" + strconv.FormatInt(eventID, 10) }
+
 func undecodableRoleFrame(role string, eventID int64) ([]byte, error) {
 	return json.Marshal(map[string]any{
-		"topic":      contracts.RoleTopicPrefix + role,
-		"event_id":   eventID,
-		"dedupe_key": "envoyload-drive-" + strconv.FormatInt(eventID, 10),
-		"source":     "envoyload",
-		"payload":    map[string]string{"drive": "undecodable_role_envelope"},
+		"topic":           contracts.RoleTopicPrefix + role,
+		"event_id":        eventID,
+		"source_event_id": driveFrameMark(eventID),
+		"dedupe_key":      driveFrameMark(eventID),
+		"source":          "envoyload",
+		"payload":         map[string]string{"drive": "undecodable_role_envelope"},
 	})
 }
 
 func (d *driveRun) unreadableRoleFrameKept(ctx context.Context) error {
-	role := d.hooks.Role
-	if d.hooks.Publish == nil || role.Key == "" {
+	if d.hooks.Publish == nil || d.hooks.Role == nil {
 		return errors.New("unreadable_role_frame_kept: the run supplies no publisher or role")
 	}
-	eventID := "envoyload-drive-" + strconv.FormatInt(d.e.now().UnixNano(), 10)
-	frame, err := unreadableRoleFrame(eventID)
+	role, release, err := d.hooks.Role(ctx)
+	if err != nil {
+		return fmt.Errorf("unreadable_role_frame_kept: %w", err)
+	}
+	defer release()
+	mark := driveFrameMark(d.e.now().UnixNano())
+	frame, err := unreadableRoleFrame(mark)
 	if err != nil {
 		return err
 	}
@@ -616,11 +876,15 @@ func (d *driveRun) unreadableRoleFrameKept(ctx context.Context) error {
 		return err
 	}
 	subject := bus.KeptRoleSubject(role.Key)
-	if err := d.hooks.Publish(ctx, subject, frame); err != nil {
+	seq, err := d.hooks.Publish(ctx, subject, mark, frame)
+	if err != nil {
 		return fmt.Errorf("unreadable_role_frame_kept: publish the frame on %s: %w", subject, err)
 	}
-	d.e.evidence(d.record, "publish", map[string]any{"subject": subject, "event_id": eventID, "bytes": len(frame)})
-	match, err := d.logged(ctx, from)
+	d.e.evidence(d.record, "publish", map[string]any{"subject": subject, "event_id": mark, "stream_seq": seq, "bytes": len(frame)})
+	d.own = func(l DriveLogLine) bool {
+		return l.Attrs["role"] == role.Key && l.Attrs["sequence"] == strconv.FormatUint(seq, 10)
+	}
+	match, err := d.loggedWithin(ctx, from, driveKeptSweepPeriod+d.e.bound(), driveLongLogPoll)
 	if err != nil {
 		return err
 	}
@@ -880,14 +1144,17 @@ func (p *readingProxy) Close() error {
 // DriveLogLine is one line of a program's log as ParseDriveLog reads it: a record of log/slog's
 // JSON handler (the listener's), a record of its text handler (Dispatch's), or a line of the
 // standard log package (the webhook routes' `<source> publish ...`), whose msg is the text after
-// its date and time. Any other line is its msg whole.
+// its date and time. Any other line is its msg whole. Log is the generation whose log holds it.
 type DriveLogLine struct {
+	Log   string            `json:"log,omitempty"`
 	Line  int               `json:"line"`
 	Level string            `json:"level"`
 	Msg   string            `json:"msg"`
 	Attrs map[string]string `json:"attrs"`
 	Cut   map[string]int    `json:"cut,omitempty"`
 }
+
+func (l DriveLogLine) at() (time.Time, error) { return time.Parse(time.RFC3339Nano, l.Attrs["time"]) }
 
 // DriveLogMatch is what ParseDriveLog read of a program's log for one drive.
 type DriveLogMatch struct {
@@ -932,14 +1199,20 @@ func (m *DriveLogMatch) refuse(l DriveLogLine, why string) {
 
 func (m *DriveLogMatch) miss(why string) { m.Missing = append(m.Missing, why) }
 
+// A driveLogRule is what the log of a drive's program must show. every reads the log of each
+// running generation, for a line any of them can write, their lines one log after another; else the
+// log of the one the drive acts on.
 type driveLogRule struct {
 	program string
+	every   bool
 	judge   func(m *DriveLogMatch, lines []DriveLogLine)
 }
 
 const (
 	reaperChunksAttr       = "chunks_collected"
 	heldMentionLine        = "dispatch: a comment mention's send waits behind an earlier event of its owner"
+	heldFallbackLine       = "dispatch outbox: a fallback copy of a mention waits behind an earlier event of its owner"
+	outboxPublishFailed    = "dispatch outbox: publish event"
 	takeoverCopyLine       = "listener takeover copy pass copied the previous holder's role messages to the role's kept lane"
 	probeFailedLine        = "self-health probe failed"
 	roleLaneInactive       = "role lane subscription inactive"
@@ -955,41 +1228,45 @@ const (
 var webhookSources = []string{"github", "slack", "ghostwispr"}
 
 var driveLogRules = map[string]driveLogRule{
-	"interest_registration": {"listener", func(m *DriveLogMatch, lines []DriveLogLine) {
-		collected := false
+	"interest_registration": {"listener", false, func(m *DriveLogMatch, lines []DriveLogLine) {
 		for _, l := range lines {
-			value, ok := l.Attrs[reaperChunksAttr]
-			switch {
+			switch _, ok := l.Attrs[reaperChunksAttr]; {
 			case !ok:
 			case l.Attrs["error"] != "":
 				m.refuse(l, "a pass of a chunked store failed: "+l.Msg)
 			default:
 				m.add(reaperChunksAttr, l)
-				if n, err := strconv.Atoi(value); err == nil && n > 0 {
-					collected = true
-				}
 			}
 		}
-		if !collected {
-			m.miss("no pass of the reaper logs chunks_collected above 0")
+		if len(m.Lines[reaperChunksAttr]) == 0 {
+			m.miss("no pass of the reaper logs chunks_collected")
 		}
 	}},
-	"held_first_delivery_mention": {"dispatch", func(m *DriveLogMatch, lines []DriveLogLine) {
+	// A build whose outbox sends a mention in the owner's own order logs no wait of its own: the
+	// failed publishes of the event the mention waits behind show it.
+	"held_first_delivery_mention": {"dispatch", false, func(m *DriveLogMatch, lines []DriveLogLine) {
 		waited := false
 		for _, l := range lines {
-			if l.Msg != heldMentionLine {
-				continue
+			switch l.Msg {
+			case heldMentionLine, heldFallbackLine:
+				m.add("held_send", l)
+				if heldFor, ok := logDuration(l.Attrs["held_for"]); ok && heldFor >= time.Minute {
+					waited = true
+				}
+			case outboxPublishFailed:
+				m.add("held_event", l)
 			}
-			m.add("held_send", l)
-			if heldFor, ok := logDuration(l.Attrs["held_for"]); ok && heldFor >= time.Minute {
-				waited = true
-			}
+		}
+		if held := m.Lines["held_event"]; len(held) > 1 {
+			first, firstErr := held[0].at()
+			last, lastErr := held[len(held)-1].at()
+			waited = waited || firstErr == nil && lastErr == nil && last.Sub(first) >= time.Minute
 		}
 		if !waited {
-			m.miss(fmt.Sprintf("no WARN %q names a wait (held_for) of a minute or more", heldMentionLine))
+			m.miss(fmt.Sprintf("no WARN %q or %q names a wait (held_for) of a minute or more, and the ERROR %q lines of the held event span no minute", heldMentionLine, heldFallbackLine, outboxPublishFailed))
 		}
 	}},
-	"role_holder_kill": {"listener", func(m *DriveLogMatch, lines []DriveLogLine) {
+	"role_holder_kill": {"listener", true, func(m *DriveLogMatch, lines []DriveLogLine) {
 		copied := false
 		for _, l := range lines {
 			if l.Msg != takeoverCopyLine {
@@ -1004,7 +1281,7 @@ var driveLogRules = map[string]driveLogRule{
 			m.miss(fmt.Sprintf("no INFO %q names a copy (copied above 0)", takeoverCopyLine))
 		}
 	}},
-	"role_lane_refused_revoked": {"listener", func(m *DriveLogMatch, lines []DriveLogLine) {
+	"role_lane_refused_revoked": {"listener", false, func(m *DriveLogMatch, lines []DriveLogLine) {
 		last := -1
 		for i, l := range lines {
 			if l.Msg == probeFailedLine && strings.Contains(l.Attrs["error"], roleLaneInactive) {
@@ -1026,40 +1303,31 @@ var driveLogRules = map[string]driveLogRule{
 			m.miss(fmt.Sprintf("no INFO %q after the last probe failure that names the role lane", recoveredLine))
 		}
 	}},
-	"resend_in_process": {"listener", func(m *DriveLogMatch, lines []DriveLogLine) {
-		for _, l := range lines {
-			if strings.Contains(l.Msg, publishInProcess) {
-				m.add("in_process_lines", l)
-			}
-		}
-	}},
-	"webhook_replay_in_process": {"listener", func(m *DriveLogMatch, lines []DriveLogLine) {
-		source, exception := false, false
+	// A delivery exception with a message id of its own is never in process, so a build that gives
+	// it one logs no in-process line for it.
+	"webhook_replay_in_process": {"listener", false, func(m *DriveLogMatch, lines []DriveLogLine) {
+		replayed := false
 		for _, l := range lines {
 			switch {
 			case l.Msg == exceptionInProcessLine:
 				m.add("in_process_lines", l)
-				exception = true
 			case l.Msg == exceptionFailedLine:
 				m.refuse(l, "a delivery exception's publish logged as failed")
 			default:
 				switch webhookPublishResult(l.Msg) {
 				case "in process":
 					m.add("in_process_lines", l)
-					source = true
+					replayed = true
 				case "failed":
 					m.refuse(l, "a webhook delivery's publish logged as failed")
 				}
 			}
 		}
-		if !source {
+		if !replayed {
 			m.miss("no `<source> publish in process` line of a webhook delivery")
 		}
-		if !exception {
-			m.miss(fmt.Sprintf("no WARN %q", exceptionInProcessLine))
-		}
 	}},
-	"undecodable_role_envelope": {"listener", func(m *DriveLogMatch, lines []DriveLogLine) {
+	"undecodable_role_envelope": {"listener", true, func(m *DriveLogMatch, lines []DriveLogLine) {
 		for _, l := range lines {
 			if strings.HasPrefix(l.Msg, sessionRelayCopyLine) {
 				m.add("kept_lane_copy_line", l)
@@ -1069,7 +1337,7 @@ var driveLogRules = map[string]driveLogRule{
 			m.miss(fmt.Sprintf("no INFO %q", sessionRelayCopyLine))
 		}
 	}},
-	"unreadable_role_frame_kept": {"listener", func(m *DriveLogMatch, lines []DriveLogLine) {
+	"unreadable_role_frame_kept": {"listener", true, func(m *DriveLogMatch, lines []DriveLogLine) {
 		named := false
 		for _, l := range lines {
 			if l.Msg != keptUndecodableLine {

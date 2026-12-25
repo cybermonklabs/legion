@@ -1,14 +1,21 @@
 package envoyload
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+// The line of /proc/diskstats of a build-farm node's disk.
+const testDiskLine = " 259       0 nvme1n1 39709 6334 3519699 39391 564228 1938248 67993346 2932671 0 219818 2972062 0 0 0 0 0 0\n"
 
 const testIOPressure = "some avg10=1.67 avg60=2.59 avg300=1.75 total=12873977\nfull avg10=1.67 avg60=2.57 avg300=1.73 total=12836496\n"
 
@@ -403,5 +410,36 @@ func TestTheProcessReadRejectsInvalidIOCounters(t *testing.T) {
 				t.Errorf("a refused read returned %+v, want no snapshot", snap)
 			}
 		})
+	}
+}
+
+// The node finds the disk of its server's store by the store directory's device, whatever other
+// disks the machine has, and a store on a device the kernel counts no disk for is an error.
+func TestTheNodeReadsTheDiskThatHoldsTheStore(t *testing.T) {
+	t.Parallel()
+	store, proc := t.TempDir(), t.TempDir()
+	var st syscall.Stat_t
+	if err := syscall.Stat(store, &st); err != nil {
+		t.Fatal(err)
+	}
+	line := func(minor uint32, writes int) string {
+		return fmt.Sprintf("%4d %7d nvme%dn1 0 0 0 0 %d 7 16 0 0 5 0 0 0 0 0 0 0\n", unix.Major(st.Dev), minor, minor, writes)
+	}
+	own, other := unix.Minor(st.Dev), unix.Minor(st.Dev)+1
+	writeTestFiles(t, proc, map[string][]byte{"diskstats": []byte(line(other, 9) + line(own, 3))})
+	found, err := readDiskLine(proc, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := ParseDiskLine(found)
+	if want := (DiskStat{Device: fmt.Sprintf("nvme%dn1", own), Writes: 3, WritesMerged: 7, WriteBytes: 8192, BusyMS: 5}); err != nil || *disk != want {
+		t.Errorf("the store's disk is %+v, %v, want %+v", disk, err, want)
+	}
+	writeTestFiles(t, proc, map[string][]byte{"diskstats": []byte(line(other, 9))})
+	if found, err := readDiskLine(proc, store); err == nil {
+		t.Errorf("a store on no counted disk reads %q", found)
+	}
+	if disk, err := ParseDiskLine("259 0 nvme1n1 1 2"); err == nil {
+		t.Errorf("a line cut short reads %+v", disk)
 	}
 }

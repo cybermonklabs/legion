@@ -206,5 +206,6 @@ spec:
                 sleep 1
               done
               exec /work/bin/loadgen envoy-node -name {{.}} -config /work/nats/{{.}}.conf \
-                -control-dir /work/control/{{.}} -stop-file /work/control/stop -log /work/out/{{.}}.log
+                -control-dir /work/control/{{.}} -stop-file /work/control/stop -log /work/out/{{.}}.log \
+                -store-dir {{$.NATSStoreDir}}
 {{- end}}

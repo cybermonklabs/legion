@@ -70,6 +70,8 @@ type StepServerReads struct {
 	IOPressure          TimedRead                `json:"io_pressure"`
 	IOStatValues        []IOStatEntry            `json:"io_stat_values"`
 	IOPressureValues    map[string]Pressure      `json:"io_pressure_values"`
+	DiskStats           TimedRead                `json:"diskstats"`
+	DiskStatsValues     *DiskStat                `json:"diskstats_values"`
 	MemStats            *MemStats                `json:"memstats"`
 	MemStatsSumHolds    *bool                    `json:"memstats_sum_holds"`
 	AdvisorySubscribers []AdvisorySubscriberRead `json:"advisory_subscribers,omitempty"`
@@ -129,7 +131,7 @@ func (c *StepCollector) fetch(ctx context.Context, server StepServer, path strin
 	if c.Read != nil {
 		return c.Read(ctx, server, path)
 	}
-	if slices.Contains(stepCgroupFiles, path) {
+	if slices.Contains(stepNodeFiles, path) {
 		if server.CgroupDir == "" {
 			return nil, errors.New("server has no container cgroup directory")
 		}
@@ -257,6 +259,7 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 	})
 	r.IOStat = c.read(ctx, server, "io.stat", func(raw []byte) (err error) { r.IOStatValues, err = ParseIOStat(raw); return err })
 	r.IOPressure = c.read(ctx, server, "io.pressure", func(raw []byte) (err error) { r.IOPressureValues, err = ParsePressure(raw); return err })
+	r.DiskStats = c.read(ctx, server, "diskstats", func(raw []byte) (err error) { r.DiskStatsValues, err = ParseDiskLine(string(raw)); return err })
 	if c.CheckNoAuditSubscribers {
 		accounts := slices.Clone(server.Accounts)
 		for _, page := range pages {
@@ -302,7 +305,7 @@ func jszPagePath(limit, offset int) string {
 }
 
 func allStepReads(server StepServerReads) []TimedRead {
-	reads := []TimedRead{server.HeapProfile, server.HeapDebug1, server.Varz, server.Raftz, server.MemoryCurrent, server.MemoryStat, server.IOStat, server.IOPressure}
+	reads := []TimedRead{server.HeapProfile, server.HeapDebug1, server.Varz, server.Raftz, server.MemoryCurrent, server.MemoryStat, server.IOStat, server.IOPressure, server.DiskStats}
 	reads = append(reads, server.JSZPages...)
 	for _, subscriber := range server.AdvisorySubscribers {
 		reads = append(reads, subscriber.Read)

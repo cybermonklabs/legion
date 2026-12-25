@@ -1,6 +1,7 @@
-# h-v-drive-events at the head: each of the ten drive events once, a minute apart, under the
-# one-times profile, with the takeover_stalled_handback proxy at its default, stalling.
-# README "The event catalogue" and "The checks of side A".
+# h-v-drive-events at the head: each of the ten drive events once, under the one-times profile, with
+# the takeover_stalled_handback proxy at its default, stalling. The events run one after another,
+# each planned for when the one before it has normally ended. README "The event catalogue" and "The
+# checks of side A".
 checks: [h-v-drive-events]
 driver: listener
 executor: load
@@ -47,30 +48,32 @@ phases:
     profile: provisional-measure-2026-12-01
     scale: "1"
     ramp: 1m
-    duration: 14m
+    duration: 27m
     events:
+      # Past what the listener stores in one message, 1 KiB under the server's 1 MiB max payload, so
+      # it stores the interest record in chunks.
       - event: interest_registration
         at: 2m
         topics: 302
         total_bytes: 1182682
       - event: held_first_delivery_mention
-        at: 3m
-      - event: role_holder_kill
-        at: 4m
-      - event: takeover_stalled_handback
-        at: 5m
-      - event: role_lane_refused_revoked
-        at: 6m
-      - event: two_failed_requests
-        at: 7m
-      - event: resend_in_process
         at: 8m
-      - event: webhook_replay_in_process
-        at: 9m
-      - event: undecodable_role_envelope
-        at: 10m
-      - event: unreadable_role_frame_kept
+      - event: role_holder_kill
         at: 11m
+      - event: takeover_stalled_handback
+        at: 12m
+      - event: role_lane_refused_revoked
+        at: 13m
+      - event: two_failed_requests
+        at: 17m
+      - event: resend_in_process
+        at: 18m
+      - event: webhook_replay_in_process
+        at: 19m
+      - event: undecodable_role_envelope
+        at: 20m
+      - event: unreadable_role_frame_kept
+        at: 21m
 settle:
   bound: 2m
 expect_fail: []

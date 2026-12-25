@@ -69,6 +69,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/stallrelay",
         "//packages/envoy/internal/store",
@@ -81,6 +82,7 @@ go_library(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//conf",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -222,6 +224,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
@@ -238,6 +241,7 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_sys//unix",
     ],
 )
 

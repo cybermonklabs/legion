@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -2044,17 +2045,25 @@ func TestLoadWorkloadGivesEachDriveItsHooks(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "unreadable_role_frame_kept", Phase: "steady", At: 300 * time.Millisecond}})
-		record := drive(t, run.run(ctx, t, "load-drive-live"), "unreadable_role_frame_kept")
+		run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "undecodable_role_envelope", Phase: "steady", At: 300 * time.Millisecond}})
+		record := drive(t, run.run(ctx, t, "load-drive-live"), "undecodable_role_envelope")
 		if record["outcome"] != "made" || record["build"] != testHarnessCommit {
 			t.Fatalf("the drive made %v with build %v, want the listener's commit %s: %+v", record["outcome"], record["build"], testHarnessCommit, record)
 		}
-		kept, err := run.rig.js.GetLastMsg(bus.Stream, bus.KeptRoleSubject("load-role-0"))
-		if err != nil {
-			t.Fatalf("the stream holds no frame on the role's kept lane: %v", err)
+		var published struct {
+			Subject   string `json:"subject"`
+			StreamSeq uint64 `json:"stream_seq"`
 		}
-		if !strings.Contains(string(kept.Data), `"event_id":"envoyload-drive-`) {
-			t.Errorf("the kept lane's last message is not the drive's frame: %.200s", kept.Data)
+		detail, _ := record["evidence"].([]any)[0].(map[string]any)["detail"].(string)
+		if err := json.Unmarshal([]byte(detail), &published); err != nil {
+			t.Fatalf("the drive's publish evidence %q: %v", detail, err)
+		}
+		stored, err := run.rig.js.GetMsg(bus.Stream, published.StreamSeq)
+		if err != nil {
+			t.Fatalf("the stream holds no message at the sequence the drive recorded: %v", err)
+		}
+		if stored.Subject != published.Subject || !strings.Contains(string(stored.Data), `"source_event_id":"envoyload-drive-`) {
+			t.Errorf("the message at the recorded sequence, on %s, is not the drive's frame: %.200s", stored.Subject, stored.Data)
 		}
 	})
 }
@@ -2135,6 +2144,48 @@ func TestAnEventTakesOnlyTheMessagesItMarked(t *testing.T) {
 	}
 }
 
+// A drive freezes the stream around the server that holds its listener's connection, which a build
+// names with its version after the listener's own name, and an older build without one.
+func TestDriveFindsAListenersConnectionWithOrWithoutItsBuild(t *testing.T) {
+	t.Parallel()
+	for held, want := range map[string]bool{
+		"envoy-listener machine-0-a":                true,
+		"envoy-listener machine-0-a legion@4fef648": true,
+		"envoy-listener machine-0-ab":               false,
+		"envoy-listener machine-1-a legion@4fef648": false,
+	} {
+		if got := connectionOf(held, "envoy-listener machine-0-a"); got != want {
+			t.Errorf("the connection %q is machine-0-a's: %t, want %t", held, got, want)
+		}
+	}
+}
+
+// The interest drive's topics take the bytes its run file names, past what the listener stores
+// whole, and those the listener finds no other to cover fit one message, or it refuses the
+// registration.
+func TestDriveTopicsTakeTheirSizeAndFitAManifest(t *testing.T) {
+	t.Parallel()
+	const maxPayload, header = 1 << 20, 1 << 10
+	for _, size := range []int{1182682} {
+		topics, err := interestTopics(302, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, held := workloadRaw(topics), workloadRaw(store.CoveringTopics(topics))
+		if len(slices.Compact(slices.Sorted(slices.Values(topics)))) != 302 || len(list) != size || len(list) <= maxPayload-header {
+			t.Errorf("%d topics take %d bytes, want 302 distinct ones of %d", len(topics), len(list), size)
+		}
+		if len(held) > maxPayload-2*header {
+			t.Errorf("the topics of %d bytes that no other covers take %d, past one message", size, len(held))
+		}
+		for _, topic := range topics {
+			if err := bus.CheckFilterSubject(topic); err != nil {
+				t.Fatalf("the listener takes no topic of %d bytes: %v", len(topic), err)
+			}
+		}
+	}
+}
+
 // The hooks a step builds over the run's own programs, sessions and NATS supply every step each of
 // the ten drives of the catalogue takes, so no drive fails as one the run supplies nothing for
 // (DriveHooks), and the hand-back's proxy relays to one server as the harness's admin user.
@@ -2147,10 +2198,11 @@ func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
 	}
 	sessions := &workloadSessions{work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
-	hooks := w.driveHooks(&EventContext{}, sessions, Schedule{}, func(context.Context, string, string) error { return nil })
+	hooks := w.driveHooks(&EventContext{}, sessions, func(context.Context, string, string) error { return nil })
 	interest, handback, lane := hooks.Interest, hooks.Handback, hooks.RoleLane
 	supplied := map[string]bool{
-		"interest_registration":       interest.Register != nil && interest.Heartbeat != nil && interest.RemoveInterest != nil && interest.Keys != nil,
+		"interest_registration": interest.Register != nil && interest.Claim != nil && interest.ClaimRevision != nil && interest.Heartbeat != nil &&
+			interest.RemoveInterest != nil && interest.Record != nil && interest.Keys != nil && interest.SecondCopy != nil,
 		"held_first_delivery_mention": hooks.HeldMention != nil,
 		"role_holder_kill":            hooks.RoleHolderKill != nil,
 		"takeover_stalled_handback":   handback.NATSURL != "" && handback.Hold != nil && handback.HandBack != nil && handback.TakeOver != nil && handback.Reads != nil,
@@ -2158,8 +2210,8 @@ func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 		"two_failed_requests":         hooks.TwoFailedRequests != nil,
 		"resend_in_process":           hooks.ResendInProcess != nil,
 		"webhook_replay_in_process":   hooks.WebhookReplayInProcess != nil,
-		"undecodable_role_envelope":   hooks.Publish != nil && hooks.RoleCopies != nil,
-		"unreadable_role_frame_kept":  hooks.Publish != nil,
+		"undecodable_role_envelope":   hooks.Publish != nil && hooks.RoleCopies != nil && hooks.Role != nil,
+		"unreadable_role_frame_kept":  hooks.Publish != nil && hooks.Role != nil,
 	}
 	for name := range driveSteps {
 		if !supplied[name] {
@@ -2169,7 +2221,7 @@ func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 	if len(supplied) != len(driveSteps) {
 		t.Errorf("the test names %d drives, the catalogue %d", len(supplied), len(driveSteps))
 	}
-	if hooks.Log == nil {
+	if hooks.Logs == nil {
 		t.Error("the run's hooks read no program's log")
 	}
 	through, err := url.Parse(handback.NATSURL)
@@ -4286,8 +4338,8 @@ func TestAProcessSampleAsksEveryServersNodeAtOnce(t *testing.T) {
 	}
 }
 
-// A step reads each server's cgroup files from one read-cgroup answer of its node, so they cost the
-// step's window one node round trip.
+// A step reads each server's cgroup files and its store's disk from one read-cgroup answer of its
+// node, so they cost the step's window one node round trip.
 func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -4301,7 +4353,8 @@ func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 			return nodeAnswer{Command: command, At: time.Now().UTC(), Running: true,
 				Cgroup: &CgroupSnapshot{MemoryCurrent: uint64(i+1) << 20, MemoryStat: map[string]uint64{"anon": uint64(i + 1)},
 					IOStat:     []IOStatEntry{{Device: "259:2", WBytes: uint64(i+1) << 12, WIOs: uint64(i + 1)}},
-					IOPressure: map[string]Pressure{"full": {1.67, 2.57, 1.73, 12836496}, "some": {1.67, 2.59, 1.75, 12873977}}}}
+					IOPressure: map[string]Pressure{"full": {1.67, 2.57, 1.73, 12836496}, "some": {1.67, 2.59, 1.75, 12873977}}},
+				Disk: testDiskLine}
 		}}
 		nodes = append(nodes, node)
 		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: fmt.Sprintf("nats-%d", i), ControlDir: node.dir})
@@ -4314,6 +4367,7 @@ func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 			"memory.stat":    fmt.Sprintf("anon %d\n", i+1),
 			"io.stat":        fmt.Sprintf("259:2 rbytes=0 wbytes=%d rios=0 wios=%d dbytes=0 dios=0\n", (i+1)<<12, i+1),
 			"io.pressure":    "full avg10=1.67 avg60=2.57 avg300=1.73 total=12836496\nsome avg10=1.67 avg60=2.59 avg300=1.75 total=12873977\n",
+			"diskstats":      testDiskLine,
 		} {
 			if got, err := read(ctx, StepServer{Name: server.Name}, file); err != nil || string(got) != want {
 				t.Errorf("%s's %s reads %q, %v, want %q", server.Name, file, got, err, want)
@@ -4447,7 +4501,8 @@ func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnsw
 			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills},
 			IOStat:       []IOStatEntry{{Device: "259:2", WBytes: 446124032, WIOs: 103296}},
 			IOPressure:   map[string]Pressure{"full": {1.67, 2.57, 1.73, 12836496}}},
-		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
+		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")},
+		Disk: testDiskLine}
 }
 
 func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.WaitGroup, answers ...func(command string) nodeAnswer) *loadWorkload {
@@ -4462,8 +4517,8 @@ func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.Wait
 	return w
 }
 
-// A process sample keeps each NATS container's memory.max, memory.events, io.stat, io.pressure and
-// GOMEMLIMIT from its node's answer, and a value the node did not read as null, never as a value.
+// A process sample keeps each NATS container's memory.max, memory.events, io.stat, io.pressure, disk
+// and GOMEMLIMIT from its node's answer, and a value the node did not read as null, never as a value.
 func TestAProcessSampleKeepsEachNATSContainersMemoryDiskAndGoMemLimit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -4476,15 +4531,15 @@ func TestAProcessSampleKeepsEachNATSContainersMemoryDiskAndGoMemLimit(t *testing
 		func(command string) nodeAnswer {
 			a := natsContainerAnswer(command, at, 0)
 			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Proc.GoMemLimit = nil, nil, nil
-			a.Cgroup.IOStat, a.Cgroup.IOPressure = nil, nil
+			a.Cgroup.IOStat, a.Cgroup.IOPressure, a.Disk = nil, nil, ""
 			return a
 		})
 	if err := w.sampleProcesses(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"io_stat":[{"device":"259:2","rbytes":0,"wbytes":446124032,"rios":0,"wios":103296,"dbytes":0,"dios":0}],"io_pressure":{"full":{"avg10":1.67,"avg60":2.57,"avg300":1.73,"total_us":12836496}},"gomemlimit":"8192MiB","lost_at":null}`,
-		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"io_stat":null,"io_pressure":null,"gomemlimit":null,"lost_at":null}`,
+		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"io_stat":[{"device":"259:2","rbytes":0,"wbytes":446124032,"rios":0,"wios":103296,"dbytes":0,"dios":0}],"io_pressure":{"full":{"avg10":1.67,"avg60":2.57,"avg300":1.73,"total_us":12836496}},"disk":{"device":"nvme1n1","reads":39709,"read_bytes":1802085888,"writes":564228,"writes_merged":1938248,"write_bytes":34812593152,"busy_ms":219818},"gomemlimit":"8192MiB","lost_at":null}`,
+		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"io_stat":null,"io_pressure":null,"disk":null,"gomemlimit":null,"lost_at":null}`,
 	}
 	schema := resultsSchema(t, "#/$defs/process_resources")
 	for name, want := range want {
@@ -5015,8 +5070,8 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 		if err := w.publishFlushed(ctx, timingTestCore{sleep: time.Sleep, flushDelay: 15 * time.Millisecond, flushErr: nats.ErrTimeout}, "notifications.agent.load-unflushed", payload); !errors.Is(err, nats.ErrTimeout) {
 			t.Fatalf("the unflushed publish answered %v", err)
 		}
-		if err := w.driveHooks(&EventContext{}, nil, Schedule{}, nil).Publish(ctx, hookSubject, payload); !errors.Is(err, nats.ErrInvalidConnection) {
-			t.Fatalf("the drive's core publish with no connection answered %v", err)
+		if err := w.publishFlushed(ctx, w.conn, hookSubject, payload); !errors.Is(err, nats.ErrInvalidConnection) {
+			t.Fatalf("a core publish with no connection answered %v", err)
 		}
 		if err := timingTestRequest(t, w, timingTestTransport{sleep: time.Sleep}, ctx, "/v1/messages/publish?delay=17ms&status=503", `{"topic":"notifications.load.topic"}`); err != nil {
 			t.Fatal(err)

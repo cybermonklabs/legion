@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // The TCP states of /proc/net/tcp a NATS read counts.
@@ -51,11 +53,19 @@ type Pressure struct {
 	TotalUS uint64  `json:"total_us"`
 }
 
-// stepCgroupFiles are the cgroup files a step reads of each server's container.
-var stepCgroupFiles = []string{"memory.current", "memory.stat", "io.stat", "io.pressure"}
+// stepNodeFiles are the files a step reads of each server's container through its node: its cgroup's
+// and, as diskstats, the line of /proc/diskstats for the disk that holds the server's store.
+var stepNodeFiles = []string{"memory.current", "memory.stat", "io.stat", "io.pressure", "diskstats"}
 
-// file is one of stepCgroupFiles as the kernel writes it, from the node's one read of them all;
-// empty where the node did not read it.
+// file is one of stepNodeFiles as the kernel writes it, from the node's one read of them all; empty
+// where the node did not read it.
+func (a nodeAnswer) file(name string) []byte {
+	if name == "diskstats" {
+		return []byte(a.Disk)
+	}
+	return a.Cgroup.file(name)
+}
+
 func (s CgroupSnapshot) file(name string) []byte {
 	var text strings.Builder
 	switch name {
@@ -247,6 +257,58 @@ func ParseIOStat(data []byte) ([]IOStatEntry, error) {
 		entries = append(entries, e)
 	}
 	return entries, nil
+}
+
+// DiskStat is what one disk has completed since it was attached, after the kernel merged neighbouring
+// requests, which is what a disk's rating limits. A container's io.stat counts each request before
+// that, and leaves out the file system's journal and metadata.
+type DiskStat struct {
+	Device       string `json:"device"`
+	Reads        uint64 `json:"reads"`
+	ReadBytes    uint64 `json:"read_bytes"`
+	Writes       uint64 `json:"writes"`
+	WritesMerged uint64 `json:"writes_merged"`
+	WriteBytes   uint64 `json:"write_bytes"`
+	BusyMS       uint64 `json:"busy_ms"`
+}
+
+const diskSectorBytes = 512
+
+// ParseDiskLine reads one line of /proc/diskstats.
+func ParseDiskLine(line string) (*DiskStat, error) {
+	fields := strings.Fields(line)
+	if len(fields) < 14 {
+		return nil, fmt.Errorf("diskstats: line %q has %d fields, fewer than 14", strings.TrimSpace(line), len(fields))
+	}
+	counts := make([]uint64, 11)
+	for i := range counts {
+		n, err := strconv.ParseUint(fields[3+i], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("diskstats %s: %w", fields[2], err)
+		}
+		counts[i] = n
+	}
+	return &DiskStat{Device: fields[2], Reads: counts[0], ReadBytes: counts[2] * diskSectorBytes,
+		Writes: counts[4], WritesMerged: counts[5], WriteBytes: counts[6] * diskSectorBytes, BusyMS: counts[9]}, nil
+}
+
+// readDiskLine is the line of procRoot's diskstats for the disk that holds dir.
+func readDiskLine(procRoot, dir string) (string, error) {
+	var st syscall.Stat_t
+	if err := syscall.Stat(dir, &st); err != nil {
+		return "", fmt.Errorf("stat %s: %w", dir, err)
+	}
+	data, err := os.ReadFile(filepath.Join(procRoot, "diskstats"))
+	if err != nil {
+		return "", err
+	}
+	major, minor := strconv.FormatUint(uint64(unix.Major(st.Dev)), 10), strconv.FormatUint(uint64(unix.Minor(st.Dev)), 10)
+	for line := range strings.Lines(string(data)) {
+		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == major && fields[1] == minor {
+			return line, nil
+		}
+	}
+	return "", fmt.Errorf("diskstats: no line of device %s:%s, which holds %s", major, minor, dir)
 }
 
 // ParsePressure reads a pressure file: `<some or full> avg10=<percent> avg60=<percent>

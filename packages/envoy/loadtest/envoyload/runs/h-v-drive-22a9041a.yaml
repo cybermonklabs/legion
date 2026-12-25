@@ -42,7 +42,7 @@ phases:
     scale: "1"
     axes: {question_map_per_s: 0}
     ramp: 1m
-    duration: 5m
+    duration: 8m
     events:
       - event: interest_registration
         at: 2m

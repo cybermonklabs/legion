@@ -25,7 +25,8 @@ body: |-
   step more than 20% short on any axis is no load point.
   Each NATS server has the CPU and memory of a server of the clustered hub and
   a volume of its own for its store, and each step records what its container
-  read and wrote and how long it waited for its disk.
+  read and wrote, how long it waited for its disk, and what that disk
+  completed.
   Each simulated session answers `received` and then `done`, as the shipped
   client does.
   A load run that writes no event part for 10 minutes ends failed with no

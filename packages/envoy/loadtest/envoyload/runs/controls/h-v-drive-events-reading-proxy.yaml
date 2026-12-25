@@ -1,6 +1,7 @@
 # A control of h-v-drive-events: runs/h-v-drive-events.yaml with knob handback_proxy: reading, the
 # proxy of takeover_stalled_handback that reads the client's bytes and holds them, so the client's
-# send queue drains and drives.handback fails. README "Knobs" and "The checks of side A".
+# send queue drains and drives.handback fails. A failed drive ends the run, so this one runs last,
+# after every drive whose clause must pass. README "Knobs" and "The checks of side A".
 checks: [h-v-drive-events]
 driver: listener
 executor: load
@@ -47,30 +48,30 @@ phases:
     profile: provisional-measure-2026-12-01
     scale: "1"
     ramp: 1m
-    duration: 14m
+    duration: 27m
     events:
       - event: interest_registration
         at: 2m
         topics: 302
         total_bytes: 1182682
       - event: held_first_delivery_mention
-        at: 3m
-      - event: role_holder_kill
-        at: 4m
-      - event: takeover_stalled_handback
-        at: 5m
-      - event: role_lane_refused_revoked
-        at: 6m
-      - event: two_failed_requests
-        at: 7m
-      - event: resend_in_process
         at: 8m
-      - event: webhook_replay_in_process
-        at: 9m
-      - event: undecodable_role_envelope
-        at: 10m
-      - event: unreadable_role_frame_kept
+      - event: role_holder_kill
         at: 11m
+      - event: role_lane_refused_revoked
+        at: 12m
+      - event: two_failed_requests
+        at: 16m
+      - event: resend_in_process
+        at: 17m
+      - event: webhook_replay_in_process
+        at: 18m
+      - event: undecodable_role_envelope
+        at: 19m
+      - event: unreadable_role_frame_kept
+        at: 20m
+      - event: takeover_stalled_handback
+        at: 26m
 settle:
   bound: 2m
 knobs:

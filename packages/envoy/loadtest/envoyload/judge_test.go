@@ -961,16 +961,38 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			p["events"] = jlist(names...)
 			m["phases"] = []any{p}
 			m["drives"] = jobj{
-				"interest_registration": drive(jobj{"interest_keys_after_register": jlist("k1"), "interest_keys_after_heartbeat": jlist("k1"),
-					"interest_keys_after_deregister": []any{}, "log": log}, nil),
-				"held_first_delivery_mention": drive(jobj{"held_delivery": jlist("d1"), "stored_mention": jlist("m1"), "log": log}, nil),
-				"role_holder_kill":            drive(jobj{"deliveries_to_next_holder": jobj{"owed": []any{}, "received": []any{}}, "log": log}, nil),
+				"interest_registration": drive(jobj{
+					"answers":                        []any{jobj{"request": "register", "status": 200}, jobj{"request": "heartbeat", "status": 200}, jobj{"request": "remove_interest", "status": 200}},
+					"interest_record":                jobj{"topics": 302, "topics_bytes": 1048000, "record_bytes": 1048300, "generation": "G", "chunks": 2},
+					"interest_keys_after_register":   jlist("=chunk.G.0", "=chunk.G.1", "load-drive-interest"),
+					"interest_keys_after_heartbeat":  jlist("=chunk.H.0", "=chunk.H.1", "load-drive-interest"),
+					"interest_keys_after_deregister": []any{},
+					"claim_revisions":                jobj{"before_heartbeat": 4, "after_heartbeat": 5},
+					"second_listener":                jobj{"listener": "l1", "topics": 302, "missing": 0},
+					"log":                            log,
+				}, jobj{"params": jobj{"topics": 302, "total_bytes": 1048000}}),
+				"held_first_delivery_mention": drive(jobj{
+					"order": []any{
+						jobj{"step": "event_stored", "at": jt(1 * time.Second)}, jobj{"step": "event_delivery_held", "at": jt(2 * time.Second)},
+						jobj{"step": "mention_stored", "at": jt(3 * time.Second)}, jobj{"step": "mention_waiting", "at": jt(78 * time.Second)},
+						jobj{"step": "event_delivery_released", "at": jt(79 * time.Second)}, jobj{"step": "event_received", "at": jt(120 * time.Second)},
+						jobj{"step": "mention_received", "at": jt(121 * time.Second)},
+					},
+					"held_delivery": []any{jobj{"event_id": "dispatch-41"}}, "stored_mention": []any{jobj{"event_id": "m1"}}, "log": log,
+				}, nil),
+				"role_holder_kill": drive(jobj{"deliveries_to_next_holder": jobj{"owed": jlist("e1"), "received": []any{jobj{"event_id": "e1"}}}, "log": log}, nil),
 				"takeover_stalled_handback": drive(jobj{"client_send_queue": 512, "deliveries": []any{}, "naks": []any{}},
 					jobj{"handback_proxy": "stalling", "bytes_held_in_client_send_queue": true, "client_send_queue": 512}),
-				"role_lane_refused_revoked":  drive(jobj{"self_health_probe": jlist("p1", "p2"), "rebind": jlist("r1"), "log": log}, nil),
-				"two_failed_requests":        drive(jobj{"answers": answers}, nil),
-				"resend_in_process":          drive(jobj{"answers": answers, "in_process_lines": jlist("l1"), "log": log}, nil),
-				"webhook_replay_in_process":  drive(jobj{"answers": answers, "in_process_lines": jlist("l1"), "log": log}, nil),
+				"role_lane_refused_revoked": drive(jobj{"self_health_probe": jlist("p1", "p2"), "rebind": jlist("r1"), "log": log}, nil),
+				"two_failed_requests":       drive(jobj{"answers": answers}, nil),
+				"resend_in_process": drive(jobj{"answers": []any{
+					jobj{"request": "team_publish", "status": 200, "event_id": "e1", "stored": true, "sent_at": jt(0), "at": jt(3 * time.Second)},
+					jobj{"request": "captured_publish", "status": 503, "code": "maybe_stored", "retry_after": "1", "sent_at": jt(0), "at": jt(3 * time.Second)},
+					jobj{"request": "team_publish_resend", "status": 200, "event_id": "e1", "duplicate": true, "stored": true, "sent_at": jt(time.Second), "at": jt(3 * time.Second)},
+					jobj{"request": "captured_publish_resend", "status": 503, "code": "maybe_stored", "retry_after": "1", "sent_at": jt(time.Second), "at": jt(4 * time.Second)},
+				}}, nil),
+				"webhook_replay_in_process": drive(jobj{"answers": []any{jobj{"request": "webhook_replay", "status": 503}, jobj{"request": "delivery_exception", "stored": true}},
+					"in_process_lines": jlist("l1"), "log": log}, nil),
 				"undecodable_role_envelope":  drive(jobj{"session_copies": []any{}, "kept_lane_copy": jlist("c1"), "log": log}, nil),
 				"unreadable_role_frame_kept": drive(jobj{"kept_lane_error_line": jlist("e1"), "log": log}, nil),
 			}
@@ -986,11 +1008,59 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			return nil
 		}
 		record := func(m jobj, drive string) jobj { return m["drives"].(jobj)[drive].([]any)[0].(jobj) }
+		interest := func(m jobj, name string) jobj { return read(m, "interest_registration", name) }
+		moment := func(m jobj, step string) jobj {
+			for _, o := range read(m, "held_first_delivery_mention", "order")["value"].([]any) {
+				if o.(jobj)["step"] == step {
+					return o.(jobj)
+				}
+			}
+			t.Fatalf("no moment %s of the held mention", step)
+			return nil
+		}
 		checkJudgeRows(t, sideAJudges(), "h-v-drive-events", base, JudgeOptions{}, []judgeRow{
-			{"no interest key", fails("drives.registration"), func(m jobj) { read(m, "interest_registration", "interest_keys_after_register")["value"] = []any{} }},
+			{"no interest key", fails("drives.registration"), func(m jobj) { interest(m, "interest_keys_after_register")["value"] = []any{} }},
+			{"a chunk the registration did not store", fails("drives.registration"), func(m jobj) {
+				interest(m, "interest_keys_after_register")["value"] = jlist("=chunk.G.0", "load-drive-interest")
+			}},
+			{"a record stored whole", fails("drives.registration"), func(m jobj) { interest(m, "interest_record")["value"].(jobj)["chunks"] = 0 }},
+			{"a registration of another size", fails("drives.registration"), func(m jobj) { interest(m, "interest_record")["value"].(jobj)["topics_bytes"] = 1000 }},
+			{"a refused registration", fails("drives.registration"), func(m jobj) {
+				interest(m, "answers")["value"].([]any)[0].(jobj)["status"] = 413
+			}},
+			{"a heartbeat to try again", fails("drives.registration"), func(m jobj) {
+				interest(m, "answers")["value"].([]any)[1].(jobj)["retry_after"] = "1"
+			}},
+			{"a claim the heartbeat did not renew", fails("drives.registration"), func(m jobj) {
+				interest(m, "claim_revisions")["value"].(jobj)["after_heartbeat"] = 4
+			}},
+			{"a second listener that lacks a topic", fails("drives.registration"), func(m jobj) {
+				interest(m, "second_listener")["value"] = jobj{"listener": "l1", "topics": 301, "missing": 1}
+			}},
+			{"a chunk key left behind", fails("drives.registration"), func(m jobj) {
+				interest(m, "interest_keys_after_deregister")["value"] = jlist("=chunk.G.1")
+			}},
 			{"no stored mention", fails("drives.first-delivery"), func(m jobj) { read(m, "held_first_delivery_mention", "stored_mention")["value"] = []any{} }},
+			{"two copies of the mention", fails("drives.first-delivery"), func(m jobj) {
+				read(m, "held_first_delivery_mention", "stored_mention")["value"] = []any{jobj{"event_id": "m1"}, jobj{"event_id": "m1"}}
+			}},
+			{"the mention's copy before the event", fails("drives.first-delivery"), func(m jobj) { moment(m, "mention_received")["at"] = jt(119 * time.Second) }},
+			{"the mention stored before the event was held", fails("drives.first-delivery"), func(m jobj) { moment(m, "mention_stored")["at"] = jt(1 * time.Second) }},
+			{"a mention that did not wait", fails("drives.first-delivery"), func(m jobj) {
+				order := read(m, "held_first_delivery_mention", "order")
+				order["value"] = slices.DeleteFunc(order["value"].([]any), func(o any) bool { return o.(jobj)["step"] == "mention_waiting" })
+			}},
+			{"an event held for less than a minute", fails("drives.first-delivery"), func(m jobj) {
+				moment(m, "mention_waiting")["at"], moment(m, "event_delivery_released")["at"] = jt(20*time.Second), jt(21*time.Second)
+			}},
 			{"the kill's log shows no pass read", fails("drives.role-kill"), func(m jobj) {
 				read(m, "role_holder_kill", "log")["value"] = jobj{"shown": false, "missing": jlist("next holder delivery")}
+			}},
+			{"an owed message the next holder never received", fails("drives.role-kill"), func(m jobj) {
+				read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)["owed"] = jlist("e1", "e2")
+			}},
+			{"no owed message", fails("drives.role-kill"), func(m jobj) {
+				read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)["owed"] = []any{}
 			}},
 			{"the hand-back held by a reading proxy", fails("drives.handback"), func(m jobj) {
 				d := record(m, "takeover_stalled_handback")
@@ -1001,9 +1071,32 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"one subject", fails("drives.failed-requests"), func(m jobj) {
 				read(m, "two_failed_requests", "answers")["value"] = []any{jobj{"subject": "s1"}, jobj{"subject": "s1"}}
 			}},
-			{"no resend in process", fails("drives.resends"), func(m jobj) { read(m, "resend_in_process", "in_process_lines")["value"] = []any{} }},
+			{"a resend made after its first was answered", fails("drives.resends"), func(m jobj) {
+				read(m, "resend_in_process", "answers")["value"].([]any)[2].(jobj)["sent_at"] = jt(4 * time.Second)
+			}},
+			{"a resend answered that its publish is still in process", fails("drives.resends"), func(m jobj) {
+				a := read(m, "resend_in_process", "answers")["value"].([]any)[2].(jobj)
+				a["status"], a["error"] = 503, "the message bus did not answer: a publish under the same message id is still in process"
+			}},
+			{"a resend stored as a second copy", fails("drives.resends"), func(m jobj) {
+				read(m, "resend_in_process", "answers")["value"].([]any)[2].(jobj)["stored"] = false
+			}},
+			{"a resend answered with another message", fails("drives.resends"), func(m jobj) {
+				read(m, "resend_in_process", "answers")["value"].([]any)[2].(jobj)["event_id"] = "e9"
+			}},
+			{"no captured resend", fails("drives.resends"), func(m jobj) {
+				answers := read(m, "resend_in_process", "answers")
+				answers["value"] = answers["value"].([]any)[:3]
+			}},
 			{"no replay in process", fails("drives.replay-inflight"), func(m jobj) { read(m, "webhook_replay_in_process", "in_process_lines")["value"] = []any{} }},
+			{"a delivery exception the stream lacks", fails("drives.replay-inflight"), func(m jobj) {
+				read(m, "webhook_replay_in_process", "answers")["value"].([]any)[1].(jobj)["stored"] = false
+			}},
 			{"no kept-lane copy", fails("drives.bad-envelope"), func(m jobj) { read(m, "undecodable_role_envelope", "kept_lane_copy")["value"] = []any{} }},
+			{"two kept-lane copies", fails("drives.bad-envelope"), func(m jobj) { read(m, "undecodable_role_envelope", "kept_lane_copy")["value"] = jlist("c1", "c2") }},
+			{"a copy to the session that does not hold the role", fails("drives.bad-envelope"), func(m jobj) {
+				read(m, "undecodable_role_envelope", "session_copies")["value"] = jlist("c1")
+			}},
 			{"no kept-lane ERROR line", fails("drives.unreadable-role"), func(m jobj) {
 				read(m, "unreadable_role_frame_kept", "kept_lane_error_line")["value"] = []any{}
 			}},

@@ -26,6 +26,7 @@ func capturedStepReader(t *testing.T) func(context.Context, StepServer, string) 
 		"memory.stat":               capturedBytes(t, "node/memory.stat"),
 		"io.stat":                   capturedBytes(t, "node/io.stat"),
 		"io.pressure":               []byte(testIOPressure),
+		"diskstats":                 []byte(testDiskLine),
 	}
 	page0, terminal := capturedBytes(t, "nats/jsz-page-0.json"), capturedBytes(t, "nats/jsz-page-1.json")
 	return func(_ context.Context, _ StepServer, path string) ([]byte, error) {
