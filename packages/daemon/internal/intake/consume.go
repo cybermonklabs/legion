@@ -522,9 +522,6 @@ func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCa
 	if err != nil {
 		return GitHubCatchUp{Waiting: waiting}, fmt.Errorf("read the read floor for the GitHub consumer's first message after its ack floor: %w", err)
 	}
-	// The first message after the ack floor may lie at or before through, and no read may reach
-	// it, so the answer is not caught up: the start read's wait ends at its bound, or once the
-	// consumer's ack floor passes the read floor.
 	if !floor.Admits(info.AckFloor.Stream + 1) {
 		return GitHubCatchUp{Waiting: waiting, BelowFloor: true}, nil
 	}
@@ -550,8 +547,6 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 	floor, err := c.readFloor(read)
 	var stored *jetstream.RawStreamMsg
 	if err == nil {
-		// A message the server stored and has not counted yet is its newest, above any floor read
-		// within streamfloor.Reuse, so a delivered sequence below the floor starts the read there.
 		stored, err = c.firstStoredFrom(read, info, floor, max(info.Delivered.Stream+1, floor.Seq))
 	}
 	if err != nil {
@@ -653,9 +648,6 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	return lag
 }
 
-// oldestWaiting names the read floor when the first message after the ack floor lies below it:
-// no read may reach that message, which may lie below the floor or above it, so no time is
-// given rather than one no read found.
 func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerInfo) (time.Time, error) {
 	floor, err := c.readFloor(ctx)
 	if err != nil {
@@ -663,8 +655,11 @@ func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerI
 	}
 	start := info.AckFloor.Stream + 1
 	if !floor.Admits(start) {
-		return time.Time{}, fmt.Errorf("the first message after the ack floor %d lies at or above %d, below the read floor %d stored at %s, where no read may reach it",
-			info.AckFloor.Stream, start, floor.Seq, floor.At.UTC().Format(time.RFC3339))
+		stored := ""
+		if !floor.At.IsZero() {
+			stored = ", stored at " + floor.At.UTC().Format(time.RFC3339)
+		}
+		return time.Time{}, fmt.Errorf("the read of the oldest waiting message would start at %d, past the ack floor %d, below the read floor %d%s, where no read may start", start, info.AckFloor.Stream, floor.Seq, stored)
 	}
 	oldest, err := c.firstStoredFrom(ctx, info, floor, start)
 	if err != nil || oldest == nil {
