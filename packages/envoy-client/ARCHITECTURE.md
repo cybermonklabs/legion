@@ -46,6 +46,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A native context has up to 16 handle calls of its own copies out at once, started in stored order, and writes their positions in stored order, a refused copy's only once its dead letter is durable.
   A host makes each copy's record durable in the order its call started and answers only once it is, so the position moves over a recorded prefix alone.
   After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy; role receipts stay one at a time.
+  A refused copy's dead letter names the copy's sequence and its frame's mailbox stream identity; a refusal of it that no retry changes, a copy gone from the stream or under another identity or a `bad_request`, ends it, counted by its code and logged as an error, and the copy passes with no record, since none can exist.
+  Once the session holds another mailbox identity than the frame's, the dead letter ends with no outcome and asks no more, since catch-up keeps no record of a stream it no longer serves and the new stream's read brings the copy again.
 
 - A native session hands its host no copy whose envelope's source the contracts' `publisherSourceAllowed` refuses from the copy's `Envoy-Origin-Subject`, and keeps no lane list of its own.
   A session publishes directly and its grant decides only the subject, so a source that only its publishers send is taken only from their subjects, never from a field the publisher writes.

@@ -35,7 +35,12 @@ test("a refused envelope keeps the reader's error as a bounded, well-formed dead
     new Error(`${"é".repeat(CATCHUP_LIMITS.detail_bytes / 2 - 1)}😀x`)
   );
   expect(bounded.detail).toBe("é".repeat(CATCHUP_LIMITS.detail_bytes / 2 - 1));
-  const body = { request_id: "0".repeat(32), mailbox_seq: 1, ...bounded };
+  const body = {
+    request_id: "0".repeat(32),
+    mailbox_seq: 1,
+    mailbox_stream_id: "a".repeat(32),
+    ...bounded,
+  };
   expect(
     decodeCatchup("CatchupDeadLetterRequest", encodeCatchup("CatchupDeadLetterRequest", body))
   ).toEqual(body);

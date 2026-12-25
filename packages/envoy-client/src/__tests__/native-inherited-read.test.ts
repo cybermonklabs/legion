@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   AGENT_INPUT_REFUSED,
   agentInputSubject,
   decodeCatchup,
+  ENVOY_MAILBOXES_STREAM,
   predecessorProgressKeySubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -12,6 +13,7 @@ import {
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { deadLettersOf, predecessorProgressOf } from "../../test/native/catchup-records";
 import {
@@ -43,6 +45,8 @@ import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds"
 import {
   clusterHooks,
   fence,
+  observe,
+  observedEach,
   PROJECT,
   positionWhen,
   readPosition,
@@ -52,6 +56,7 @@ import {
   startSession,
   storeCopy,
   TOKEN,
+  watchPosition,
 } from "../../test/native/session-harness";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import type { HandleOutcome, NativeGapReport, NativeHost } from "../native/host";
@@ -115,6 +120,13 @@ const PRED_RESTART = sessionUser("sess-inherit-pred-restart");
 const PRED_WAITED = sessionUser("sess-inherit-pred-waited");
 const PRED_GAP_TOLD = sessionUser("sess-inherit-pred-gap-told");
 const PRED_GAP_RESTARTED = sessionUser("sess-inherit-pred-gap-restarted");
+const DEAD_GONE = sessionUser("sess-inherit-dead-gone");
+const PRED_DEAD_GONE = sessionUser("sess-inherit-pred-dead-gone");
+const DEAD_HELD = sessionUser("sess-inherit-dead-held");
+const PRED_DEAD_HELD = sessionUser("sess-inherit-pred-dead-held");
+
+/** The body of a copy the library refuses for good (`envelope_refused`): no JSON. */
+const NO_JSON = new TextEncoder().encode("a message that is no JSON");
 
 /** What a row's session is: its driven clock, its host and the controls it took, and a probe that
  *  throws once the session stopped, so a wait on it ends at once. */
@@ -541,13 +553,13 @@ describe.skipIf(!takesStandInRows)(
   "predecessor mail through the inherited read, on the catch-up stand-in",
   () => {
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [PAGED, GAP_TOLD, GAP_RESTARTED],
+      sessions: [PAGED, GAP_TOLD, GAP_RESTARTED, DEAD_GONE, DEAD_HELD],
     });
     const sessions: NativeSession[] = [];
     let harness: NatsConnection;
     let catchup: CatchupStandIn;
 
-    clusterHooks(cluster, {
+    const open = clusterHooks(cluster, {
       async ready(store) {
         harness = await store("harness");
         catchup = await catchupStandIn({ connection: await store("catchup") });
@@ -753,6 +765,128 @@ describe.skipIf(!takesStandInRows)(
         );
       });
       log.stop();
+    });
+
+    /** Once `user`'s context activated, names `predecessor` its predecessor and stores, in the
+     *  predecessor's mailbox, a copy the library refuses for good and a further copy. */
+    async function predecessorCopies(
+      begun: Begun,
+      user: NativeSessionUser,
+      predecessor: NativeSessionUser
+    ) {
+      await positionWhen(harness, user, "the context activated", (p) => p.read_seq > 0);
+      await requestsAnswered(begun.clock, periods);
+      catchup.predecessors(user.sid, [predecessor.sid]);
+      const refused = await storeCopy(cluster, harness, predecessor, {
+        label: `${predecessor.sid} refused`,
+        envelope: NO_JSON,
+      });
+      const further = await storeCopy(cluster, harness, predecessor, {
+        label: `${predecessor.sid} further`,
+      });
+      return { refused, further };
+    }
+
+    test("(d5) a dead letter of a predecessor's copy, gone from P's mailbox when the request arrives and answered copy_not_found, is asked once and ends: counted by its code, one ERROR line, no refused write, and the host gets P's further copy, which the next report of P's progress names", async () => {
+      const { sid, ctx } = DEAD_GONE;
+      const log = await requestLog(cluster, harness, DEAD_GONE);
+      const errors = spyOn(console, "error").mockImplementation(() => {});
+      const watch = await watchPosition(harness, DEAD_GONE);
+      try {
+        const begun = await beginOn(cluster, sessions, DEAD_GONE, hostDirectory());
+        const { clock, host, session, running } = begun;
+        const { refused, further } = await predecessorCopies(begun, DEAD_GONE, PRED_DEAD_GONE);
+        catchup.defer("deadletter");
+        heartbeat(clock);
+        await until("the dead letter asked", () => {
+          running();
+          return catchup.requestsOf("deadletter", DEAD_GONE).length > 0;
+        });
+        const jsm = await jetstreamManager(harness, { checkAPI: false });
+        await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, refused.seq);
+        expect(catchup.release("deadletter")).toBe(1);
+        await until("the further copy shown", () => {
+          running();
+          return shown(host, sid).includes(further.digest);
+        });
+        await requestsAnswered(clock, periods);
+        heartbeat(clock);
+        await until("the progress past the further copy stored", () => {
+          running();
+          return (
+            catchup.predecessorProgress(sid, ctx, PRED_DEAD_GONE.sid)?.progress === further.seq
+          );
+        });
+        expect(reportedOf(log, PRED_DEAD_GONE)).toEqual([BigInt(further.seq)]);
+        expect(shown(host, sid)).toEqual([further.digest]);
+        expect(catchup.requestsOf("deadletter", DEAD_GONE).map((record) => record.request)).toEqual(
+          [
+            {
+              request_id: expect.any(String),
+              mailbox_seq: refused.seq,
+              mailbox_stream_id: await cluster.mailboxStreamId(),
+              reason: "envelope_refused",
+              detail: expect.any(String),
+            },
+          ]
+        );
+        expect(catchup.deadLettersOf(DEAD_GONE)).toEqual([]);
+        expect(
+          Object.entries(session.counters().deadLetterRefusals).filter(([, count]) => count > 0)
+        ).toEqual([["copy_not_found", 1]]);
+        const lines = errors.mock.calls
+          .map((call) => String(call[0]))
+          .filter(
+            (line) => line.startsWith("ERROR ") && line.includes(` mailbox_seq ${refused.seq} `)
+          );
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain("copy_not_found");
+        expect(lines[0]).toContain("envelope_refused");
+        expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
+      } finally {
+        watch.stop();
+        errors.mockRestore();
+        log.stop();
+      }
+    });
+
+    test("(d6) an inherited read whose every frame arrived and whose answer is held, short of R on the controlled clock, hands the host nothing and sends no dead letter; after its answer the refused copy is dead-lettered and the further copy reaches the host", async () => {
+      const { sid } = DEAD_HELD;
+      const begun = await beginOn(cluster, sessions, DEAD_HELD, hostDirectory());
+      const { clock, host, controls, running } = begun;
+      const seen = await observe(cluster, open, DEAD_HELD);
+      const { refused, further } = await predecessorCopies(begun, DEAD_HELD, PRED_DEAD_HELD);
+      catchup.hold("inherited");
+      heartbeat(clock);
+      await until("every frame of the inherited read arrived", () => {
+        running();
+        return observedEach(seen, [refused.seq, further.seq], "catchup");
+      });
+      await fence(harness, sid, controls);
+      expect(catchup.requestsOf("inherited", DEAD_HELD)).toHaveLength(1);
+      // The clock has not moved since the read went, so its answer's wait of R still runs.
+      expect(clock.pending().some((timer) => timer.ms === periods.catchupAnswerWaitMs)).toBe(true);
+      expect(catchup.requestsOf("deadletter", DEAD_HELD)).toEqual([]);
+      expect(shownOf(host, DEAD_HELD, [refused.digest, further.digest])).toEqual([]);
+      expect(
+        host.events().filter((event) => event.session === sid && event.item !== "context")
+      ).toEqual([]);
+      expect(catchup.release("inherited")).toBe(1);
+      await until("the further copy shown and the dead letter stored", () => {
+        running();
+        return (
+          shown(host, sid).includes(further.digest) && catchup.deadLettersOf(DEAD_HELD).length === 1
+        );
+      });
+      expect(catchup.deadLettersOf(DEAD_HELD).map(({ record }) => record)).toEqual([
+        expect.objectContaining({
+          mailbox_subject: sessionMailboxSubject(PRED_DEAD_HELD.sid, PRED_DEAD_HELD.ctx),
+          mailbox_seq: refused.seq,
+          mailbox_stream_id: await cluster.mailboxStreamId(),
+          reason: "envelope_refused",
+        }),
+      ]);
+      expect(shownOf(host, DEAD_HELD, [refused.digest, further.digest])).toEqual([further.digest]);
     });
   }
 );

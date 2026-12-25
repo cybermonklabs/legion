@@ -585,8 +585,14 @@ white space among them; and a copy whose envelope's `source` the contracts' publ
 refuses from the copy's `Envoy-Origin-Subject` (`publisherSourceAllowed`, `forged_source`, counted
 as `forgedSource`), since a native session publishes directly and its grant decides only the
 subject, so a source that only its publishers send is taken only from their subjects; the library
-keeps no lane list of its own. Such a copy is dead-lettered through catch-up, and its position
-passes it only once the dead letter is durable; a held role's goes to the role service as a
+keeps no lane list of its own. Such a copy is dead-lettered through catch-up, by its sequence and
+its frame's `mailbox_stream_id`, and its position passes it
+only once the dead letter is durable. A refusal no retry changes ends the dead letter: a copy gone
+from the stream or under another identity (`copy_not_found`) or `bad_request` is counted by its
+code (`deadLetterRefusals`) and logged as an error, and the copy passes with no `refused` record,
+since none can exist. Once the session holds another mailbox identity than the frame's, the dead
+letter ends with no outcome and asks no more: the new stream's read brings the copy again. A
+held role's goes to the role service as a
 refusal receipt instead. A copy whose envelope names a newer `format` waits for a newer reader: no
 receipt, no dead letter and no position move, with nothing after it handed over, counted once
 (`newerFormat`) and reported once to the host's `waitsForNewerReader`.

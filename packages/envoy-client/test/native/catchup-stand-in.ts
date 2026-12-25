@@ -189,8 +189,9 @@ import {
  *   sent (0 for none). It counts as the context's outstanding read;
  * - it keeps each dead letter as the intake records it, a CatchupDeadLetterRecord made from the
  *   request's reason and detail and the data copy it reads at the request's mailbox sequence,
- *   which must be in a mailbox of the request's session, or of a predecessor in its chain at or
- *   below what an inherited read sent the context, else it answers `copy_not_found`; a dead
+ *   which must be under the request's `mailbox_stream_id`, ENVOY_MAILBOXES' identity now, and in
+ *   a mailbox of the request's session, or of a predecessor in its chain at or below what an
+ *   inherited read sent the context, else it answers `copy_not_found`; a dead
  *   letter again of a copy whose publication digest it holds gets the first record's sequence.
  *   Beside each record it keeps the context's position as the stream's leader held it just
  *   before the record was kept (`deadLettersOf`).
@@ -415,6 +416,9 @@ export interface CatchupStandIn {
    *  `transfer_pending` with its `retry_after_ms`, a change refused for good or with a Services
    *  error, a tail check `unavailable` as a failed metadata read answers it, … */
   refuse<V extends ServedVerb>(verb: V, refusal: StandInRefusal<V>, times?: number): void;
+  /** Answers every dead letter that names mailbox stream identity `identity` with `refusal`
+   *  from now on, as a catch-up that keeps no record of a stream it no longer serves. */
+  refuseDeadLettersOf(identity: string, refusal: CatchupRefusal): void;
   /** Holds the next `times` answers of `verb` until {@link release}; a held read stays the
    *  context's outstanding one. */
   hold(verb: ServedVerb, times?: number): void;
@@ -678,6 +682,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const requests: CatchupRequestRecord[] = [];
   const deadLetters = new Map<string, StoredCatchupDeadLetter>();
   const refusals = new Countdown<CatchupRefusal | ChangeRefusal>();
+  const identityRefusals = new Map<string, CatchupRefusal>();
   const holds = new Countdown<true>();
   const commitHolds = new Countdown<true>();
   const commitDrops = new Countdown<true>();
@@ -1594,6 +1599,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       }
       case "deadletter": {
         const refused = request as CatchupWireTypes["CatchupDeadLetterRequest"];
+        const standing = identityRefusals.get(refused.mailbox_stream_id);
+        if (standing !== undefined) return { request_id, refusal: standing };
         const copy = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, {
           seq: refused.mailbox_seq,
         });
@@ -1606,6 +1613,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
           copy.seq <= progressOf(context, owner, identity).sentThrough;
         if (
           copy === null ||
+          refused.mailbox_stream_id !== identity ||
           copy.header.has(MARKER_HEADER) ||
           (owner !== sid && !sentPredecessorCopy)
         ) {
@@ -1831,6 +1839,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       budgets.set(sid, { rate, balance: rate.burst, refilledAt: now() });
     },
     refuse: (verb, refusal, times = 1) => refusals.add(verb, refusal, times),
+    refuseDeadLettersOf: (identity, refusal) => {
+      identityRefusals.set(identity, refusal);
+    },
     hold: (verb, times = 1) => holds.add(verb, true, times),
     holdCommit: (times = 1) => commitHolds.add("register", true, times),
     delay: (verb, times = 1) => delays.add(verb, true, times),

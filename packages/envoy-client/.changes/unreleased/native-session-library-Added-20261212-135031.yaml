@@ -8,8 +8,12 @@ body: |-
   Each copy and gap reaches the host's `NativeHost`; a copy the host must never see,
   an agent-input copy the origin rule refuses (`agent_input_refused`) or one whose body holds no
   envelope (`envelope_refused`: the format-first `decodeEnvelope` refuses it, or Go's
-  `Envelope.Validate` reads one of its text fields as blank), is dead-lettered before its position
-  passes it, or refused to the role service for a held role; a copy whose envelope names a newer
+  `Envelope.Validate` reads one of its text fields as blank), is dead-lettered, by its sequence
+  and its frame's `mailbox_stream_id`, before its position passes it; a refusal no retry
+  changes (`copy_not_found`, `bad_request`) ends the dead letter, counted by its code and logged,
+  and the copy passes with no record; one whose session holds another mailbox identity than the
+  frame's ends with no outcome. A held role's is refused to the role service; a copy whose
+  envelope names a newer
   `format` waits for a newer reader with no receipt, dead letter or position move, counted and
   reported once to `waitsForNewerReader`. A copy whose envelope's `source` the contracts'
   `publisherSourceAllowed` refuses from its `Envoy-Origin-Subject` is refused the same way, with

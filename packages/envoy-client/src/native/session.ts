@@ -12,8 +12,10 @@ import {
 import {
   AGENT_INPUT_REFUSAL_CASES,
   type AgentInputRefusalCase,
+  CATCHUP_REFUSAL_CODES,
   type CatchupFramesResult,
   type CatchupRefusal,
+  type CatchupRefusalCode,
   type CatchupTailRegistration,
   type CatchupTailResult,
   type EnvoyContextBinding,
@@ -329,8 +331,10 @@ export interface NativeSessionCounters {
   /** The copies that wait for a newer reader because their envelope names a newer format, each
    *  counted once. */
   readonly newerFormat: number;
-  /** Dead letters the catch-up service answered `copy_not_found`: the copy was gone. */
-  readonly deadLettersNotFound: number;
+  /** Dead letters that a refusal no retry changes ended, by its code (`copy_not_found` for a copy
+   *  gone from the stream or of another stream identity, `bad_request`): the copy passes with no
+   *  dead letter. */
+  readonly deadLetterRefusals: Readonly<Record<CatchupRefusalCode, number>>;
   /** The role adapter's drops. */
   readonly roles: Readonly<Record<RoleDropReason, number>>;
   /** The role receipts' counts. */
@@ -771,7 +775,7 @@ class Session implements NativeSession {
   /** The orders (`orderOf`) parked behind a copy only a newer reader reads, which the host was
    *  told of. */
   private readonly parked = new Set<string>();
-  private deadLettersNotFound = 0;
+  private readonly deadLetterRefusals = zeroCounts(CATCHUP_REFUSAL_CODES);
   private presenceFailures = 0;
   /** The presence each put writes, made once at the start (`presenceEntry`). */
   private presence: PresenceEntry | undefined;
@@ -821,7 +825,7 @@ class Session implements NativeSession {
       envelopeRefused: this.envelopeRefused,
       forgedSource: this.forgedSource,
       newerFormat: this.newerFormat,
-      deadLettersNotFound: this.deadLettersNotFound,
+      deadLetterRefusals: { ...this.deadLetterRefusals },
       roles: this.roles.counters(),
       receipts: this.receipts?.counters() ?? zeroCounts(ROLE_RECEIPT_COUNTERS),
       presenceFailures: this.presenceFailures,
@@ -2289,7 +2293,7 @@ class Session implements NativeSession {
       const verified = this.verifyCopy(accepted);
       if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
       if ("refused" in verified) {
-        if (!(await this.deadLetter(accepted.frame.sequence, verified.refused))) return "done";
+        if (!(await this.deadLetter(accepted, verified.refused))) return "done";
       } else if ((await this.show(accepted, verified.origin)) === "wait") {
         return "wait";
       }
@@ -2506,11 +2510,11 @@ class Session implements NativeSession {
   /**
    * How the drain takes a frame. A copy to show is a handle call, and its receipt is `handled`, or
    * `repeat` when the host answers `already-applied`. A copy the host must never see is its dead
-   * letter, and its receipt `refused` once the dead letter is durable; a replay of one is refused
-   * again and moves nothing. A withheld gap item and any marker make no call. A predecessor's
-   * frame, a registration marker that names another pair (`checkPair`), a gap marker, a
-   * `context_unknown` one among them (`reportLoss`), and a copy that waits for a newer reader go
-   * alone.
+   * letter, and its receipt `refused` once the dead letter is durable, or none where a refusal no
+   * retry changes ended it; a replay of one is refused again and moves nothing. A withheld gap item
+   * and any marker make no call. A predecessor's frame, a registration marker that names another
+   * pair (`checkPair`), a gap marker, a `context_unknown` one among them (`reportLoss`), and a copy
+   * that waits for a newer reader go alone.
    */
   private frameStep(accepted: AcceptedFrame, activated: boolean, pairCheck: boolean): Step {
     const predecessor = this.predecessorOf(accepted);
@@ -2539,7 +2543,7 @@ class Session implements NativeSession {
       return {
         call: true,
         start: () =>
-          this.deadLetter(accepted.frame.sequence, read.refused).then((stored) => async () => {
+          this.deadLetter(accepted, read.refused).then((stored) => async () => {
             if (stored) await this.commitCopy(accepted, "refused");
           }),
       };
@@ -2797,27 +2801,39 @@ class Session implements NativeSession {
   }
 
   /**
-   * Sends the dead letter of the copy at `seq` until the catch-up service stores it: the same
-   * request again after a retry refusal's interval or a lost answer. True once it is durable;
-   * false when the copy was gone (`copy_not_found`) or the session stopped.
+   * Sends the dead letter of the refused copy `accepted`, by its sequence and the mailbox stream
+   * identity of its frame, until the catch-up service stores it: the same request again after a
+   * retry refusal's interval or a lost answer. True once it is durable; false when the session
+   * stopped, when the session holds another mailbox identity than the frame's, whose read brings
+   * the copy again to be refused again, or when a refusal no retry changes ended it
+   * (`copy_not_found` for a copy gone from the stream or of another identity, `bad_request`): no
+   * dead letter can exist, so the refusal is counted by its code and logged, and the copy passes
+   * with no `refused` record.
    */
-  private async deadLetter(seq: bigint, refusal: RoleReceiptRequestRefusal): Promise<boolean> {
+  private async deadLetter(
+    accepted: AcceptedCopy,
+    refusal: RoleReceiptRequestRefusal
+  ): Promise<boolean> {
     const client = this.client as CatchupClient;
     const requestId = client.newRequestId();
-    const body = { mailbox_seq: Number(seq), ...refusal };
+    const { sequence, mailbox_stream_id, item } = accepted.frame;
+    const body = { mailbox_seq: Number(sequence), mailbox_stream_id, ...refusal };
     for (;;) {
       if (this.stopped) return false;
+      const held = this.acceptance?.heldIdentity();
+      if (held !== undefined && held !== mailbox_stream_id) return false;
       const outcome = await client.send("deadletter", requestId, body);
       switch (outcome.type) {
         case "answer": {
           const reply = outcome.value;
           if (!("refusal" in reply)) return true;
-          if (reply.refusal.code === "copy_not_found") {
-            this.deadLettersNotFound += 1;
-            return false;
-          }
           if (!isRetryRefusal(reply.refusal)) {
-            throw new RefusedRequest("deadletter", reply.refusal.code);
+            const { code } = reply.refusal;
+            this.deadLetterRefusals[code] += 1;
+            console.error(
+              `ERROR envoy native session ${this.session} context ${this.context}: catch-up refused the dead letter of the copy at mailbox_seq ${sequence} of ${mailbox_stream_id} with ${code} (the copy was refused ${refusal.reason}; publication digest ${item.copy.publication_digest}); it passes with no dead letter`
+            );
+            return false;
           }
           await this.sleep(reply.refusal.retry_after_ms);
           break;

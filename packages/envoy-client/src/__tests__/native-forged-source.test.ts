@@ -459,10 +459,12 @@ interface InheritedOutcome {
         const deadLetters = (await deadLettersOf(harness, user)).sort(
           (a, b) => a.record.mailbox_seq - b.record.mailbox_seq
         );
+        const mailboxStreamId = await cluster.mailboxStreamId();
         expect(service.requestsOf("deadletter", user).map((record) => record.body)).toEqual(
           deadLetters.map(({ record }) => ({
             request_id: expect.any(String),
             mailbox_seq: record.mailbox_seq,
+            mailbox_stream_id: mailboxStreamId,
             reason: "forged_source",
           }))
         );
