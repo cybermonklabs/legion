@@ -93,9 +93,9 @@ func (s *server) commitMessageRetryIntent(
 	ctx context.Context, tx pgx.Tx, message model.Message, pending pendingMessageDelivery, superseded *model.MessageDelivery,
 ) (model.MessageDelivery, retriedIntent, error) {
 	target := messageTarget(message.Target)
-	postKind, reason := model.IntentPostMessage, model.IntentReasonDirect
-	if message.BroadcastID != nil {
-		postKind, reason = model.IntentPostBroadcast, model.IntentReasonBroadcast
+	postKind, reason := messageIntentPostKind(message), model.IntentReasonDirect
+	if postKind == model.IntentPostBroadcast {
+		reason = model.IntentReasonBroadcast
 	}
 	if superseded != nil {
 		if _, err := tx.Exec(ctx, `
@@ -211,10 +211,6 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	if named, ok := strings.CutPrefix(target, "session:"); !ok || named != session {
 		return false, nil
 	}
-	kind := model.IntentPostMessage
-	if message.BroadcastID != nil {
-		kind = model.IntentPostBroadcast
-	}
 	var named bool
 	err := tx.QueryRow(ctx, `
 		select exists (
@@ -222,8 +218,15 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 			where post_kind = $1 and post_id = $2 and target = $3
 			  and attempt = $4 and addressee = $5
 		)
-	`, kind, message.ID, target, attempt, session).Scan(&named)
+	`, messageIntentPostKind(message), message.ID, target, attempt, session).Scan(&named)
 	return named, err
+}
+
+func messageIntentPostKind(message model.Message) string {
+	if message.BroadcastID != nil {
+		return model.IntentPostBroadcast
+	}
+	return model.IntentPostMessage
 }
 
 type directSendReceiptReader interface {
@@ -901,7 +904,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		receipted := pinnedKept || !model.DeliveryTaken(attempt.State)
+		receipted := replyOwesReceipt(attempt.State, pinnedKept)
 		title := ""
 		if receipted {
 			if actor.Origin != nil && actor.ID == attempt.SessionID {
@@ -933,17 +936,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			sent := attempt
 			sent.State, sent.Error = model.DeliveryStateSent, nil
 			receipt := messageDeliveryReceipt(message, replyReceiptActor(attempt.RequestedBy, message.Author), sent, title)
-			if err := s.deps.Events.QueueAppend(b, receipt, func(receipt model.Event) {
-				events = append(events, receipt)
-			}); err != nil {
-				return err
-			}
-			postKind := model.IntentPostMessage
-			if message.BroadcastID != nil {
-				postKind = model.IntentPostBroadcast
-			}
-			queueIntentReceipt(b, postKind, message.ID, messageTarget(message.Target), attempt.Attempt)
-			return nil
+			return s.queueReplyReceipt(b, receipt, messageIntentPostKind(message), message.ID, messageTarget(message.Target), attempt.Attempt,
+				func(written model.Event) { events = append(events, written) })
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

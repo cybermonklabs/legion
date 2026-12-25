@@ -1100,19 +1100,14 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
 			return err
 		}
-		if model.DeliveryTaken(attempt.State) && !pinnedKept {
+		if !replyOwesReceipt(attempt.State, pinnedKept) {
 			return nil
 		}
 		sent := attempt
 		sent.State, sent.Error, sent.ReplyID = model.DeliveryStateSent, nil, &reply.ID
 		receipt := commentDeliveryReceipt(comment, replyReceiptActor(requestedBy, comment.Author), sent)
-		if err := s.deps.Events.QueueAppend(b, receipt, func(receipt model.Event) {
-			published = append(published, receipt)
-		}); err != nil {
-			return err
-		}
-		queueIntentReceipt(b, model.IntentPostComment, comment.ID, attempt.Target, attempt.Attempt)
-		return nil
+		return s.queueReplyReceipt(b, receipt, model.IntentPostComment, comment.ID, attempt.Target, attempt.Attempt,
+			func(written model.Event) { published = append(published, written) })
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1137,6 +1132,20 @@ func replyReceiptActor(requestedBy *model.Actor, author model.Actor) model.Actor
 		actor.Origin = &origin
 	}
 	return actor
+}
+
+func replyOwesReceipt(state string, pinnedKept bool) bool {
+	return pinnedKept || !model.DeliveryTaken(state)
+}
+
+func (s *server) queueReplyReceipt(
+	b *store.WriteBatch, receipt model.Event, postKind, postID, target string, attempt int, appended func(model.Event),
+) error {
+	if err := s.deps.Events.QueueAppend(b, receipt, appended); err != nil {
+		return err
+	}
+	queueIntentReceipt(b, postKind, postID, target, attempt)
+	return nil
 }
 
 type answeredDelivery struct {
