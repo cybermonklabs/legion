@@ -913,3 +913,4 @@ func captureEventFields(event []byte) (name, data []byte) {
 	}
 	return name, data
 }
+
