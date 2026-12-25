@@ -342,6 +342,7 @@ func gateWait(t *testing.T) (*attestationFixture, func(string, intake.Fact) inta
 
 func reportAtTheGate(t *testing.T, f *attestationFixture, apply func(string, intake.Fact) intake.Result, pr record.PullRequest) {
 	t.Helper()
+	seedSettledChecks(t, f.pool, f.issue.Key, pr.Repo, pr.HeadSHA)
 	report := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-m", "m", "")
 	report.Commit, report.HandoffRecord = pr.HeadSHA, "m-review"
 	report.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleReviewer).Entry.Entry

@@ -155,6 +155,7 @@ func TestJoinWaitMoveAPersonsApprovalAfterTheRejoinedReviewersJoin(t *testing.T)
 				c.StepWait != record.StepWaitNone || c.JoinedHead != "" || c.JoinedInputs["a"] != tc.again {
 				t.Fatalf("C after restart = %+v; want a fresh review reading A at %s", c, tc.again)
 			}
+			seedSettledChecks(t, f.pool, key, f.pulls["c"].Repo, tc.joined)
 			mustTake(t, "a maintainer's approval at "+tc.joined, r.apply("approval", r.review(3, tc.joined, "approved", "Looks good.")))
 			after := tasksOf(t, f.pool, f.engine, key)
 			row = reviewerRowOf(t, f.pool, key, "c")
@@ -211,6 +212,7 @@ func TestJoinWaitMoveTheRejoinedReviewersReportAfterItsJoin(t *testing.T) {
 			passes := joined["a"].Counts.Pass
 			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 			if approves {
+				seedSettledChecks(t, f.pool, key, f.pulls["c"].Repo, headOne)
 				own := r.apply("c-own-approval", joinWaitReviewersOwn(t, f.pool, f.engine, key, "c", f.pulls["c"], 2, "approved", headOne))
 				mid := tasksOf(t, f.pool, f.engine, key)
 				row = reviewerRowOf(t, f.pool, key, "c")
