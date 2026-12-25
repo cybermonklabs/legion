@@ -359,10 +359,18 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
 	}
+	dRow := func() []string {
+		t.Helper()
+		return textRows(t, pool, `select row(state, running_kind, position, step_wait, join_attempt, agent_wait_effect)::text
+			from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key)
+	}
+	t.Logf("task d as seeded: %q", dRow())
 	first := startDaemon(t, cfg, o)
 	booted(1)
 	first.stop()
 	rebindHeldPorts(t, &cfg)
+	t.Logf("task d after boot 1: %q; its starts written: %q", dRow(), textRows(t, pool,
+		`select payload::text from outbox_written where issue = $1 and kind = 'supervise' and payload->>'planTask' = 'd' order by id`, key))
 
 	const head = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
 	var inspector claim.Token
