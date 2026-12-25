@@ -185,6 +185,17 @@ func TestFlowPassAtHoldsSwitch(t *testing.T) {
 	flowFactCommitsStart(t, db, a, change, first)
 	flowQueue(t, db, acmeProject, next, flowRepoA, "B")
 	seedFixtureRank(t, db, a)
+	firstHold := func() (entries, held int) {
+		t.Helper()
+		if err := db.QueryRow(t.Context(), `select (select count(*) from admission_flow_entries where project=$1 and issue=$2 and kind='hold'),
+			(select count(*) from flow_held where project=$1 and issue=$2)`, acmeProject, next).Scan(&entries, &held); err != nil {
+			t.Fatal(err)
+		}
+		return entries, held
+	}
+	if entries, held := firstHold(); entries != 0 || held != 0 {
+		t.Fatalf("before enabling the holds: got %d hold entries and %d flow_held rows of %s, want none", entries, held, next)
+	}
 	change.Holds, change.Reason = true, "apply the flow target again"
 	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(db), "flow-proof", "holds-on", change,
 		Handlers(record.NewStore(), acmeProject, a.engine, a)...)
@@ -193,6 +204,10 @@ func TestFlowPassAtHoldsSwitch(t *testing.T) {
 	}
 	if got := flowStarts(t, db, next); len(got) != 0 {
 		t.Fatalf("after enabling the holds: got starts %v, want none", got)
+	}
+	if entries, held := firstHold(); entries != 1 || held != 1 {
+		t.Fatalf("after enabling the holds: got %d hold entries and %d flow_held rows of %s, want the switch's pass to record its first hold at the flow limit once",
+			entries, held, next)
 	}
 }
 
