@@ -120,8 +120,10 @@ func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
 	}
-	run, found := newestPullRequestRun(runs, head)
+	run, found, ordered := newestPullRequestRun(runs, head)
 	switch {
+	case !ordered:
+		return ownCIFact(mergebot.OwnCIUnread, 0, "run_order")
 	case !found:
 		return ownCIFact(mergebot.OwnCINotPassed, 0, "no_run")
 	case run.Status != "completed":
@@ -155,18 +157,19 @@ func (r Reads) ownCIReadFailed(ctx context.Context, repo string, number int, hea
 	return fact
 }
 
-func newestPullRequestRun(runs []delivery.FetchedRun, head string) (delivery.FetchedRun, bool) {
-	var newest delivery.FetchedRun
-	found := false
+func newestPullRequestRun(runs []delivery.FetchedRun, head string) (newest delivery.FetchedRun, found, ordered bool) {
 	for _, run := range runs {
 		if run.HeadSHA != head || run.Event == nil || *run.Event != ownCIEvent {
 			continue
+		}
+		if run.CreatedAt.IsZero() {
+			return delivery.FetchedRun{}, false, false
 		}
 		if !found || cmp.Or(run.CreatedAt.Compare(newest.CreatedAt), cmp.Compare(run.RunID, newest.RunID)) > 0 {
 			newest, found = run, true
 		}
 	}
-	return newest, found
+	return newest, found, true
 }
 
 func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) (mergebot.OwnCI, error) {
@@ -188,7 +191,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	case len(ci) > 1 || ci[0].RunAttempt != attempt || ci[0].HeadSHA != head:
 		return fact(mergebot.OwnCIUnread, "jobs_of_other_attempt"), errors.New("the attempt's jobs are not one job ci of that attempt at the head")
 	case ci[0].Conclusion == nil:
-		return fact(mergebot.OwnCINotPassed, "unfinished"), errors.New("the completed run's job ci has no conclusion")
+		return fact(mergebot.OwnCIUnread, "job_conclusion"), errors.New("the completed run's job ci has no conclusion")
 	}
 	job := ci[0]
 	switch cievidence.Conclusion(*job.Conclusion) {
@@ -217,13 +220,16 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if attempt != 1 {
 		return fact(mergebot.OwnCIUnread, "rerun"), nil
 	}
+	if run.RunStartedAt == nil {
+		return fact(mergebot.OwnCIUnread, "attempt_start"), nil
+	}
 	artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.RunID, runner.BazelBEPArtifact)
 	if err != nil {
 		return fact(mergebot.OwnCIUnread, "artifact"), err
 	}
 	var tied []delivery.FetchedArtifact
 	for _, a := range artifacts {
-		if a.Name == runner.BazelBEPArtifact && a.RunID == run.RunID && a.HeadSHA == head && !a.CreatedAt.IsZero() && !a.CreatedAt.Before(run.StartedAt) {
+		if a.Name == runner.BazelBEPArtifact && a.RunID == run.RunID && a.HeadSHA == head && !a.CreatedAt.IsZero() && !a.CreatedAt.Before(*run.RunStartedAt) {
 			tied = append(tied, a)
 		}
 	}
@@ -448,6 +454,9 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 					s.base = value
 				}
 			}
+		}
+		if event.TestResult != nil && event.TestResult.Status == "" || event.TestSummary != nil && event.TestSummary.OverallStatus == "" {
+			return ownCIStream{}, errors.New("a test result or summary of the stream holds no status")
 		}
 		switch {
 		case event.Aborted != nil && event.Aborted.Reason != "SKIPPED",

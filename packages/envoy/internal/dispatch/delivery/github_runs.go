@@ -68,6 +68,7 @@ type FetchedRun struct {
 	HeadSHA             string
 	HeadCommitAt        time.Time
 	StartedAt           time.Time
+	RunStartedAt        *time.Time
 	CreatedAt           time.Time
 	CompletedAt         *time.Time
 	Conclusion          *string
@@ -195,6 +196,7 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	}
 	if item.RunStartedAt != nil {
 		run.StartedAt = *item.RunStartedAt
+		run.RunStartedAt = item.RunStartedAt
 	}
 	if item.Status == "completed" {
 		completedAt := item.UpdatedAt

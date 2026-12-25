@@ -614,6 +614,29 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			w.artifacts[ownCIRun] = append(w.artifacts[ownCIRun], second)
 			w.zips[ownCIArtifact+1] = w.zips[ownCIArtifact]
 		}},
+		{name: "run_without_created_at", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), ciJobs(1, ownCIHead, "success", 1008, passedSteps...))
+			newer := ownCIRunOf(1002, 1, ownCIHead, ownCIHeadBranch, "completed", "failure", ownCIStart.Add(time.Hour), ownCINumber)
+			delete(newer, "created_at")
+			w.finished(newer, ciJobs(1, ownCIHead, "failure", 1018, otherStepFailed...))
+		}},
+		{name: "timeout_without_run_started_at", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			delete(w.runs[0], "run_started_at")
+		}},
+		{name: "test_result_without_status", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+				"bep.json": ownCITestStream(`{"id":{"testResult":{"label":"//packages/envoy/x:x_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"testAttemptDurationMillis":"12"}}`)})
+		}},
+		{name: "test_summary_without_status", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+				"bep.json": ownCITestStream(`{"id":{"testSummary":{"label":"//packages/envoy/x:x_test","configuration":{"id":"k8"}}},"testSummary":{"totalRunCount":1}}`)})
+		}},
+		{name: "ci_job_without_conclusion", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			jobs := ciJobs(1, ownCIHead, "success", 1008, passedSteps...)
+			delete(jobs["jobs"].([]any)[0].(map[string]any), "conclusion")
+			w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), jobs)
+		}},
 		{name: "ci_check_names_ci", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			pr:      func(p *mergewindow.PullRequest) { p.Rank.HasIssue, p.Rank.IssueKey = true, "INFRA-7964" },
 			results: mergebot.IssueResults{Read: true, Failing: []string{"c-ci-reaches"}}},
