@@ -39,6 +39,7 @@ const asker = asSession(planner);
 
 const EMPTY_ANSWER_REFUSAL = "Pick an option or write an answer.";
 const EMPTY_DRAFT_REFUSAL = "Write something first.";
+const EMPTY_COMMENT_REFUSAL = "Type a comment first.";
 
 test.beforeEach(async () => {
   await resetDatabase();
@@ -497,19 +498,19 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     await reply.focus();
     await expect(reply).toBeFocused();
     await expect(reply).toBeDisabled();
-    await expect(reply).toHaveAttribute("title", EMPTY_DRAFT_REFUSAL);
-    await expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
-    await expect(turn.getByText(EMPTY_DRAFT_REFUSAL, { exact: true })).toHaveClass(/\bsr-only\b/);
+    await expect(reply).toHaveAttribute("title", EMPTY_COMMENT_REFUSAL);
+    await expect(reply).toHaveAccessibleDescription(EMPTY_COMMENT_REFUSAL);
+    await expect(turn.getByText(EMPTY_COMMENT_REFUSAL, { exact: true })).toHaveClass(/\bsr-only\b/);
     await reply.evaluate((button) => {
       button.scrollIntoView({ block: "center" });
     });
     await reply.click({ force: true });
     await expect(reply).toBeFocused();
-    await expect(turn.getByText(EMPTY_DRAFT_REFUSAL, { exact: true })).toBeVisible();
-    await expect(turn.getByText(EMPTY_DRAFT_REFUSAL, { exact: true })).not.toHaveClass(
+    await expect(turn.getByText(EMPTY_COMMENT_REFUSAL, { exact: true })).toBeVisible();
+    await expect(turn.getByText(EMPTY_COMMENT_REFUSAL, { exact: true })).not.toHaveClass(
       /\bsr-only\b/
     );
-    await expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
+    await expect(reply).toHaveAccessibleDescription(EMPTY_COMMENT_REFUSAL);
     const replyField = turn.getByRole("textbox", { name: "Reply", exact: true });
     await replyField.press("ControlOrMeta+Enter");
     await spendPageClock(
