@@ -1252,7 +1252,8 @@ FROM events.pull_request_facts AS f
 INNER JOIN (
     SELECT project, repo, number, issue_key FROM events.pull_request_credits
     WHERE (repo, number) IN (SELECT repository, number FROM events.pull_request_facts)
-) AS c ON c.repo = f.repository AND c.number = f.number;
+) AS c ON c.repo = f.repository AND c.number = f.number
+WHERE (SELECT count() FROM events.pull_request_credit_events FINAL) < 200000;
 
 -- A default's change is rare, so its insert reads the issues of every ask once, three narrow
 -- columns of events.issue_facts, to name them.
