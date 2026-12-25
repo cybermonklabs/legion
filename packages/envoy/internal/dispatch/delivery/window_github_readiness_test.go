@@ -379,6 +379,48 @@ func TestGitHubReadinessRejectsAStalePositiveAfterDelivery(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessChecksEventReadsTheObservedHeadsChecks stores readiness for
+// h2 while the facts row still names h1: a checks event at h2 that names a newer
+// ci-ok run than the stored one removes the stored head checks.
+func TestGitHubReadinessChecksEventReadsTheObservedHeadsChecks(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	pool, ctx := deliveryTestPool(t)
+	seedApprovedSeven(t, ctx, pool, "h1")
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h1",
+		"check_runs": []any{map[string]any{"name": "ci-ok", "id": 100, "conclusion": "success", "app_id": 15368}}})
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: repo, Number: 7, HeadSHA: "h2", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	stored := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main",
+		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
+			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
+		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
+			{Name: "ci-ok", App: 15368, Run: 200, State: "COMPLETED", Conclusion: "SUCCESS"}}}}
+	if _, err := pool.Exec(ctx, `update pull_request_window_facts set github_readiness = $2 where repo = $1 and number = 7`, repo, stored); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	rerun := &contracts.Envelope{EventID: "checks-h2", Source: "github", SourceEventID: "checks-h2",
+		Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
+		Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h2","check_runs":[{"name":"ci-ok","id":300,"app_id":15368}]}`}
+	if _, err := in.route(ctx, nil, rerun); err != nil {
+		t.Fatal(err)
+	}
+	var head string
+	var got *mergewindow.GitHubReadiness
+	if err := pool.QueryRow(ctx, `select head_sha, github_readiness from pull_request_window_facts
+		where repo = $1 and number = 7`, repo).Scan(&head, &got); err != nil {
+		t.Fatal(err)
+	}
+	if head != "h1" || got == nil || got.Head != "h2" {
+		t.Fatalf("control: the facts row names %s and readiness %+v; want h1 and readiness for h2", head, got)
+	}
+	if got.HeadChecks != nil {
+		t.Fatalf("ci-ok run 300 at h2 left run 200's head checks readable: %+v", got.HeadChecks)
+	}
+}
+
 // TestGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt keeps a read that
 // began before delivery from restoring the review, then accepts a new read.
 func TestGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt(t *testing.T) {
