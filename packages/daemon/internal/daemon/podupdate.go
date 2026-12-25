@@ -531,7 +531,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			return nil
 		}
 		if stands {
-			s.tellWaitHeld(ctx, issue, pod, group, waiting, drift.plans, holds, declined)
+			s.tellWaitHeld(ctx, issue, pod, group, waiting, drift.plans, holds, declined, clock.stopCovers(pod))
 			return nil
 		}
 	}
@@ -554,9 +554,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		}
 	}
 	if drift.reasons.Breaks() && !clock.held() && clock.stopCovers(pod) {
-		view := declineView(issue, pod, group)
-		view.PauseStops = clock.stops
-		declined, stands, err := s.podDeclineStands(ctx, view, clock.now)
+		declined, stands, err := s.podDeclineStands(ctx, sweepDeclineView(issue, pod, group, clock), clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether a decline of this issue's pod stands; no round opens this sweep over this pod, in which a project's pause stopped a role",
@@ -618,7 +616,7 @@ const roundOpensLine = "supervise: an update round opens over this issue's pod f
 
 const keptForWaitingLaunchLine = "supervise: a read of this held pod's disk since its project's pause found work that origin lacks, or failed, and only a launch that waits for the pod's round keeps it; the sweep opens no round over the pod, and the controller was told when the round kept it"
 
-const stoppedPodKeptOpensNoRoundLine = "supervise: a project's pause stopped a role in this issue's pod, and the issue's decline of the pod stands, after a read found work that origin lacks or could not be made; the sweep opens no update round over the pod until a live claim of the issue starts a turn, a claim's process is started again, the claims record another pod, or, for a read that could not be made, the retry time passes"
+const stoppedPodKeptOpensNoRoundLine = "supervise: a project's pause stopped a role in this issue's pod, and the issue's decline of the pod stands, after a read found work that origin lacks or could not be made; the sweep opens no update round over the pod until a claim's process is started again, the claims record another pod, or, for a read that could not be made, the retry time passes"
 
 func (s *supervision) logStoppedPodKept(issue, pod string, declined pods.IdleDecline, reasons runtime.DriftReasons, terms string) {
 	checked := declined.Checked()
@@ -2526,7 +2524,7 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 	if len(asking) == 0 {
 		return
 	}
-	text := supervise.UpdateTask(round, s.roundTerms(group, round), *bound)
+	text := supervise.UpdateTask(round, s.roundTerms(group, round), *bound, clock.needsAllHeads(pod))
 	rows := make([]record.OutboxPayload, len(asking))
 	for i, c := range asking {
 		rows[i] = record.UpdateAsk{Role: c.Role, Claim: intake.NamedClaim(c), Round: round, Pod: pod, Text: text}

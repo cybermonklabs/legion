@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    An update round's message over a pod that a project pause protects says that the daemon reads every head of the shared issue clone and no scratch clone, and that the round can keep the pod. Over drift that breaks the pod, the message says that a pause that stops a role before the round ends can keep the pod.
+time: 2026-12-24T04:26:25Z
+custom:
+    Issue: INFRA-3570

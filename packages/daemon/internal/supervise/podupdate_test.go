@@ -53,7 +53,7 @@ func (h *harness) unsentAsk(round string) Delivery {
 func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery)) Delivery {
 	h.t.Helper()
 	h.markAsked(round)
-	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour)),
+	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour), false),
 		QueuedAt: h.clock.Now()}
 	if sent {
 		if err := h.conn.Prompt(h.ctx, runtime.NewSend(ask.ID), ask.Task); err != nil {
@@ -719,13 +719,15 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	const reason = `reason-marker "quoted"`
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
 	breakingReason := runtime.BreakingDrift + reason
-	ordinary := UpdateTask(round, reason, endsAt)
-	breaking := UpdateTask(round, breakingReason, endsAt)
+	ordinary := UpdateTask(round, reason, endsAt, false)
+	breaking := UpdateTask(round, breakingReason, endsAt, false)
+	cleanDisk := UpdateTask(round, breakingReason, endsAt, true)
 	for _, tc := range []struct {
 		name, reasons, text string
 	}{
 		{name: "ordinary", reasons: reason, text: ordinary},
 		{name: "breaking", reasons: breakingReason, text: breaking},
+		{name: "breaking over a disk a pause protects", reasons: breakingReason, text: cleanDisk},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -741,6 +743,9 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 	if strings.ReplaceAll(ordinary, reason, "<reasons>") == strings.ReplaceAll(breaking, breakingReason, "<reasons>") {
 		t.Fatal("ordinary and breaking drifts compose the same task after normalizing their reasons")
+	}
+	if cleanDisk == breaking || UpdateTask(round, reason, endsAt, true) == ordinary {
+		t.Fatal("a round over a disk a pause protects composes the task of a round over a disk no pause protects")
 	}
 }
 

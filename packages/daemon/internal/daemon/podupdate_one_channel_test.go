@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -55,6 +57,31 @@ func (r *podUpdateRig) prompts() map[claim.Role]int {
 	return sent
 }
 
+func TestBreakingRoundAskExplainsWhenAPauseStoppedPodStays(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	for _, stopped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pause stopped a role=%t", stopped), func(t *testing.T) {
+			t.Parallel()
+			floor := floorDrift(t)
+			rig, _ := newStoppedPodRig(t, podUpdateRigOptions{}, floor, readyWorker(tester))
+			if stopped {
+				rig.stoppedInPod(tester, podUpdatePod)
+			}
+			rig.tick()
+			rig.awaitAsked(tester, podUpdateRound)
+			asks := rig.asks()
+			if len(asks) != 1 {
+				t.Fatalf("got %d update asks, want one", len(asks))
+			}
+			want := supervise.UpdateTask(podUpdateRound, (runtime.DriftReasons{floor}).String(), podUpdateStart.Add(podUpdateGrace), stopped)
+			if asks[0].Text != want {
+				t.Errorf("the ask for the round over the pod with pause stop=%t is:\n%s\nwant the task composed for that pod:\n%s", stopped, asks[0].Text, want)
+			}
+		})
+	}
+}
+
 func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -86,7 +113,7 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		text := supervise.UpdateTask(podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace))
+		text := supervise.UpdateTask(podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace), false)
 		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text {
 			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the round's text:\n%s", ask.Role, ask, podUpdateRound, podUpdatePod, text)
 		}
@@ -190,7 +217,7 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 		t.Fatalf("the sweeps enqueued %d asks, want one for each of the %d roles: %+v", len(asks), len(roles), asks)
 	}
 	for _, ask := range asks {
-		if text := supervise.UpdateTask(podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace)); ask.Text != text {
+		if text := supervise.UpdateTask(podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace), false); ask.Text != text {
 			t.Errorf("the ask to the %s says:\n%s\nwant the round's own terms:\n%s", ask.Role, ask.Text, text)
 		}
 	}
