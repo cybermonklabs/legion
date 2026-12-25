@@ -39,6 +39,7 @@ _CGO_BUILD = _script("GoCgoStdlibCache", """zig_out=$PWD/$3
 files=$4
 cc=$PWD/$5
 zig=$PWD/$6
+check=$PWD/$7
 tmp=/tmp/legion-go-cgo-stdlib-cache
 exec 9>>"$tmp.lock"
 flock 9
@@ -114,7 +115,7 @@ if ! cmp -s "$tmp/compiled-set" "$tmp/compiled-want"; then
     comm -3 "$tmp/compiled-want" "$tmp/compiled-set" | sed 's/^/    /' >&2
     exit 1
 fi
-echo "GoCgoStdlibCache: check passed: the second build compiled $(tr '\\n' ' ' < "$tmp/compiled-set")and nothing else, as expected" >&2
+echo "GoCgoStdlibCache: check passed: the second build compiled $(tr '\\n' ' ' < "$tmp/compiled-set")and nothing else, as expected" | tee "$tmp/check" >&2
 find "$tmp/second/zig-cache/global/o" -type f -printf '%P\\n' | sort > "$tmp/zig-files"
 find "$tmp/second/zig-cache/global/o" -newer "$tmp/zig-mark" -type f -printf '%P\\n' | sort > "$tmp/zig-written"
 zig_files=$(wc -l < "$tmp/zig-files")
@@ -127,10 +128,11 @@ if grep -q -E 'compiler_rt|ubsan' "$tmp/zig-written"; then
     grep -E 'compiler_rt|ubsan' "$tmp/zig-written" | sed 's/^/    /' >&2
     exit 1
 fi
-echo "GoCgoStdlibCache: check passed: of $zig_files files under Zig's o/, the second build wrote $(wc -l < "$tmp/zig-written"), none of them compiler_rt or UBSan" >&2
+echo "GoCgoStdlibCache: check passed: of $zig_files files under Zig's o/, the second build wrote $(wc -l < "$tmp/zig-written"), none of them compiler_rt or UBSan" | tee -a "$tmp/check" >&2
 find "$out" -type f -name '*-[ad]' -newermt '1 hour ago' | sort > "$tmp/used"
 comm -23 "$tmp/seeded" "$tmp/used" | xargs -r rm -f --
 comm -13 "$tmp/seeded" "$tmp/used" | xargs -r rm -f --
+cp "$tmp/check" "$check"
 """)
 
 def _resources(_os, _inputs_size):
@@ -195,11 +197,12 @@ def _go_cgo_stdlib_cache_impl(ctx):
     toolchain, inputs, files = _sdk_inputs(ctx)
     cache = ctx.actions.declare_directory(ctx.label.name)
     zig_cache = ctx.actions.declare_directory(ctx.label.name + "_zig")
+    check = ctx.actions.declare_file(ctx.label.name + "_check.txt")
     ctx.actions.run_shell(
-        outputs = [cache, zig_cache],
+        outputs = [cache, zig_cache, check],
         inputs = depset([ctx.file._cc, ctx.file._zig], transitive = [inputs, depset(ctx.files._zig_lib)]),
         command = _CGO_BUILD,
-        arguments = [toolchain.sdk.root_file.dirname, cache.path, zig_cache.path, files, ctx.file._cc.path, ctx.file._zig.path],
+        arguments = [toolchain.sdk.root_file.dirname, cache.path, zig_cache.path, files, ctx.file._cc.path, ctx.file._zig.path, check.path],
         env = _env(toolchain, cgo = True),
         execution_requirements = {"block-network": "1"},
         resource_set = _cgo_resources,
@@ -208,12 +211,12 @@ def _go_cgo_stdlib_cache_impl(ctx):
     )
     return [
         DefaultInfo(files = depset([cache]), runfiles = ctx.runfiles([cache])),
-        OutputGroupInfo(zig_cache = depset([zig_cache])),
+        OutputGroupInfo(zig_cache = depset([zig_cache]), check = depset([check])),
     ]
 
 go_cgo_stdlib_cache = rule(
     implementation = _go_cgo_stdlib_cache_impl,
-    doc = "The default output is the Go build cache; the zig_cache output group is Zig's global cache.",
+    doc = "The default output is the Go build cache; the zig_cache output group is Zig's global cache, and the check output group is the action's verdict on both.",
     attrs = {
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
         "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),

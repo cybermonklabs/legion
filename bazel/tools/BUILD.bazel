@@ -65,6 +65,12 @@ filegroup(
     visibility = ["//tools/models:__subpackages__"],
 )
 
+filegroup(
+    name = "go_cgo_stdlib_check",
+    srcs = [":go_cgo_stdlib_cache"],
+    output_group = "check",
+)
+
 go_sdk_command(
     name = "gofmt",
     command = "cmd/gofmt",
