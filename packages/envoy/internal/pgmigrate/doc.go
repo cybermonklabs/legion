@@ -186,14 +186,8 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
-// parent of the commit the run tests. In the merge queue it is the merge base of the group's head
-// with main, not the head of the entry ahead, so the comparison covers every entry included
-// between that base and the group's head. On the bypass check's run at main's tip
-// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
-// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
-// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
-// base with main.
+// Bazel reads the comparison commit from LEGION_BASE_SHA. The Actions job uses the pull
+// request's merge base or the previous main tip on a push.
 //
 // CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
@@ -349,11 +343,16 @@
 //
 // [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
 // bounding each statement, not the whole migration or boot. A migration can override
-// it with SET LOCAL statement_timeout. [PinSession] leaves the session's statement_timeout
-// unchanged, and so does [ExecNonTransactional] for a concurrent drop. For a concurrent build,
-// [ExecNonTransactional] sets the session's statement_timeout to 0 and, on a server that has it,
-// transaction_timeout to 0 (indexBuildSettings in lock.go), restoring the earlier values on return.
-// transaction_timeout alone is optional because PostgreSQL 16 has no such setting.
+// it with SET LOCAL statement_timeout, or declare its own bound on a line of its own before its
+// first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
+// which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
+// session's statement_timeout unchanged. For a concurrent drop, [ExecNonTransactional] sets the
+// session's statement_timeout to the migration's declared bound, or [IndexBuildStatementTimeout]
+// where it declares none. For a concurrent build, it sets the session's statement_timeout to 0
+// and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
+// [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
+// earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
+// such setting.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].

@@ -10,6 +10,7 @@ import { LABEL_FEATURES_FIXTURE, OWNER_CASES_FIXTURE } from "./owner-cases-fixtu
 import { caseWorldReads, PLANS_ROUTE } from "./planning-capture";
 import { cutWhoami } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
+import { bunBinLine } from "./rig-test-fixtures";
 import { OWNER_CASES } from "./run-names";
 import { RIG_STEP, VCS_COMMAND } from "./test-limit";
 
@@ -68,7 +69,7 @@ export function useOwnerCaseRig() {
   function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
     return run(
       { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
-      ["bash", "-c", script, "-", ...args],
+      ["bash", "-c", `${bunBinLine()}\n${script}`, "-", ...args],
       env
     );
   }

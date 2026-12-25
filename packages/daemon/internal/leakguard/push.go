@@ -208,9 +208,6 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: verified.err}
 		}
 		read.not, read.objects, read.missing = verified.not, verified.objects, verified.missing
-		// A push to a large forge lacks most advertised tips. Fetch only the
-		// default branch and the branches updated by this push; a failure to
-		// verify any other missing tip must not hide a new commit.
 		var missing []string
 		for _, id := range read.missing {
 			if fetchable[id] {

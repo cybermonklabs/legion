@@ -14,7 +14,7 @@ import (
 
 func TestTellCloseHoldsTellsEachHoldingLinkOnce(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Merging, nil)
+	r := newRig(t, phase.Merging)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "m1"})
 	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "legion/LEGION-208-docs", State: record.PullRequestOpen, HeadSHA: "d1"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {

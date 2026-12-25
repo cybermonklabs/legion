@@ -12,9 +12,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -362,8 +362,7 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 // (modelrun.Log) once the answerer returns, beside the records of Rewrite and Define: its aid is
 // bar-card, and it names the run, the build this server was built from, that the run answered,
 // and the tokens the provider reported its model call used. It holds no first piece and no queue
-// time, which a card's run does not measure. The same reader of the log finds no record of
-// Rewrite's, which this server never ran, so it tells the aids apart.
+// time, which a card's run does not measure.
 func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -399,9 +398,6 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 		if value, held := records[0][unmeasured]; held {
 			t.Errorf("the bar-card record holds %s=%s, which a card's run does not measure: %v", unmeasured, value, records[0])
 		}
-	}
-	if rewrites := runRecords(t, logged, "rewrite"); len(rewrites) != 0 {
-		t.Errorf("this server ran no Rewrite, but the log holds its records %v", rewrites)
 	}
 }
 

@@ -19,8 +19,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/kvwatch",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -61,9 +61,9 @@ go_test(
     embed = [":kvwatch"],
     race = "on",  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",

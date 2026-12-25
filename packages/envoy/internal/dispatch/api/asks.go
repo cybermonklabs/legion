@@ -344,8 +344,8 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
-		ThreadID: rowID, Kind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
-		At: ask.CreatedAt, Author: actor, Question: true,
+		ThreadID: rowID, Kind: "ask", ItemKind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		ID: rowID, At: ask.CreatedAt, Author: actor, Question: true,
 	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -429,11 +429,12 @@ func (s *server) openAsk(
 }
 
 type editAskInput struct {
-	Question *string            `json:"question"`
-	Options  *[]model.AskOption `json:"options"`
-	Multiple *bool              `json:"multiple"`
-	Urgency  *string            `json:"urgency"`
-	Actor    *model.Actor       `json:"actor"`
+	Question    *string            `json:"question"`
+	Options     *[]model.AskOption `json:"options"`
+	Multiple    *bool              `json:"multiple"`
+	Urgency     *string            `json:"urgency"`
+	Actor       *model.Actor       `json:"actor"`
+	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }
 
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
@@ -519,6 +520,11 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	if unlockedAsk.BlockID != nil {
+		if document, err := blockArtifactOf(unlockedAsk); err == nil {
+			s.pauseContentWrite(r.Context(), document)
+		}
+	}
 	if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -560,7 +566,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil)
+	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil, input.DeleteCount)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -612,7 +618,7 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 	return ask
 }
 
-func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit) (model.Ask, model.AskEditPrevious, *model.Event, error) {
+func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit, deleteCount *int64) (model.Ask, model.AskEditPrevious, *model.Event, error) {
 	previous := model.NewAskEditPrevious(ask)
 	ask = wording.applyTo(ask)
 	if ask.BlockID != nil {
@@ -624,7 +630,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 			Question: wording.Question, Options: wording.Options, Multiple: wording.Multiple, Urgency: wording.Urgency,
 			QuestionMarkdown: wording.QuestionMarkdown,
 		}
-		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor)
+		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor, documentPrecondition(nil, deleteCount))
 		if err != nil {
 			return model.Ask{}, previous, nil, err
 		}
@@ -653,11 +659,22 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	// The ask's own references are read from the text its refs rows hold, before the edit and
+	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
+	// nothing for one a block holds, whose text this edit wrote into the document itself
+	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
+	// read from the document's block index (refs.AskBlockHeld).
+	held, err := refs.AskBlockHeld(ctx, tx, ask)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	askChanges, err = s.queueAskParts(ctx, ledger, ask, nil, editedAt, true, askChanges)
+	indexed := refs.AskIndexedText(ask, held)
+	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID,
+		indexed.Before(previous.Question), indexed.Question)
+	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	askChanges, err = s.queueAskParts(ctx, ledger, ask, indexed, nil, editedAt, true, askChanges)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}

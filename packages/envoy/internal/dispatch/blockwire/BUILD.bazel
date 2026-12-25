@@ -9,6 +9,8 @@ go_library(
 
 go_test(
     name = "blockwire_test",
+    size = "small",
+    timeout = "short",
     srcs = ["block_attribute_wire_test.go"],
     embed = [":blockwire"],
 )

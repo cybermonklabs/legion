@@ -16,13 +16,14 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -237,20 +238,17 @@ func (l *aloneListener) awaitInterest(t *testing.T, sessionID, machineID string)
 	t.Helper()
 	what := fmt.Sprintf("listener %s's interest cache to hold a row of %s naming %q", l.name, sessionID, machineID)
 	if machineID == "" {
-		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s", l.name, sessionID)
+		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s that names a listener", l.name, sessionID)
 	}
 	testwait.Until(t, what, func() (string, bool) {
 		status, body := callListener(t, l.port, http.MethodGet, "/v1/interests/", "")
-		var rows []struct {
-			SessionID string `json:"session_id"`
-			MachineID string `json:"machine_id"`
-		}
+		var rows []store.Interest
 		if status != http.StatusOK || json.Unmarshal([]byte(body), &rows) != nil {
 			return fmt.Sprintf("%d %s", status, body), false
 		}
 		for _, row := range rows {
 			if row.SessionID == sessionID {
-				return "a row naming " + row.MachineID, row.MachineID == machineID
+				return fmt.Sprintf("a row naming %q with topics %q", row.MachineID, row.Topics), row.Owner() == machineID
 			}
 		}
 		return "no row", machineID == ""

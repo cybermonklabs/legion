@@ -116,6 +116,7 @@ import {
   type StallWatchRecord,
 } from "../src/stall-evidence";
 import { stallExitsFile } from "../src/stall-exits";
+import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
   setLegionBootstrapExitForTests as SetLegionBootstrapExitForTests,
@@ -2654,7 +2655,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const interrupted = new AbortController();
       const stop = settlingOn("Spec posted.", interrupted.signal);
       const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
-      await publish.taken;
+      await settled("the session_stop pass to take the publish hold", publish.taken);
 
       await architect.ends({ messages: [stop.last_assistant_message] });
       expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
@@ -2683,7 +2684,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       publish.hold = published.promise;
       const stop = settlingOn("Spec posted.");
       const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
-      await publish.taken;
+      await settled("the session_stop pass to take the publish hold", publish.taken);
 
       await architect.ends({ messages: [stop.last_assistant_message] });
       expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
@@ -4607,7 +4608,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     try {
       const booting = recovered.start();
       for (const failed of [1, 2]) {
-        await posted[failed - 1]?.promise;
+        await settledInRealTime(
+          `claims/ready attempt ${failed} to reach the daemon`,
+          posted[failed - 1]?.promise
+        );
         await turn();
         jest.advanceTimersByTime(999);
         await turn();
@@ -4641,7 +4645,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const booting = exhausted.start();
       void booting.catch(() => undefined);
       for (const failed of [1, 2]) {
-        await posted[failed - 1]?.promise;
+        await settledInRealTime(
+          `claims/ready attempt ${failed} to reach the daemon`,
+          posted[failed - 1]?.promise
+        );
         await turn();
         jest.advanceTimersByTime(999);
         await turn();
@@ -4692,7 +4699,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     holder = "";
     pane.intervals[0]?.();
-    await secondReady.promise;
+    await settled("the regained role's second claims/ready", secondReady.promise);
 
     const readyBodies = daemonRequests(pane.requests).filter(
       (request) => request.path === "/legion/v1/claims/ready"
@@ -4804,7 +4811,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           const gate = gates.get(nth) ?? Promise.withResolvers<void>();
           gates.set(nth, gate);
           if (reports.length >= nth) gate.resolve();
-          return gate.promise;
+          return settled(`the session's report ${nth} to reach the daemon`, gate.promise);
         },
       };
     };
@@ -4887,7 +4894,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       await ticks(session.pane, IMPLEMENTER_DUE_TICK);
-      await searching.promise;
+      await settled("the measurement's search to start", searching.promise);
       expect(measurements(session.calls)).toBe(1);
 
       await ticks(session.pane, 1);
@@ -5008,7 +5015,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       } finally {
         jest.useRealTimers();
       }
-      await settled("the first report", session.reported(1));
+      await session.reported(1);
       await drain();
       const first = session.reports[0];
       expect(first?.rows.find((row) => row.name === "web-search")).toEqual({
@@ -5024,7 +5031,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await drain();
       expect(measurements(session.calls)).toBe(1);
 
-      const secondReported = settled("the second report", session.reported(2));
+      const secondReported = session.reported(2);
       jest.useFakeTimers({ now: measuredFrom + budgets.checkMs });
       try {
         await ticks(session.pane, 1);
@@ -5108,7 +5115,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       await ticks(session.pane, IMPLEMENTER_DUE_TICK);
-      await searching.promise;
+      await settled("the measurement's search to start", searching.promise);
       idle = false;
       answer.resolve(searchAnswer);
       await drain();
@@ -5297,7 +5304,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         try {
           await ticks(session.pane, IMPLEMENTER_DUE_TICK);
           await session.reported(1);
-          await bounded.promise;
+          await settled("the log line that the send's bound passed", bounded.promise);
           await drain();
           armedTimers.mockClear();
           clearedTimers.mockClear();
@@ -5890,7 +5897,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await controller.handlers.get("session_start")?.({}, context);
 
     const first = runStartCommand(controller, context);
-    await firstRegistration.promise;
+    await settled("the start command's claims/register", firstRegistration.promise);
     const second = runStartCommand(controller, context);
     held.resolve();
 
@@ -5934,7 +5941,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     if (claimCommand === undefined) throw new Error("controller claim command was not registered");
 
     const start = runStartCommand(controller, context);
-    await firstRegistration.promise;
+    await settled("the start command's claims/register", firstRegistration.promise);
     const manualNotices: CommandNotice[] = [];
     const manual = claimCommand.handler("", commandContext(context, { notices: manualNotices }));
     const waiting: CommandNotice = {
@@ -6077,7 +6084,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
     const context = controller.context("ses_controller_role_refused");
     const started = startRefusedController(controller, context);
-    await roleClaimReached.promise;
+    await settled("the controller's role claim to reach the listener", roleClaimReached.promise);
     expect(controller.sentUserMessages).toEqual([
       "Legion controller start: read your open records and the live state",
     ]);
@@ -6436,7 +6443,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     };
     await controller.handlers.get("session_start")?.({}, context);
     const started = loggedErrors(() => runStartCommand(controller, context));
-    await firstRegistration.promise;
+    await settled("the start command's claims/register", firstRegistration.promise);
 
     current = after;
     const switchNotices: CommandNotice[] = [];
@@ -6452,7 +6459,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
     };
     const switched = controller.handlers.get("session_switch")?.({}, switchContext);
-    await waited.promise;
+    await settled("the re-claim's waiting notice", waited.promise);
 
     expect(switchNotices).toEqual([
       {
@@ -6505,7 +6512,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await controller.handlers.get("session_start")?.({}, context);
 
     const started = loggedErrors(() => runStartCommand(controller, context));
-    await firstRegistration.promise;
+    await settled("the start command's claims/register", firstRegistration.promise);
     current = after;
     const switchNotices: CommandNotice[] = [];
     const waited = Promise.withResolvers<void>();
@@ -6520,7 +6527,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
     };
     const switched = controller.handlers.get("session_switch")?.({}, switchContext);
-    await waited.promise;
+    await settled("the re-claim's waiting notice", waited.promise);
     held.resolve();
     const { value: notices, errors } = await started;
     await switched;
@@ -6660,7 +6667,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     if (claimCommand === undefined) throw new Error("controller claim command was not registered");
     await loggedErrors(async () => {
       const first = claimCommand.handler("", commandContext(context));
-      await firstRegistering.promise;
+      await settled("the first claim's claims/register", firstRegistering.promise);
       const second = claimCommand.handler("", commandContext(context));
       refuseFirst.resolve();
       await expect(first).rejects.toThrow(
@@ -7503,7 +7510,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(paneTicks).toHaveLength(2);
       const reasserted = controller.nextSoftClaim();
       for (const tick of paneTicks) tick();
-      await reasserted;
+      await settled("the listener to grant the pane's next soft claim", reasserted);
       const softClaims = controller.requests.filter(
         (request) =>
           request.path === "/v1/roles/set" &&
@@ -7647,7 +7654,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await startOperatorController(second, secondContext);
 
     for (const tick of ticks) tick();
-    await refused.promise;
+    await settled("the notice that this session no longer holds the role", refused.promise);
 
     expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
     expect(await followedTopics(first, firstContext)).not.toContain(topic);
@@ -7776,7 +7783,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       legionExtension(second.pi);
       await second.handlers.get("session_start")?.({}, controller.context("ses_controller_other"));
       for (const tick of ticks) tick();
-      await refused.promise;
+      await settled("the notice that this session no longer holds the role", refused.promise);
       await new Promise<void>((resolve) => setImmediate(resolve));
       const requestsBeforeEnd = controller.requests.length;
       for (const tick of ticks) tick();
@@ -7911,7 +7918,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await second.handlers.get("session_start")?.({}, first.context("ses_controller_slack_other"));
       const requestsBeforeEnd = first.requests.length;
       for (const tick of ticks) tick();
-      await refused.promise;
+      await settled("the notice that this session no longer holds the role", refused.promise);
       await new Promise<void>((resolve) => setImmediate(resolve));
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -8089,13 +8096,13 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       },
     });
-    await reconnecting.promise;
+    await settled("the registration that gates the redial", reconnecting.promise);
     envoyPluginInterface().bootstrappedSession.file = undefined;
     const second = await createPi();
     legionExtension(second.pi);
     await startOperatorController(second, first.context("ses_controller_second"));
     for (const tick of ticks) tick();
-    await refused.promise;
+    await settled("the notice that this session no longer holds the role", refused.promise);
     connectGate.resolve();
     await starting;
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -8132,7 +8139,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       legionExtension(second.pi);
       await startOperatorController(second, first.context("ses_controller_second"));
       for (const tick of ticks) tick();
-      await refused.promise;
+      await settled("the notice that this session no longer holds the role", refused.promise);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
       const requestsAfterEnd = first.requests.length;
@@ -8143,7 +8150,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         if (subject === relaySubject) reopened.resolve();
       };
       natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
-      await reopened.promise;
+      await settled("the relay subject to be subscribed again", reopened.promise);
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -8191,7 +8198,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await startOperatorController(second, first.context("ses_controller_second"));
       replaced = true;
       for (const tick of ticks) tick();
-      await refused.promise;
+      await settled("the notice that this session no longer holds the role", refused.promise);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
       const requestsAfterEnd = first.requests.length;
@@ -8203,7 +8210,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         return failingConnect.promise;
       });
       natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
-      await reconnecting.promise;
+      await settled("the redial to reach its held connect", reconnecting.promise);
       await refused.promise;
       const relaySubject = deliverSubject("ses_controller_first");
       const reopened = Promise.withResolvers<void>();
@@ -9000,10 +9007,10 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(restart).toHaveLength(1);
     expect(restart[0]).toMatchObject({ content: expect.stringContaining(stuckCall.toolCallId) });
     expect(pane.exits).toEqual([STALL_EXIT_CODE]);
+    const session = classifySession(process.env);
+    if (session.kind !== "phase-worker") throw new Error("expected a phase worker");
     expect(
-      JSON.parse(
-        await readFile(stallExitsFile(pane.stateDir, classifySession(process.env)), "utf8")
-      )
+      JSON.parse(await readFile(stallExitsFile(pane.stateDir, session), "utf8"))
     ).toMatchObject({ exits: 1, who: "repo-43-implementer" });
   });
 
@@ -9025,20 +9032,23 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
   });
 
-  test("the controller's session arms a sweep of its own, which it has none of to report activity on", async () => {
+  test("the controller stops escalating at abort even if the host has not ended the call", async () => {
     shortLimits();
     const ended: StallCall[] = [];
     setLegionStallProcessesForTests(() => fakeProcesses(ended));
     const controller = await launchedController({ sessionId: "ses_stall_controller" });
     const intervals: (() => void)[] = [];
+    let aborts = 0;
     const context: SessionContext = {
       ...controller.context("ses_stall_controller"),
+      abort: () => {
+        aborts += 1;
+      },
       setInterval: (callback) => {
         intervals.push(callback);
       },
     };
     await hook(controller.handlers, "session_start")({}, context);
-    expect(intervals.length).toBeGreaterThan(0);
 
     await hook(controller.handlers, "tool_call")(stuckCall, context);
     await hook(controller.handlers, "tool_execution_start")(stuckCall, context);
@@ -9048,6 +9058,28 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
     expect((written[0] as StallEvidenceRecord).session).toBe("controller");
     expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
+
+    await sweeps(intervals, controller.entries, 3);
+    expect(aborts).toBe(1);
+    const restartIndex = controller.sentMessages.findIndex(
+      (message) => "customType" in message && message.customType === STALL_RESTART_MESSAGE
+    );
+    expect(restartIndex).toBeGreaterThanOrEqual(0);
+    expect(controller.sentMessageOptions[restartIndex]).toMatchObject({ triggerTurn: true });
+
+    const otherCall = { ...stuckCall, toolCallId: "toolu_other" };
+    await hook(controller.handlers, "tool_execution_start")(otherCall, context);
+    anHourPasses();
+    for (const tick of intervals) tick();
+    await until("the sweep to reach the next call", () =>
+      records(controller.entries).find((record) => record.toolCallId === otherCall.toolCallId)
+    );
+    expect(controller.exits).toEqual([]);
+    expect(
+      records(controller.entries)
+        .filter((record) => record.kind === "step" && record.toolCallId === stuckCall.toolCallId)
+        .map((record) => (record as StallStepTranscript).step)
+    ).toEqual(["end-processes", "abort-turn"]);
   });
 
   test("a `task` subagent's session arms no sweep and records nothing: its last step would end the worker with it", async () => {

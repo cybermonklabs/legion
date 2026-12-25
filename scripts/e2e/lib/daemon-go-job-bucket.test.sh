@@ -101,19 +101,45 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
     [ "$(cat "$config.generation")" = "${env[2]}" ] && cp "$config" "$FAKE_GCS/pod-config.json"
     output=$FAKE_GCS/${env[1]#gs://}
     mkdir -p "$output" "$FAKE_GCS/pod/artifacts"
-    printf '1\tTestA\tPASS\t.\n' >"$output/verdict.tsv"
-    printf '{"step_exit_codes": [0]}\n' >"$output/run.json"
+    printf '1\tTestA\tPASS\t.\n2\tTestStats\tPASS\t.\n' >"$output/verdict.tsv"
+    printf '{"step_exit_codes": [0, 0]}\n' >"$output/run.json"
     : >"$output/step-1.log"
     : >"$output/step-1.stderr.log"
+    : >"$output/step-2.log"
+    : >"$output/step-2.stderr.log"
     tar -C "$FAKE_GCS/pod" -cf "$output/artifacts.tar" artifacts
-    for object in verdict.tsv run.json step-1.log step-1.stderr.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
+    for object in verdict.tsv run.json step-{1,2}{,.stderr}.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
     printf daemon-go-fake ;;
   *' get job '*) printf '{"spec": {"suspend": false}, "status": {"startTime": "2026-01-01T00:00:00Z", "failed": 0, "conditions": [{"type": "Complete", "status": "True"}]}}' ;;
   *' delete job '*) ;;
   *) exit 1 ;;
 esac
 BASH
-chmod +x "$scratch/bin/gcloud" "$scratch/bin/kubectl"
+cat >"$scratch/bin/go" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 6 && $1 == -C && $3 == list && $4 == -find && $5 == -json=Dir,ImportPath && $6 == . ]]
+jq -cn --arg dir "$(realpath "$2")" '{Dir:$dir, ImportPath:"example.test/mod"}'
+BASH
+cat >"$scratch/bin/bazel" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+  if [[ $arg == --query_file=* ]]; then query=${arg#*=}; fi
+done
+[[ $(<"$query") == *'//mod:*'*'labels(service,'*'//bazel/postgres:server_pg_stat'* ]]
+jq -cn --arg service "${FIXTURE_SERVICE_LABEL:-//mod:stats_service}" '{
+  type:"RULE", rule:{name:"//mod:stats", ruleClass:"timed_service_test", attribute:[
+    {name:"args",type:"STRING_LIST",stringListValue:["300","$(rootpath :stats_service)","-test.run","^(TestStats)$$"]},
+    {name:"service",type:"LABEL",stringValue:$service}
+  ]}
+}'
+cat <<'JSONL'
+{"type":"RULE","rule":{"name":"//mod:stats_service","ruleClass":"service_test_binary","attribute":[{"name":"args","type":"STRING_LIST","stringListValue":["-test.run","^(TestStats)$$"]},{"name":"env","type":"STRING_DICT","stringDictValue":[{"key":"DISPATCH_TEST_DATABASE_URL_FROM","value":"DISPATCH_PG_STAT_DATABASE_URL"}]},{"name":"services","type":"LABEL_LIST","stringListValue":["//bazel/postgres:server_pg_stat"]}]}}
+{"type":"RULE","rule":{"name":"//bazel/postgres:server_pg_stat","attribute":[{"name":"args","type":"STRING_LIST","stringListValue":["-c","shared_preload_libraries=pg_stat_statements"]}]}}
+JSONL
+BASH
+chmod +x "$scratch/bin/gcloud" "$scratch/bin/kubectl" "$scratch/bin/go" "$scratch/bin/bazel"
 export FAKE_GCS="$scratch/gcs"
 export PATH="$scratch/bin:$PATH"
 echo 0 >"$FAKE_GCS/counter"
@@ -123,21 +149,21 @@ jj_bytes=$scratch/jj
 printf 'jj build\n' >"$jj_bytes"
 jj_digest=$(sha256sum <"$jj_bytes" | cut -d ' ' -f1)
 repo=$scratch/repo
-mkdir -p "$repo/scripts/e2e/lib" "$repo/.github/scripts/ci-targets" "$repo/.github/actions/install-strace" \
-  "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
+mkdir -p "$repo/scripts/e2e/lib" "$repo/.github/scripts" "$repo/bazel/tools/prepush-strace" \
+  "$repo/bazel/go" "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
 cp "$e2e/daemon-go-job.sh" "$e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
-for tool in daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
+cp "$lib/daemon-go-job-bazel.py" "$repo/scripts/e2e/lib/"
+for tool in daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
   daemon-go-job-fixtures.py daemon_go_job_test_selection.py daemon-go-job-envoy.py; do
   : >"$repo/scripts/e2e/lib/$tool"
 done
-: >"$repo/.github/scripts/go_name_lists.py"
-: >"$repo/.github/scripts/go_build_tags.py"
-: >"$repo/.github/scripts/ci-targets/targets.py"
+: >"$repo/bazel/go/go_name_lists.py"
+: >"$repo/bazel/go/go_build_tags.py"
 : >"$repo/bazel/bazel_patterns.py"
 : >"$repo/packages/envoy/scripts/database-skips.sh"
 printf '#!/usr/bin/env bash\necho "postgres -c fsync=off"\n' >"$repo/.github/scripts/postgres-service-settings.sh"
 chmod +x "$repo/.github/scripts/postgres-service-settings.sh"
-cat >"$repo/.github/actions/install-strace/install.sh" <<STUB
+cat >"$repo/bazel/tools/prepush-strace/install.sh" <<STUB
 #!/usr/bin/env bash
 [ "\$1" = --identity ] && echo "inputs=$inputs"
 STUB
@@ -175,7 +201,7 @@ submit() {
       + (if $worker == null then {} else {worker: $worker} end) + ($extra // {})' >"$scratch/$name.json"
   status=0
   "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
-    bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA' \
+    bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
     --session s --session-title "$title" --out "$scratch/$name" >"$scratch/$name.log" 2>&1 || status=$?
 }
 render() { submit "$1" "$2" "${3-t}" --dry-run; }
@@ -199,6 +225,16 @@ expect 'a worker: INPUT is in its bucket' "$(jq -r '.input | startswith("gs://ex
 expect 'a worker: OUTPUT is in its bucket' "$(jq -r '.output | startswith("gs://example-central/out/builds/p/daemon-go-")' <<<"$facts")" true
 expect 'a worker: the pod template names its cluster' "$(jq -r .cluster <<<"$facts")" worker-a
 expect 'a worker: no other part of the Job names a cluster' "$(jq -c .elsewhere <<<"$facts")" '[]'
+expect 'a worker: ordinary and timed pg_stat tests render in separate steps' \
+  "$(jq -c '[.steps[] | [.packages, .tests, (.database // "postgres")]]' "$scratch/worker/config.json")" \
+  '[[["."],["TestA"],"postgres"],[["."],["TestStats"],"pg_stat"]]'
+
+FIXTURE_SERVICE_LABEL=//mod:missing_service render missing-service null
+expect 'a timed test whose service rule is missing: the client refuses' "$status" 2
+expect 'a timed test whose service rule is missing: the refusal names the missing label' \
+  "$(grep -c '//mod:stats: missing its evaluated service rule: .*//mod:missing_service' "$scratch/missing-service.log")" 1
+expect 'a timed test whose service rule is missing: no manifest renders' \
+  "$(test ! -f "$scratch/missing-service/job.yaml" && echo absent || echo present)" absent
 
 render settings null
 expect 'no worker: the client renders the Job' "$status" 0

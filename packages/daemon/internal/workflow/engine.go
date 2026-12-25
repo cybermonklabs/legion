@@ -130,9 +130,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
-	if refusal, err := e.sinksHeldCall(ctx, tx, fact); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
-	}
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
 		return e.dispatchIssue(ctx, tx, fact)
@@ -251,8 +248,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.memoryGuardKill(ctx, tx, fact)
 	case intake.ControllerMemoryGuardKill:
 		return e.controllerMemoryGuardKill(ctx, tx, fact)
-	case intake.RetryOrEscalate:
-		return e.retryOrEscalate(ctx, tx, fact)
 	case intake.RestartPhase:
 		return e.restartPhase(ctx, tx, fact)
 	case intake.BackwardMove:
@@ -306,8 +301,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			return intake.Result{}, err
 		}
 		return e.statusRepairTick(ctx, tx)
-	case intake.EntrySweep:
-		return intake.Result{}, e.expireDeferredReviews(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}
@@ -317,21 +310,9 @@ var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
-		holding:    beneathHolding,
-		close:      "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
-		retro:      "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.",
-		childRules: true,
-	},
-	signOffRestingRoot: {
-		holding: restingHolding,
-		close:   "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
-		retro:   restingAfter + " is accepted after them. " + restingTreeMover,
+		close: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
 	},
 	signOffChildOpen: {
-		holding: openChildHolding,
-		close:   "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
-		retro: "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-			otherProjectChild + " " + ownTreeChildMover,
-		childRules: true,
+		close: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
 	},
 }

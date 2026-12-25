@@ -3,12 +3,13 @@
 An issue pod's roles share one memory limit, and under gVisor the host kernel sees the pod's sandbox and not the processes in it:
 a container that passes its limit is stopped whole, `OOMKilled`, and every role's turn ends with it ([Liveness rules](liveness-rules.md#liveness-rules)).
 The memory guard in the pod's launcher, where the deployment runs it (it is on by default), acts before that point.
-When the pod's anonymous memory reaches the guard's mark, it sends `SIGKILL` to processes it may end.
+When the pod's anonymous memory reaches the guard's mark, it sends a signal to processes it may end: `SIGTERM` to a client backend of the pod's test PostgreSQL, `SIGKILL` to other selected processes.
 At a ranked decision, the largest CodeGraph warm-up set holding the floor goes first.
 A set is one warm-up and its descendants.
 The ordinary order still ranks the other processes: growth over the window, then memory added during the stay, then size.
 At or above the urgent share, the guard also ends eligible processes by the urgent rule ("What it ends", below).
-The daemon tells a role why its process ended, except for warm-up processes, which the role did not start.
+The daemon tells a role why its process ended.
+It sends no role note for a warm-up process or a test database backend.
 The rest of the pod goes on: the guard never ends a role's shim or its `role-init`, and ends a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more ("What it ends where it would give a rise up", below), so no role's turn ends for the kill of a command, and the command that was ended fails in the turn that ran it.
 After each scan of all the pod's processes the guard writes a `processes` line that names each large process with its role, its size and its executable ("The lines", below).
 Beside the guard, the launcher runs a census of the pod's processes that counts each role's processes and its largest command tree 2 seconds after each census ends and logs each new high of the hour; the census ends nothing ("The process census", below).
@@ -195,7 +196,7 @@ Where the band has no usable decision, the guard lists the processes and reads t
 This covers an empty band assessment, sizes below the floor, or no successful warm-up-batch or ordinary first signal.
 It never gives a rise up on the band's sizes alone.
 The guard acts only when the processes it may end hold at least `floor_percent` of the limit between them (10 by default): below that, the memory is mostly in processes it may not end, and ending one of the rest frees too little to matter.
-It holds each selected process through a pidfd and reads its start time again before sending `SIGKILL`.
+It holds each selected process through a pidfd and reads its start time again before sending the signal.
 The start time must match the scan, so a PID that another process took is never signalled.
 Nor is a process that exited by itself after the scan, whether its parent has reaped it yet or not: its pidfd reads it as exited, and the guard writes no `ended` line and sends no report for it, since an exited process that is not reaped keeps its start time, and a kill of it answers no error.
 A process whose `stat`, `exe`, `ns/pid` or `smaps` the guard cannot read is not ended, is counted apart (unread), and is logged once; a `stopped for this rise` line names it ("The lines", below).
@@ -332,7 +333,7 @@ It ends the agent whose size grew the most over its base, where that growth is t
 It ends only an agent that this reading read and could end, of a role whose own newest answer carried `agentKills` ("The report and the note", below).
 It ends one agent at a reading, through its pidfd with its start time checked, as any first kill: the wait after a kill follows, and the guard decides again at the next reading.
 Where it finds no agent so grown, it gives the rise up as before.
-So it never ends an agent that grew by less than the floor, a helper of the agent, a Legion process, the test database, a `role-init` or a shim.
+This agent rule never ends an agent that grew by less than the floor, a helper of the agent, a Legion process, a test database process, a `role-init` or a shim.
 The floor is the growth that marks the agent as the place of the rise: an idle agent moved by 2 MB to 70 MB over 25 to 58 hours, and the agents of the whole-pod kills dispatch://INFRA-7466 read grew by about 3 GB to 4 GB.
 Its `ended` line names `rule=agent` and `sizes=reading`, and its report carries the cause `guard-agent` ("The report and the note", below).
 The end of the agent ends the role's shim and `role-init`, and with them every process of the role: the launcher reports the generation's exit, and the daemon takes back the task the turn was running, counts one failed launch and starts the same session again with that task, or fails the claim at the limit of failed launches.
@@ -367,8 +368,13 @@ Outside every role it protects:
 
 - each process the launcher runs for a step of its own (the test database's start script, the jj and git of a workspace restore, the leak-check install's run of the check, and each cache trimmer sweep's deleter, which its `pidGuard` holds), with every process under it;
 
-- the test database's server, the launcher's direct child whose executable is `postgres` and whose working directory is the test database's data directory, with every backend under it:
-  ending one backend makes the server end and restart every backend, which stops every role's test database at once ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
+- the test database's postmaster, the launcher's direct child whose executable is `postgres` and whose working directory is the test database's data directory, and its descendants other than recognised client backends:
+  the guard ranks a direct child whose client title has plain single-word user and database names and names `127.0.0.1(<port>)` or `[local]`.
+  A title with a second host field stays protected because a word in a name can look like the host.
+  PostgreSQL's native maintenance workers and the launcher's bootstrap-superuser socket sessions for setup and reset stay protected.
+  It sends `SIGTERM` to each selected backend's PID, never to the postmaster or a process group.
+  Other sessions can continue.
+  `SIGKILL` to a backend would make the postmaster reset its children ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
 
 - the init of the pod's watchman, which the launcher holds as a server, and each direct child of it that runs watchman or jj, watchman and the jj and watchman clients of its first steps, but nothing under those:
   a command a trigger has watchman start is the work of the client that registered the trigger, and stays endable as that client's own command would be ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod)).

@@ -45,6 +45,7 @@ var (
 	CredentialGrantMissing   = Condition{"credential grant missing"}
 	MachineLoginMissing      = Condition{"machine login missing"}
 	SigninMissing            = Condition{"sign-in missing"}
+	PushSubscriptionMissing  = Condition{"push subscription not held by the caller"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
 	// that names no thread's root: no ask, no root comment and no root message.
 	ThreadMissing = Condition{"thread missing"}
@@ -70,6 +71,14 @@ var (
 	SourceMapMissing = Condition{"source map missing"}
 )
 
+var (
+	PushOriginMissing      = Condition{"push registration has no Origin"}
+	PushDisabled           = Condition{"push is off"}
+	PushDestinationRefused = Condition{"endpoint does not name an allowed push service"}
+	PushDeviceLabelTooLong = Condition{"push device label exceeds its character limit"}
+	PushBodyInput          = Condition{"push registration is missing an endpoint or has missing or invalid device keys"}
+)
+
 // The conditions of a path value written in no form the object it names takes.
 var (
 	// RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no
@@ -84,6 +93,9 @@ var (
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
 	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
+	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
+	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
+	RequestKeyMalformed = Condition{"request key malformed"}
 )
 
 // The conditions of a request's headers.
@@ -99,6 +111,12 @@ var (
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
 	HistoryUnanswered     = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
+)
+
+var (
+	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
+	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
 var (
@@ -142,6 +160,14 @@ var (
 	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
+	// IssueChecksUnpassed means another kind of non-passing answer makes a close non-retryable.
+	IssueChecksUnpassed = Condition{"the issue has a merged pull request and a check of its Verification document does not pass for a reason other than a failed read"}
+	// IssueChecksUnread means every non-passing answer is missing because its read failed.
+	IssueChecksUnread = Condition{"the issue has a merged pull request and each check of its Verification document that does not pass is one whose read failed"}
+	// IssueCloseChecksChanged means the stored inputs moved on every close attempt.
+	IssueCloseChecksChanged = Condition{"the stored inputs to the issue's Verification checks changed during every close attempt"}
+	// IssueCloseBasisMoves means the request would change which pull requests decide the checks.
+	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
@@ -155,6 +181,14 @@ var (
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
 	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
 	RestoreWithheld = Condition{"restore withheld"}
+	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
+	// and not the document-delete capability, to a document whose count of deletes is above 0: the
+	// page cannot see the delete, so its text can predate it.
+	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
+	// DeletedSinceRead is a write of a document's content made at a count of deletes other than
+	// the document's, from a caller that is no earlier page: the document was deleted after the
+	// caller read it, so the write can carry text the delete took away.
+	DeletedSinceRead = Condition{"document deleted since its read"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -188,6 +222,9 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// RequestKeyNotReceiving is the caller's key under which this process reads no body
+	// (receivingBodies).
+	RequestKeyNotReceiving = Condition{"request key receiving no body"}
 )
 
 // The conditions of a request body's members.
@@ -300,7 +337,9 @@ var (
 	HandoffFromCookie = Condition{"handoff from a cookie caller"}
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
-	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
+	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
+	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
 	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
 	// while another item's outage is open, and an end of an item whose join has not opened its
 	// issue. Each is answered again by the same write once the other has landed, so its answer
@@ -382,6 +421,13 @@ var (
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
 	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
+	// TransactionPastBound is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, waiting on a lock another writer held or on its own
+	// statements, so it rolled back and wrote nothing.
+	TransactionPastBound = Condition{"transaction past its bound"}
+	// CommitPastBound is a write whose bound of one server transaction ended while its COMMIT ran,
+	// so it may stand.
+	CommitPastBound = Condition{"commit past its bound"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.
@@ -702,7 +748,7 @@ var (
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
-	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	ForwardMergeQueryInvalid   = Condition{"forward merge query invalid"}
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
@@ -1034,7 +1080,9 @@ var (
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
-	AccessAccountMissing = Condition{"caller no access account"}
+	AccessAccountMissing   = Condition{"caller no access account"}
+	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store or does not represent the named store"}
+	PrivacyRevisionNotOpen = Condition{"revision is not the project's open privacy preparation"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.
 	AccessPersonMissing = Condition{"access answer names no person"}
 	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project

@@ -346,9 +346,6 @@ test("an Inbox Answer drawn again after its write landed and before the Inbox's 
   }
 });
 
-/** The list the reader moves over while an answer of the question is out: another row, and the
- *  question's row while `listed`, each a control whose press selects it, over the reading pane,
- *  which draws the question's card while its row is selected. */
 function QuestionList({ listed, open }: { listed: boolean; open: Ask }): ReactNode {
   const [selected, setSelected] = useState(true);
   return (
@@ -374,11 +371,6 @@ function QuestionList({ listed, open }: { listed: boolean; open: Ask }): ReactNo
   );
 }
 
-// The reader answers, then moves to another row and back while the answer is out: the press of
-// the question's row draws its card again, and that press began no write. The form drawn again
-// holds no press of it, so once the answer has landed and the Inbox's read after it takes the row
-// away, past the frame and the task the row's press lives, the focus falls to the body, as it does
-// for an update.
 test("an Inbox answer form drawn again while its answer is out holds no press, and the read that takes its row leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -723,7 +715,7 @@ function renderInboxReply(
 }
 
 test.each([false, true])(
-  "an answered ask's Reply in an Inbox stays held until the Inbox is read again (recovered: %s)",
+  "an answered ask's Reply in an Inbox stays held until the Inbox is read again (recovered: %j)",
   async (recovered) => {
     const user = userEvent.setup();
     const sent: CreateCommentInput[] = [];

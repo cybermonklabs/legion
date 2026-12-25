@@ -30,12 +30,12 @@ type Client interface {
 	SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error)
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
-	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
-	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
+	PostComment(ctx context.Context, key, body, idempotencyKey string) error
+	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
-	UploadArtifactOver(ctx context.Context, key, name, content, token string) (slug string, err error)
+	UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
@@ -666,8 +666,9 @@ var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
 
 type DocumentToken struct {
-	Token   string
-	Version int
+	Token       string
+	Version     int
+	DeleteCount *int64
 }
 
 type StaleDocument struct {
@@ -683,6 +684,8 @@ const ArtifactNotFound = "ARTIFACT_NOT_FOUND"
 func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
 }
+
+const DocumentDeletedSinceRead = "DOCUMENT_DELETED_SINCE_READ"
 
 type Handoff struct {
 	ID          string
@@ -787,7 +790,6 @@ func Kept(err error) bool {
 
 const IssueNotFound = "ISSUE_NOT_FOUND"
 
-// ProjectNotFound is Dispatch's 404 code for a project the caller cannot see or that does not exist.
 const ProjectNotFound = "PROJECT_NOT_FOUND"
 
 func NoRoute(err error) bool {

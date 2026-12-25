@@ -9,6 +9,7 @@ import type { DeliveryTimelineWithMeasures } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { inboxIssue, setInboxViewport } from "../features/inbox/inbox-page-fixture";
+import { answerBoardReads } from "./board-reads";
 import { controlBar } from "./chips-line";
 import { issue } from "./issue-picks";
 import { installFakeLiveSockets, snapshotFrame } from "./live-socket-harness";
@@ -181,23 +182,23 @@ test("every narrowing that is no column opens from its page's one filter trigger
     const projectViewKey = "dispatch.project.issue-view:alice";
     const previousProjectView = window.localStorage.getItem(projectViewKey);
     const registry = answerRegistry([plannerAgent({ session_id: "s1" })]);
+    const listed = {
+      ...issue,
+      labels: ["frontend"],
+      open_asks: 1,
+      progress: { tasks: null, children: null },
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    };
+    answerBoardReads([listed]);
     const reads = [
       ...Object.values(registry),
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
       spyOn(api, "getInbox").mockResolvedValue([
         inboxIssue("ask-1", "CORE-1", "Which handover is next?"),
       ]),
-      spyOn(api, "listIssues").mockResolvedValue([
-        {
-          ...issue,
-          labels: ["frontend"],
-          open_asks: 1,
-          progress: { tasks: null, children: null },
-          route_holder: null,
-          route_status: null,
-          route_status_reason: null,
-        },
-      ]),
+      spyOn(api, "listIssues").mockResolvedValue([listed]),
       spyOn(api, "listProjects").mockResolvedValue([
         {
           created_at: issue.created_at,
@@ -211,6 +212,7 @@ test("every narrowing that is no column opens from its page's one filter trigger
       spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
       spyOn(api, "getMyState").mockResolvedValue({}),
       spyOn(api, "listAgentMessages").mockResolvedValue([]),
+      spyOn(api, "listAgentPods").mockResolvedValue([]),
     ];
     const view = render(
       <MemoryRouter initialEntries={[path]}>

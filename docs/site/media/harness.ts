@@ -1,10 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { SeededWorkspace } from "@legion/dispatch-e2e/workspace";
-import { type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
+import { ownDatabase } from "@legion/test-fixtures/postgres";
 import {
   type Browser,
   type BrowserContext,
@@ -12,7 +12,6 @@ import {
   devices,
   type Page,
 } from "@playwright/test";
-import { SQL } from "bun";
 
 export const REPO = resolve(import.meta.dir, "../../..");
 const WEB_DIST = join(
@@ -64,26 +63,10 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
     );
   }
   const database = await ownDatabase("docs_media");
-  const drop = async (): Promise<void> => {
-    try {
-      await dropBrokerDatabase(database);
-    } finally {
-      await database.drop();
-    }
-  };
   try {
-    return await runHarness(database.url, drop, body);
+    return await runHarness(database.url, database.drop, body);
   } finally {
-    await drop();
-  }
-}
-
-async function dropBrokerDatabase(database: OwnDatabase): Promise<void> {
-  const client = new SQL(database.url);
-  try {
-    await client.unsafe(`drop database if exists ${database.name}_broker with (force)`);
-  } finally {
-    await client.close();
+    await database.drop();
   }
 }
 
@@ -94,6 +77,8 @@ async function runHarness<T>(
 ): Promise<T> {
   process.env.DATABASE_URL = url;
   delete process.env.DISPATCH_E2E_AGENT_SECRETS_URL;
+  // No docs capture runs the browser suite's real-broker approval cases.
+  process.env.DISPATCH_E2E_REAL_BROKER = "0";
   const { startHarness } = await import("@legion/dispatch-e2e/harness-start");
   const interrupted = new AbortController();
   const starting = startHarness({ logDir: join(WORK, "harness"), signal: interrupted.signal });
@@ -102,7 +87,14 @@ async function runHarness<T>(
     void starting
       .then(
         (started) => started.stop(),
-        () => undefined
+        (error: unknown) => {
+          try {
+            writeSync(
+              2,
+              `docs/site/media/harness.ts: the harness start ended: ${error instanceof Error ? error.message : String(error)}\n`
+            );
+          } catch {}
+        }
       )
       .finally(drop)
       .finally(() => process.exit(130));

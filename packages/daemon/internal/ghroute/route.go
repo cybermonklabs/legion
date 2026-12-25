@@ -485,7 +485,10 @@ func init() {
 }
 
 func ReadHelp(ctx context.Context, gh string, env, path []string) (string, error) {
-	bound := programbound.Of(&helpTimeout)
+	return readHelp(ctx, gh, env, path, programbound.Of(&helpTimeout))
+}
+
+func readHelp(ctx context.Context, gh string, env, path []string, bound time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, gh, append(slices.Clone(path), "--help")...)

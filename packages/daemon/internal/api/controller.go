@@ -122,7 +122,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 			named = fmt.Sprintf("holds the controller's pi-legion to daemon API contract %d", req.PluginContract)
 		}
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"legion controller start %s; this daemon requires %d: run the legion built with this daemon",
+			"legion controller start %s; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release",
 			named, DaemonAPIVersion()))
 		return
 	}
@@ -282,6 +282,10 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 	token := claim.ControllerToken(s.project)
 	s.log.Info("api: controller registered", "claim", token, "generation", stored.Generation,
 		"session", req.SessionID, "agent", req.AgentID)
+	if s.controllerRegistered != nil {
+		s.controllerRegistered(ctx, supervise.Claim{Token: token, Project: s.project, Role: claim.RoleController,
+			Session: req.SessionID, SessionFile: req.OmpSessionFile})
+	}
 	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
 		ClaimToken: token,
 		Role:       claim.RoleController,

@@ -27,11 +27,6 @@ github_apps:
 nats_urls: [nats://127.0.0.1:4222]
 `
 
-// or an App key, each of the daemon's own NATS files, the operator bearer, the machine identity
-// token the daemon trades at the secrets broker, the database connection's password file and
-// client key — each the first of the places the driver reads it from, a selected PostgreSQL
-// service's entry among them — the file of that service, the Google credentials file the
-// configured alert route selects, and the daemon's own environment through /proc.
 func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")

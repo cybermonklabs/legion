@@ -1,15 +1,10 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
-	"log/slog"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -37,12 +31,6 @@ var (
 	branchExists = func() (int, string) {
 		return http.StatusUnprocessableEntity, `{"message":"Reference already exists","status":"422"}`
 	}
-	branchRefused = func() (int, string) {
-		return http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`
-	}
-	branchFailed = func() (int, string) {
-		return http.StatusBadGateway, `{"message":"Server Error"}`
-	}
 )
 
 type branchGitHub struct {
@@ -50,13 +38,12 @@ type branchGitHub struct {
 	mu            sync.Mutex
 	defaultBranch string
 	answer        func() (int, string)
-	reads         []string
+	refReads      int
 	creates       []branchCreate
 }
 
 type branchCreate struct {
 	ref, sha, authorization string
-	launched                int
 }
 
 func newBranchGitHub(t *testing.T, rt *fake.Runtime, answer func() (int, string)) *branchGitHub {
@@ -66,7 +53,7 @@ func newBranchGitHub(t *testing.T, rt *fake.Runtime, answer func() (int, string)
 	return g
 }
 
-func (g *branchGitHub) handle(t *testing.T, rt *fake.Runtime) http.HandlerFunc {
+func (g *branchGitHub) handle(t *testing.T, _ *fake.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls" {
 			_, _ = io.WriteString(w, `[]`)
@@ -74,26 +61,22 @@ func (g *branchGitHub) handle(t *testing.T, rt *fake.Runtime) http.HandlerFunc {
 		}
 		g.mu.Lock()
 		base := g.defaultBranch
-		if r.Method == http.MethodGet {
-			g.reads = append(g.reads, r.URL.Path)
-		}
 		g.mu.Unlock()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
 			_, _ = io.WriteString(w, `{"full_name":"acme/widgets","default_branch":"`+base+`"}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/heads/"+base:
+			g.mu.Lock()
+			g.refReads++
+			g.mu.Unlock()
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/`+base+`","object":{"sha":"`+branchBaseCommit+`","type":"commit"}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/git/refs":
 			var body struct{ Ref, SHA string }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode the create: %v", err)
 			}
-			launched := 0
-			if rt != nil {
-				launched = len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
-			}
 			g.mu.Lock()
-			g.creates = append(g.creates, branchCreate{ref: body.Ref, sha: body.SHA, authorization: r.Header.Get("Authorization"), launched: launched})
+			g.creates = append(g.creates, branchCreate{ref: body.Ref, sha: body.SHA, authorization: r.Header.Get("Authorization")})
 			status, answer := g.answer()
 			g.mu.Unlock()
 			w.WriteHeader(status)
@@ -110,18 +93,6 @@ func (g *branchGitHub) created() []branchCreate {
 	return append([]branchCreate(nil), g.creates...)
 }
 
-func (g *branchGitHub) read() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return append([]string(nil), g.reads...)
-}
-
-func (g *branchGitHub) answerWith(answer func() (int, string)) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.answer = answer
-}
-
 type roleTokens struct{}
 
 func (roleTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -136,26 +107,24 @@ type branchAdmission struct {
 	runner *outbox
 	rt     *fake.Runtime
 	clock  *time.Time
-	logs   *bytes.Buffer
 }
 
-func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmission, *branchGitHub) {
+func newBranchAdmission(t *testing.T) (*branchAdmission, *branchGitHub) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	github := newBranchGitHub(t, rt, answer)
+	github := newBranchGitHub(t, rt, branchExists)
 	github.defaultBranch = "release/v7.1"
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: servedRepositories{"acme/widgets": "release/v7.1"}, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := time.Now()
-	var logs bytes.Buffer
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, tokens: roleTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: github.url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
-		now: func() time.Time { return clock }, log: slog.New(slog.NewJSONHandler(&logs, nil)),
+		now: func() time.Time { return clock }, log: quietLogger(),
 		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			if request.DefaultBranch != "release/v7.1" {
 				t.Errorf("the workspace of %s was provisioned at %q, want the recorded default branch release/v7.1", request.Issue, request.DefaultBranch)
@@ -168,7 +137,7 @@ func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmis
 		Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "todo", Title: "Workflow", Rank: "U", HandedOver: true,
 	}, engine, admission)
 	clock = time.Now().Add(time.Minute)
-	return &branchAdmission{runner: runner, rt: rt, clock: &clock, logs: &logs}, github
+	return &branchAdmission{runner: runner, rt: rt, clock: &clock}, github
 }
 
 func (b *branchAdmission) run(t *testing.T) {
@@ -183,131 +152,21 @@ func (b *branchAdmission) launches() int {
 	return len(b.rt.CallsOf("Spawn")) + len(b.rt.CallsOf("Resume"))
 }
 
-func TestAdmissionCreatesTheRootsBranchAtTheDefaultBranchBeforeItsArchitectStarts(t *testing.T) {
+func TestAdmissionStartsTheRootArchitectWithoutCreatingItsBranch(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		answer func() (int, string)
-	}{
-		{name: "created", answer: branchCreated},
-		{name: "already exists", answer: branchExists},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			admitted, github := newBranchAdmission(t, tc.answer)
-
-			admitted.run(t)
-			admitted.run(t)
-
-			if got, want := github.read(), []string{"/repos/acme/widgets/git/ref/heads/release/v7.1"}; !slices.Equal(got, want) {
-				t.Fatalf("GitHub reads = %q, want %q", got, want)
-			}
-			want := branchCreate{ref: "refs/heads/legion/LEGION-208", sha: branchBaseCommit, authorization: "Bearer implement-app-token-for-acme"}
-			if got := github.created(); len(got) != 1 || got[0] != want {
-				t.Fatalf("GitHub creates = %+v, want one, %+v, before any launch", got, want)
-			}
-			if got := admitted.launches(); got != 1 {
-				t.Fatalf("the runtime saw %d launches, want the architect's one", got)
-			}
-		})
-	}
-}
-
-func TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses(t *testing.T) {
-	t.Parallel()
-	admitted, github := newBranchAdmission(t, branchFailed)
-
-	for range 3 {
-		admitted.run(t)
-	}
-
-	if got := admitted.launches(); got != 0 {
-		t.Fatalf("the runtime saw %d launches while GitHub refused the branch, want none", got)
-	}
-	if got := len(github.created()); got != 3 {
-		t.Fatalf("GitHub saw %d creates, want one per run", got)
-	}
-	want := "create the branch of LEGION-208, which its roles' starts wait for: create refs/heads/legion/LEGION-208 on acme/widgets at " +
-		branchBaseCommit + `: GitHub answered POST /git/refs with 502: {"message":"Server Error"}`
-	var lastError string
-	var attempts int
-	if err := admitted.runner.pool.QueryRow(context.Background(), "select last_error, attempts from outbox where kind = 'issue_branch'").Scan(&lastError, &attempts); err != nil {
-		t.Fatalf("read the branch's row: %v", err)
-	}
-	if lastError != want || attempts != 3 {
-		t.Fatalf("the branch's row has %d attempts, last error %q; want 3 and %q", attempts, lastError, want)
-	}
-	logged := 0
-	for line := range strings.Lines(admitted.logs.String()) {
-		var entry struct{ Msg, Kind, Error string }
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode log line %q: %v", line, err)
-		}
-		if entry.Msg == "outbox row failed" && entry.Kind == string(record.OutboxKindIssueBranch) && entry.Error == want {
-			logged++
-		}
-	}
-	if logged != 3 {
-		t.Fatalf("the log has %d failed branch rows naming GitHub's answer, want 3:\n%s", logged, admitted.logs)
-	}
-
-	github.answerWith(branchCreated)
+	admitted, github := newBranchAdmission(t)
 	admitted.run(t)
 	admitted.run(t)
 
 	if got := admitted.launches(); got != 1 {
-		t.Fatalf("the runtime saw %d launches once GitHub created the branch, want the architect's one", got)
-	}
-}
-
-func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	github := newBranchGitHub(t, nil, branchRefused)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, tokens: roleTokens{}, project: "legion",
-		githubAPI: github.url, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	until := time.Now().Add(time.Hour)
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted,
-		Generation: 2, Status: "in_progress", Rank: "U"})
-	parent := "LEGION-210"
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Title: "Closed", Phase: phase.Done,
-		Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Parent: &parent, Title: "Child",
-		Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "W"})
-
-	for _, row := range []record.OutboxRow{
-		mustOutboxRow(t, "LEGION-208", record.IssueBranch{Generation: 1}, time.Now()),
-		mustOutboxRow(t, "LEGION-211", record.IssueBranch{Generation: 1}, time.Now()),
-	} {
-		if err := runner.execute(context.Background(), row); err != nil {
-			t.Fatalf("execute the branch row of %s: %v", row.Issue, err)
-		}
+		t.Fatalf("the runtime saw %d launches, want the architect's one", got)
 	}
 	if got := github.created(); len(got) != 0 {
-		t.Fatalf("GitHub creates = %+v, want none", got)
+		t.Fatalf("GitHub saw %+v, want no branch creation at admission", got)
 	}
-}
-
-type refusingOwnerTokens struct{}
-
-func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
-	return appauth.Lease{}, errors.New("GitHub is down")
-}
-
-func (refusingOwnerTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
-	return appauth.Lease{}, errors.New("GitHub is down")
-}
-
-func TestBranchCreationNamesTheOwnerItMintsFor(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	issue := record.Issue{Key: "LEGION-208", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow",
-		Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
-	putOutboxIssue(t, pool, records, issue)
-	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: refusingOwnerTokens{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	want := "mint the implement App token for zeta/tools: GitHub is down"
-	if err := runner.createBranch(context.Background(), issue); err == nil || err.Error() != want {
-		t.Errorf("createBranch with a refused mint = %v, want %q", err, want)
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if github.refReads != 0 {
+		t.Fatalf("GitHub saw %d reference reads, want none at admission", github.refReads)
 	}
 }

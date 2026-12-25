@@ -3,14 +3,11 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,7 +45,7 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	if given, want := r.branchesGiven(), []string{claim.IssueBranch(r.key) + " one task"}; !slices.Equal(given, want) {
 		t.Fatalf("plan_branches holds %v for %s, want %v alone, the issue's branch the upgrade gave as to a plan of one task: no name is given", given, r.key, want)
 	}
-	if queued := r.queued(); slices.Contains(queued, string(record.OutboxKindTaskBranch)) {
+	if queued := r.queued(); slices.Contains(queued, "task_branch") {
 		t.Fatalf("the outbox queued the rows %v for %s after the upgrade, want no task_branch row", queued, r.key)
 	}
 	r.onTheIssuesCopy()
@@ -71,12 +68,8 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r := newLeftIssueRig(t, tc.left)
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
-			if tc.left.held {
-				r.retryHeld()
-			} else {
-				r.meet(tc.left.role())
-				r.resumedInItsSession(tc.left.role())
-			}
+			r.meet(tc.left.role())
+			r.resumedInItsSession(tc.left.role())
 			r.walkOn(nil)
 			r.wentOnFromItsStep()
 		})
@@ -120,17 +113,6 @@ func (r *leftIssueRig) branchesGiven() []string {
 		r.t.Fatal(err)
 	}
 	return given
-}
-
-func (r *leftIssueRig) retryHeld() {
-	r.t.Helper()
-	architect := r.meet(claim.RoleArchitect)
-	architect.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/retry", api.PhaseRetryRequest{GrantID: architect.grant(), Issue: r.key,
-		Decision: intake.RetryDecision, Reason: "the tester's launches failed before the release; try it again"}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the owner's retry of %s, held at %s = %d %s, want 200", r.key, r.left.stands(), status, body)
-	}
 }
 
 func (r *leftIssueRig) wentOnFromItsStep() {

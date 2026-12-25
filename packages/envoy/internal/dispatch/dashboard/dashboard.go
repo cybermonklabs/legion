@@ -121,8 +121,8 @@ func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, 
 		return Published{}, fmt.Errorf("begin the dashboard publish: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtext($1))`, lockName); err != nil {
-		return Published{}, fmt.Errorf("lock the dashboard assets: %w", err)
+	if err := lockAssetsShared(ctx, tx); err != nil {
+		return Published{}, err
 	}
 	rows, err := tx.Query(ctx, `select path from dashboard_build_assets where build = $1`, build)
 	if err != nil {
@@ -324,8 +324,8 @@ func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
 		return Pruned{}, fmt.Errorf("begin the dashboard prune: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, lockName); err != nil {
-		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
+	if err := lockAssets(ctx, tx); err != nil {
+		return Pruned{}, err
 	}
 	if err := processes.LockRegistry(ctx, tx); err != nil {
 		return Pruned{}, err
@@ -352,6 +352,20 @@ func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
 		return Pruned{}, fmt.Errorf("commit the dashboard prune: %w", err)
 	}
 	return Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}, nil
+}
+
+func lockAssetsShared(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(hashtext($1))`, lockName); err != nil {
+		return fmt.Errorf("lock the dashboard assets: %w", err)
+	}
+	return nil
+}
+
+func lockAssets(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, lockName); err != nil {
+		return fmt.Errorf("lock the dashboard assets: %w", err)
+	}
+	return nil
 }
 
 // Store is the router's asset store (routes.AssetStore) over the published assets.

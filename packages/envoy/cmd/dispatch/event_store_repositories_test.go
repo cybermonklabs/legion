@@ -108,6 +108,21 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 	return fresh, held
 }
 
+func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
+	testRepositoriesNamedAfterBoot(t, keptEventStore(t))
+}
+
+func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
+	testPrivateRepositoryReads(t, keptEventStore(t))
+}
+
+func keptEventStore(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	options := telemetrytest.EnvOptions()
+	options.KeepStore = true
+	return telemetrytest.Start(t, options)
+}
+
 func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 	ctx := t.Context()
 	eventStore.MigrateSchema(t)
@@ -326,7 +341,10 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 		views = append(views, lane.view)
 	}
 	got := both
-	if view, hidden := hiddenBy(deadline, time.Now, func() { testwait.Pause(100 * time.Millisecond) }, views, func(view string) bool {
+	poll := func(check func() bool) {
+		testwait.Until(t, "each lane's view to leave out "+added+" or the bound to pass", func() (string, bool) { return got, check() })
+	}
+	if view, hidden := hiddenBy(deadline, time.Now, poll, views, func(view string) bool {
 		got = seen(telemetrytest.Reader, view)
 		return got == "['"+public+"']"
 	}); !hidden {
@@ -337,17 +355,16 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 	t.Logf("%s after the private project %s named %s, legion_reader reads rows of %s alone in each lane's view", time.Since(namedAt).Round(100*time.Millisecond), private, added, public)
 }
 
-func hiddenBy(deadline time.Time, now func() time.Time, pause func(), views []string, hidden func(view string) bool) (string, bool) {
+func hiddenBy(deadline time.Time, now func() time.Time, poll func(check func() bool), views []string, hidden func(view string) bool) (string, bool) {
 	for _, view := range views {
-		for {
+		late := false
+		poll(func() bool {
 			ok := hidden(view)
-			if now().After(deadline) {
-				return view, false
-			}
-			if ok {
-				break
-			}
-			pause()
+			late = now().After(deadline)
+			return ok || late
+		})
+		if late {
+			return view, false
 		}
 	}
 	return "", true
@@ -360,7 +377,11 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 	views := []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}
 	run := func(lastCheck time.Duration, hiddenAfter int) (string, bool, int, time.Duration) {
 		at, calls := start, 0
-		view, hidden := hiddenBy(deadline, func() time.Time { return at }, func() { at = at.Add(100 * time.Millisecond) }, views, func(view string) bool {
+		view, hidden := hiddenBy(deadline, func() time.Time { return at }, func(check func() bool) {
+			for !check() {
+				at = at.Add(100 * time.Millisecond)
+			}
+		}, views, func(view string) bool {
 			calls++
 			if view == views[len(views)-1] {
 				at = at.Add(lastCheck)

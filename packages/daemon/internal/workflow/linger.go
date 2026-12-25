@@ -41,7 +41,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
 		return err
 	}
-	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
+	if err := e.clearForwardReads(ctx, tx, issue.Key, nil); err != nil {
 		return err
 	}
 	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
@@ -66,7 +66,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 		}
-		if err := e.leaveBases(ctx, tx, issue, status); err != nil {
+		if err := e.leaveBases(ctx, tx, issue); err != nil {
 			return err
 		}
 		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {

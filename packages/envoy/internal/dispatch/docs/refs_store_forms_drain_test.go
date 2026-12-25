@@ -36,7 +36,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQue
 		t.Fatalf("the store forms queue holds %v after the release before's settle, want the comment and the document", owed)
 	}
 
-	wait := service.refsFormsTick(ctx, newFormsDrains())
+	wait := service.refsFormsTick(ctx, newFormsDuty())
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
@@ -53,6 +53,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQue
 		"refs_forms_owed":           formsOwedRows(t, database),
 		"refs_store_forms_owed":     storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":    resultFormsOwedRows(t, database),
+		"refs_one_source_owed":      oneSourceOwedRows(t, database),
 		"refs_decisions_forms_owed": decisionsFormsOwedRows(t, database),
 	} {
 		if len(owed) != 0 {

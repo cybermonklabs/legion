@@ -28,6 +28,7 @@ The validator refuses unknown fields.
 | `lean.proofs` | File that declares the Lean theorems, relative to `dir`. |
 | `lean.axioms_script` | Script that checks the theorems' axioms. |
 | `lean.exe_env` | Environment variable that gives the Go tests the path to the built model. |
+| `lean.cgo` | Optional boolean. If true, Go checks link the model's Lake output under `.lake/build/cgo/` into the test binary. |
 | `properties` | Nonempty array of properties with unique `name` identifiers and a `kind` of `hold`, `violate` or `witness`. |
 | `properties[].theorem` | Qualified Lean theorem name. Only `hold` properties may name one. |
 | `properties[].go_test` | Name of a `go_tests` entry to use instead of a Quint definition or Lean theorem. Only `hold` properties may name one. |
@@ -55,7 +56,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.exhaustive.timeout` | Positive Go duration for each exhaustive check, default `1800s`. See [TLC time bounds](#tlc-time-bounds). |
 | `depths.<depth>.exhaustive.timeouts` | Optional object that overrides `timeout` by run kind: `hold`, `violate`, `temporal`, `witness`, `fault` or `transpile`. `transpile` bounds the one `quint compile --target=tlaplus` of an entry, which its checks share; the others bound one TLC run each. |
 | `depths.<depth>.fuzz` | Positive Go duration per Go fuzz target. Required at each Lean depth if any `go_tests` entry names a `fuzz` target. Not allowed otherwise. |
-| `inputs` | Additional inputs with `path`, `depth` (`ci` or `deep`) and `use` (`quint-test`, `go-test-data` or `tlc-main`). `quint-test` needs a file and a Quint model. `tlc-main` needs a family. A Quint model that imports a Quint file outside its `dir`, directly or through such a file, names each of those files here; validation refuses one that no input names, and every scratch tree of the model holds them, at every depth. |
+| `inputs` | Additional inputs with `path`, `depth` (`ci` or `deep`) and `use` (`quint-test`, `go-test-data`, `lean-source` or `tlc-main`). `quint-test` needs a file and a Quint model. `lean-source` needs a file and a Lean model. `tlc-main` needs a family. A Quint model that imports a Quint file outside its `dir`, directly or through such a file, names each of those files here; validation refuses one that no input names, and every scratch tree of the model holds them, at every depth. |
 | `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count and `path` to a file template with exactly one `{shard}`. Set `timeout` to a positive Go duration. The generator and TLC share that time limit. |
 | `inputs[].generate` | Optional generator command. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. It must not contain `{shard}`. Exactly one argument after the program contains one `{shard}`, which the runner replaces with the shard number. The runner executes the command without a shell from the scratch tree root. |
 
@@ -178,9 +179,21 @@ The Lean target supplies `MODELS_LAKE` as the absolute path to its pinned `lake`
 Before timing the model's checks, `run` calls that `lake` with `--version` in the model's directory.
 The command and its time appear on standard error, not in the model's checker or wall time.
 
+Declare any external files that Lake reads as `lean-source` inputs.
+The runner copies only the selected depth's Lean inputs, with their in-repository link targets, to the same paths in the Lean build tree.
+A planted fault that changes an inactive Lean source is refused at that depth.
+When `lean.cgo` is true, Lake must create `.lake/build/cgo/` with the headers and libraries its Go checks need.
+The runner makes this directory available at the same path in each Go check's scratch tree, including patched and fuzz checks.
+In that copy, each `.a` file at the top of the directory, a link to one included, and each archive that a linker script there names by its absolute path, has its LLVM dependent-library sections retyped to plain data.
+The Lean toolchain's `libc++.a`, `libc++abi.a` and `libunwind.a` hold such sections, which name `pthread`, `rt` and `dl`.
+`ld.lld` looks each name up on its library search path, and the Zig C compiler that CI's Bazel tests use gives it none, so the unchanged sections fail the link.
+Name the libraries the Lean runtime needs in the cgo flags instead, and name the toolchain's `libunwind.a` when the Go link takes `libc++abi.a`: the Zig link adds no unwinder.
+The runner refuses a linked Go check unless Go reports `CGO_ENABLED=1`; use a native C compiler.
+The runner adds a fingerprint of the Lean build inputs to `CGO_CFLAGS` so a changed model invalidates Go's cached cgo build even when the Go source did not change.
+
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.
-On the source-build path the runner uses `-trimpath`: each check has its own scratch tree, and without it Go keys each compiled package on the tree's directory.
+On the source-build path the runner uses `-trimpath`: each check of another package, and each fault and fuzz check, has its own scratch tree, and without it Go keys each compiled package on the tree's directory.
 A test that reads its own source path from `runtime.Caller` gets the module path followed by the file's path in the module, not a filesystem path.
 It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
 It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
@@ -188,8 +201,10 @@ It leaves each variable unset when the corresponding depth field is absent, also
 For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` to the test database connection string.
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
 It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run, and `GOWORK` to the tree's own workspace. A test that reuses generated traces reads the cache variable; no test in this repository reads it yet.
-Ordinary Go tests run side by side, up to `--jobs`, and their rows come in manifest order.
-By default each check invokes `go test` in its own scratch tree.
+Ordinary Go tests of different packages run side by side, up to `--jobs`, and their rows come in manifest order.
+The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
+An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
+By default each check invokes `go test` in that tree.
 The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
 Patched, tagged and fuzz tests use the source build.
@@ -199,8 +214,11 @@ Go itself reads the quota of the process's own cgroup alone. On a box whose cgro
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
 `build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
-What the binary's environment shares with `run --depth deep`'s check of the entry is `GOWORK` at its tree's own workspace, so both build the same build list, `MODELS_DEPTH=deep`, the `deep` depth's Go inputs, whichever depth then runs, and its `LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES`, in place of any the caller set; a `ci` run gives the `ci` depth's name, its Go inputs, which leave out the `deep`-only ones, and its seeds and cases instead. Its `LEGION_TEST_MODEL_TRACE_CACHE` is a directory of its own, not the run's. It does not share what `run` adds: `NO_COLOR`, `FORCE_COLOR`, the pinned Quint tools and the Lean executable. `build-go` starts from the caller's environment and names no Lean executable, so a check that needs one still builds but cannot run from this cache alone.
-An entry whose module, package and tags another entry shares is built once.
+The build uses the deep depth's workspace, inputs, seeds and case count, and its own trace cache.
+It starts from the caller's environment, without the run's color settings or pinned Quint tools.
+For `lean.cgo` entries, `build-go` runs Lake first, then uses its executable and links its libraries as `run` does.
+Go may recompile the bridge package where a cgo directive expands `${SRCDIR}` to a new scratch path.
+It builds identical module, package and tag combinations once per linked Lean model, or once in total without a link.
 It builds no fuzz binary: `-fuzz` instruments the build, so its objects are cache entries of their own.
 It prints one line per build, `models: built <module> <package> in <seconds>s`, with `(tags <a,b>)` after the package for an entry with tags.
 

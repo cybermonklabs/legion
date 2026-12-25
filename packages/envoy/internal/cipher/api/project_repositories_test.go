@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -202,12 +202,6 @@ func TestTheRepositoryAnswerIsOnlyForTheEdgeOfThatProject(t *testing.T) {
 	requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
 }
 
-// TestAnUnreadableDispatchAnswerIsUnknown: when the broker cannot get a whole answer from
-// Dispatch it answers 503 REPOSITORIES_UNKNOWN and never a list, an old one or an empty one:
-// Dispatch's 503, a Dispatch that stalls past projectrepos.Timeout (the broker gives it 2 s,
-// driven on a fake clock), a body it cannot read, a project Dispatch does not hold, a Dispatch
-// refusing the broker's own token and a broker that reads no Dispatch at all.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds each answer to a wall-clock caller budget (`holdCallersTimeout`, `projectrepos.Timeout + time.Second`), which the load of the package's parallel tests could push past.
@@ -349,10 +343,6 @@ func (f repoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-// TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock: projectrepos.New (the constructor
-// cmd/cipherd uses) arms projectrepos.Timeout on the real clock through http.DefaultClient, so
-// every outbound read to Dispatch carries a context deadline within projectrepos.Timeout.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it replaces http.DefaultTransport, which the reader's default client reads.

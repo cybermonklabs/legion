@@ -13,7 +13,7 @@ import (
 type Watcher struct {
 	fd    int
 	paths map[int32]string
-	lost error
+	lost  error
 }
 
 // Watch watches the file each of paths names for opens until t ends. Each path must exist when the

@@ -2,14 +2,11 @@
 // NATS (githubIntakeSubjects, including merge_conflict from Event Streams), for live updates
 // between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
-// redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
-// that fails here is logged and the message is still acked, because the reconcile that runs every
-// five minutes catches the delivery timeline up. A pull request's head row is not caught up that
-// way: the head pass reads only the rows a write left unread (UpsertPullRequestHead lists those
-// writes), so a missed `pull_request` event reaches the row at that pull request's next event
-// (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
-// handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
-// Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
+// redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
+// keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
+// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// write that did not land is handed back to NATS for a bounded number of redeliveries
+// (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
 // message is acknowledged and which nothing else would write, a settlement of a pull request's
 // checks whose mark of the check states of the issues holding it did not land
@@ -216,7 +213,7 @@ func (in *Intake) Run(ctx context.Context) {
 }
 
 func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, err error) {
-	ctx = withDeliveryID(ctx, envelope.SourceEventID)
+	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), envelopeReceivedAt(envelope))
 	raw := envelope.Payload
 	if raw == "" {
 		return false, in.applyWindow(ctx, envelope, nil, nil)
@@ -306,18 +303,56 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	if taken, err := in.readCIResultsRun(ctx, payload); taken {
 		return false, err
 	}
-	if settings == nil || payload["repo"] != settings.DeployRepo {
+	if settings == nil || !strings.EqualFold(payload["repo"], settings.DeployRepo) {
 		return false, nil
 	}
-	switch payload["path"] {
-	case settings.DeployWorkflowPath:
-		return in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, payload)
-	case settings.PRChecksWorkflowPath:
-		_, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindPRChecks, payload)
+	switch path := payload["path"]; {
+	case workflowPathIs(path, settings.DeployWorkflowPath):
+		return storeDeployDelivery(ctx, in.clock, in.pool, in.github, *settings, payload)
+	case workflowPathIs(path, settings.PRChecksWorkflowPath):
+		_, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, DeliveryRunKindPRChecks, payload)
 		return false, err
 	default:
 		return false, nil
 	}
+}
+
+func workflowPathIs(path, setting string) bool {
+	return path == setting || (!strings.Contains(setting, "/") && path == ".github/workflows/"+setting)
+}
+
+func sameWorkflow(a, b string) bool {
+	return workflowPathIs(a, b) || workflowPathIs(b, a)
+}
+
+var (
+	errTimelineNotStored  = errors.New("delivery timeline row not stored")
+	errWorkflowRunID      = errors.New("workflow envelope: malformed run_id")
+	errDeployNotInstalled = fmt.Errorf("%w: the App is not installed on the deploy repository", errTimelineNotStored)
+)
+
+func timelineFinal(err error) bool {
+	return errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
+		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound)
+}
+
+func timelineRetry(err error) error {
+	if err == nil || timelineFinal(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errTimelineNotStored, err)
+}
+
+func storeDeployDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string) (bool, error) {
+	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, DeliveryRunKindDeploy, payload)
+	return wrote, deployTimelineRetry(err, settings.DeployRepo, settings)
+}
+
+func deployTimelineRetry(err error, repoFull string, settings DeliverySettings) error {
+	if errors.Is(err, githubapp.ErrNoInstallation) && strings.EqualFold(repoFull, settings.DeployRepo) {
+		return fmt.Errorf("%w: %w", errDeployNotInstalled, err)
+	}
+	return timelineRetry(err)
 }
 
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
@@ -367,7 +402,8 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 }
 
 var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict")
+	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
+	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
 
 const intakeMessageTimeout = time.Minute
 
@@ -401,7 +437,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 	return config
 }
 
-const consumerConfigGeneration = 4
+const consumerConfigGeneration = 5
 
 const consumerGenerationKey = "dispatch.consumer-generation"
 
@@ -450,6 +486,10 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
 		notStored = in.windowUndecodable(ctx, msg.Subject, err)
 		return
+	case errors.Is(err, errTimelineNotStored) ||
+		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && needsPullRequestReplay(envelope.Payload)):
+		notStored = in.handBackOrOweDelivery(handling, msg, envelope, err)
+		return
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
@@ -477,7 +517,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope, whose head's kept runs lack its record until a later settlement of the head folds it in, and whose merge's delivery row waits for the reconcile's merged-PR search",
+			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
 		return
 	case err != nil:
@@ -541,7 +581,7 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
-	return in.keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
+	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
 }
 
 var settledPullRequestOwed = recordedPullRequestOwed("true")
@@ -569,7 +609,29 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, err error) {
+type pullRequestWriter struct {
+	pool              *store.Pool
+	github            *githubapp.Client
+	events            *events.Broker
+	attributor        *Attributor
+	clock             pageClock
+	log               *slog.Logger
+	headCommits       *headCommitMessages
+	mergedHeadRecords CIRecords
+}
+
+func (in *Intake) pullRequestWriter() pullRequestWriter {
+	return pullRequestWriter{
+		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
+		clock: in.clock, log: in.tuning.log, headCommits: &in.headCommits, mergedHeadRecords: in.mergedHeadRecords,
+	}
+}
+
+func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
+	return in.pullRequestWriter().apply(ctx, settings, payload)
+}
+
+func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
@@ -579,27 +641,48 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
 	}
 	if payload["action"] == "edited" && payload["merged"] == "true" {
-		if err := ForgetAttributionInputs(ctx, in.pool, repoFull, number); err != nil {
+		if err := ForgetAttributionInputs(ctx, w.pool, repoFull, number); err != nil {
 			return false, markHeadNotStored(err)
 		}
 	}
-	messages, headErr := in.recordPullRequestHead(ctx, payload, number)
+	merge := payload["action"] == "closed" && payload["merged"] == "true"
+	storesMerge := merge && settings != nil
+	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
+	headStored := true
 	if headErr != nil {
-		in.tuning.log.Warn("dispatch delivery: record a pull request's head",
+		w.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
 		if errors.Is(headErr, ErrHeadNotStored) {
-			return false, headErr
+			if !storesMerge {
+				return false, headErr
+			}
+			headStored = false
 		}
 	}
-	if payload["action"] == "closed" {
-		if err := in.keepMergedHeadCI(ctx, repoFull, number, payload["head_sha"], mergedHeadSourceMerge); err != nil {
-			return false, err
+	var owed error
+	if !headStored {
+		owed = headErr
+	}
+	var wrote bool
+	var timelineErr error
+	if storesMerge {
+		var err error
+		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
+		timelineErr = deployTimelineRetry(err, repoFull, *settings)
+	}
+	if payload["action"] == "closed" && headStored {
+		if err := w.keepMergedHeadCI(ctx, repoFull, number, payload["head_sha"], mergedHeadSourceMerge); err != nil {
+			if !storesMerge {
+				return false, err
+			}
+			owed = errors.Join(owed, err)
 		}
 	}
-	if settings == nil || payload["action"] != "closed" || payload["merged"] != "true" {
-		return false, nil
-	}
-	author := payload["author"]
+	return wrote, errors.Join(owed, timelineErr)
+}
+
+func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
 		return false, nil
@@ -613,7 +696,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, err
 	}
 
-	fetched, fetchErr := FetchPullRequest(ctx, in.clock, in.github, owner, repo, number)
+	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
 	if fetchErr != nil {
 		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
 	}
@@ -622,18 +705,15 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 	}
 
 	raw := RawPullRequest{Repo: repoFull, Number: number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
-	isPopulation, err := IsPopulationPR(raw, *settings, liveIntakeWindow())
+	isPopulation, err := IsPopulationPR(raw, settings)
 	if err != nil {
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, DeletePullRequest(ctx, in.pool, repoFull, number)
+		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
-	if err := in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
-		return false, err
-	}
-	return true, nil
+	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
@@ -648,15 +728,15 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
 	messages := read
 	if messages == nil {
 		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
-				return limited
+				return false, limited
 			}
-			return fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
+			return false, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
 		}
 		messages = paged
 	}
@@ -671,45 +751,52 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
 		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
-	})
+	}, mergeEventAt)
 }
 
-func liveIntakeWindow() TimeWindow {
-	return TimeWindow{Start: time.Unix(0, 0), End: time.Now().Add(time.Hour)}
-}
-
-func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
+func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
 	}
-	repoFull := payload["repo"]
+	repoFull := settings.DeployRepo
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return false, err
 	}
 	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
 	if err != nil {
-		return false, fmt.Errorf("workflow envelope: malformed run_id %q: %w", payload["run_id"], err)
+		return false, fmt.Errorf("%w %q: %w", errWorkflowRunID, payload["run_id"], err)
 	}
 
-	fetched, err := FetchWorkflowRun(ctx, in.clock, in.github, owner, repo, runID)
+	fetched, err := FetchWorkflowRun(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
 
-	if err := UpsertRun(ctx, in.pool, StoredRun(repoFull, kind, fetched)); err != nil {
+	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
+		eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
+		readAttempt := 0
+		if fetched.RunAttempt != nil {
+			readAttempt = *fetched.RunAttempt
+		}
+		if readAttempt < eventAttempt || (fetched.CompletedAt == nil && (eventAttempt == 0 || readAttempt == eventAttempt)) {
+			return false, fmt.Errorf("deploy run %d attempt %d has not reported its completion", runID, eventAttempt)
+		}
+	}
+
+	if err := UpsertRun(ctx, pool, StoredRun(repoFull, kind, fetched)); err != nil {
 		return false, fmt.Errorf("upsert run %d: %w", runID, err)
 	}
 
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
+	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
 const maxCommitPages = 5

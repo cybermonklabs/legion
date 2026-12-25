@@ -142,6 +142,37 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	reviewer.owesNothing(t)
 }
 
+func TestAReportOnAMergeableHeadOwesNoMergeOfTheBase(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newEntryHarness(t)
+	owedIssue(t, h)
+	_, tester := implemented(t, h)
+	ctx := t.Context()
+	seeded, err := h.store.Pool().Exec(ctx, `update pull_requests set merge_forward =
+		jsonb_build_object('head', head_sha, 'base', 'main', 'role', 'implementer',
+			'phase', 'testing', 'why', 'base-rules-unread', 'askedAt', now())
+		where repo = 'acme/widgets' and number = 42 and issue = 'LEGION-208' and head_sha = $1`, headSHA)
+	if err != nil || seeded.RowsAffected() != 1 {
+		t.Fatalf("seed the legacy base merge request for %s: %s (%v)", headSHA, seeded, err)
+	}
+	applyEntryFact(t, h, engine, "github-read", intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
+	})
+	tester.owes(t, "the testing phase of LEGION-208")
+	reviewer := tested(t, h, tester)
+	reviewer.owes(t, "the reviewing phase of LEGION-208")
+	completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
+	var queued int
+	if err := h.store.Pool().QueryRow(ctx, `select count(*) from outbox
+		where issue = 'LEGION-208' and kind = 'merge_forward'`).Scan(&queued); err != nil {
+		t.Fatalf("count automatic base merge messages: %v", err)
+	}
+	if queued != 0 {
+		t.Fatalf("the daemon queued %d automatic base merge messages for a mergeable head, want none", queued)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T) {
 	t.Parallel()
@@ -166,156 +197,41 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	t.Run("merge forward asked", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		tester.owes(t, "the testing phase of LEGION-208")
-		legacyMergeForwardAsked(t, h, phase.Testing)
-		tester.owesNothing(t)
-		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
-		assertIssuePhase(t, h, phase.Reviewing)
-	})
-
-	t.Run("implementer asked to merge forward", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		implementer, _ := implemented(t, h)
-		legacyMergeForwardAsked(t, h, phase.Testing)
-		implementer.owesNothing(t)
-		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	})
-
-	t.Run("merge forward asked in implementing", func(t *testing.T) {
+	t.Run("the implementer still owes its phase after conflict confirmation", func(t *testing.T) {
 		t.Parallel()
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-		mergeForwardAsked(t, h, engine, phase.Implementing)
+		first := time.Now()
+		for i, readAt := range []time.Time{first, first.Add(time.Minute)} {
+			applyEntryFact(t, h, engine, fmt.Sprintf("conflict-read-%d", i), intake.PullRequestMergeability{
+				Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: readAt,
+			})
+		}
+		_, _, pr := handoffRecord(t, h, "LEGION-208")
+		if pr == nil || pr.ConflictingHead != headSHA {
+			t.Fatalf("the pull request after two conflicting reads = %+v, want a confirmed conflict of %s", pr, headSHA)
+		}
 		implementer.owes(t, "the implementing phase of LEGION-208")
 		completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Testing)
 	})
 
-	t.Run("merge forward asked in implementing, issue now in testing", func(t *testing.T) {
+	t.Run("the merger starts after retro with a legacy base merge request", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Implementing,
-			Own: true, Why: record.ConflictRulesUnread, AskedAt: time.Now()})
-		tester.owes(t, "the testing phase of LEGION-208")
-		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
-		assertIssuePhase(t, h, phase.Reviewing)
-	})
-
-	t.Run("merge forward landed", func(t *testing.T) {
-		t.Parallel()
-		h, engine, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		legacyMergeForwardAsked(t, h, phase.Testing)
-		mergeForwardLands(t, h, engine)
-		tester.owes(t, "the testing phase of LEGION-208")
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_HEAD_MERGED_FORWARD")
-		assertIssuePhase(t, h, phase.Testing)
-		completion(t, h.complete(completionOf(t, tester, "test", forwardSHA, 2)))
-		assertIssuePhase(t, h, phase.Reviewing)
-	})
-
-	t.Run("entry to reviewing withdraws the testing ask", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		legacyMergeForwardAsked(t, h, phase.Testing)
-		reviewer := tested(t, h, tester)
-		if asked := recordedMergeForward(t, h); asked == nil || asked.Head != headSHA || asked.Phase != phase.Testing || !asked.Withdrawn {
-			t.Fatalf("merge forward = %+v, want the testing ask marked withdrawn", asked)
+		seeded, err := h.store.Pool().Exec(t.Context(), `update pull_requests set merge_forward =
+			jsonb_build_object('head', head_sha, 'base', 'main', 'role', 'implementer',
+				'phase', 'reviewing', 'why', 'base-rules-unread', 'askedAt', now())
+			where repo = 'acme/widgets' and number = 42 and issue = 'LEGION-208' and head_sha = $1`, headSHA)
+		if err != nil || seeded.RowsAffected() != 1 {
+			t.Fatalf("seed the legacy base merge request for %s: %s (%v)", headSHA, seeded, err)
 		}
-		if queuedMergeForward(t, h, claim.RoleReviewer, record.MergeForwardHold) ||
-			!queuedMergeForward(t, h, claim.RoleImplementer, record.MergeForwardWithdrawn) {
-			t.Error("entry to reviewing must notify the implementer of the withdrawal and not hold the reviewer")
-		}
-		reviewer.owes(t, "the reviewing phase of LEGION-208")
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-	})
-
-	t.Run("merger held in merging by another role's earlier ask", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
-		legacyMergeForwardAsked(t, h, phase.Reviewing)
-		merger := retroIntoMerging(t, h)
-		if asked := recordedMergeForward(t, h); asked == nil || asked.Head != headSHA || asked.Asked() != claim.RoleImplementer ||
-			asked.Phase != phase.Reviewing || asked.Landed != "" {
-			t.Fatalf("the record's merge forward = %+v, want the implementer's ask of %s made in reviewing, not landed: the case's own premise", asked, headSHA)
-		}
-		merger.owesNothing(t)
-		if !queuedMergeForward(t, h, claim.RoleMerger, record.MergeForwardHold) || queuedMergeForward(t, h, claim.RoleMerger, record.MergeForwardAsk) {
-			t.Error("the move into merging did not hold the merger, or asked it: the implementer's ask keeps the merge")
-		}
-		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
-	})
-
-	t.Run("merger held by an ask that records no asked role", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
 		merger := retroIntoMerging(t, h)
 		merger.owes(t, "the merging phase of LEGION-208")
-		recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Phase: phase.Merging, Why: record.ConflictRulesUnread, AskedAt: time.Now()})
-		merger.owesNothing(t)
 		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
-	})
-
-	t.Run("merger asked to merge forward in merging", func(t *testing.T) {
-		t.Parallel()
-		h, engine, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		merger := retroIntoMerging(t, h)
-		mergeForwardAsked(t, h, engine, phase.Merging)
-		merger.owes(t, "the merging phase of LEGION-208")
-		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
-	})
-
-	t.Run("an earlier ask that has landed", func(t *testing.T) {
-		t.Parallel()
-		h, engine, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
-		legacyMergeForwardAsked(t, h, phase.Reviewing)
-		merger := retroIntoMerging(t, h)
-		merger.owesNothing(t)
-		mergeForwardLands(t, h, engine)
-		merger.owes(t, "the merging phase of LEGION-208")
-		completion(t, h.complete(mergerCompletion(t, merger, forwardSHA)))
-	})
-
-	t.Run("an ask of another head", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		merger := retroIntoMerging(t, h)
-		recordMergeForward(t, h, record.MergeForward{Head: otherHeadSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
-			Why: record.ConflictRulesUnread, AskedAt: time.Now()})
-		merger.owes(t, "the merging phase of LEGION-208")
-		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
-	})
-
-	t.Run("a withdrawn ask", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := newEntryHarness(t)
-		owedIssue(t, h)
-		_, tester := implemented(t, h)
-		recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
-			Why: record.ConflictRulesUnread, AskedAt: time.Now(), Withdrawn: true})
-		tester.owes(t, "the testing phase of LEGION-208")
-		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
-		assertIssuePhase(t, h, phase.Reviewing)
 	})
 
 	t.Run("own backward move", func(t *testing.T) {
@@ -396,7 +312,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
-		heldByFailure(t, h, "LEGION-208", phase.Testing)
+		heldByStop(t, h, "LEGION-208", phase.Testing)
 		assertIssuePhase(t, h, phase.Held)
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
@@ -468,10 +384,6 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	})
 }
 
-const forwardSHA = "f0d0000000000000000000000000000000000aa1"
-
-const otherHeadSHA = "a99e0000000000000000000000000000000000ab"
-
 const owedReviewApp = "legion-review[bot]"
 
 func newOwedHarness(t *testing.T) (*harness, *workflow.Engine) {
@@ -509,27 +421,6 @@ func retroIntoMerging(t *testing.T, h *harness) liveClaim {
 func mergerCompletion(t *testing.T, merger liveClaim, commit string) HandoffCompleteRequest {
 	t.Helper()
 	return HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: commit}
-}
-
-func recordMergeForward(t *testing.T, h *harness, asked record.MergeForward) {
-	t.Helper()
-	_, _, pr := handoffRecord(t, h, "LEGION-208")
-	if pr == nil {
-		t.Fatal("the record holds no pull request for LEGION-208")
-	}
-	pr.MergeForward = &asked
-	ctx := context.Background()
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, *pr)
-	}); err != nil {
-		t.Fatalf("record the merge forward %+v: %v", asked, err)
-	}
-}
-
-func legacyMergeForwardAsked(t *testing.T, h *harness, in phase.Phase) {
-	t.Helper()
-	recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer,
-		Phase: in, Why: record.ConflictRulesUnread, AskedAt: time.Now()})
 }
 
 func completionOf(t *testing.T, c liveClaim, word, commit string, version int) HandoffCompleteRequest {
@@ -600,60 +491,6 @@ func reviewersOwnReview(t *testing.T, h *harness, engine *workflow.Engine, revie
 			Claim: reviewer.token, Session: reviewer.session, Entry: roleEntry(t, h, "LEGION-208", claim.RoleReviewer), ReviewID: 1, SubmittedAt: submitted}})
 }
 
-func mergeForwardAsked(t *testing.T, h *harness, engine *workflow.Engine, in phase.Phase) {
-	t.Helper()
-	first := time.Now()
-	for i, at := range []time.Time{first, first.Add(time.Minute)} {
-		applyEntryFact(t, h, engine, fmt.Sprintf("conflict-read-%d", i), intake.PullRequestMergeability{Repo: "acme/widgets", Number: 42, Base: "main",
-			HeadSHA: headSHA, Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: at})
-	}
-	assertIssuePhase(t, h, in)
-	asker := claim.RoleImplementer
-	if in == phase.Merging {
-		asker = claim.RoleMerger
-	}
-	if asked := recordedMergeForward(t, h); asked == nil || asked.Head != headSHA || asked.Role != asker || asked.Phase != in || asked.Landed != "" {
-		t.Fatalf("the record's merge forward = %+v, want the ask of %s made of the %s in %s, not landed", asked, headSHA, asker, in)
-	}
-	if !queuedMergeForward(t, h, asker, record.MergeForwardAsk) {
-		t.Fatalf("the %s was not asked to merge main forward", asker)
-	}
-	worker := recordtest.LineRole(in)
-	if held, want := queuedMergeForward(t, h, worker, record.MergeForwardHold),
-		in != phase.Implementing && worker != asker && record.MergeForwardReaches(record.MergeForwardHold, worker); held != want {
-		t.Fatalf("the %s of %s was held = %t, want %t", worker, in, held, want)
-	}
-}
-
-func mergeForwardLands(t *testing.T, h *harness, engine *workflow.Engine) {
-	t.Helper()
-	applyEntryFact(t, h, engine, "merge-forward-landed", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardSHA, Before: headSHA, Sender: "legion-implementer[bot]"})
-	if asked := recordedMergeForward(t, h); asked == nil || asked.Head != headSHA || asked.Landed != forwardSHA {
-		t.Fatalf("the record's merge forward = %+v, want the ask of %s landed at %s", asked, headSHA, forwardSHA)
-	}
-}
-
-func recordedMergeForward(t *testing.T, h *harness) *record.MergeForward {
-	t.Helper()
-	_, _, pr := handoffRecord(t, h, "LEGION-208")
-	if pr == nil {
-		t.Fatal("the record holds no pull request for LEGION-208")
-	}
-	return pr.MergeForward
-}
-
-func queuedMergeForward(t *testing.T, h *harness, role claim.Role, step record.MergeForwardStep) bool {
-	t.Helper()
-	var queued int
-	if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from outbox
-		where kind = $1 and issue = 'LEGION-208' and payload->>'role' = $2 and payload->>'step' = $3`,
-		string(record.OutboxKindMergeForward), string(role), string(step)).Scan(&queued); err != nil {
-		t.Fatalf("count the merge-forward messages of step %s to the %s: %v", step, role, err)
-	}
-	return queued > 0
-}
-
 func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -718,28 +555,6 @@ func TestClaimOwedNamesAnArchitectsStandingWait(t *testing.T) {
 	}
 	if got := architect.owed(t).Wait; got != nil {
 		t.Fatalf("the architect whose wait ended is told the wait %+v, want none", got)
-	}
-}
-
-var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
-	Phase: phase.Step, Agent: "checker"}}
-
-func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing.T) {
-	t.Parallel()
-	const head = "c0de"
-	pr := &record.PullRequest{State: record.PullRequestOpen, Number: 42, HeadSHA: head,
-		MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}
-	position := positionOf(&record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1})
-	position.pullRequest = pr
-	checker := supervise.Claim{Role: "checker", ServingGeneration: 1}
-	if got := owedBy(checker, position, ""); got.Owes || got.Work != "" {
-		t.Errorf("the checker held at its step by the implementer's merge forward owes %+v, want nothing", got)
-	}
-	landed := *pr.MergeForward
-	landed.Landed = "d00d"
-	pr.MergeForward = &landed
-	if got, want := owedBy(checker, position, ""), (OwedResponse{Owes: true, Work: "the step phase of LEGION-208"}); got != want {
-		t.Errorf("the checker at its step once the merge forward landed owes %+v, want %+v", got, want)
 	}
 }
 
