@@ -1018,6 +1018,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.reopened": "none",
   "comment.resolved": "none",
   "comment.withdrawn": "none",
+  "controller.feed": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
   "deploy.written": "none",
@@ -1354,6 +1355,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.type === "project.controller_changed") {
+    return [];
+  }
+  if (event.type === "controller.feed") {
     return [];
   }
   if (event.type === "deploy.written") {

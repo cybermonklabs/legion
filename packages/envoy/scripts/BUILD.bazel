@@ -618,6 +618,7 @@ filegroup(
 exports_files(
     ["dispatch-build-pins.txt"],
     visibility = [
+        "//:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",

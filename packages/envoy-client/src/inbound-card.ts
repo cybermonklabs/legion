@@ -56,13 +56,17 @@ export function readInboundCard(text: string): InboundCard | undefined {
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
     const payload = fieldOf(dispatch, "payload");
-    // A post of a direct conversation, which its payload's `direct_session_id` marks, is a
-    // person's words to the session, as a direct message is.
-    const posted =
+    if (type === "controller.feed") {
+      words = wordsAt(3, "text", fieldOf(payload, "text"));
+    } else if (
       typeof type === "string" &&
+      // A post of a direct conversation, which its payload's `direct_session_id` marks, is a
+      // person's words to the session, as a direct message is.
       (type.startsWith("message.") ||
-        (type.startsWith("comment.") && typeof fieldOf(payload, "direct_session_id") === "string"));
-    words = posted ? wordsAt(3, "body", fieldOf(payload, "body")) : undefined;
+        (type.startsWith("comment.") && typeof fieldOf(payload, "direct_session_id") === "string"))
+    ) {
+      words = wordsAt(3, "body", fieldOf(payload, "body"));
+    }
   } else {
     words = message === undefined ? wordsAt(1, "summary", summary) : wordsAt(1, "message", message);
   }

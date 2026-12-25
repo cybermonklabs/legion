@@ -39,6 +39,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "comment.reopened": true,
   "comment.resolved": true,
   "comment.withdrawn": true,
+  "controller.feed": true,
   "decision.kept": true,
   "deploy.recorded": true,
   "deploy.written": true,
