@@ -59,6 +59,7 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).createDeploy,
 	Successor:  successorIs(http.MethodPost, "/deploys"),
 	WriteClass: scopeDeployment,
+	DeploysScope: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: deployResponse{}, Request: deployInput{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: deployResponse{}}},

@@ -483,6 +483,7 @@ jobs:
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/worker-notice-sources
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |
@@ -493,6 +494,7 @@ jobs:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
           context: .
+          build-contexts: worker-notice-sources=${{ runner.temp }}/worker-notice-sources
           file: packages/daemon/docker/worker.Dockerfile
           platforms: linux/amd64
           provenance: false
@@ -675,8 +677,26 @@ jobs:
           provenance: false
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
           tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
-      - name: List files and check the receiver entrypoint
-        run: .github/scripts/check-intake-receiver-image.sh "$INTAKE_RECEIVER_IMAGE"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Check the receiver image archive
+        env:
+          CRANE_ROW: ${{ matrix.arch == 'arm64' && 'crane-aarch64' || 'crane' }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/intake-image.XXXXXXXX")
+          source .github/scripts/ci-tools.sh
+          ci_tools_fetch "$CRANE_ROW" "$work/crane.tar.gz"
+          tar -xzf "$work/crane.tar.gz" -C "$work" crane
+          docker image save --output "$work/receiver.tar" "$INTAKE_RECEIVER_IMAGE"
+          PATH="$work:$PATH" GOWORK=off GOPROXY=off go -C packages/envoy test -v -count=1 \
+            -run '^TestIntakeImageInventory$' ./intake_inventory_test.go \
+            -args -intake-image-archive "$work/receiver.tar"
+          docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
       - name: Export the tested receiver image with provenance
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -845,6 +865,56 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
 
+  postgres_fixture_build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.archive.outputs.digest }}
+    steps:
+      - name: Match the release pin to the run's source
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+          test "$RELEASE_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          settings=$(bash bazel/tools/test-docker.sh start)
+          test -n "$settings"
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+      - name: Test PostgreSQL bootstrap and both extensions
+        run: |
+          bazel test --config=ci \
+            //bazel/images/postgres:postgres_image_test \
+            //bazel/images/postgres:postgres_image_arbitrary_user_test
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+      - name: Archive the image index
+        id: archive
+        run: |
+          target=//bazel/images/postgres:index
+          bazel test --config=ci //bazel/images/postgres:postgres_index_test
+          layout="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files "$target")"
+          digest=$(jq -er '.manifests[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$layout/index.json")
+          tar -C "$layout" --dereference --mode=u+w -cf "$RUNNER_TEMP/postgres-fixture.oci.tar" .
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: postgres-fixture-oci
+          path: ${{ runner.temp }}/postgres-fixture.oci.tar
+          if-no-files-found: error
+      - name: Check this job holds no credential
+        run: .github/scripts/release-push.sh no-credential
+
 
   envoy_publish:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
@@ -863,9 +933,10 @@ jobs:
 
 
   infra_publish:
-    needs: [infra_build, nats_hub_build]
+    needs: [infra_build, nats_hub_build, postgres_fixture_build]
     if: >-
       !cancelled() && (needs.nats_hub_build.result == 'success' ||
+      needs.postgres_fixture_build.result == 'success' ||
       (needs.infra_build.result == 'success' && needs.infra_build.outputs.version != ''))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
@@ -877,6 +948,7 @@ jobs:
       infra_version: ${{ needs.infra_build.result == 'success' && needs.infra_build.outputs.version || '' }}
       provider_version: ${{ needs.infra_build.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
+      postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
 
 
   publish:

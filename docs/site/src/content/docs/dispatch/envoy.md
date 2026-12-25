@@ -260,7 +260,7 @@ event (its `app_mentions:read` scope). The listener checks every delivery's sign
 `ENVOY_SLACK_SIGNING_SECRET`, the app's signing secret, before it reads the delivery as JSON,
 Slack's `url_verification` challenge included, and answers `401` to one that does not match. The repository's
 `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
-`chat:write`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
+`chat:write`, `files:read`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
@@ -271,6 +271,15 @@ Legion controller calls to read the thread of a mention posted inside one, needs
 only `app_mentions:read` and `chat:write`, does not hold them: an operator adds them to the app's
 bot scopes and reinstalls the app to the workspace.
 
+`files:read` is what a file read needs: Slack serves a file posted in a channel, at its
+`url_private` on `files.slack.com`, only to a bot token that holds the scope, and answers any other
+request with a redirect to its sign-in page. With it, every session that the broker grants the token
+to can download every file in every channel, private channel and direct message the app is in, and
+list them with `files.list` and `files.info`. A session whose credential names a private project is
+left out only once the token carries the tag `project-channels=slack` (below); without the tag it
+gains the same access. An app made before the manifest listed the scope does not hold it: an
+operator adds it to the app's bot scopes and reinstalls the app to the workspace.
+
 A mention of the app is published under the Slack team's and channel's ids, and a mention inside a
 thread a second time under the thread's root, its timestamp's dot written `_`:
 
@@ -280,9 +289,12 @@ notifications.slack.<team>.<channel>.thread.<root ts>.mention  a mention inside 
 ```
 
 Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a thread) and
-`bot_id` (when a bot posted it). The controller the Legion daemon launches
-(`controller: daemon`) subscribes to `notifications.slack.*.<channel>.mention` for each channel its
-project's `slack_channels` names, for as long as it holds the controller role.
+`bot_id` (when a bot posted it). A message that carries files adds `file_count`, the number of
+its files, and `files`, a list of the first ten, each an object of the file's `id`, `name`,
+`mimetype` and `url_private`: the payload never holds a file's content or a token. The controller
+the Legion daemon launches (`controller: daemon`) subscribes to
+`notifications.slack.*.<channel>.mention` for each channel its project's `slack_channels` names, for
+as long as it holds the controller role.
 
 An agent replies in a thread, or posts a new message in a channel, with the `slack_post` tool, as
 the same Slack app. The listener holds no Slack token: the tool asks the
@@ -304,6 +316,15 @@ the broker's airlock, which spends it on `POST /api/chat.postMessage` to a chann
 owner named and on nothing else, so such a session posts only to its project's channels and cannot
 read a thread with the token
 ([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
+
+An agent reads a file the same way: the broker's client puts `LEGION_SLACK_BOT_TOKEN` in the
+environment of one `curl`, which sends a `GET` of the file's `url_private` with the token in an
+`Authorization: Bearer` header, and the session never holds the token. The `envoy` skill's
+`references/sources.md` holds the command. Where the broker grants the token behind its airlock,
+the airlock puts the token only into calls to the hosts that the secret's proxy entry names, so
+that entry names `files.slack.com` beside `slack.com`. Once the token carries the tag
+`project-channels=slack`, a session whose credential names a private project cannot read a file
+with it, as it cannot read a thread.
 
 ## How Dispatch's events arrive
 
@@ -417,8 +438,15 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
-Dispatch appends one `check.state_changed` on an issue each time the state of one of its
-`before_merge` checks at a head changes. A release of Dispatch that withheld the event still stored
+Dispatch appends one `check.state_changed` whenever the settled state or supporting result
+references of a `before_merge` check at a head change.
+A failed read of continuous integration (CI) leaves that check's last published state in place.
+If a check has no published state, a failed read leaves it without one. Events for other checks
+can still list it in the set. When repositories share the same commit, a failed read in one
+also preserves the published state of that check at the commit in the others.
+Dispatch retries the read.
+The results routes report failures they encounter when they read CI, regardless of the last state published.
+A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
@@ -432,11 +460,11 @@ or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `s
 check a version of the Verification document adds is, carries `quiet: true` too, since a check
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
-form (`check: null`) there, and it carries `quiet: true` unless the removal made that head ready:
-every state the head still holds is `yes`, and a check it lost was not `yes` there. At a head a
-removal made ready no event is quiet, whichever carries its new set. No other state that
-changes after that start is quiet. The stream keeps every one, so a reader that follows each
-issue's check states, such as the Legion daemon, reads them there.
+form (`check: null`) there. The form is quiet unless the removal can make the head ready.
+Dispatch wakes followers if every remaining check has a pass and a removed check lacked a pass.
+For an unread check, Dispatch uses the last published state when deciding whether to wake
+followers. The results routes still read current evidence. The stream keeps quiet events for
+readers that follow check states, such as the Legion daemon.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,

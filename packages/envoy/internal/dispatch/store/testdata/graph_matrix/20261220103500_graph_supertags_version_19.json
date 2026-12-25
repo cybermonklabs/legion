@@ -1,0 +1,14 @@
+{
+  "basis": "insert into graph_tuples and eight update graph_nodes … where kind = 'supertag' and id = …: rows written to graph_nodes and graph_tuples, which the first lock leaves out. The updated graph_nodes rows are reached by the foreign keys of document_blocks, block_refs and comments (20261109022248_graph_projections.up.sql) and of asks and ask_followers (20261125163550_asks_node.up.sql), as in the row of 20261211221433_graph_supertags_check_branches.up.sql. Landed before the protocol (cybermonklabs/legion#9919) and pinned by its bytes, it calls no protocol operation.",
+  "mode": "transactional",
+  "allowed": [
+    "ask_followers",
+    "asks",
+    "block_refs",
+    "comments",
+    "document_blocks",
+    "graph_nodes",
+    "graph_tuples"
+  ],
+  "required": ["graph_nodes", "graph_tuples"]
+}

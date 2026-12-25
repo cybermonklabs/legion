@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -76,6 +77,7 @@ func run() error {
 	defer func() { _ = log.Close() }()
 	env := []string{"PATH=/usr/bin:/bin", "RUNFILES_DIR=/", "TEST_TMPDIR=" + *out,
 		"CLICKHOUSE=" + *clickhouse, "CLICKHOUSE_CONFIG=" + *config, "CLICKHOUSE_BASE_USERS=" + *users,
+		"CLICKHOUSE_COMPACT_PROBES=1",
 		"CLICKHOUSE_FIXTURE_CONFIG=" + *fixtureConfig, "CLICKHOUSE_FIXTURE_USERS=" + *fixtureUsers, "CLICKHOUSE_FIXTURE_REPLICA=",
 		"CLICKHOUSE_HTTP_PORT=" + ports[0], "CLICKHOUSE_NATIVE_PORT=" + ports[1], "CLICKHOUSE_INTERSERVER_PORT=" + ports[2],
 		"CLICKHOUSE_KEEPER_PORT=" + ports[3], "CLICKHOUSE_RAFT_PORT=" + ports[4], "CLICKHOUSE_MEMORY=858993459",
@@ -90,11 +92,14 @@ func run() error {
 		schema := telemetry.NewClient(url, telemetrytest.Schema)
 		var err error
 		if *before > 0 {
-			_, err = telemetry.MigrateBefore(ctx, schema, *before)
+			_, err = telemetrytest.MigrateBefore(ctx, schema, *before)
 		} else {
 			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 		}
-		if err != nil || *fill == "" {
+		if err != nil {
+			return err
+		}
+		if err := withoutInsertSyncs(ctx, admin); err != nil || *fill == "" {
 			return err
 		}
 		text, err := os.ReadFile(*fill)
@@ -115,15 +120,15 @@ func run() error {
 	settle := func() error {
 		deadline := time.Now().Add(2 * time.Minute)
 		for {
-			ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
+			retry, err := telemetrytest.ProbePrebuiltStore(ctx, admin)
 			if err != nil {
 				return err
 			}
-			if ready {
+			if retry == nil {
 				break
 			}
 			if time.Now().After(deadline) {
-				return errors.New("the events database did not take DDL within 2 minutes of its restart")
+				return fmt.Errorf("the events database did not take DDL within 2 minutes of its restart: %w", retry)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -236,6 +241,20 @@ func freePorts(count int) ([]string, error) {
 		ports = append(ports, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 	}
 	return ports, nil
+}
+
+func withoutInsertSyncs(ctx context.Context, admin *telemetry.Client) error {
+	tables, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' ORDER BY name FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("list the store's tables: %w", err)
+	}
+	for _, table := range strings.Fields(tables) {
+		statement := "ALTER TABLE events.`" + table + "` MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("turn off the store's insert syncs: %s: %w", statement, err)
+		}
+	}
+	return nil
 }
 
 func withLog(err error, path string) error {

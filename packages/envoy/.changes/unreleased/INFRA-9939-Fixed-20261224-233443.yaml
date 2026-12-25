@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  If Dispatch cannot read CI, it keeps the last published check state and retries. The results
+  routes still report the failure when read. A new run reference produces an event even when
+  its verdict stays the same.
+
+  The merge window rereads CI-dependent results. Before each merge, the bot reads the required
+  CI evidence again, including from GitHub when Dispatch serves results in legacy mode.
+time: 2026-12-24T23:34:43Z
+custom:
+  Issue: INFRA-9939

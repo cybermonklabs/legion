@@ -21,12 +21,16 @@ go_library(
         "reads.go",
         "run.go",
     ],
-    embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
+    embedsrcs = [
+        ":forward_migrations",
+        "reader/redpanda-connect.yaml",
+    ],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/telemetry/migrator",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -135,6 +139,33 @@ CONTAINER_PARTS = {
     "telemetry_containers_linear_views_claims_test": [
         "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
     ],
+    "telemetry_containers_claim_visits_tl_test": [
+        "TestStageVisitsMatchTheFormerViewOnTL",
+    ],
+    "telemetry_containers_claim_visits_mix_test": [
+        "TestStageVisitsMatchTheFormerViewOnMIX",
+    ],
+    "telemetry_containers_claim_visits_wide_test": [
+        "TestStageVisitsMatchTheFormerViewOnWIDE",
+    ],
+    "telemetry_containers_claim_visits_edge_test": [
+        "TestStageVisitsMatchTheFormerViewOnEDGE",
+    ],
+    "telemetry_containers_claim_intervals_tl_test": [
+        "TestIssueIntervalsMatchTheFormerViewOnTL",
+    ],
+    "telemetry_containers_claim_intervals_mix_test": [
+        "TestIssueIntervalsMatchTheFormerViewOnMIX",
+    ],
+    "telemetry_containers_claim_intervals_wide_test": [
+        "TestIssueIntervalsMatchTheFormerViewOnWIDE",
+    ],
+    "telemetry_containers_claim_intervals_edge_test": [
+        "TestIssueIntervalsMatchTheFormerViewOnEDGE",
+    ],
+    "telemetry_containers_claim_views_memory_test": [
+        "TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnder256MiB",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
@@ -221,6 +252,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_stage_segments_test": [
         "TestStageVisitSegmentsAddUpToTheVisit",
+        "TestStageVisitSegmentsRunAnOpenVisitToTheReadAndCutANewCIRowAgain",
     ],
     "telemetry_containers_13_test": [
         "TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun",
@@ -273,6 +305,15 @@ _PART_BUDGETS = {
     "telemetry_containers_check_runs_fill_test": ("small", 60),
     "telemetry_containers_ci_unknown_attempt_test": ("small", 60),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
+    "telemetry_containers_claim_intervals_edge_test": ("small", 60),
+    "telemetry_containers_claim_intervals_mix_test": ("small", 60),
+    "telemetry_containers_claim_intervals_tl_test": ("small", 60),
+    "telemetry_containers_claim_intervals_wide_test": ("small", 60),
+    "telemetry_containers_claim_views_memory_test": ("small", 60),
+    "telemetry_containers_claim_visits_edge_test": ("small", 60),
+    "telemetry_containers_claim_visits_mix_test": ("small", 60),
+    "telemetry_containers_claim_visits_tl_test": ("small", 60),
+    "telemetry_containers_claim_visits_wide_test": ("small", 60),
     "telemetry_containers_document_versions_test": ("small", 60),
     "telemetry_containers_issue_lives_starting_state_migration_test": ("small", 60),
     "telemetry_containers_issue_lives_starting_state_test": ("small", 60),
@@ -320,6 +361,15 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_ci_marker_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_unknown_attempt_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_wait_volume_test": ("clickhouse_ci_wait_volume", 1500),
+    "telemetry_containers_claim_intervals_edge_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_claim_intervals_mix_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_claim_intervals_tl_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_claim_intervals_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_claim_views_memory_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_claim_visits_edge_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_deliveries_projection_test": ("clickhouse_volume", 1500),
     "telemetry_containers_dispatch_reads_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_document_versions_test": _MIGRATED_CLICKHOUSE,
@@ -382,6 +432,7 @@ go_test(
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
+        "github_rate_parts_test.go",
         "github_rate_test.go",
         "github_repository_ids_test.go",
         "github_use_instant_test.go",
@@ -400,6 +451,7 @@ go_test(
         "store_test.go",
         "telemetry_test.go",
         "timeline_checks_test.go",
+        "timeline_claims_linear_test.go",
         "timeline_design_gate_test.go",
         "timeline_fixture_test.go",
         "timeline_pull_requests_test.go",
@@ -432,6 +484,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -439,10 +493,12 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/telemetry/migrator",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -495,7 +551,7 @@ _PART_CASE_CAPS = {
             anchored(cases),
         ],
         case_caps = _PART_CASE_CAPS.get(name),
-        data = ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
+        data = ["REFERENCE.md"] + ([":forward_migrations"] if name in [
             "telemetry_containers_github_use_volume_test",
             "telemetry_containers_1_test",
             "telemetry_containers_3_test",
@@ -556,6 +612,17 @@ _PART_CASE_CAPS = {
 # keep
 filegroup(
     name = "files_schema_all",
-    srcs = glob(["schema/**"]),
+    srcs = glob(["schema/*.sql"]),
     visibility = ["//packages/envoy:__pkg__"],
+)
+
+filegroup(
+    name = "forward_migrations",
+    srcs = glob(["schema/*.up.sql"]),
+)
+
+filegroup(
+    name = "starting_state_migration",
+    srcs = glob(["schema/*_issue_lives_starting_state.up.sql"]),
+    visibility = ["//bazel/clickhouse:__pkg__"],
 )

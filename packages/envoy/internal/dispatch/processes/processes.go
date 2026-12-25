@@ -140,6 +140,10 @@ type Process struct {
 	FileStore              bool
 	KeywordSpecVectors     int
 	ExcerptsOwedByDocument bool
+	// GraphTransactionProtocol is the graph transaction protocol the process's build advertises
+	// (server_processes.graph_transaction_protocol). No build of this tree writes the column, so
+	// every row reads its default, 0.
+	GraphTransactionProtocol int
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -158,7 +162,8 @@ const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
+		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
+		graph_transaction_protocol
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -305,7 +310,7 @@ func collectLive(rows pgx.Rows) ([]Process, error) {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument); err != nil {
+			&p.ExcerptsOwedByDocument, &p.GraphTransactionProtocol); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -450,6 +455,13 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // refusal. The caller serves nothing meanwhile, since it serves only once Register returns, and
 // ctx ending ends the wait with ctx's error.
 //
+// The insert that writes the row is a graph arrival (migration
+// 20261224201635_graph_transaction_arrivals): it only tries the graph arrival gate, which a
+// dashboard publish holds through its asset write, and is refused at once with arrivalGateBusy
+// where the gate is held, so a try never waits for the gate under registryLock, which every
+// heartbeat takes. Register waits on that refusal as on a key set's, between tries, within the
+// same bound, and returns it, with how many tries were refused, where the gate is still held then.
+//
 // Each admission is one transaction under registryLock (admit), so two processes booting at once
 // are serialised: the second reads the first's row and is refused if the two do not share. A row
 // whose heartbeat is older than LiveWindow is a process gone, and refuses nothing; should that
@@ -490,6 +502,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance, check Pr
 func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, id string, instance Instance, check Precondition) error {
 	var giveUp time.Time
 	logged := ""
+	refusals := 0
 	for {
 		refusal, err := tryRegister(ctx, pool, id, instance, check)
 		if errors.Is(err, ErrNotYet) {
@@ -502,24 +515,45 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 			return fmt.Errorf("register this server process: %w", err)
 		}
 		if refusal == nil {
+			if refusals > 0 {
+				slog.Info("dispatch: this server process was admitted to the registry after refused tries",
+					"instance", id, "refusals", refusals)
+			}
 			return nil
 		}
+		refusals++
 		now := clk.Now()
 		if giveUp.IsZero() {
 			giveUp = now.Add(LiveWindow + HeartbeatInterval)
 		}
+		gate := arrivalGateHeld(refusal)
+		if gate {
+			slog.Warn("dispatch: graph arrival gate refused this server process's registration",
+				"instance", id, "refusal", refusal, "refusals", refusals, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
+		}
 		if !now.Before(giveUp) {
+			if gate {
+				return fmt.Errorf("register this server process: %d refused tries within the admission bound of %s; last refusal: %w",
+					refusals, LiveWindow+HeartbeatInterval, refusal)
+			}
 			return refusal
 		}
-		if refusal.Error() != logged {
-			logged = refusal.Error()
+		if !gate && refusal.Error() != logged {
 			slog.Warn("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse, as a process killed without deregistering lets it, before this one refuses to start",
-				"instance", id, "refusal", refusal, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
+				"instance", id, "refusal", refusal, "refusals", refusals, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
 		}
+		logged = refusal.Error()
 		if err := clk.Sleep(ctx, HeartbeatInterval); err != nil {
 			return fmt.Errorf("register this server process: %w", err)
 		}
 	}
+}
+
+const arrivalGateBusy = "GX012"
+
+func arrivalGateHeld(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == arrivalGateBusy
 }
 
 func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance, check Precondition) (refusal error, err error) {
@@ -541,6 +575,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 		}
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
+		if arrivalGateHeld(err) {
+			return err, nil
+		}
 		return refusal, err
 	}
 	if instance.DashboardBuild != "" {
