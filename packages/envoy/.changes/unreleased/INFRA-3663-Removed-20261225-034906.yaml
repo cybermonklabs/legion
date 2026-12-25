@@ -1,0 +1,87 @@
+kind: Removed
+body: |-
+  Dispatch no longer lists CI-results runs on a timer. The CI-results repair of the delivery
+  reconcile, with its listings from a watermark, its recent listings, its 72-day sweep, its reads of
+  workflow states and its hourly check of the App's installations, is gone, with its caller kind
+  `ci_results_repair`, its `dispatch: CI-results repair` log lines and the test setting
+  `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE`. A read of a completed run of `ci-results.yaml`
+  or `ci-results-push.yaml` that fails for a reason that can pass is now kept in
+  `delivery_owed_envelopes` at once, on its first delivery, and one that finds the run not completed
+  is handed back (`dispatch delivery: a CI-results run is not completed at GitHub, so its read is
+  pending; handing the envelope back`) for up to 30 deliveries before it is kept; each delivery
+  reconcile pass reads a kept envelope once again, with or without delivery settings, until a read
+  records or refuses the run or GitHub answers 404 (`dispatch delivery: read an owed CI-results
+  run`). For runs whose event never reached Dispatch, a row of the new table `ci_results_catchups`
+  requests a catch-up (`repo`, `since`, `until`, a range of at most 72 days that ends no later than
+  the request) of the runs that changed in the range: created before `until`, and created or updated
+  at or after `since`, so an old run re-run in the range is read at its latest attempt. An operator
+  inserts one, and deletes it to cancel. Dispatch inserts one for each repository a project defaults
+  to, `reason` naming the loss, when the merge window's repair finds the notification stream created
+  again (`stream_recreated`) or the delivery durable not caught up for the stream's age limit
+  (`durable_behind`); and when the intake creates the durable at the stream's next message
+  (`durable_created_at_tip`, for a repository a CI-results read is recorded of) or sees it skip
+  messages (`messages_lost`), from 72 hours before the durable's last `caught_up_at` (72 days back
+  where none is recorded) to the request, in rows of at most 72 days; and one for the repository of
+  a CI-results envelope it owed and lost (`owed_unsaved`, `owed_expired`), from 72 hours before the
+  envelope's receipt. The merge window keeps no acknowledgement checkpoint of the stream. Each
+  delivery reconcile pass also runs a missing-run check that asks GitHub nothing: it reads the event
+  store as Dispatch's read login (`DISPATCH_CLICKHOUSE_READ_USER`, role `legion_dispatch_reader`;
+  `events.ci_runs` with each attempt's jobs from `events.ci_jobs`, and each completed
+  `workflow_run` marker of `events.ci_markers` through a left join to `events.github_deliveries`),
+  fed from the CI stream, which Dispatch's intake does not read, and takes the latest attempt of each
+  run of the two workflows of a default repository that GitHub reported completed, or whose jobs all
+  completed while it did not, between 6 days and an hour ago by the run's own time
+  (`delivery.CIResultsMissingRunWait`), with no recorded read of it or a later attempt, no owed
+  envelope and no open catch-up gap; for each it logs ERROR `dispatch delivery: a CI-results run
+  completed and no read of it is recorded; requested a CI-results catch-up of its repository`, and
+  requests one catch-up of its repository (`run_missing`), once an attempt (new table
+  `ci_results_missing_runs`). Where it cannot see (no ClickHouse or read login, a failed read, the
+  store behind Dispatch, a GitHub delivery of a workflow run (`ci_workflow_runs.last_delivery_at`,
+  new index `ci_workflow_runs_last_delivery`) or an owed CI-results envelope Dispatch received more
+  than an hour after the store's newest write of the CI stream (a quiet store and a quiet Dispatch
+  are not behind), a completed marker it cannot resolve, or
+  no run of a repository Dispatch recorded reads of) it logs ERROR `dispatch delivery: the CI-results
+  missing-run check is UNKNOWN` (`check` `ci_results_missing`, `unknown`, `repos`; for no ClickHouse
+  or read login, once a process) and the new gauge `envoy_dispatch_ci_results_missing_check_unknown`
+  reads 1, never a clean 0. A run GitHub never sent
+  any `workflow_run` of is seen by no check. The same step counts, once an attempt, each read
+  recorded in the last 7 days that refused its run as `ARTIFACT_EXPIRED`, whatever the run's age
+  (ERROR `dispatch delivery: a CI-results run's read found its report expired; its results are
+  lost`). The new counter `envoy_dispatch_delivery_envelopes_lost_total`, by `reason` (`unsaved`,
+  `expired`, `missing`, `artifact_expired`) and `kind`, counts each owed envelope lost, each
+  completed CI-results run missing and each expired report. The next pass lists the runs created
+  from 65 days before `since`, never more than 72 days before `until`, oldest window first, keeps
+  each run with no recorded read of its latest attempt, completed or not, in
+  `ci_results_catchup_gaps` with the time that attempt started (`run_started_at`), sets
+  `enumerated_at`, `gaps` and `open`, and reads at most 2 open gaps a pass
+  (`delivery.CIResultsCatchUpReadsPerPass`), the least recently tried first, under the new caller
+  kind `ci_results_catchup`. A job's report lasts 7 days (`delivery.CIResultsRetention`) and owed
+  debt 28, so each pass logs ERROR `dispatch delivery: CI-results runs still owed are near or past
+  their reports' retention; they are read first` (`owed`, `gaps`, `oldest`) where an owed CI-results
+  envelope's run or an open gap's run started 6 days ago or more (`delivery.CIResultsRetentionMargin`,
+  a day), by the run's `run_started_at` (else `updated_at`), not by when Dispatch received it, and
+  reads first those 6 to 7 days old: the owed replay before its other envelopes, and the catch-up a
+  request holding such a gap, or one not yet listed whose range reaches them, before the others, and
+  such a gap before the request's others. A pass's catch-up sends at most 60 requests
+  (`delivery.CIResultsCatchUpRequestsPerPass`, each try counted, token mints and redirects too),
+  500 ms apart (`delivery.CIResultsCatchUpPace`), within a fifth of the tick interval
+  (`delivery.CIResultsCatchUpShare`), so the worst pass is 60 requests; a listing those bounds cut
+  short goes on from its last whole window in the next pass, and a read they or a restart cut short
+  goes on from the answers the reader keeps in Postgres for each attempt (new table
+  `ci_results_read_answers`: the spec directory's listing at a commit, each spec file by its blob, a
+  push run's caller file, a completed attempt's jobs, each reporting job's artifact and report, each
+  check run and workflow file; bytes kept up to 8 MiB an answer and 32 MiB an attempt), so a run
+  whose read needs more than 60 requests is read over several passes. A gap whose read makes no
+  progress (no new answer kept) in 5 tries in a row (`delivery.CIResultsCatchUpTries`) closes as
+  `failed`, a gap whose run GitHub left queued with no job for more than a day
+  (`delivery.CIResultsQueueLimit`) closes as `abandoned`, a request whose listing fails in 5
+  consecutive passes ends with `ended` = `listing_failed`, and a request of a repository the App is
+  not installed on ends with `ended` = `not_installed`; each such give-up logs ERROR `dispatch
+  delivery: CI-results catch-up gave up a run; its results are not read` or `… gave up a request; …`
+  and counts one in the new counter `envoy_dispatch_ci_results_catchup_failed_total` by `reason`.
+  Each pass with a request logs one INFO line `dispatch delivery: CI-results catch-up` with `repo`,
+  `requested_at`, `since`, `enumerated`, `gaps`, `open`, `reads`, `left`, `requests` and `ended`. A
+  pass with no unfinished request asks GitHub nothing for CI results.
+time: 2026-12-25T03:49:06Z
+custom:
+  Issue: INFRA-3663

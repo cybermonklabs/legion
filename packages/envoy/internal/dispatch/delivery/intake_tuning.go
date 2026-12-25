@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type intakeTuning struct {
@@ -36,6 +37,7 @@ type intakeTuning struct {
 	awaitingSettings        atomic.Pointer[func()]
 	settingsWaiting         atomic.Pointer[func(retrying bool)]
 	recordWatchAttached     atomic.Pointer[func()]
+	lostEnvelopes           *metrics.Counter
 	log                     *slog.Logger
 }
 
@@ -88,6 +90,13 @@ func WithShortTestHolds(enabled bool) IntakeOption {
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
 func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
+}
+
+// WithLostEnvelopeCount counts each owed envelope the intake cannot save, and acknowledges, in
+// registry's envoy_dispatch_delivery_envelopes_lost_total with the reason unsaved
+// (Intake.CountLostEnvelopes). Without it the intake counts none.
+func WithLostEnvelopeCount(registry *metrics.Registry) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.lostEnvelopes = lostEnvelopesCounter(registry) }
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {

@@ -246,7 +246,7 @@ While it holds, a results read cannot read the repository or a commit's pull req
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed;
 a check CI proves is still read from Dispatch's CI record in event serving, but in legacy serving an unreadable listing leaves the check `github_unreadable`.
-The legacy CI reconcile and the [CI-results repair](/legion/dispatch/server/ci-results-repair/) stop at the applicable limit, and GitHub reads during delivery reconcile are refused.
+The legacy CI reconcile and the [CI-results catch-up](/legion/dispatch/server/ci-results-repair/) stop at the applicable limit, and GitHub reads during delivery reconcile are refused.
 No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 

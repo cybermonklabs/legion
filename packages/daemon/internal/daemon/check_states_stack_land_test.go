@@ -31,6 +31,7 @@ func (r *statesProof) appStartLand() time.Time {
 		`delete from duty_passes where lease = 'merge-window-reconcile' or lease like 'merge-window-reconcile/%'`); err != nil {
 		r.t.Fatalf("clear the window reconcile's served period: %v", err)
 	}
+	r.requestCIResultsCatchUp()
 	r.land.active.Store(true)
 	broker := r.land.broker
 	r.dispatch.env = append(r.dispatch.env,

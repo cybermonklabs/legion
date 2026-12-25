@@ -9,6 +9,7 @@ exports_files(
 go_library(
     name = "telemetry",
     srcs = [
+        "ci_results_runs.go",
         "client.go",
         "migrate.go",
         "reader.go",
@@ -71,6 +72,12 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_dispatch_reads_test": [
         "TestDispatchReads",
+    ],
+    "telemetry_containers_ci_results_runs_test": [
+        "TestCIResultsRunsReadsAttemptsMarkersAndTheCIStreamsNewestWrite",
+    ],
+    "telemetry_containers_ci_results_runs_bound_test": [
+        "TestCIResultsRunsReadsNoRowOfTheHistoryBelowItsRunBound",
     ],
     "telemetry_containers_issue_lives_starting_state_test": [
         "TestAStatusFirstSeenOnALaterWriteIsNoMove",
@@ -228,6 +235,8 @@ CONTAINER_PARTS = {
 # keep
 _PART_BUDGETS = {
     "telemetry_containers_50_test": ("medium", 150),
+    "telemetry_containers_ci_results_runs_bound_test": ("medium", 120),
+    "telemetry_containers_ci_results_runs_test": ("small", 60),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
     "telemetry_containers_issue_lives_starting_state_migration_test": ("small", 60),
     "telemetry_containers_issue_lives_starting_state_test": ("small", 60),
@@ -256,6 +265,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_8_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_9_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_ci_results_runs_bound_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_ci_results_runs_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_ci_wait_volume_test": ("clickhouse_volume", 1500),
     "telemetry_containers_deliveries_projection_test": ("clickhouse_volume", 1500),
     "telemetry_containers_dispatch_reads_test": _EXPANDED_CLICKHOUSE,
@@ -301,6 +312,7 @@ go_test(
     srcs = [
         "acceptance_edges_test.go",
         "blocker_waits_stored_test.go",
+        "ci_results_runs_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
         "design_gate_golden_test.go",

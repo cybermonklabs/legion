@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // ReconcileInterval bounds the wait between delivery reconcile passes.
@@ -42,36 +43,43 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
 // architecture.Importer and Intake.
 type Reconcile struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	attributor        *Attributor
-	branches          *Branches
-	prCloses          PullRequestCloses
-	ciRepair          *cievents.RepairStep
-	atStart           bool
-	interval          time.Duration
-	ciResults         *CIResultsRepair
-	PassTimeout       time.Duration
-	PassDeadline      clock.Deadline
-	gitHubReads       githubreads.Recorder
-	mergedHeadRecords CIRecords
-	clock             reconcileClock
-	parentReadEvery   time.Duration
-	buildCommit       string
-	log               *slog.Logger
+	pool                 *store.Pool
+	github               *githubapp.Client
+	events               *events.Broker
+	attributor           *Attributor
+	branches             *Branches
+	prCloses             PullRequestCloses
+	ciRepair             *cievents.RepairStep
+	atStart              bool
+	interval             time.Duration
+	ciResults            *CIResults
+	gitHubReads          githubreads.Recorder
+	lostEnvelopes        *metrics.Counter
+	catchUpFailures      *metrics.Counter
+	missingUnknown       *metrics.Gauge
+	missingUnknownLogged string
+	eventStore           CIRunStore
+	mergedHeadRecords    CIRecords
+	clock                reconcileClock
+	parentReadEvery      time.Duration
+	buildCommit          string
+	log                  *slog.Logger
 }
 
 type reconcileClock interface {
 	pageClock
 	Now() time.Time
+	WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc)
 }
 
 // NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
-// attributor, the process's Attributor, and whose passes read their moment, and whose page reads
-// wait between their tries, on the real clock.
+// attributor, the process's Attributor, reads CI-results runs with a reader of its own on pool
+// and github, which keeps in Postgres each answer of GitHub a read gets that does not change, so its
+// catch-up goes on with a read a pass's bound or a restart cut short (CIResults), and whose passes
+// read their moment, and whose page reads wait between their tries, on the real clock.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
-	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
+	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real(),
+		ciResults: newResumingCIResults(pool, github)}
 }
 
 // ReadMergedHeadCI supplies the listener's CI records for replaying saved merge deliveries.
@@ -94,6 +102,35 @@ func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 func (r *Reconcile) ServesBuild(commit string) *Reconcile {
 	r.buildCommit = commit
 	return r
+}
+
+// CountLostEnvelopes counts each owed envelope a pass expires with its work still owed in
+// registry's envoy_dispatch_delivery_envelopes_lost_total, with the reason expired, each
+// CI-results run a pass finds in the event store completed and unread (CIResultsMissingRunWait)
+// with the reason missing, and each read of a CI-results run that found its report expired with
+// the reason artifact_expired, the counter the intake counts the owed envelopes it cannot save in
+// (Intake.CountLostEnvelopes). It also counts each give-up of the CI-results catch-up in
+// envoy_dispatch_ci_results_catchup_failed_total by its reason (CIResultsCatchUpTries), and sets
+// envoy_dispatch_ci_results_missing_check_unknown each pass: 1 where the missing-run check could not
+// judge every default repository, 0 where it judged them all. Without it a pass counts none.
+func (r *Reconcile) CountLostEnvelopes(registry *metrics.Registry) *Reconcile {
+	r.lostEnvelopes = lostEnvelopesCounter(registry)
+	r.catchUpFailures, r.missingUnknown = ciResultsCheckMetrics(registry)
+	return r
+}
+
+// ReadEventStore has each pass's missing-run check read the event store's record of CI-results
+// runs through store (telemetry.Reader.CIResultsRuns, as Dispatch's read login). Without it the
+// check is UNKNOWN every pass (CIResultsMissingRunWait).
+func (r *Reconcile) ReadEventStore(store CIRunStore) *Reconcile {
+	r.eventStore = store
+	return r
+}
+
+// EventStore is the store the missing-run check reads (ReadEventStore), nil where none is set, so a
+// server's wiring can be held to giving its read login's reader to the pass.
+func (r *Reconcile) EventStore() CIRunStore {
+	return r.eventStore
 }
 
 func (r *Reconcile) logger() *slog.Logger {
@@ -173,9 +210,28 @@ const deliveryReconcileLease = "delivery-reconcile"
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
 // deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
-// delivery settings or the deploy repository permission check. The remaining deployment-timeline
-// work needs both (runOnce).
+// closer (PullRequestCloses.ClosePass) under the same lease. Then, asking GitHub nothing, it reads
+// the event store's record of CI-results runs (ReadEventStore) and finds each attempt GitHub
+// reported completed that no read is recorded of (CIResultsMissingRunWait), counts it lost and
+// requests a CI-results catch-up of its repository, or says the check is UNKNOWN where it cannot
+// see; it counts each read recorded in the last CIResultsRetention that found its report expired;
+// and it logs one ERROR line where CI-results debt is near or past its reports' retention by the
+// run's own time (CIResultsRetentionMargin). Then it runs the CI-results catch-up for one request of
+// ci_results_catchups not yet finished (enumerated_at null or open above 0), the requests an
+// operator inserts and those Dispatch inserts for a loss it detects: one holding a gap whose report
+// expires within CIResultsRetentionMargin first, then one not yet listed whose range reaches those
+// runs, then the oldest. It lists the runs that changed in the request's range once, oldest window
+// first, keeps each run no read of the latest attempt is recorded of as a gap
+// (ci_results_catchup_gaps), and reads at most CIResultsCatchUpReadsPerPass open gaps a pass, under
+// the caller kind ci_results_catchup. It sends at most CIResultsCatchUpRequestsPerPass requests,
+// CIResultsCatchUpPace apart, within one part in CIResultsCatchUpShare of the tick interval; a
+// listing those bounds cut short goes on from its last whole window in the next pass, and a read
+// they cut short from the answers its reader kept; a pass with no such request asks GitHub nothing
+// for it. None of these steps needs delivery settings or the deploy repository permission check,
+// and neither does the pass's first replay of owed envelopes, which reads each owed CI-results
+// envelope's run once, those whose run started CIResultsRetention less CIResultsRetentionMargin ago
+// or earlier, and less than CIResultsRetention ago, first. The
+// remaining deployment-timeline work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -203,14 +259,16 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
-	if err := expireOwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow), slog.Default()); err != nil {
+	if err := expireOwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow), slog.Default(), r.lostEnvelopes); err != nil {
 		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
 	}
 	var closeErr error
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	r.repairCIResults(ctx, now)
+	r.detectMissingCIResultsRuns(ctx)
+	r.alertCIResultsNearRetention(ctx)
+	r.catchUpCIResults(ctx)
 	r.runCIRepair(caller)
 	var replayErr error
 	logEarlyFailures := func() {

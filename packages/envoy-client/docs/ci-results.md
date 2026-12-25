@@ -136,10 +136,13 @@ file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch
 itself, with its own GitHub App, once the run completes. It reads a push run of
 `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
 `ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
-`workflow_run` event, and its CI-results repair reads each such run that no event brought: one
-created in the last 7 days at each pass, and at a process's first pass and once a day after one
-created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
-an attempt can last up to 35 days, and the re-run's report is kept 7. It reads the spec files at
+`workflow_run` event alone: a read that fails or finds the run not completed is retried from the
+event Dispatch keeps, and a run whose event never reached Dispatch is read by a catch-up of a range
+the run changed in (a row of `ci_results_catchups`, at most 72 days, since GitHub lets a run be
+re-run up to 30 days after its creation, an attempt can last up to 35 days, and the re-run's report
+is kept 7), which an operator asks for, or Dispatch asks for itself when it detects that events may
+be lost, drops an event it owes, or finds in its event store a run GitHub completed that no read
+is recorded of. It reads the spec files at
 the run's commit, takes the checks whose `test.job` is a job of the run, and gives each check the
 outcome of its test in that job's report, as `cmd/ci-report` plans a job's `dispatch result`
 calls from its report (`PlanReports` in `packages/envoy/internal/dispatch/specreport`): a check
@@ -147,7 +150,7 @@ whose test the report does not hold, holds as skipped, or holds twice gets no re
 every result of an attempt at once, or records why it refused the run and writes none, and a
 second read of that attempt writes nothing.
 `dispatch results --project` reads these results as it reads a job's own, and each names
-Dispatch's read as its recorder (below). [CI-results repair](../../../docs/site/src/content/docs/dispatch/server/ci-results-repair.md)
+Dispatch's read as its recorder (below). [CI-results reads](../../../docs/site/src/content/docs/dispatch/server/ci-results-repair.md)
 describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
 gives each condition of the read and the code it refuses a run with, and the description of
 `GET /api/v1/projects/{key}/results` in the

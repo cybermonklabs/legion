@@ -59,7 +59,6 @@ type bootReadsLoop struct {
 
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
-	{"the CI-results repair", `msg="dispatch: CI-results repair pass"`, false},
 	{"the webhook redelivery sweep", `msg="webhook redelivery sweep"`, false},
 	{"the GitHub rate reading", `"msg":"github_rate_reading"`, false},
 	{"the merge-group cancel, which writes its start and no pass", `msg="dispatch: merge group cancel on"`, false},
@@ -593,9 +592,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			switch {
 			case r.Kind == githubtest.GraphQLCheckSuites:
 				counts["the merge window's reads of Dispatch's own approval check"]++
-			case r.Kind == githubtest.WorkflowRuns && strings.Contains(r.Path, "/actions/workflows/"):
-				counts["the CI-results repair's listings of workflow runs"]++
-				t.Logf("the CI-results repair's listing: %s", bootReadsTarget(r))
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckRead(r):

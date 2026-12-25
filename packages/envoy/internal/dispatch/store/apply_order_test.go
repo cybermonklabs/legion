@@ -512,6 +512,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
 	},
+	"ci_results_catchups": {
+		meets: "ci_results_catchups_range, a range that starts before it ends, spans at most 72 days and ends before requested_at, which defaults to now(): a request the pass enumerated, and one it did not",
+		rows: []map[string]string{
+			{"since": "'2026-01-01 00:00:00+00'", "until": "'2026-01-02 00:00:00+00'"},
+			{"since": "'2026-01-03 00:00:00+00'", "until": "'2026-03-15 00:00:00+00'"},
+		},
+	},
+	"ci_results_missing_runs.reason": {meets: "ci_results_missing_runs_reason", literal: "'missing'"},
 	"comment_blocks": {
 		meets: "comment_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},

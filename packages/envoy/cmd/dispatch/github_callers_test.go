@@ -510,28 +510,31 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
 			}
 		}},
-		{"ci_results_repair", "the CI-results repair of the delivery reconcile's leased pass with no delivery settings row (delivery.Reconcile.WithCIResults): its check of the App's installations and its read of the CI-results run an event missed (delivery.CIResults.Read)", delivery.CIResultsRepairCaller, func(t *testing.T) {
-			repairDatabase := storetest.Open(t)
-			if _, err := repairDatabase.Pool.Exec(t.Context(), `
+		{"ci_results_catchup", "the CI-results catch-up of the delivery reconcile's leased pass with no delivery settings row: its listing of the CI-results runs of a range an operator requested (ci_results_catchups) and its read of the run in it no read is recorded of (delivery.CIResults.Read)", delivery.CIResultsCatchUpCaller, func(t *testing.T) {
+			catchUpDatabase := storetest.Open(t)
+			if _, err := catchUpDatabase.Pool.Exec(t.Context(), `
 				insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', $1)`, ciResultsRepo); err != nil {
-				t.Fatalf("seed the project whose default repository the repair reads: %v", err)
+				t.Fatalf("seed the project whose default repository the catch-up reads: %v", err)
 			}
-			repairCallers, err := repairDatabase.Pool.Leases()
+			if _, err := catchUpDatabase.Pool.Exec(t.Context(), `
+				insert into ci_results_catchups (repo, since, until) values ($1, now() - interval '1 day', now())`, ciResultsRepo); err != nil {
+				t.Fatalf("request a catch-up of the repository's last day of CI-results runs: %v", err)
+			}
+			catchUpCallers, err := catchUpDatabase.Pool.Leases()
 			if err != nil {
 				t.Fatalf("open the lease pool of the row's database: %v", err)
 			}
-			repairLeases, err := repairCallers.For("delivery reconcile")
+			catchUpLeases, err := catchUpCallers.For("delivery reconcile")
 			if err != nil {
 				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
 			}
-			leasedPass(t, "the delivery reconcile with the CI-results repair", func(ctx context.Context, record githubreads.Recorder) {
-				delivery.NewReconcile(repairDatabase.Pool, appCtx.GitHub(), broker, attributor).
-					WithCIResults(delivery.NewCIResultsRepair(repairDatabase.Pool, appCtx.GitHub())).
-					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, repairLeases)
+			leasedPass(t, "the delivery reconcile with a CI-results catch-up request", func(ctx context.Context, record githubreads.Recorder) {
+				delivery.NewReconcile(catchUpDatabase.Pool, appCtx.GitHub(), broker, attributor).
+					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, catchUpLeases)
 			})
 			download := fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", ciResultsRepo, ciResultsArtifact)
 			if !ciResults.saw(download) {
-				t.Fatalf("the repair's read of CI-results run %d asked for no download of its report (%s)", ciResultsScheduledRun, download)
+				t.Fatalf("the catch-up's read of CI-results run %d asked for no download of its report (%s)", ciResultsScheduledRun, download)
 			}
 		}},
 		{"ci_repair", "the CI repair step's pass (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairCaller, func(t *testing.T) {
@@ -810,9 +813,6 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
 	}
 	repo := "/repos/" + ciResultsRepo
-	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}", func(w http.ResponseWriter, r *http.Request) {
-		encode(w, map[string]any{"path": r.PathValue("file"), "state": "active"})
-	})
 	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
 		listed, total := []any{}, 0
 		if r.PathValue("file") == contracts.CIResultsPath {
@@ -822,6 +822,11 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 			}
 		}
 		encode(w, map[string]any{"total_count": total, "workflow_runs": listed})
+	})
+	g.mux.HandleFunc("GET "+repo+"/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		caller := "name: not the caller of ci-results.yaml\n"
+		encode(w, map[string]any{"type": "file", "path": r.PathValue("path"), "size": len(caller), "encoding": "base64",
+			"content": base64.StdEncoding.EncodeToString([]byte(caller))})
 	})
 	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		held, ok := runs[r.PathValue("id")]

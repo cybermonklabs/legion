@@ -61,7 +61,8 @@ var (
 // Path, Status, Repository and ReferencedWorkflows are what a CI-results reader holds a run to:
 // GitHub's path (the workflow file the run is of, .github/workflows/<file>), its status (queued,
 // in_progress, completed, ...), repository.full_name, and every reusable workflow the run called,
-// in GitHub's order.
+// in GitHub's order. UpdatedAt is GitHub's updated_at, which each attempt of the run moves: a
+// re-run keeps the run's CreatedAt and moves its UpdatedAt and StartedAt.
 type FetchedRun struct {
 	RunID               int64
 	RunAttempt          *int
@@ -69,6 +70,7 @@ type FetchedRun struct {
 	HeadCommitAt        time.Time
 	StartedAt           time.Time
 	CreatedAt           time.Time
+	UpdatedAt           time.Time
 	CompletedAt         *time.Time
 	Conclusion          *string
 	PRNumber            *int
@@ -173,6 +175,7 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		HeadSHA:             item.HeadSHA,
 		StartedAt:           item.CreatedAt,
 		CreatedAt:           item.CreatedAt,
+		UpdatedAt:           item.UpdatedAt,
 		Conclusion:          item.Conclusion,
 		URL:                 item.HTMLURL,
 		HeadBranch:          nonEmpty(item.HeadBranch),
@@ -247,8 +250,23 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 // pages wait between their tries on the real clock (pageRetry): the merge bot's shadow read, its
 // one caller, passes none.
 func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
+	var runs []FetchedRun
+	err := walkWholeWorkflowRuns(ctx, clock.Real(), client, owner, repo, workflowPath, event, since, until, githubapp.WorkflowRunsPageSize, func(_ time.Time, window []FetchedRun) error {
+		runs = append(runs, window...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
+func walkWholeWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time, perPage int, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
-	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), nil, owner, repo, workflowPath, event, githubResultCap, githubapp.WorkflowRunsPageSize)
+	if event == "" {
+		scope = fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
+	}
+	windows := workflowRunsWindows(ctx, client, pageRetry(waits), nil, owner, repo, workflowPath, event, githubResultCap, perPage)
 	named := 0
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		fetch, first := windows(since, until), true
@@ -260,19 +278,13 @@ func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner,
 			return runs, total, err
 		}
 	}
-	var runs []FetchedRun
-	err := walkWindowed(since, until, scope, githubResultCap, newFetcher, func(windowUntil time.Time, window []FetchedRun) error {
+	return walkWindowed(since, until, scope, githubResultCap, newFetcher, func(windowUntil time.Time, window []FetchedRun) error {
 		if len(window) < named {
 			return fmt.Errorf("%s: GitHub's listing of the window ending %s ended at %d of the %d runs it named",
 				scope, formatWindowBound(windowUntil), len(window), named)
 		}
-		runs = append(runs, window...)
-		return nil
+		return visit(windowUntil, window)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return runs, nil
 }
 
 func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, beforePage func() error, owner, repo, workflowPath, event string, maxRuns, perPage int) func(since, until time.Time) func() ([]FetchedRun, int, error) {

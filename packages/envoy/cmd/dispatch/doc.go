@@ -194,15 +194,11 @@
 // Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
 // stops the sweep.
 //
-// The delivery reconcile's CI-results repair reports a token lookup failure, a run listing or read
-// it cannot complete, including an oversized response. The App coverage check logs missing project
-// defaults in repositories_without_app and notes a failure on the delivery reconcile's attempt.
-// That check does not include repositories named only by an issue.
-// After a completed coverage check, it waits at least delivery.AppCheckInterval before checking again.
-//
-// A failed REST status read counts, including HTTP 403, 404, 422 and 5xx, a transport or decode error,
-// or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at
-// its start. A read cut short by the pass deadline does not count.
+// The delivery reconcile's CI-results catch-up reports a listing of a requested range of CI-results
+// runs, or a read of a run in it, that it cannot complete, including an oversized response, a
+// failed REST status read (HTTP 403, 422 and 5xx, a transport or decode error) and a rate limit
+// that stops it. A 404 for a listing or a read is no failure: the workflow or the run is not
+// there. A read cut short by the end of the pass does not count.
 //
 // Architecture import reports a failure during token resolution, Ref, Dir or DirFiles. Examples
 // are a missing installation, missing Contents permission or a missing branch. A note rejected for

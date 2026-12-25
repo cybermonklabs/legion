@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
@@ -113,31 +114,61 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	return in
 }
 
+// CountLostEnvelopes counts each owed envelope the intake cannot save, and acknowledges, in
+// registry's envoy_dispatch_delivery_envelopes_lost_total with the reason unsaved, the counter the
+// delivery reconcile counts the owed envelopes it expires in (Reconcile.CountLostEnvelopes).
+// StartIntakes sets it from WithLostEnvelopeCount. Without either the intake counts none.
+func (in *Intake) CountLostEnvelopes(registry *metrics.Registry) *Intake {
+	in.tuning.lostEnvelopes = lostEnvelopesCounter(registry)
+	return in
+}
+
 func (in *Intake) recordTipCreateGap(ctx context.Context) error {
-	if len(in.windowRepos) == 0 {
-		return nil
+	catchUps, err := in.recordDurableLoss(ctx, ciResultsLossDurableAtTip, true, func(tx windowDB) error {
+		_, err := tx.Exec(ctx, `
+			insert into merge_window_event_gaps (repo, reason, recorded_at)
+			select null, $1, clock_timestamp() where exists (select from merge_window_event_positions)`,
+			"the delivery durable was created at the stream's next message with no start of its own")
+		return err
+	})
+	if err == nil && catchUps > 0 {
+		in.windowLog().Warn("dispatch delivery: the delivery durable is created at the stream's next message; requested a CI-results catch-up of each default repository a CI-results read is recorded of",
+			"ci_results_catchups", catchUps)
 	}
-	_, err := in.pool.Exec(ctx, `
-		insert into merge_window_event_gaps (repo, reason, recorded_at)
-		select null, $1, clock_timestamp() where exists (select from merge_window_event_positions)`,
-		"the delivery durable was created at the stream's next message with no start of its own")
 	return err
 }
 
 const windowMissedGapWait = 10 * time.Second
 
 func (in *Intake) recordMissedGap(missed, after, at uint64) {
-	if len(in.windowRepos) == 0 {
-		return
-	}
 	reason := fmt.Sprintf("the delivery durable lost %d messages its filters held between stream sequences %d and %d: a purge, an expiry or a loss", missed, after, at)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), windowMissedGapWait)
 		defer cancel()
-		err := recordWindowGap(ctx, in.pool, "", reason)
-		in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; each merge window repository owes a cold start",
-			"missed", missed, "after", after, "at", at, "gap_recorded", err == nil, "error", err)
+		catchUps, err := in.recordDurableLoss(ctx, ciResultsLossMessagesLost, false, func(tx windowDB) error {
+			return recordWindowGap(ctx, tx, "", reason)
+		})
+		in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; each merge window repository owes a cold start, and each default repository a CI-results catch-up",
+			"missed", missed, "after", after, "at", at, "gap_recorded", err == nil, "ci_results_catchups", catchUps, "error", err)
 	}()
+}
+
+func (in *Intake) recordDurableLoss(ctx context.Context, reason string, readBefore bool, windowGap func(tx windowDB) error) (int64, error) {
+	tx, err := in.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	catchUps, err := oweCIResultsCatchUps(ctx, tx, reason, nil, "", readBefore)
+	if err != nil {
+		return 0, err
+	}
+	if len(in.windowRepos) > 0 {
+		if err := windowGap(tx); err != nil {
+			return 0, err
+		}
+	}
+	return catchUps, tx.Commit(ctx)
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
@@ -329,11 +360,13 @@ var (
 	errTimelineNotStored  = errors.New("delivery timeline row not stored")
 	errWorkflowRunID      = errors.New("workflow envelope: malformed run_id")
 	errDeployNotInstalled = fmt.Errorf("%w: the App is not installed on the deploy repository", errTimelineNotStored)
+	errCIResultsNotRead   = fmt.Errorf("%w: the CI-results run was not read", errTimelineNotStored)
+	errCIResultsPending   = fmt.Errorf("%w: the CI-results run is not completed at GitHub", errTimelineNotStored)
 )
 
 func timelineFinal(err error) bool {
 	return errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound)
+		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound) || errors.Is(err, errOwedCIResultsFinal)
 }
 
 func timelineRetry(err error) error {
@@ -356,36 +389,47 @@ func deployTimelineRetry(err error, repoFull string, settings DeliverySettings) 
 }
 
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
-	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
+	read, project, key, taken, err := readCIResultsEnvelope(ctx, in.pool, in.ciResults, payload)
+	if !taken {
 		return false, nil
+	}
+	if err == nil && (read.Outcome == specresults.ReadRecorded || read.Outcome == specresults.ReadRefused) {
+		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", key.Repository, "run_id", key.RunID, "attempt", key.Attempt,
+			"project", project, "outcome", read.Outcome, "results", read.Results, "code", read.Code)
+	}
+	return true, err
+}
+
+func readCIResultsEnvelope(ctx context.Context, pool *store.Pool, reader *CIResults, payload map[string]string) (read CIRunRead, project string, key specresults.RunKey, taken bool, err error) {
+	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
+		return CIRunRead{}, "", key, false, nil
 	}
 	repository := payload["repo"]
-	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, repository)
+	projects, err := specresults.DefaultRepositoryProjects(ctx, pool, repository)
 	if err != nil {
-		return true, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
+		return CIRunRead{}, "", key, true, fmt.Errorf("%w: CI-results run %s of %s: %w", errCIResultsNotRead, payload["run_id"], repository, err)
 	}
 	if len(projects) == 0 {
-		return false, nil
+		return CIRunRead{}, "", key, false, nil
 	}
 	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
 	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
+		return CIRunRead{}, "", key, true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
 	}
 	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
 	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
+		return CIRunRead{}, "", key, true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
 	}
-	read, err := in.ciResults.Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
+	project, key = projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt}
+	read, err = reader.Read(ctx, project, key)
 	switch {
-	case err != nil:
-		return true, err
-	case read.Outcome == CIRunPending:
-		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
-	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
-		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
-			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
+	case err == nil && read.Outcome == CIRunPending:
+		err = fmt.Errorf("%w: CI-results run %d attempt %d of %s, so its read is pending; the delivery reconcile's replay of owed envelopes reads it again", errCIResultsPending, runID, attempt, repository)
+	case err == nil, errors.Is(err, ErrRunNotFound), errors.Is(err, githubapp.ErrNoInstallation), errors.Is(err, ErrAttemptNotLatest):
+	default:
+		err = fmt.Errorf("%w: %w", errCIResultsNotRead, err)
 	}
-	return true, nil
+	return read, project, key, true, err
 }
 
 var errMalformedPayload = errors.New("malformed envelope payload")

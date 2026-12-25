@@ -13,8 +13,10 @@ import (
 
 // Reader reads the views whose numbers Dispatch shows, as the read login (Config.Read), a user of
 // the role legion_dispatch_reader: Dispatch computes no flow number of its own, so each number its
-// board and its Delivery and Pipeline pages show is a column of one of these reads. Each read is
-// one project's, for one viewer (Scope), and reads its view by the sort key of the table under it.
+// board and its Delivery and Pipeline pages show is a column of one of these reads. Each such read
+// is one project's, for one viewer (Scope), and reads its view by the sort key of the table under
+// it. It also reads, for no viewer, the CI-results runs the delivery reconcile's missing-run check
+// holds Dispatch's reads to (CIResultsRuns).
 type Reader struct{ client *Client }
 
 // NewReader is a reader of the deployment's store as its read login, or nil where the deployment

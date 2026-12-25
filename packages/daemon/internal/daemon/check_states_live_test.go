@@ -189,8 +189,9 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}
+	r.requestCIResultsCatchUp()
 	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub was sent the CI-results repair's listing of the CI-results runs")
+	r.note("the stand-in of GitHub was sent the CI-results catch-up's listing of the CI-results runs")
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
@@ -232,6 +233,14 @@ func (r *statesProof) backfill(assertion string) string {
 		r.fail(assertion, "envoy-dispatch ci-backfill --steady-hour %s ended %v:\n%s", statesBackfillReading, err, output)
 	}
 	return string(output)
+}
+
+func (r *statesProof) requestCIResultsCatchUp() {
+	r.t.Helper()
+	if _, err := r.dispatchDB.Exec(context.Background(),
+		`insert into ci_results_catchups (repo, since, until) values ($1, now() - interval '1 hour', now())`, r.cases[0].Repo); err != nil {
+		r.t.Fatalf("request a CI-results catch-up of %s: %v", r.cases[0].Repo, err)
+	}
 }
 
 func (r *statesProof) setUpDispatch() {

@@ -90,9 +90,14 @@ func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
 // production does, through Repair. No production caller builds it.
 func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
 
-// WithEventFeed has the repair pass read the stream at its start and the delivery durable when
-// it records a repository. A bounded repair can advance read_at only if the durable counts as
-// caught up (caughtUp). With no feed, every pass reads each repository whole, as Pass does.
+// WithEventFeed has the repair pass read the stream at its start and the delivery durable when it
+// records a repository. A stream whose identity changed since the pass before is recorded as a gap
+// of every repository and a CI-results catch-up of each default repository (reason
+// stream_recreated). A bounded repair can advance read_at only if the durable counts as caught up
+// (caughtUp). With no feed, every pass reads each repository whole, as Pass does. Messages that
+// expire from the stream before the durable reads them are found by the delivery reconcile's
+// missing-run check (CIResultsMissingRunWait), which reads the event store and needs no merge
+// window.
 func (r *WindowReconcile) WithEventFeed(feed WindowEventFeed) *WindowReconcile {
 	r.events = feed
 	return r
@@ -239,19 +244,42 @@ func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsT
 	case err != nil:
 		return nil, stream, err
 	}
+	var gap string
 	if stored != nil && *stored != "" && stream.ID != "" && *stored != stream.ID {
-		gap := fmt.Sprintf("the stream %s was created again (identity %s, before %s)", consumernames.NotificationStream, stream.ID, *stored)
-		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start", "gap", gap)
-		if err := recordWindowGap(ctx, r.pool, "", gap); err != nil {
-			return nil, stream, err
-		}
+		gap = fmt.Sprintf("the stream %s was created again (identity %s, before %s)", consumernames.NotificationStream, stream.ID, *stored)
 	}
-	if _, err := r.pool.Exec(ctx, `
-		insert into merge_window_event_stream (stream, stream_id) values ($1, $2)
-		on conflict (stream) do update set stream_id = excluded.stream_id`, consumernames.NotificationStream, stream.ID); err != nil {
+	catchUps, err := r.recordStreamEvents(ctx, stream.ID, gap)
+	if err != nil {
 		return nil, stream, err
 	}
+	if gap != "" {
+		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start, and each default repository a CI-results catch-up",
+			"gap", gap, "reason", ciResultsLossStreamRecreated, "ci_results_catchups", catchUps)
+	}
 	return &windowEventsThrough{at: at, seq: stream.LastSeq}, stream, nil
+}
+
+func (r *WindowReconcile) recordStreamEvents(ctx context.Context, id, gap string) (int64, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var catchUps int64
+	if gap != "" {
+		if err := recordWindowGap(ctx, tx, "", gap); err != nil {
+			return 0, err
+		}
+		if catchUps, err = oweCIResultsCatchUps(ctx, tx, ciResultsLossStreamRecreated, nil, "", false); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into merge_window_event_stream (stream, stream_id) values ($1, $2)
+		on conflict (stream) do update set stream_id = excluded.stream_id`, consumernames.NotificationStream, id); err != nil {
+		return 0, err
+	}
+	return catchUps, tx.Commit(ctx)
 }
 
 func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windowEventsThrough, stream WindowStream) (bool, error) {
@@ -271,10 +299,15 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 	outage := !caughtUp && caughtUpAt != nil && stream.MaxAge > windowGapAgeMargin && through.at.Sub(*caughtUpAt) >= stream.MaxAge-windowGapAgeMargin
 	if outage {
 		gap := fmt.Sprintf("the delivery durable has not been caught up since %s, within %s of the stream's MaxAge %s", caughtUpAt.UTC().Format(time.RFC3339), windowGapAgeMargin, stream.MaxAge)
-		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start", "gap", gap)
 		if err := recordWindowGap(ctx, tx, "", gap); err != nil {
 			return caughtUp, err
 		}
+		catchUps, err := oweCIResultsCatchUps(ctx, tx, ciResultsLossDurableBehind, nil, "", false)
+		if err != nil {
+			return caughtUp, err
+		}
+		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start, and each default repository a CI-results catch-up",
+			"gap", gap, "ci_results_catchups", catchUps)
 	}
 	if _, err := tx.Exec(ctx, `
 		update merge_window_event_stream set caught_up_at = case when $2 then $3::timestamptz when $4 then null else caught_up_at end
