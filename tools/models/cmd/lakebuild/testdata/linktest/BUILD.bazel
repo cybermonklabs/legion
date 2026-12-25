@@ -58,7 +58,7 @@ sh_test(
         "--run",
         "^TestTheGoCopyAgreesWithTheLinkedLean$$",
         "--baseline",
-        "$(rootpath :linktest_baseline)",
+        "$(rootpath :linktest_fault_go-answer-off-by-one)",
     ] + ["$(rootpath %s)" % binary for binary in _FAULTS.values()],
     data = [
         ":linktest_baseline",
