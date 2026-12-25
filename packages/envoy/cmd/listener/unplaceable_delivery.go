@@ -154,7 +154,8 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
-	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
+	wakes := cfg.handoff.wakeStore()
+	err := wakes.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -166,14 +167,14 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered < consumerMaxDeliver {
-		cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
+	if message.canRetryWake() {
+		cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
 		sendAgentMessageBack(cfg, message, item, sessionID)
 		return
 	}
+	wakes.unrecorded(wakeKindAgent)
 	cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 		slog.String("error", err.Error()))
-	message.finalize(false)
 }
 
 func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, readErr error) {

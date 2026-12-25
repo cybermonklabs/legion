@@ -121,7 +121,15 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+	grant.Publish = append(grant.Publish, owedWakeGrant()...)
 	return grant
+}
+
+// A wake-publishing listener of the listener family holds this beside the listener grant: the
+// private wake lanes, where it stores the copy of a project ENVOY_PRIVATE_WAKE_PROJECTS names, and the
+// owed-wake bucket, whose records it publishes.
+func owedWakeGrant() []string {
+	return append([]string{bus.PrivateLegionWakeSubjects}, KVWrite(bus.OwedWakeBucket)...)
 }
 
 // migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
@@ -146,7 +154,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 
 // Edge is the grant of an edge listener's own NATS user as machine machineID, serving projects:
 // the listener that serves an outside person's sessions, which no session and no other listener
-// shares. It is Listener's set with these changes and no other. machineID must be an id
+// shares. It is Listener's set with these changes and no other: it holds no private wake lane
+// (bus.PrivateLegionWakeSubjects) and no call of the owed-wake bucket (bus.OwedWakeBucket), since an
+// edge publishes no Legion wake and a listener publishes what that bucket's records name. machineID must be an id
 // MachineIDToken and bus.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's machine id
 // is read: a dotted id among them, which the grant's names spell as one token
 // (bus.ListenerSpelling). projects must be a non-empty list oauthwire.ValidProjects takes, as
@@ -311,10 +321,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     notification stream's own consumers.
 //   - Today's agent, relay and resume subjects name no project, so it can publish on any
 //     session's, and a consumer on any filter reads any stored message.
-//   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
-//     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
-//     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
-//     consumer a session's messages come from in the fresh naming mode, and its repair claims'
+//   - Its KV calls write every record of bus.ListenerBuckets, but none of the owed-wake bucket.
+//     Its selection bucket writes (edgeSelectionWrites) name the consumer a session's messages
+//     come from in the fresh naming mode, and its repair claims'
 //     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
 //     above, which already create, update and delete any session's consumer.
 func Edge(machineID string, projects []string) (Permissions, error) {
@@ -330,7 +339,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	if err := oauthwire.ValidProjects(projects); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
 	}
-	removed := []string{bus.NotificationTopicPrefix + ">"}
+	removed := append([]string{bus.NotificationTopicPrefix + ">"}, owedWakeGrant()...)
 	for _, bucket := range bus.ListenerBuckets() {
 		removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
 	}
@@ -535,7 +544,8 @@ func DispatchReservedDurables() []string {
 // also runs the passes of the takeover records, and a pass writes its record again on the takeover
 // lane (cmd/listener/role_takeover.go). It also reports role, agent and followed-topic wakes on
 // the shared wake subject (bus.LegionWakeTopic) and on each known project's
-// (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
+// (contracts.LegionWakeSubject), or on its private lane where ENVOY_PRIVATE_WAKE_PROJECTS names the
+// project (bus.PrivateLegionWakeSubjects), and its listener_ready on the shared one alone
 // (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
@@ -597,6 +607,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	publish = append(publish, owedWakeGrant()...)
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

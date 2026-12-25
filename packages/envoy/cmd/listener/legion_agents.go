@@ -328,6 +328,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				writeLegionAgentError(w, err)
 				return
 			}
+			d.handoff.entriesLanded(stored)
 			writeJSON(w, http.StatusOK, stored)
 		default:
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -448,6 +449,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 				writeLegionAgentError(w, err)
 				return
 			}
+			d.handoff.entriesLanded(stored...)
 			writeJSON(w, http.StatusOK, listenerwire.LegionAgentBatch{Entries: stored})
 		default:
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

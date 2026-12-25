@@ -37,7 +37,7 @@ const (
 	dualNoEntrySeries    = `envoy_listener_wakes_without_project_total{kind="agent_message",cause="no_entry"} `
 )
 
-var dualReportStoredLines = []string{"legion wake report published", "legion wake report was already stored"}
+var dualReportSettledLines = []string{"legion wake report published", "legion wake report was already stored", "legion wake report kept owed"}
 
 func TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject(t *testing.T) {
 	t.Parallel()
@@ -280,15 +280,15 @@ func (l dualListener) wakesStored(m dualMessage) int {
 
 func (l dualListener) awaitRouteReport(t *testing.T, m dualMessage) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("listener %s's line that the report its send route raised for %s is stored", l.machineID, m.session), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("listener %s's line that the report its send route raised for %s was published or recorded", l.machineID, m.session), func() (string, bool) {
 		reports := 0
-		for _, name := range dualReportStoredLines {
+		for _, name := range dualReportSettledLines {
 			reports += countRecords(l.listenerProcess, name, func(record map[string]any) bool {
 				return record["kind"] == wakeKindAgent && record["session"] == m.session
 			})
 		}
 		judged := l.wakesStored(m)
-		return fmt.Sprintf("%d stored reports of the wake of %s, %d of them its durable's", reports, m.session, judged), reports > judged
+		return fmt.Sprintf("%d settled reports of the wake of %s, %d of them its durable's", reports, m.session, judged), reports > judged
 	})
 }
 

@@ -46,6 +46,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
 		clock: heldToTheGiveUp(t),
 	}
+	openOwedWakes(t, harness.config.handoff)
 	harness.config.handoffGiveUpClock = heldToTheGiveUp(t)
 	if err := server.Reload(t, sessionDirectGetDenied(deny...)); err != nil {
 		t.Fatalf("leave the session bucket's direct gets out of the grant: %v", err)

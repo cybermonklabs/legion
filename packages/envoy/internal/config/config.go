@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -31,6 +33,7 @@ type Service struct {
 	ConsumerNames            consumernames.Mode
 	HostListener             bool
 	EdgeProjects             []string
+	PrivateWakeProjects      []string
 	ProfileAddress           string
 	RelayLog                 bool
 }
@@ -138,6 +141,17 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
+	privateWakeProjects, err := parsePrivateWakeProjects(getenv(PrivateWakeProjectsEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
+	if len(privateWakeProjects) > 0 && len(edgeProjects) > 0 {
+		return Service{}, fmt.Errorf("%s is set beside %s: an edge listener publishes no Legion wake, so unset it", PrivateWakeProjectsEnvVar, EdgeProjectsEnvVar)
+	}
+	if len(privateWakeProjects) > 0 && hostListener {
+		return Service{}, fmt.Errorf("%s is set beside %s=%s: a host's listener connects as the user its sessions share, which may not publish a private wake lane, so unset it",
+			PrivateWakeProjectsEnvVar, bus.ListenerRoleEnvVar, bus.ListenerRoleHost)
+	}
 	if allowMsgTTL && (hostListener || len(edgeProjects) != 0) {
 		return Service{}, fmt.Errorf("%s=true requires a shared stream-owning listener", bus.NotificationsAllowMsgTTLEnvVar)
 	}
@@ -167,6 +181,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		ConsumerNames:            consumerNames,
 		HostListener:             hostListener,
 		EdgeProjects:             edgeProjects,
+		PrivateWakeProjects:      privateWakeProjects,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
 	}, nil
@@ -240,6 +255,35 @@ func parseEdgeProjects(raw string) ([]string, error) {
 	}
 	if raw != "" && len(projects) == 0 {
 		return nil, fmt.Errorf("%s=%q names no project: set it to the project keys the edge listener serves, or to the empty string for a listener that is no edge", EdgeProjectsEnvVar, raw)
+	}
+	return projects, nil
+}
+
+// PrivateWakeProjectsEnvVar names the projects whose Legion wakes the listener publishes on their
+// private lane alone (Service.PrivateWakeProjects). A project goes on this list only once its
+// daemon reads that lane; the wakes of every other project keep their public project lane.
+const PrivateWakeProjectsEnvVar = "ENVOY_PRIVATE_WAKE_PROJECTS"
+
+var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
+func parsePrivateWakeProjects(raw string) ([]string, error) {
+	projects := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	if len(projects) == 0 {
+		if strings.TrimSpace(raw) != "" {
+			return nil, fmt.Errorf("%s=%q names no project: set it to project keys, or leave it empty for none", PrivateWakeProjectsEnvVar, raw)
+		}
+		return nil, nil
+	}
+	for _, key := range projects {
+		if !projectKey.MatchString(key) {
+			return nil, fmt.Errorf("%s: %q is not a project key: %s", PrivateWakeProjectsEnvVar, key, contracts.ProjectKeyRule)
+		}
+	}
+	slices.Sort(projects)
+	for i := 1; i < len(projects); i++ {
+		if projects[i] == projects[i-1] {
+			return nil, fmt.Errorf("%s names %s twice", PrivateWakeProjectsEnvVar, projects[i])
+		}
 	}
 	return projects, nil
 }

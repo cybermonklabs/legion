@@ -472,3 +472,49 @@ func TestEdgeProjectsRefuseMoreKeysThanATokenCarries(t *testing.T) {
 		t.Fatalf("sixteen keys: EdgeProjects %q, error %v; want all sixteen", service.EdgeProjects, err)
 	}
 }
+
+func TestPrivateWakeProjectsAreOffUnlessNamedAndRefusedNamingTheVariable(t *testing.T) {
+	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	fixtureenv.Unset(t, PrivateWakeProjectsEnvVar)
+	fixtureenv.Unset(t, bus.ListenerRoleEnvVar)
+	if service, err := Load(9020); err != nil || service.PrivateWakeProjects != nil {
+		t.Fatalf("%s unset: PrivateWakeProjects %q, error %v; want none", PrivateWakeProjectsEnvVar, service.PrivateWakeProjects, err)
+	}
+	for _, tc := range []struct {
+		value string
+		want  []string
+	}{
+		{"", nil},
+		{"PRIV", []string{"PRIV"}},
+		{"PRIV, VAULT", []string{"PRIV", "VAULT"}},
+		{"VAULT PRIV", []string{"PRIV", "VAULT"}},
+	} {
+		t.Setenv(PrivateWakeProjectsEnvVar, tc.value)
+		service, err := Load(9020)
+		if err != nil || !slices.Equal(service.PrivateWakeProjects, tc.want) {
+			t.Errorf("%s=%q: PrivateWakeProjects %q, error %v; want %q", PrivateWakeProjectsEnvVar, tc.value, service.PrivateWakeProjects, err, tc.want)
+		}
+	}
+	for _, value := range []string{"priv", "PRIV,PRIV", "PRIV.X", "P", ",", " , "} {
+		t.Setenv(PrivateWakeProjectsEnvVar, value)
+		if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), PrivateWakeProjectsEnvVar) {
+			t.Errorf("%s=%q: error %v, want a refusal naming %s", PrivateWakeProjectsEnvVar, value, err, PrivateWakeProjectsEnvVar)
+		}
+	}
+	t.Setenv(PrivateWakeProjectsEnvVar, "PRIV")
+	t.Setenv(EdgeProjectsEnvVar, "PRIV")
+	if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), PrivateWakeProjectsEnvVar) || !strings.Contains(err.Error(), EdgeProjectsEnvVar) {
+		t.Errorf("%s beside %s: error %v, want a refusal naming both", PrivateWakeProjectsEnvVar, EdgeProjectsEnvVar, err)
+	}
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	t.Setenv(bus.ListenerRoleEnvVar, bus.ListenerRoleHost)
+	if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), PrivateWakeProjectsEnvVar) || !strings.Contains(err.Error(), bus.ListenerRoleEnvVar) {
+		t.Errorf("%s beside %s=%s: error %v, want a refusal naming both", PrivateWakeProjectsEnvVar, bus.ListenerRoleEnvVar, bus.ListenerRoleHost, err)
+	}
+	fixtureenv.Unset(t, PrivateWakeProjectsEnvVar)
+	if _, err := Load(9020); err != nil {
+		t.Errorf("control: %s=%s with no %s: error %v, want none", bus.ListenerRoleEnvVar, bus.ListenerRoleHost, PrivateWakeProjectsEnvVar, err)
+	}
+}

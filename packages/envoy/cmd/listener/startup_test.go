@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
@@ -710,7 +711,8 @@ func bucketGrant(bucket string) []string {
 
 func grantBeforeKnownSessions() []string {
 	grant := append(listenerGrantBeforeSessionConsumers(), bucketGrant(bus.LegionAgentBucket)...)
-	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
+	grant = append(grant, bucketGrant(bus.DPoPProofBucket)...)
+	return append(grant, natsgrant.KVWrite(bus.OwedWakeBucket)...)
 }
 
 const v1OpenWithoutTheBucket = 9000

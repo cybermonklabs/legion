@@ -70,6 +70,9 @@ const (
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
 	LegionAgentBucket = "legion_agents"
+	// OwedWakeBucket holds one Legion wake obligation per target, kind and topic until
+	// publication or the notification stream's maximum age.
+	OwedWakeBucket = "envoy_owed_wakes"
 	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent, keyed by
 	// the proof's 'jti' and target URI, so a captured proof presented a second time inside its
 	// acceptance window is refused by whichever listener of a deployment receives it
@@ -275,7 +278,8 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
 // the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
+// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
 // under notifications.legion.>, which the stream already carries, so it is retained with no stream
 // change and no new grant. Only the listener sees these, and it does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a

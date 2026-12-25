@@ -467,10 +467,17 @@ its CI-lane publishes alike.
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
 session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
-no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, as
-every set built on the listener grant does, since an edge listener publishes none of them. Its
-publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
-lane refused if the list grows.
+no other. Its publish deny refuses Dispatch's lane, GitHub's lane and the CI lane, as every set
+built on the listener grant does, since an edge listener publishes none of them; its publish list
+names none of them, and the deny keeps each refused if the list grows. The list holds no private
+wake lane (`private.*.notifications.legion.*.wake`) and no call of the owed-wake bucket
+(`envoy_owed_wakes`), whose records a shared listener publishes as Legion wakes.
+`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions` and
+`DispatchPermissions`, and so the auth service's `listener`, `webhook-listener` and `dispatch`
+kinds, publish that lane, where the wake publisher stores the wake of a project
+`ENVOY_PRIVATE_WAKE_PROJECTS` names, and write that bucket (`natsgrant.KVWrite`), where it keeps the
+wakes it owes; `HostPermissions` holds neither, so a host's listener refuses that setting at its
+start.
 It holds none of the subjects of the listener state, refusal-history or last-seen buckets
 (`envoy_listener`, `envoy_refusals`, `envoy_last_seen`), and not the merge-state bucket's
 purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
@@ -608,8 +615,9 @@ What the lists do not hold back:
   filter, and that entry covers one token past the prefix, not `>`.
 - Today's agent, relay and resume subjects name no project, so an edge listener can publish on
   any session's.
-- Its key-value calls write every record of the eight listener buckets: interests, roles,
-  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. They include a
+- Its key-value calls write every record of the eight listener buckets (interests, roles,
+  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs), and none of the
+  owed-wake bucket. They include a
   consumer on each bucket's stream, which does not carry the notification subjects, so such a
   consumer can deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept,
   resume and
@@ -716,6 +724,9 @@ user that could would write a whole record, a floor and the stream's id, which
 while it was away. The listener sets and `HostPermissions` keep the lane. This set keeps the kept
 lane, `notifications.envoy.kept.>`, and the wake subjects, `notifications.legion.wake` and each
 project's `notifications.legion.<project>.wake`, since this user publishes them.
+It also publishes each private project's lane, `private.*.notifications.legion.*.wake`, where the
+listener beside `envoy-dispatch` stores the project copy of a wake for a project that
+`ENVOY_PRIVATE_WAKE_PROJECTS` names.
 The outbox keeps a role route's copy on the kept lane.
 The listener beside `envoy-dispatch` keeps a role message with no holder there and moves the kept
 lane's drain cursors.

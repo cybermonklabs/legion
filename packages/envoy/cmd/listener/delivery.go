@@ -172,6 +172,10 @@ func (message deliveryMessage) storedSeq() uint64 {
 	return message.metadata.Sequence.Stream
 }
 
+func (message deliveryMessage) canRetryWake() bool {
+	return message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+}
+
 func (message deliveryMessage) finalize(retry bool) {
 	if message.mode != durableDelivery {
 		return
@@ -777,8 +781,10 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	if reportFollowedWakes(cfg, message, item, items) {
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		if message.canRetryWake() {
+			cfg.messagesNAKed.Inc()
+			message.finalize(true)
+		}
 		return
 	}
 	if len(items) == 0 {

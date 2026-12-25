@@ -1349,7 +1349,26 @@ func main() {
 
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		privateWakes, err := newPrivateWakeLanes(cfg.PrivateWakeProjects)
+		if err != nil {
+			logger.Error("the private wake lanes of "+config.PrivateWakeProjectsEnvVar+" refused", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		if len(privateWakes) > 0 {
+			logger.Info("listener stores these projects' Legion wakes on their private lanes alone, not on "+bus.LegionWakeTopic+" or their public project lanes",
+				slog.Any("projects", cfg.PrivateWakeProjects))
+		}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger,
+			privateWakes: privateWakes, sharedOnly: cfg.HostListener,
+			owedWakes: newOwedWakesCounter(met), owedRetried: newOwedRetriesCounter(met), wakesLost: newWakesLostCounter(met), owedGauge: newOwedWakesGauge(met)}
+		if !cfg.HostListener {
+			handoff.landed = make(chan string, owedWakeHints)
+			if err := handoff.openOwedRecords(context.Background(), cfg.NATSReplicas); err != nil {
+				logger.Error("wake publisher refuses the start", slog.String("error", err.Error()))
+				client.Conn.Close()
+				os.Exit(1)
+			}
+		}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
@@ -1620,6 +1639,10 @@ func main() {
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
 
+	if handoff != nil && handoff.owedStore != nil {
+		kvLoopsDone = append(kvLoopsDone, startOwedWakes(kvLoopsCtx, handoff, owedWakeSweep))
+	}
+
 	if repositories != nil {
 		edgeDone := make(chan struct{})
 		go func() {
@@ -1655,7 +1678,7 @@ func main() {
 	}
 
 	if edge == nil {
-		startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
+		handoff.wakeStore().startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
 	}
 
 	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)

@@ -350,12 +350,14 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 		return strings.HasPrefix(subject, "notifications.dispatch.")
 	})
 	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name:      bus.Stream,
-		Subjects:  append(subjects, olderIssues),
-		Retention: natsgo.LimitsPolicy,
-		Discard:   natsgo.DiscardNew,
-		Storage:   natsgo.FileStorage,
-		Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
+		Name:       bus.Stream,
+		Subjects:   append(subjects, olderIssues),
+		Retention:  natsgo.LimitsPolicy,
+		MaxAge:     testNotificationRetention,
+		Duplicates: testNotificationRetention,
+		Discard:    natsgo.DiscardNew,
+		Storage:    natsgo.FileStorage,
+		Metadata:   map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
 	}); err != nil {
 		t.Fatalf("the older build creates %s: %v", bus.Stream, err)
 	}

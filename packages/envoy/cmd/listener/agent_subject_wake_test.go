@@ -965,14 +965,15 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Fatalf("the stream holds %s on %s, want the sent event %s", storedMsg.Data, subject, answer.EventID)
 		}
 		seq := storedMsg.Sequence
-		routeReports := func() int {
-			return countRecords(rig.a.listenerProcess, "legion wake report published", func(record map[string]any) bool {
-				return record["kind"] == wakeKindAgent && record["session"] == sessionID
+		wakeKey := agentWakeKeyOf(sessionID, item.DedupeKey)
+		owedReports := func() int {
+			return countRecords(rig.a.listenerProcess, "legion wake report kept owed", func(record map[string]any) bool {
+				return record["kind"] == wakeKindAgent && record["session"] == sessionID && record["dedupe_key"] == wakeKey
 			})
 		}
-		testwait.Until(t, "the send route's line that it published the wake report of "+sessionID, func() (int, bool) {
-			reports := routeReports()
-			return reports, reports > 0
+		testwait.Until(t, "the send route's line recording the wake of "+sessionID, func() (int, bool) {
+			reports := owedReports()
+			return reports, reports == 1
 		})
 
 		rig.requireAcknowledged(t, rig.b, seq, 1)
@@ -982,13 +983,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		rig.requireAcknowledged(t, rig.a, seq, 2)
 		requireWakes(t, rig.storedWakes(t, sessionID), 1)
 		rig.awaitOutput(t)
-		if got := routeReports(); got != 1 {
-			t.Errorf("the send route reported the wake of %s %d times, want once", sessionID, got)
-		}
-		if got := countRecords(rig.a.listenerProcess, "legion wake report was already stored", func(record map[string]any) bool {
-			return record["kind"] == wakeKindAgent && record["session"] == sessionID
-		}); got != 1 {
-			t.Errorf("listener A logged the wake of %s already stored %d times, want once: its durable's report is the route's", sessionID, got)
+		if got := owedReports(); got != 2 {
+			t.Errorf("listener A logged the wake of %s with key %q %d times, want once from the send route and once from its durable", sessionID, wakeKey, got)
 		}
 		requireOneWakeLine(t, rig.a, item, sessionID)
 		requireWakeAfterOneWait(t, rig.a, item)

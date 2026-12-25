@@ -32,8 +32,10 @@ const noProjectMetric = "envoy_listener_wakes_without_project_total"
 var noProjectSeries = [][2]string{
 	{"role_message", "not_a_legion_role"},
 	{"agent_message", "no_entry"},
+	{"agent_message", "no_registry_key"},
 	{"agent_message", "unread"},
 	{"followed_topic", "no_entry"},
+	{"followed_topic", "no_registry_key"},
 	{"followed_topic", "unread"},
 }
 
@@ -175,6 +177,7 @@ func TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone(t *testing.T) {
 			t.Fatalf("the wake was stored as %v before the read of its project ended", copies)
 		}
 		readClock.Set(bound)
+		proxy.Restore()
 		testwait.Receive(t, "the delivery to end", ended)
 		requireSharedWakeAlone(t, "the followed-topic wake of "+follower, storedWakeCopies(t, client, wakeKindFollowed, follower))
 		rig.requireCountedOnce(t, "the followed-topic wake of "+follower, before, "followed_topic", "unread")
@@ -275,9 +278,13 @@ func TestAWakesRegistryReadDoesNotDelayTheSendsAnswer(t *testing.T) {
 		t.Fatalf("%d wake reports are in flight, want the one whose read waits", len(reporter.slots))
 	}
 	reportClock.Set(bound)
+	proxy.Restore()
 	awaitNoWakeInFlight(t, reporter)
 	requireSharedWakeAlone(t, "the agent wake of "+target, storedWakeCopies(t, client, wakeKindAgent, target))
 	rig.requireCountedOnce(t, "the agent wake of "+target, before, "agent_message", "unread")
+	if owed := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: target}); owed != 1 {
+		t.Errorf("the registry keeps %d wakes owed for %s, whose entry read ran past its bound, want 1", owed, target)
+	}
 }
 
 func TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants(t *testing.T) {
@@ -298,7 +305,7 @@ func TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants(t *testing.T) {
 			key := sweptRoleWakeID(role, time.Now())
 			report := wakeReport{Kind: wakeKindRole, Role: role, At: time.Now().UnixMilli()}
 			for store := 1; store <= 2; store++ {
-				if err := storeKeyedWake(context.Background(), heldToTheGiveUp(t), client, logging.New("test"), report, key, roleWakeProject(role)); err != nil {
+				if err := (wakeStore{}).storeKeyedWake(context.Background(), heldToTheGiveUp(t), client, logging.New("test"), report, key, roleWakeProject(role)); err != nil {
 					t.Fatalf("store %d of the wake as the %s user: %v", store, user, err)
 				}
 			}
