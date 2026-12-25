@@ -76,6 +76,7 @@ type ciBackfillRun struct {
 	published     int
 	unreached     int
 	capped        int
+	cut           []backfillHead
 	unread        []unreadHead
 	unreadHeld    map[string]int
 	lastSeq       uint64
@@ -254,6 +255,15 @@ func (r *ciBackfillRun) holdUnread(ctx context.Context) {
 	if r.statusesOnly || r.laneChanged {
 		return
 	}
+	for _, h := range r.cut {
+		if err := r.holdCut(ctx, h); err != nil {
+			fmt.Fprintf(r.err, "ci-backfill: %s %s: hold the head, its status list stopped at %d pages: %v\n", h.repo, h.sha, backfillStatusPages, err)
+			r.failed = true
+			if r.laneChanged {
+				return
+			}
+		}
+	}
 	for _, u := range r.unread {
 		outcome := u.before
 		if !u.judged {
@@ -278,6 +288,11 @@ func (r *ciBackfillRun) holdUnread(ctx context.Context) {
 		}
 		r.unreadHeld[strings.ToLower(u.head.repo)]++
 	}
+}
+
+func (r *ciBackfillRun) holdCut(ctx context.Context, h backfillHead) error {
+	cause := fmt.Sprintf("backfill:status_list:%s:%s:%d", h.repo, h.sha, r.started.UnixNano())
+	return r.hold(ctx, h, contracts.GithubStatusKind, cause, r.readingCause(h))
 }
 
 func rateLimited(err error) bool {
@@ -355,8 +370,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane's mark: %v\n", h.repo, h.sha, err)
 		return read
 	}
-	cold := (owed || !before.Known) && !r.statusesOnly
-	hold := cold
+	hold := !r.statusesOnly
 	var components []string
 	fail := func(what string, err error) backfillRead {
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
@@ -441,12 +455,11 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 			}
 		}
 	}
-	want, err := heldContexts(ctx, r.pool, h)
-	if err != nil {
-		return fail("read the contexts the record holds", err)
-	}
-	if cold {
-		want = nil
+	var want map[string]bool
+	if r.statusesOnly {
+		if want, err = heldContexts(ctx, r.pool, h); err != nil {
+			return fail("read the contexts the record holds", err)
+		}
 	}
 	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
 	seen := map[string]bool{}
@@ -476,8 +489,9 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		}
 		if listErr == nil {
 			r.capped++
-			cause := fmt.Sprintf("backfill:status_list:%s:%s:%d", h.repo, h.sha, r.started.UnixNano())
-			if err := r.hold(ctx, h, contracts.GithubStatusKind, cause, r.readingCause(h)); err != nil {
+			if !r.statusesOnly {
+				r.cut = append(r.cut, h)
+			} else if err := r.holdCut(ctx, h); err != nil {
 				return fail(fmt.Sprintf("hold the head, its status list stopped at %d pages", backfillStatusPages), err)
 			}
 		}
@@ -485,7 +499,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if listErr != nil {
 		return unread("status_list", contracts.GithubStatusKind, "read the status list", listErr)
 	}
-	if cold && end && (owed || read.answered > 0) {
+	if !r.statusesOnly && end && (owed || read.answered > 0) {
 		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}

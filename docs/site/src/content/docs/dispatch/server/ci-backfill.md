@@ -102,7 +102,7 @@ ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> hea
 `<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read: the others read whole when the run listed them, or by the time it reached them (`<s>`).
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
-The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
+A full run reads each head's status list to its end, and `--statuses-only` until every context the record holds at the head has been seen, or to its end where it holds none; either reads at most 10 pages: `<u>` counts the held contexts a `--statuses-only` read did not reach, and `<p>` the heads whose list the run stopped at 10 pages.
 The record may lack a context past the 10th page, so the run, full or `--statuses-only`, holds each head counted in `<p>` as a whole (`head_before_activation`, a gap of its statuses and not of its check runs) until a later full run reads its list to the end within 10 pages and covers it.
 
 After an activation of the CI lane, the record holds what it cannot prove was made after the activation (INFRA-7179 spec v26).
@@ -112,14 +112,16 @@ a fact with no such time counts as before.
 
 - A name or context whose newest stored fact was made before reads `before_activation` until a newer fact of it made after arrives, or a full run covers its head.
 
-- The head of such a fact, or of a status a newer one replaced, is held as a whole (`head_before_activation`, which touches every name) until a full run made after the activation covers it:
-  the run reads the head's check runs, suites and workflow runs, and its status list to the list's end (no next page;
+- The head of such a fact, or of a status a newer one replaced, is held as a whole (`head_before_activation`, which touches every name) until a full run made after the activation covers it.
+
+- A full run reads every head it reads whole, whatever the record holds of it: the head's check runs, suites and workflow runs, and its status list to the list's end (no next page;
   a last page of exactly 100 statuses with no next page is the end) within 10 pages, whatever contexts the record holds, and then publishes one `lane_start_cover` answer, after every other answer of the head, naming each of them.
-  A head whose record holds no row is read the same way, and covered where GitHub answers any object of it.
-  Before it publishes the first answer of either head, the run holds the head as a whole (`head_before_activation`, a gap of its statuses alone where that first answer is a status), and the head's cover ends that hold:
-  a run that stops before the cover, at a rate limit, at the end of its own context or with its Job killed, leaves the head held, so the next full run reads it again, its status list among it, and does not take it as whole by the check runs and suites the stopped run published.
+  It covers a head held before the read, and any other head where GitHub answers an object of it.
+  Before it publishes the first answer of a head, the run holds the head as a whole (`head_before_activation`, a gap of its statuses alone where that first answer is a status), whether or not the record held a row of it, and the head's cover ends that hold:
+  a run that stops before the cover, at a rate limit, at the end of its own context or with its Job killed, leaves the head held, so the next full run reads it again, its status list among it, and does not take it as whole by the check runs and suites the stopped run published, even where they fill the head's only gap.
+  So a head a full run began to read counts as whole for a later run's completion only once a run has read its status list.
   The CI intake records the cover once each of those answers is applied, and only while the activation the cover names is the lane's latest.
-  A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; where the run then holds the head for what the read left unread, that hold takes the place of the read's holds.
+  A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; where the run then holds the head for what the read left unread, it does so once the CI intake has applied the run's answers, and that hold takes the place of the read's holds.
   A head's hold of its checks and its hold of its statuses alone stand side by side, each until a cover: the read that holds the head before its first answer takes every hold of the head as its own, so a read that stops before it has read the check lists of a head held by its statuses alone leaves the head held by its checks too, and a read that reads every check list of a head held by its checks and cuts its status list leaves it held by its statuses alone.
   `--statuses-only` covers none, and holds no head before it reads it.
   `<v>` counts the heads covered.

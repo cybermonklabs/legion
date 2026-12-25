@@ -94,8 +94,9 @@ func countsOf(line backfillLastLine) stepCounts {
 // --statuses-only run reads only the status lists of the open heads whose record holds a row and
 // reads not whole: B2's listed status then has a row and B3's context reads complete, while B8-B13
 // stay not whole. A second lane gap then makes B7's context incomplete. The full run reads B1, B2,
-// B3, B7, B8 (its list to its end), B9 (10 pages, not the 11th) and B10-B13, never B4, B5 or B6;
-// then each head but B9 reads whole, each context as GitHub's newest status. After
+// B3, B7, B8 (its list to its end), B9 (10 pages, not the 11th) and B10-B13, never B4, B5 or B6,
+// each head's status list to its end, and covers each but B9; then each head but B9 reads whole,
+// each context as GitHub's newest status. After
 // a suspension and a second activation B6's third context reads incomplete by the rule, and a third
 // full run reads every open head again, B4 among them, never B5 or B6. Each row a run adds or
 // rewrites holds one of that run's own lane messages (backfill:<kind>:…), and every call counts
@@ -421,7 +422,7 @@ func TestTheBackfillStep(t *testing.T) {
 			t.Errorf("after the full run %s's %s is held as %+v, want %+v", c.sha, c.name, got, c.want)
 		}
 	}
-	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 10, covered: 6, held: 1, published: 31, notWhole: 1, capped: 1}); got != want {
+	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 10, covered: 9, held: 1, published: 34, notWhole: 1, capped: 1}); got != want {
 		t.Errorf("the full run's last line counts %+v, want %+v", got, want)
 	}
 	for _, name := range []string{b6Gapped, b6Before} {
