@@ -1,4 +1,4 @@
--- 20261223201213_comment_anchor_artifacts.up.sql
+-- 20261225070013_comment_anchor_artifacts.up.sql
 --
 -- The document each comment of an issue is anchored in, kept in a table of its own:
 -- comment_anchor_artifacts holds one row for each comment whose issue_key is not null and whose
@@ -20,7 +20,7 @@
 -- its row with it (the foreign key's cascade). A delete of a comment through the routes only stamps
 -- deleted_at, and the lists show a deleted comment, so deleted_at moves no row. The rows of the
 -- comments stored before this migration are written by the comment-anchor-artifacts-fill release
--- pass (store.FillCommentAnchorArtifacts, 20261223201214's cursor), in committed batches, which
+-- pass (store.FillCommentAnchorArtifacts, 20261225070014's cursor), in committed batches, which
 -- envoy-dispatch migrate or a step-off boot runs before the release serves.
 --
 -- comments' locks: the foreign key and the two create trigger statements take SHARE ROW EXCLUSIVE
@@ -66,3 +66,17 @@ create trigger comment_anchor_artifacts_updated after update of issue_key, ancho
   for each row when ((old.issue_key, old.anchor->>'artifact_id', old.created_at)
                      is distinct from (new.issue_key, new.anchor->>'artifact_id', new.created_at))
   execute function comment_anchor_artifacts_keep();
+
+-- The read role dispatch_reader reads a table a migration adds only once that migration grants it
+-- the table's columns by name, and never a credential (store's dispatch_reader_test.go); a
+-- deployment whose migration login cannot make roles makes the role first.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    create role dispatch_reader nologin;
+  end if;
+exception when duplicate_object or unique_violation then
+  null;
+end
+$$;
+grant select (comment_id, issue_key, artifact_id, created_at) on comment_anchor_artifacts to dispatch_reader;
