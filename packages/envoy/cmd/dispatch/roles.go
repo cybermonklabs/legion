@@ -155,7 +155,7 @@ var jobs = [...]struct {
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
 	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
-	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
+	jobKeptCounts:                     {"kept backlink counts", apiRole, nil, nil},
 	jobMergeStateReads:                {"merge-state reads", workerRole, nil, nil},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
