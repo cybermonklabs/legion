@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,12 +102,45 @@ func TestATasksCopyAtARevisionTheCloneLacksFailsAndLeavesNoCopy(t *testing.T) {
 	missing := pushRemoteBranch(t, run.remote, "main", "later.txt")
 
 	_, err := ProvisionTaskAt(context.Background(), context.Background(), run, issue.Dir, placedBranch, missing, req.Log)
-	if err == nil || !strings.Contains(err.Error(), missing) {
-		t.Fatalf("ProvisionTaskAt at %s, which the clone lacks = %v, want an error naming the revision", missing, err)
+	if !errors.Is(err, ErrOutsideVolume) || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "does not hold") {
+		t.Fatalf("ProvisionTaskAt at %s, which the clone lacks = %v, want an outside-volume error naming the missing revision", missing, err)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")); !os.IsNotExist(err) {
 		t.Errorf("the failed launch left the task's copy: %v", err)
 	}
+}
+
+func TestATasksCopyReportsTheFailedRevisionRead(t *testing.T) {
+	t.Parallel()
+	run, req, issue := provisionedIssue(t)
+	at := commitOf(t, issue.Clone, "main@origin")
+	for _, tc := range []struct {
+		name   string
+		result Result
+	}{
+		{"repository error", Result{ExitCode: 1, Stderr: "could not read the commit index"}},
+		{"timeout", Result{TimedOut: true, Stderr: "reading the commit index"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failing := failedTaskRevisionRead{Runner: run, result: tc.result}
+			_, err := ProvisionTaskAt(context.Background(), context.Background(), failing, issue.Dir, placedBranch, at, req.Log)
+			if err == nil || !strings.Contains(err.Error(), tc.result.Stderr) || errors.Is(err, ErrOutsideVolume) {
+				t.Fatalf("ProvisionTaskAt with a failed revision read = %v, want the diagnostic %q without claiming the revision is missing", err, tc.result.Stderr)
+			}
+		})
+	}
+}
+
+type failedTaskRevisionRead struct {
+	Runner
+	result Result
+}
+
+func (r failedTaskRevisionRead) Run(ctx context.Context, cmd Command) (Result, error) {
+	if len(cmd.Argv) > 6 && cmd.Argv[0] == "jj" && cmd.Argv[1] == "log" && cmd.Argv[5] == "-T" && cmd.Argv[6] == "commit_id" {
+		return r.result, nil
+	}
+	return r.Runner.Run(ctx, cmd)
 }
 
 func TestRemoveIssueRemovesATasksCopyMadeAtARevision(t *testing.T) {

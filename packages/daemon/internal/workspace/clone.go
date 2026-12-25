@@ -222,7 +222,7 @@ func (s gitHubSource) check(ghrepo.Repository) error {
 func (s gitHubSource) open(_ ghrepo.Repository, bookmark, defaultBranch string) (remote, error) {
 	token, err := s.token()
 	if err != nil {
-		return remote{}, err
+		return remote{}, OutsideVolume(err)
 	}
 	r, err := newProvisioningCredential(s.credentialDir, token)
 	if err != nil {
