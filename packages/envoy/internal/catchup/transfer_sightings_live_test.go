@@ -103,12 +103,12 @@ func startSightings(t *testing.T, r *rig, drop time.Duration) (*gate, *sightingR
 	return startSightingsWith(t, r, drop, catchup.Hooks{})
 }
 
-func startSightingsWith(t *testing.T, r *rig, drop time.Duration, hooks catchup.Hooks) (*gate, *sightingReads) {
+func startSightingsWith(t *testing.T, r *rig, drop time.Duration, hooks catchup.Hooks, env ...string) (*gate, *sightingReads) {
 	t.Helper()
 	histories := catchuptest.NewHistories()
 	logs := &logLines{}
 	reads := &sightingReads{added: make(chan struct{})}
-	a := r.start("a", 0, replicaConfig{histories: histories, logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: hooks, configure: func(c *catchup.Config) {
+	a := r.start("a", 0, replicaConfig{histories: histories, logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: hooks, env: env, configure: func(c *catchup.Config) {
 		catchup.SetKeySightingTimes(c, sightingWindow, drop)
 		catchup.SetKeySightingReads(c, func(sid string, outcome catchup.KeySightingOutcome) {
 			reads.add(sightingRead{sid: sid, outcome: outcome, at: time.Now()})
@@ -415,22 +415,25 @@ func TestANewestMoveThatChangesBeforeTheConfirmingReadDoesNotCount(t *testing.T)
 }
 
 // A counted sighting ends, and a counted sighting's replacement keeps its place in the gauge (R2,
-// R6), with the drop window at 10 seconds: S, moved under T1, holds no transfer key, and its
-// missing key counts 1 and the gauge reads 1; S registers again past the drop window, and one window
-// later the count and the gauge still read 1; the test writes S's right key, T1's open key, and S
-// registers, and the confirming read clears the sighting and the gauge reads 0; the test deletes S's
-// key, so that its delete marker stands, S registers, and the count reads 2 and the gauge 1. The
-// test writes a key naming another transfer and S registers: once the confirming read replaces the
-// sighting, with the gauge at 1, the test writes S's right key, and the replacement's confirming
-// read clears it and the gauge reads 0. The test deletes S's key and S registers, and the count and
-// the gauge rise by one; the test writes a key naming another transfer and S registers, the
-// confirming read replaces the sighting with R and the gauge reads 1, the test writes a key naming a
-// third transfer, a read replaces R and the gauge reads 1, and that replacement's count raises the
-// counter by one with the gauge still at 1. S then registers no more, the test writes S's right key,
-// and within one drop window a confirming read clears the sighting and the gauge reads 0.
+// R6), with the window at 2 seconds, the drop window at 5 and landing_wait at 1, in production's
+// order: landing_wait below the window, the window below the drop window and request_time. S,
+// moved under T1, holds no transfer key, and its missing key counts 1 and the gauge reads 1; S
+// registers again past the drop window, and one window later the count and the gauge still read 1;
+// the test writes S's right key, T1's open key, and S registers, and the confirming read clears the
+// sighting and the gauge reads 0; the test deletes S's key, so that its delete marker stands, S
+// registers, and the count reads 2 and the gauge 1. The test writes a key naming another transfer
+// and S registers: once the confirming read replaces the sighting, with the gauge at 1, the test
+// writes S's right key, and the replacement's confirming read clears it and the gauge reads 0. The
+// test deletes S's key and S registers, and the count and the gauge rise by one; the test writes a
+// key naming another transfer and S registers, the confirming read replaces the sighting with R and
+// the gauge reads 1, the test writes a key naming a third transfer, a read replaces R and the gauge
+// reads 1, and that replacement's count raises the counter by one with the gauge still at 1. S then
+// registers no more, the test writes S's right key, and within one drop window a confirming read
+// clears the sighting and the gauge reads 0.
 func TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge(t *testing.T) {
+	const drop, landing = 5 * time.Second, time.Second
 	r := newRig(t, rigConfig{})
-	g, reads := startSightings(t, r, sightingDrop)
+	g, reads := startSightingsWith(t, r, drop, catchup.Hooks{}, catchup.LandingWaitSetting+"="+landing.String())
 	transferID := id.New()
 	g.histories.Set(g.sid, moved(t, transferID))
 	right := g.key(native.TransferOpen, transferID, "")
@@ -438,7 +441,7 @@ func TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge(t *testing
 	g.missingIs("at the registration under no key", [3]int64{})
 	first := g.counted(reads, began, [3]int64{1, 1, 0}, 0)
 
-	testwait.Span(t, time.Until(first.at.Add(sightingDrop+sightingWindow/4)), "past the drop window after the count, by which a build that drops counted sightings has dropped this one; a build that keeps it reports no event the test could wait for")
+	testwait.Span(t, time.Until(first.at.Add(drop+sightingWindow/4)), "past the drop window after the count, by which a build that drops counted sightings has dropped this one; a build that keeps it reports no event the test could wait for")
 	again := g.pending(0)
 	testwait.Span(t, time.Until(again.Add(sightingWindow+sightingWindow/4)), "one window after the registration, by which a build that dropped the counted sighting has counted the registration's new one; the kept sighting's registration starts no read the test could wait for")
 	g.missingIs("one window after the registration past the drop window", [3]int64{1, 1, 0})
@@ -477,7 +480,7 @@ func TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge(t *testing
 	g.counted(reads, replaced.at, [3]int64{4, 1, 0}, 3)
 
 	g.r.writer.Transfer(right)
-	reads.next(t, g.sid, catchup.KeySightingCleared, sightingDrop+2*sightingWindow)
+	reads.next(t, g.sid, catchup.KeySightingCleared, drop+2*sightingWindow)
 	g.missingIs("after the drop window's confirming read under the right key", [3]int64{4, 0, 0})
 }
 
