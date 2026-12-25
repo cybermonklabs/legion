@@ -473,7 +473,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 
 func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) bool {
 	if f.Merge.Head == "" || check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) != "" ||
-		len(check.Branches) > 0 || (check.PassStands.Answer == dispatch.PassStandsUnknown && dispatch.ReadsAsReadFailed(check.PassStands.Reason)) {
+		len(check.Branches) > 0 {
 		return false
 	}
 	_, atHead := f.subjectAtHead(check, f.Merge)

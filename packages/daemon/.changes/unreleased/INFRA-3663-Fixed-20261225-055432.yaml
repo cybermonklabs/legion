@@ -5,9 +5,7 @@ body: >-
   for `read_failed`: the close keeps waiting with the check unknown, and asks Dispatch to read the
   checks again on the same backoff. Before, only `read_failed` held a `before_merge` check
   unknown, so a pass at the merge head could close the issue while Dispatch could not say whether
-  that pass stands. For a `before_merge` check unknown for any of these reasons, the close read
-  no longer asks Dispatch for the results at the merge head, which the close does not use, so a
-  failure of that read no longer throws away an answer that keeps the close waiting.
+  that pass stands.
 time: 2026-12-25T05:54:32Z
 custom:
     Issue: INFRA-3663

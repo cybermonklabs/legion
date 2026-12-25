@@ -36,7 +36,6 @@ type closeReadBoard struct {
 	mu            sync.Mutex
 	results       dispatch.IssueResults
 	atHead        dispatch.IssueResults
-	atHeadErr     error
 	askedAt       []string
 	children      []dispatch.IssueChild
 	approved      int
@@ -60,7 +59,7 @@ func (d *closeReadBoard) IssueResultsAt(_ context.Context, _, commit string) (di
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.askedAt = append(d.askedAt, commit)
-	return d.atHead, d.atHeadErr
+	return d.atHead, nil
 }
 
 func (d *closeReadBoard) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
@@ -420,76 +419,64 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	}
 }
 
-func TestAFailedReadAtTheMergeHeadKeepsTheAnswerOfACheckReadAsReadFailed(t *testing.T) {
+func TestAReadAtTheMergeHeadAskedForAnUnknownCheckCarriesAScopedChecksFailure(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"
 	const otherHead = "3333333333333333333333333333333333333333"
-	since := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
-	merge := record.Merge{Number: 70, Head: mergeHead, SHA: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", Base: "main", Repo: "acme/widgets", MergedAt: since}
-	beforeMerge := func(answer, reason string) dispatch.CheckBlock {
-		subject := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: otherHead, Merged: true}
-		return dispatch.CheckBlock{BlockID: "k1", When: dispatch.CheckBeforeMerge,
-			ComparedWith: []dispatch.CheckBasis{subject, {Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Merged: true}},
-			PassStands: dispatch.PassStands{Answer: answer, Reason: reason,
-				Subjects: []dispatch.PassStandsSubject{{Basis: subject, Answer: dispatch.PassStandsYes}}}}
-	}
-	type outcome struct {
-		askedAt []string
-		failed  bool
-		wait    record.CloseWait
-	}
-	read := func(t *testing.T, check dispatch.CheckBlock) outcome {
-		t.Helper()
-		results := dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{check}}
-		board := &closeReadBoard{
-			outboxDispatch: &outboxDispatch{approval: dispatch.Approval{LatestVersion: 1}},
-			results:        results,
-			atHeadErr:      &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"},
-			blocks:         map[int][]dispatch.DocumentBlock{1: nil},
-		}
-		runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-		answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: merge.Repo, Merge: merge}, closeHeads{})
-		got := outcome{askedAt: board.askedAt, failed: err != nil}
-		if err != nil {
-			return got
-		}
-		encoded, err := json.Marshal(answer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got.wait = record.CloseWaitOf(record.CloseFacts{Repo: merge.Repo, Merge: merge, Entered: since,
-			Read: &record.CheckRead{ReadAt: since.Add(time.Minute), Answer: encoded}})
-		return got
-	}
-	readFailed := read(t, beforeMerge(dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed))
-	if readFailed.failed || len(readFailed.askedAt) != 0 || readFailed.wait.Unread || len(readFailed.wait.Checks) != 1 ||
-		readFailed.wait.Checks[0].State != record.CheckStateUnknown || readFailed.wait.Checks[0].Reason != dispatch.PassStandsReasonReadFailed {
-		t.Fatalf("the close read of a check unknown for %s = %+v, want no read at the merge head and the check counted unknown",
-			dispatch.PassStandsReasonReadFailed, readFailed)
-	}
-	atMergeHead := read(t, beforeMerge(dispatch.PassStandsYes, ""))
-	if !atMergeHead.failed || !slices.Equal(atMergeHead.askedAt, []string{mergeHead}) {
-		t.Fatalf("the close read of a passing check whose subject is not the merge head = %+v, want its failed read at %s to fail the read",
-			atMergeHead, mergeHead)
-	}
-	asReadFailed := func(reason string) outcome {
-		want := readFailed
-		want.wait.Checks = slices.Clone(readFailed.wait.Checks)
-		want.wait.Checks[0].Reason = reason
-		return want
-	}
-	for _, tc := range []struct {
-		reason string
-		want   outcome
-	}{
-		{reason: "not_recorded", want: asReadFailed("not_recorded")},
-		{reason: "evidence_window_rolled", want: asReadFailed("evidence_window_rolled")},
-		{reason: dispatch.PassStandsReasonNotPlaced, want: atMergeHead},
-	} {
-		t.Run(tc.reason, func(t *testing.T) {
+	for _, reason := range []string{dispatch.PassStandsReasonReadFailed, "not_recorded"} {
+		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
-			if got := read(t, beforeMerge(dispatch.PassStandsUnknown, tc.reason)); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("the close read of a check unknown for %s = %+v, want %+v", tc.reason, got, tc.want)
+			ctx := testwait.Context(t)
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			since := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+			now := since.Add(time.Minute)
+			clock := func() time.Time { return now }
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			putOutboxIssue(t, pool, records, issue)
+			merge := record.Merge{Repo: issue.Repo, Number: 70, Base: "main", MergedAt: since, Head: mergeHead,
+				SHA: "4444444444444444444444444444444444444444"}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
+				return err
+			}); err != nil {
+				t.Fatalf("store the merge snapshot: %v", err)
+			}
+			subject := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: otherHead, Merged: true}
+			bases := []dispatch.CheckBasis{subject, {Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Merged: true}}
+			passingSubject := []dispatch.PassStandsSubject{{Basis: subject, Answer: dispatch.PassStandsYes}}
+			unknown := dispatch.CheckBlock{BlockID: "c-unknown", When: dispatch.CheckBeforeMerge, ComparedWith: bases,
+				PassStands: dispatch.PassStands{Answer: dispatch.PassStandsUnknown, Reason: reason, Subjects: passingSubject}}
+			scoped := dispatch.CheckBlock{BlockID: "c-scoped", When: dispatch.CheckBeforeMerge, CIRepo: issue.Repo, ComparedWith: bases,
+				PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes, Subjects: passingSubject}}
+			board := &closeReadBoard{outboxDispatch: &outboxDispatch{},
+				results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{unknown, scoped}},
+				atHead: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{{BlockID: "c-scoped", When: dispatch.CheckBeforeMerge,
+					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead}},
+					PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail,
+						Results: []string{"r-scoped-fail"}, Commit: mergeHead}}}}}
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Linger: time.Hour, Clock: clock},
+				quietLogger(), workflowtest.Core)
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
+				handlers: []intake.Handler{engine}, now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now))
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("execute the close read: %v", err)
+			}
+			if !slices.Equal(board.askedAt, []string{mergeHead}) {
+				t.Fatalf("the close read asked the results at %q, want once at the merge head %s, which c-scoped reads", board.askedAt, mergeHead)
+			}
+			var defects []record.Defect
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				defects, err = records.Defects(ctx, tx, issue.Key)
+				return err
+			}); err != nil {
+				t.Fatalf("read the reasons of %s: %v", issue.Key, err)
+			}
+			if len(defects) != 1 || defects[0].Kind != record.DefectKindCheck || defects[0].Check != "c-scoped" ||
+				defects[0].Result != "r-scoped-fail" || defects[0].Head != mergeHead {
+				t.Fatalf("the reasons of %s = %+v, want c-scoped's fail at the merge head %s as a reason of the next change",
+					issue.Key, defects, mergeHead)
 			}
 		})
 	}

@@ -151,6 +151,11 @@ func TestAnUnknownReasonAtTheMergeHeadKeepsTheCloseWaiting(t *testing.T) {
 		{reason: dispatch.PassStandsReasonNotPlaced, want: fromSubject},
 		{reason: dispatch.PassStandsReasonNoDeploy, want: fromSubject},
 		{reason: dispatch.PassStandsReasonNoResult, want: fromSubject},
+		{reason: dispatch.PassStandsReasonFail, want: fromSubject},
+		{reason: dispatch.PassStandsReasonProgramNotNamed, want: fromSubject},
+		{reason: dispatch.PassStandsReasonDeployNotMerged, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoResultFromDeploy, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoPullRequestOnBranches, want: fromSubject},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			t.Parallel()

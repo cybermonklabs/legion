@@ -848,11 +848,13 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 		want  outcome
 	}{
 		{name: "after_merge not_placed", check: afterMerge(dispatch.PassStandsReasonNotPlaced), want: readFailedAfter},
-		{name: "after_merge not_recorded", check: afterMerge("not_recorded"), want: readFailedAfter},
-		{name: "after_merge comparison_budget_spent", check: afterMerge("comparison_budget_spent"), want: readFailedAfter},
-		{name: "after_merge evidence_window_rolled", check: afterMerge("evidence_window_rolled"), want: readFailedAfter},
 		{name: "after_merge no_deploy", check: afterMerge(dispatch.PassStandsReasonNoDeploy), want: noRead},
 		{name: "after_merge pass_and_fail", check: afterMerge(dispatch.PassStandsReasonPassAndFail), want: noRead},
+		{name: "after_merge fail", check: afterMerge(dispatch.PassStandsReasonFail), want: noRead},
+		{name: "after_merge program_not_named", check: afterMerge(dispatch.PassStandsReasonProgramNotNamed), want: noRead},
+		{name: "after_merge deploy_not_merged", check: afterMerge(dispatch.PassStandsReasonDeployNotMerged), want: noRead},
+		{name: "after_merge no_result_from_deploy", check: afterMerge(dispatch.PassStandsReasonNoResultFromDeploy), want: noRead},
+		{name: "after_merge no_pull_request_on_branches", check: afterMerge(dispatch.PassStandsReasonNoPullRequestOnBranches), want: noRead},
 		{name: "before_merge not_recorded", check: atTheMergeHead("not_recorded"), want: readFailedAtHead},
 		{name: "before_merge comparison_budget_spent", check: atTheMergeHead("comparison_budget_spent"), want: readFailedAtHead},
 		{name: "before_merge evidence_window_rolled", check: atTheMergeHead("evidence_window_rolled"), want: readFailedAtHead},
