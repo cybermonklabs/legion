@@ -30,10 +30,12 @@ const testDirectory = temporaryDirectories("controller-recovery");
 const heldToolExtension = `
 export default function (pi) {
   const gate = process.env.TEST_TOOL_GATE;
+  const settlesOnAbort = process.env.TEST_TOOL_SETTLES_ON_ABORT === "true";
   pi.registerTool({
-    name: ${JSON.stringify(STUCK_TOOL)}, label: "Stuck tool", description: "Does not settle on cancellation",
+    name: ${JSON.stringify(STUCK_TOOL)}, label: "Held tool", description: "Waits for a fixture gate",
     parameters: { type: "object", properties: {} },
     execute: async (id, _input, signal) => {
+      const aborted = Promise.withResolvers();
       signal.addEventListener("abort", () => {
         void fetch(new URL("/abort", gate), {
           method: "POST",
@@ -41,17 +43,21 @@ export default function (pi) {
             id, name: signal.reason?.name, deadlineMs: signal.reason?.deadlineMs,
           }),
         }).catch(() => undefined);
+        if (settlesOnAbort) aborted.reject(signal.reason);
       }, { once: true });
-      await fetch(new URL("/hold", gate), { method: "POST", body: id });
+      await Promise.race([fetch(new URL("/hold", gate), { method: "POST", body: id }), aborted.promise]);
       return { content: [{ type: "text", text: "The held tool returned." }], details: {} };
     },
   });
 }
 `;
 
-test.skipIf(skip)(
-  "a held controller tool records one local stall diagnostic after its native deadline",
-  async () => {
+test.skipIf(skip).each([
+  ["held", false],
+  ["abort-responsive", true],
+] as const)(
+  "a controller tool that is %s records one local stall diagnostic after its native deadline",
+  async (_kind, settlesOnAbort) => {
     useRowGuard(HELD_CALL_GUARD_MS);
     let claimed: string | undefined;
     const ready = newHold();
@@ -108,6 +114,7 @@ test.skipIf(skip)(
           DISPATCH_TOKEN: "fixture-token",
           LEGION_STALL_CALL_BOUND_MS: String(HELD_CALL_BOUND_MS),
           TEST_TOOL_GATE: gate.url.href,
+          TEST_TOOL_SETTLES_ON_ABORT: String(settlesOnAbort),
         }),
       }
     );
