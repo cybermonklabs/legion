@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"text/tabwriter"
 
@@ -208,7 +209,17 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
 		}
 	}
-	w.fill(t, cut)
+	w.settle(t)
+	// These two fixture indexes are independent once writes have settled.
+	var indexing sync.WaitGroup
+	var indexErr error
+	indexing.Go(func() { indexErr = w.served.drainSearchItemsBeforeSearch(ctx) })
+	defer indexing.Wait()
+	fillOfflineTextVersionsPast(t, w.database, cut)
+	indexing.Wait()
+	if indexErr != nil {
+		t.Fatalf("drain the search items queue before the two reads: %v", indexErr)
+	}
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
