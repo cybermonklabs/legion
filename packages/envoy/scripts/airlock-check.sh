@@ -14,6 +14,7 @@ source "$SCRIPT_DIR/lib/pg-url.sh"
 source "$SCRIPT_DIR/lib/exec-env.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/await.sh
 source "$SCRIPT_DIR/lib/await.sh"
+await_as airlock-check '; see %s'
 
 usage() {
 	cat <<'EOF'
@@ -204,7 +205,6 @@ shape() { printf 'len=%d sha256=%s' "${#1}" "$(digest "$1")"; }
 contains() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
 
 
-await_as airlock-check '; see %s'
 await_exited() {
 	if [ "$2" = "$1" ]; then
 		echo "airlock-check: $1 exited before it was ready; see $3" >&2
@@ -280,13 +280,20 @@ start_extra_broker() {
 	EXTRA_PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$EXTRA_LOG")"
 }
 
+write_backends() {
+	local file="$AIRLOCK_DIR/$1"
+	shift
+	printf '%s\n' "$@" >"$file" && return
+	echo "airlock-check: the backends file $file could not be written, so its front would keep the brokers it has" >&2
+	exit 1
+}
 front_backends() {
-	printf '%s\n' "$1" >"$AIRLOCK_DIR/api-backends"
-	printf '%s\n' "$2" >"$AIRLOCK_DIR/proxy-backends"
+	write_backends api-backends "$1"
+	write_backends proxy-backends "$2"
 }
 front_backends_stack() {
-	printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$AIRLOCK_DIR/api-backends"
-	printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$AIRLOCK_DIR/proxy-backends"
+	write_backends api-backends "${BROKER_API_ADDRS[@]}"
+	write_backends proxy-backends "${BROKER_PROXY_ADDRS[@]}"
 }
 
 bound_call_lines() {
@@ -354,12 +361,13 @@ grant_read() {
 	[ -z "$GRANT_ID" ] || return 0
 	state="$(printf '%s' "$status" | jq -r '.state // ""' 2>/dev/null)"
 	if [ "$read_exit" != 0 ] || [ -z "$state" ]; then
-		GRANT_WHY="the status read of the request for $1 after its approval was refused: agent-secrets status $2 exited $read_exit with no state; see $WORK_DIR/status.err: $(cat "$WORK_DIR/status.err")"
-	elif [ "$state" != pending ]; then
-		GRANT_WHY="the request for $1 was decided with no grant after its approval: $state"
+		echo "airlock-check: the status read of the request for $1 after its approval was refused: agent-secrets status $2 exited $read_exit with no state; see $WORK_DIR/status.err: $(cat "$WORK_DIR/status.err")" >&2
+	elif [ "$state" = pending ]; then
+		echo "airlock-check: the approval page answered that the request for $1 was decided, and agent-secrets status $2 still reads it pending" >&2
 	else
-		return 1
+		echo "airlock-check: the request for $1 was decided with no grant after its approval: $state" >&2
 	fi
+	return 1
 }
 
 release_approved() {
@@ -367,22 +375,22 @@ release_approved() {
 	RELEASE_REQUEST="$(agent-secrets request "$1" --ttl "$2" --reason "$3" --json 2>"$WORK_DIR/request.err")"
 	GRANT_ID="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.grant_id // ""' 2>/dev/null)"
 	if [ -z "$GRANT_ID" ]; then
-		local request record
+		local request record failed
 		request="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.request_id // ""' 2>/dev/null)"
 		record="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.approve_url // ""' 2>/dev/null | grep -o '[0-9a-f]\{64\}' | head -n 1)"
 		[ -n "$request" ] && [ -n "$record" ] || {
 			echo "airlock-check: the request for $1 is neither granted nor waiting for a person: $(cat "$WORK_DIR/request.err")" >&2
 			return 1
 		}
-		if ! approve_record "$record" >/dev/null 2>&1 && grep -qxF "$record" "$WORK_DIR/approve/policy-stale" 2>/dev/null; then
-			echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
+		if ! failed="$(approve_record "$record" 2>&1 >/dev/null)"; then
+			if grep -qxF "$record" "$WORK_DIR/approve/policy-stale" 2>/dev/null; then
+				echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
+			else
+				echo "airlock-check: the approval of the request for $1 failed: $failed" >&2
+			fi
 			return 1
 		fi
-		await_until "the grant of the request for $1 after its approval" "the stack" "$STACK_PID" "$STACK_LOG" -- grant_read "$1" "$request"
-		[ -n "$GRANT_ID" ] || {
-			echo "airlock-check: $GRANT_WHY" >&2
-			return 1
-		}
+		grant_read "$1" "$request" || return 1
 	fi
 	release_values "$1"
 }
@@ -1046,12 +1054,18 @@ approve_record() {
 	local authorize signin callback session
 	authorize="$(sed -n 's/^Location: //p' "$d/start" | tr -d '\r')"
 	signin="$(sed -n 's/^Set-Cookie: \(__Host-broker-signin=[^;]*\).*/\1/p' "$d/start" | tr -d '\r')"
-	[ -n "$authorize" ] || return 1
+	[ -n "$authorize" ] || {
+		echo "the approval page sent nobody to sign in: $(head -n 1 "$d/start" | tr -d '\r')" >&2
+		return 1
+	}
 	curl -sS -D "$d/authorize" -o /dev/null "$authorize"
 	callback="$(sed -n 's/^Location: //p' "$d/authorize" | tr -d '\r')"
 	curl -sS -D "$d/callback" -o /dev/null -H "Cookie: $signin" "$callback"
 	session="$(sed -n 's/^Set-Cookie: \(__Host-broker-session=[^;]*\).*/\1/p' "$d/callback" | tr -d '\r')"
-	[ -n "$session" ] || return 1
+	[ -n "$session" ] || {
+		echo "the sign-in gave no session: $(head -n 1 "$d/callback" | tr -d '\r')" >&2
+		return 1
+	}
 	curl -sS -H "Cookie: $session" -o "$d/page.html" "$AGENT_SECRETS_URL/approve/$rec"
 	local value
 	values() { grep -o "name=\"$1\" value=\"[^\"]*\"" "$d/page.html" | sed 's/.*value="\([^"]*\)"/\1/'; }
@@ -1063,18 +1077,24 @@ approve_record() {
 	while IFS= read -r value; do
 		digests+=(--data-urlencode "scope_digest=$value")
 	done < <(values scope_digest)
-	local code
-	code="$(printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
+	local answer
+	answer="$(printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code} %{redirect_url}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
 		--data-urlencode "decision=approve" --data-urlencode "record=$(field record)" \
 		"${printed[@]+"${printed[@]}"}" --data-urlencode token@- \
 		"${digests[@]+"${digests[@]}"}" \
 		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve")"
-	printf '%s\n' "$code" >>"$d/decisions"
-	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$d/decided.html"; then
+	printf '%s\n' "$answer" >>"$d/decisions"
+	if [ "${answer%% *}" = 503 ] && grep -q 'policy is behind the committed policy revision' "$d/decided.html"; then
 		printf '%s\n' "$rec" >>"$d/policy-stale"
 		echo "airlock-check: the approval of record $rec answered 503 POLICY_STALE" >&2
 		return 1
 	fi
+	case "$answer" in
+	*refused=* | [!3]* | "")
+		echo "the decision answered $answer" >&2
+		return 1
+		;;
+	esac
 }
 
 policy_stale_approvals() {
@@ -2243,12 +2263,12 @@ call() {
 EOF
 		case "$mode" in
 		all)
-			printf '%s\n' "call get GET /v1/organizations/workspaces" \
-				"call post POST /v1/organizations/workspaces '{\"name\":\"k47\"}'" \
-				"call delete DELETE /v1/organizations/workspaces/w1" \
-				"call token POST /v1/oauth/token '{\"grant_type\":\"k47\"}'" \
+			printf '%s\n' "call token POST /v1/oauth/token '{\"grant_type\":\"k47\"}'" \
 				"call messages POST /v1/messages '{\"model\":\"k47\"}'" \
-				"call put PUT /v1/organizations/workspaces/w1 '{\"name\":\"k47\"}'"
+				"call put PUT /v1/organizations/workspaces/w1 '{\"name\":\"k47\"}'" \
+				"call get GET /v1/organizations/workspaces" \
+				"call post POST /v1/organizations/workspaces '{\"name\":\"k47\"}'" \
+				"call delete DELETE /v1/organizations/workspaces/w1"
 			;;
 		get) printf '%s\n' "call get GET /v1/organizations/workspaces" ;;
 		messages) printf '%s\n' "call messages POST /v1/messages '{\"model\":\"k47\"}'" ;;
@@ -2283,12 +2303,13 @@ k47_answer_id() {
 }
 
 k47_await_lines() {
-	local head id
-	for head in "$WORK_DIR/k47/head-$1-"*; do
-		id="$(k47_answer_id "$head")"
+	local run="$1" pid="$2" log="$3" call id
+	shift 3
+	for call in "$@"; do
+		id="$(k47_answer_id "$WORK_DIR/k47/head-$run-$call")"
 		[ -n "$id" ] || continue
-		await_until "the line of broker pid $2 for answer $id of k47's $1 run" "the broker that answered k47's $1 run" "$2" "$3" \
-			-- log_record "$3" answer_id "$id"
+		await_until "the line of broker pid $pid for answer $id of k47's $run run" "the broker that answered k47's $run run" "$pid" "$log" \
+			-- log_record "$log" answer_id "$id"
 	done
 }
 
@@ -2344,7 +2365,7 @@ check_k47() {
 		k47_log_mark
 		k47_steps "$label" "$name" all
 		k47_run "$label" "$name" 1h "secret $name sends the Admin API's three allowed requests and three it refuses"
-		k47_await_lines "$label" "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
+		k47_await_lines "$label" "$STACK_BROKER_PID" "$STACK_BROKER_LOG" get post delete
 		k47_log_since >"$d/log-$label.jsonl"
 		records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-$label.json"
 		records anthropic-token | jq --argjson n "$exchange_mark" '.[$n:]' >"$d/exchange-$label.json"
@@ -2418,7 +2439,7 @@ check_k47() {
 		printf '%s|%s' "$NO_PROXY" "$no_proxy"
 	)"
 	awaited
-	k47_await_lines parent "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
+	k47_await_lines parent "$STACK_BROKER_PID" "$STACK_BROKER_LOG" get
 	k47_read_out parent
 	parent_lines="$(k47_log_since | k47_lines "$AIRLOCK_ANTHROPIC_NARROWED_SECRET")"
 	records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-parent.json"
@@ -2438,7 +2459,7 @@ check_k47() {
 		k47_run other AIRLOCK_DEMO_TOKEN 30m "a parent whose NO_PROXY names api.anthropic.com, with a grant of another kind, calls it" >/dev/null 2>&1
 	)
 	awaited
-	k47_await_lines other "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
+	k47_await_lines other "$STACK_BROKER_PID" "$STACK_BROKER_LOG" get
 	k47_read_out other
 	other_lines="$(k47_log_since | jq -Rc 'fromjson? | objects | select(.host == "api.anthropic.com")' | wc -l | tr -d ' ')"
 	records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-other.json"
@@ -2448,7 +2469,7 @@ check_k47() {
 		"negative control: with a grant of another kind the child keeps the NO_PROXY entry, and its call to api.anthropic.com does not reach the proxy" \
 		"the child's NO_PROXY read '${K47OUT[no_proxy]:-}' and the brokers logged $other_lines line(s) for the host"
 
-	local pid tokens_before fresh_lines fresh_api fresh_tokens n_svac
+	local pid i tokens_before fresh_lines fresh_api fresh_tokens n_svac
 	n_svac="$(stored_value "${STACK_SECRETS_PREFIX}airlock-anthropic-narrowed" | jq -r .service_account_id)"
 	api_mark="$(records_count anthropic)"
 	k47_log_mark
@@ -2477,9 +2498,9 @@ check_k47() {
 	fi
 	awaiting "k47's fresh run to make its call and end" "$d/cli.err"
 	wait "$pid"
-	unset 'HELPER_PIDS[-1]'
+	for i in "${!HELPER_PIDS[@]}"; do [ "${HELPER_PIDS[i]}" != "$pid" ] || unset "HELPER_PIDS[i]"; done
 	awaited
-	k47_await_lines fresh "$STACK_BROKER_PID" "$STACK_BROKER_LOG"
+	k47_await_lines fresh "$STACK_BROKER_PID" "$STACK_BROKER_LOG" get
 	k47_read_out fresh
 	curl -sS -X POST -H 'Content-Type: application/json' --data '{"expires_in": 3600}' "$AIRLOCK_ANTHROPIC_ANSWER_URL" >/dev/null
 	fresh_lines="$(k47_log_since | k47_lines "$AIRLOCK_ANTHROPIC_NARROWED_SECRET")"
@@ -2510,7 +2531,7 @@ check_k47() {
 		api_mark="$(records_count anthropic)"
 		k47_steps ctl-kind "$AIRLOCK_ANTHROPIC_KIND_SECRET" messages
 		k47_run ctl-kind "$AIRLOCK_ANTHROPIC_KIND_SECRET" 1h "secret K's POST /v1/messages at a broker that reads a profile's allow alone"
-		k47_await_lines ctl-kind "$EXTRA_PID" "$EXTRA_LOG"
+		k47_await_lines ctl-kind "$EXTRA_PID" "$EXTRA_LOG" messages
 		front_backends_stack
 		records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-ctl-kind.json"
 		curl -sS "$AIRLOCK_ANTHROPIC_TOKENS_URL" >"$d/tokens.json"
@@ -2532,7 +2553,7 @@ check_k47() {
 		api_mark="$(records_count anthropic)"
 		k47_steps ctl-life "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" get
 		k47_run ctl-life "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" 50m "the new grant's GET after a 3601 answer at a broker whose minter takes any lifetime"
-		k47_await_lines ctl-life "$EXTRA_PID" "$EXTRA_LOG"
+		k47_await_lines ctl-life "$EXTRA_PID" "$EXTRA_LOG" get
 		front_backends_stack
 		curl -sS -X POST -H 'Content-Type: application/json' --data '{"expires_in": 3600}' "$AIRLOCK_ANTHROPIC_ANSWER_URL" >/dev/null
 		records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-ctl-life.json"

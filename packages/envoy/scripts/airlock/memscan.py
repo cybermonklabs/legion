@@ -3,10 +3,6 @@
 /proc/sys/kernel/yama/ptrace_scope is 1 in a Legion pod, so the reader has to be an ancestor of
 what it reads; a scanner started beside the command reads "permission denied". Every needle
 reaches it in a file, never on a command line, which /proc shows to everybody.
-
-The command gets a pipe as its standard input, which the scanner closes once the scan is done:
-the command reads it to its end after its calls, so it is still running for the whole scan however
-long the scan takes, and it ends when the scanner does if the scanner dies first.
 """
 
 import json, os, subprocess, sys, time

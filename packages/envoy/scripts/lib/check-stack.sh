@@ -32,6 +32,15 @@ stack_start() {
 	BROKER_BIN="$DEV_BROKER_DIR/bin/broker"
 }
 
+stack_stop() {
+	[ -n "$STACK_PID" ] || return 0
+	if kill -0 "$STACK_PID" 2>/dev/null; then
+		kill "$STACK_PID" 2>/dev/null || true
+		wait "$STACK_PID" 2>/dev/null || true
+	fi
+	await_inner_stop_lines "$STACK_LOG"
+}
+
 broker_env() {
 	broker_env_of "${BROKER_PIDS[0]}" "$@"
 }

@@ -94,11 +94,7 @@ cleanup() {
 		echo "judge-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
-		kill "$STACK_PID" 2>/dev/null || true
-		wait "$STACK_PID" 2>/dev/null || true
-	fi
-	[ -z "$STACK_PID" ] || await_inner_stop_lines "$STACK_LOG"
+	stack_stop
 	if [ "$KEEP_STACK" = true ]; then
 		echo "judge-check: work directory kept at $WORK_DIR" >&2
 	else
@@ -189,9 +185,8 @@ stop_stack() {
 	EXTRA_BROKER_PIDS=()
 	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
 		echo "judge-check: stopping the stack..." >&2
-		kill "$STACK_PID" 2>/dev/null || true
-		wait "$STACK_PID" 2>/dev/null || true
 	fi
+	stack_stop
 	STACK_PID=""
 }
 

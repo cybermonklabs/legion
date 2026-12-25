@@ -8,7 +8,6 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/await.sh
 . "$SCRIPT_DIR/lib/await.sh"
 await_as dev-broker ' (see %s)'
-await_exited() { echo "dev-broker: $2 exited during startup (see $3)" >&2; }
 
 POSTGRES_CONTAINER="dispatch-pg"
 
@@ -455,7 +454,7 @@ BROKER_PID=$!
 
 await_logged_addr() {
   await_until "$1" broker "$BROKER_PID" "$BROKER_LOG" -- log_record "$BROKER_LOG" message "$2"
-  LOGGED_ADDR="$(printf '%s' "$LOG_RECORD" | jq -r '.addr // empty')"
+  LOGGED_ADDR="$(logged_addr "$2" "$BROKER_LOG")"
   if [ -z "$LOGGED_ADDR" ]; then
     echo "dev-broker: $1 logged no address (see $BROKER_LOG)" >&2
     exit 1
@@ -473,8 +472,11 @@ await_logged_addr "broker's metrics port" 'broker metrics listening'
 METRICS_URL="http://${LOGGED_ADDR}/metrics"
 PROXY_BANNER="none  (the profiles file declares no kind and holds no dpop block, so the broker binds no proxy port)"
 if jq -e '(.kinds // []) != [] or any(.profiles[]; .proxy | type == "object" and .kind == "dpop")' "$PROFILES_FILE" >/dev/null; then
-  await_logged_addr "broker's proxy" 'airlock proxy listening'
-  PROXY_ADDR="$LOGGED_ADDR"
+  PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$BROKER_LOG")"
+  if [ -z "$PROXY_ADDR" ]; then
+    echo "dev-broker: the broker logged its metrics address and no proxy address before it (see $BROKER_LOG)" >&2
+    exit 1
+  fi
   printf '%s\n' "$PROXY_ADDR" >"$PROXY_BACKENDS"
   PROXY_BANNER="$PROXY_URL  (BROKER_AIRLOCK_PROXY_URL, a front over the broker's own proxy port $PROXY_ADDR)"
 fi
@@ -483,7 +485,7 @@ HEALTHZ_WATCHED=(broker "$BROKER_PID" "$BROKER_LOG")
 if [ -n "$API_FRONT_PID" ]; then
   HEALTHZ_WATCHED+=("the broker's front" "$API_FRONT_PID" "$API_FRONT_LOG")
 fi
-await_until "the broker to answer /healthz at $PUBLIC_URL" "${HEALTHZ_WATCHED[@]}" -- curl -sfo /dev/null --max-time 10 "${PUBLIC_URL}/healthz"
+await_until "the broker to answer /healthz at $PUBLIC_URL" "${HEALTHZ_WATCHED[@]}" -- answers_healthz "$PUBLIC_URL" "$BROKER_PID" ${API_FRONT_PID:+"$API_FRONT_PID"}
 
 registration=$(printf '{"pod_token": "%s", "session": "%s"}' "$(cat "$POD_TOKEN_FILE")" "$EXCHANGE_SESSION")
 if ! curl -sf -X POST "${PUBLIC_URL}/v1/oauth/exchange/pod-sessions" \

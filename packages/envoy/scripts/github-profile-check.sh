@@ -126,7 +126,7 @@ answered() {
 	printf '%s' "${status:-nothing}"
 }
 
-await_within() {
+await_stack() {
 	local i
 	for ((i = 0; i < $2 * 2; i++)); do
 		if grep -qE "$4" "$3" 2>/dev/null; then return 0; fi
@@ -146,9 +146,9 @@ DEV_BROKER_PROXIED_GITHUB_IP="$GITHUB_IP" DEV_BROKER_GITHUB_PERMISSIONS="$INSTAL
 	setsid bash "$SCRIPT_DIR/dev-broker.sh" >"$STACK_LOG" 2>&1 &
 STACK_PID=$!
 STACK_STARTED=$SECONDS
-await_within "the stack's build" 1800 "$STACK_LOG" '^dev-broker: built ' "$STACK_PID"
+await_stack "the stack's build" 1800 "$STACK_LOG" '^dev-broker: built ' "$STACK_PID"
 echo "github-profile-check: the stack's binaries were built $((SECONDS - STACK_STARTED)) seconds after it was started; waiting for it to start them..." >&2
-await_within "the stack, once built," 150 "$STACK_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$STACK_PID"
+await_stack "the stack, once built," 150 "$STACK_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$STACK_PID"
 rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
 AGENT_SECRETS_BIN="$DEV_BROKER_DIR/bin/agent-secrets"
 STANDS_BIN="$DEV_BROKER_DIR/bin/dev-airlock-stands"

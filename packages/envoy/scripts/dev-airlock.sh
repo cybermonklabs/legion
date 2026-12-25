@@ -9,7 +9,6 @@ source "$SCRIPT_DIR/lib/rig-banner.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/await.sh
 . "$SCRIPT_DIR/lib/await.sh"
 await_as dev-airlock ' (see %s)'
-await_exited() { echo "dev-airlock: $2 exited during startup (see $3)" >&2; }
 
 usage() {
   cat <<'EOF'
@@ -201,13 +200,14 @@ RENEW_PID=""
 STANDS_PID=""
 API_FRONT_PID=""
 PROXY_FRONT_PID=""
+FRONT_PID=""
 BROKER_PIDS=()
 CREATED_DB=false
 
 cleanup() {
   local pid
   await_stop_line
-  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
+  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
@@ -232,10 +232,13 @@ echo "dev-airlock: starting dev-broker.sh (Postgres, dev-oidc-issuer, its broker
 : >"$DEV_BROKER_LOG"
 bash "$SCRIPT_DIR/dev-broker.sh" >>"$DEV_BROKER_OUT" 2>&1 &
 DEV_BROKER_PID=$!
-(trap '' TERM INT; tail -n +1 -s 0.2 -f --pid="$DEV_BROKER_PID" "$DEV_BROKER_OUT" | tee -a "$DEV_BROKER_LOG" >&2) &
+(trap '' TERM INT; while kill -0 "$DEV_BROKER_PID" 2>/dev/null; do cat; sleep 0.2; done; cat) <"$DEV_BROKER_OUT" |
+  (trap '' TERM INT; exec tee -a "$DEV_BROKER_LOG" >&2) &
 DEV_BROKER_COPIER=$!
 
-await "dev-broker.sh" "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_PID"
+await_until "dev-broker.sh" "dev-broker.sh" "$DEV_BROKER_PID" "$DEV_BROKER_LOG" \
+  "the copier of dev-broker.sh's output" "$DEV_BROKER_COPIER" "$DEV_BROKER_OUT" \
+  -- grep -qsE "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_LOG"
 
 first_match() { grep -oEm1 "$1" "$2" 2>/dev/null | head -n1 || true; }
 
@@ -494,7 +497,6 @@ chmod 600 "$MEMORY_SECRETS_FILE"
 printf '%s' "$AZURE_FEDERATED_TOKEN" >"$AZURE_TOKEN_FILE"
 chmod 600 "$AZURE_TOKEN_FILE"
 
-FRONT_PID=""
 start_front() {
   local name="$1" listen_json="$2" log="$3" backends="$4"
   : >"$log"
@@ -598,7 +600,7 @@ HEALTHZ_WATCHED=("the API front" "$API_FRONT_PID" "$API_FRONT_LOG")
 for n in "${!BROKER_PIDS[@]}"; do
   HEALTHZ_WATCHED+=("broker $n" "${BROKER_PIDS[n]}" "${BROKER_LOGS[n]}")
 done
-await_until "the API front to answer /healthz" "${HEALTHZ_WATCHED[@]}" -- curl -sfo /dev/null --max-time 10 "${API_FRONT_URL}/healthz"
+await_until "the API front to answer /healthz" "${HEALTHZ_WATCHED[@]}" -- answers_healthz "$API_FRONT_URL" "$API_FRONT_PID" "${BROKER_PIDS[@]}"
 
 echo "dev-airlock: enrolling a pod session..." >&2
 mkdir -p "$KEY_DIR"
