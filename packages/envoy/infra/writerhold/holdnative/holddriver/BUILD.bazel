@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load(":runtime_parts.bzl", "runtime_exclusion_parts")  # keep
 
 go_library(
     name = "holddriver",
@@ -72,11 +73,18 @@ go_library(
     }),
 )
 
+_RUNTIME_ENV = {
+    "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",
+    "HOLDDRIVER_NATS_2_15_3": "$(rlocationpath @nats_server_2_15_3//:nats-server)",
+    "HOLDDRIVER_NATS_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+    "HOLDDRIVER_OIDC_ISSUER": "$(rootpath //packages/envoy/cmd/dev-oidc-issuer)",
+}
+
 # The external-process runtime exclusion proof. Dependencies and every case are required.
 # keep
 go_test(
     name = "holddriver_test",
-    timeout = "eternal",
+    size = "small",
     srcs = [
         "authorization_test.go",
         "bootstrap_test.go",
@@ -88,6 +96,13 @@ go_test(
         "unenforcing_replica_test.go",
         "verdicts_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestRuntimeExclusion",
+            "TestEachRuntimeCaseRunsInOnePart",
+        ]),
+    ],
     data = [
         "testdata/nats-server-releases.json",
         "//bazel/tools:nats_server_2_15_4",
@@ -95,16 +110,13 @@ go_test(
         "//packages/envoy/cmd/dev-oidc-issuer",
         "@nats_server_2_15_3//:nats-server",
     ],
+    deadline = 60,
     embed = [":holddriver"],
-    env = {
-        "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",
-        "HOLDDRIVER_NATS_2_15_3": "$(rlocationpath @nats_server_2_15_3//:nats-server)",
-        "HOLDDRIVER_NATS_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
-        "HOLDDRIVER_OIDC_ISSUER": "$(rootpath //packages/envoy/cmd/dev-oidc-issuer)",
-    },
+    env = _RUNTIME_ENV,
     env_inherit = ["GITHUB_SHA"],
     race = "on",  # keep
     services = ["postgres"],
+    shared_inner = True,
     # external: Bazel reuses no cached result, so each run CI selects proves the exclusion at its
     # head.
     tags = [
@@ -123,4 +135,11 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
+)
+
+# keep
+runtime_exclusion_parts(
+    name = "holddriver",
+    of = "holddriver_test",
+    env = _RUNTIME_ENV,
 )

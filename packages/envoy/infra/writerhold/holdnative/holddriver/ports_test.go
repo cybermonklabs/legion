@@ -13,7 +13,7 @@ import (
 
 func TestFixedPortsConcurrentAllocationsExcludeAutomaticRange(t *testing.T) {
 	// Not parallel: independent allocator fixtures probe the same fixed loopback port space.
-	a, err := newFixedPortAllocator(kernelAutomaticPortRange)
+	a, err := newFixedPortAllocator(kernelAutomaticPortRange, firstFixedPort, lastFixedPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,13 +77,13 @@ func TestFixedPortsConcurrentAllocationsExcludeAutomaticRange(t *testing.T) {
 
 func TestFixedPortsNeverReuseClosedOrOccupiedCandidates(t *testing.T) {
 	// Not parallel: independent allocator fixtures probe the same fixed loopback port space.
-	scout, err := newFixedPortAllocator(kernelAutomaticPortRange)
+	scout, err := newFixedPortAllocator(kernelAutomaticPortRange, firstFixedPort, lastFixedPort)
 	if err != nil {
 		t.Fatal(err)
 	}
 	occupiedPort := allocateTestFixedPorts(t, scout, 1)[0]
 	occupied := listenTestFixedPort(t, occupiedPort)
-	a, err := newFixedPortAllocator(kernelAutomaticPortRange)
+	a, err := newFixedPortAllocator(kernelAutomaticPortRange, firstFixedPort, lastFixedPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestFixedPortsNeverReuseClosedOrOccupiedCandidates(t *testing.T) {
 
 func TestFixedPortsSkipBothAutomaticRangeBoundaries(t *testing.T) {
 	// Not parallel: independent allocator fixtures probe the same fixed loopback port space.
-	scout, err := newFixedPortAllocator(kernelAutomaticPortRange)
+	scout, err := newFixedPortAllocator(kernelAutomaticPortRange, firstFixedPort, lastFixedPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestFixedPortsSkipBothAutomaticRangeBoundaries(t *testing.T) {
 
 func TestFixedPortsExhaustionDoesNotReuseAReleasedProbe(t *testing.T) {
 	// Not parallel: independent allocator fixtures probe the same fixed loopback port space.
-	scout, err := newFixedPortAllocator(kernelAutomaticPortRange)
+	scout, err := newFixedPortAllocator(kernelAutomaticPortRange, firstFixedPort, lastFixedPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,10 +172,42 @@ func TestFixedPortsExhaustionDoesNotReuseAReleasedProbe(t *testing.T) {
 	}
 }
 
+// A window bounds an allocator: it allocates the window's free ports from its first and is then
+// exhausted, and a window outside firstFixedPort..lastFixedPort, or reversed, is refused before
+// any port is probed. It fails when an allocator hands out a port past its window, which would let
+// two runs beside each other take the same port.
+func TestFixedPortsStayInTheirWindow(t *testing.T) {
+	// Not parallel: independent allocator fixtures probe the same fixed loopback port space.
+	scout, err := newFixedPortAllocator(kernelAutomaticPortRange, firstFixedPort, lastFixedPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := allocateTestFixedPorts(t, scout, 1)[0]
+	a, err := newFixedPortAllocator(kernelAutomaticPortRange, port, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := allocateTestFixedPorts(t, a, 1)[0]; got != port {
+		t.Fatalf("first port of window %d-%d = %d", port, port, got)
+	}
+	ports, err := a.allocate(t.Context(), 1)
+	if !errors.Is(err, errFixedPortsExhausted) || ports != nil || a.next != port+1 {
+		t.Fatalf("allocation past window %d-%d = %v, %v, cursor %d; want no ports, exhaustion and cursor %d", port, port, ports, err, a.next, port+1)
+	}
+	for _, window := range [][2]int{
+		{firstFixedPort - 1, firstFixedPort}, {lastFixedPort, lastFixedPort + 1}, {port + 1, port},
+	} {
+		a, err := newFixedPortAllocator(kernelAutomaticPortRange, window[0], window[1])
+		if a != nil || !errors.Is(err, errInvalidFixedPortWindow) {
+			t.Fatalf("window %d-%d = %v, %v; want no allocator and invalid window", window[0], window[1], a, err)
+		}
+	}
+}
+
 func TestFixedPortsRefuseUnreadableKernelRange(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "missing-range")
-	a, err := newFixedPortAllocator(path)
+	a, err := newFixedPortAllocator(path, firstFixedPort, lastFixedPort)
 	var pathErr *os.PathError
 	if a != nil || !errors.Is(err, os.ErrNotExist) || !errors.As(err, &pathErr) || pathErr.Path != path {
 		t.Fatalf("missing range = %v, %v; want no allocator and the range file's read error", a, err)
@@ -194,7 +226,7 @@ func TestFixedPortsRefuseMalformedKernelRange(t *testing.T) {
 			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			a, err := newFixedPortAllocator(path)
+			a, err := newFixedPortAllocator(path, firstFixedPort, lastFixedPort)
 			if a != nil || !errors.Is(err, errInvalidAutomaticPortRange) {
 				t.Fatalf("range %q = %v, %v; want no allocator and invalid range", raw, a, err)
 			}
@@ -218,7 +250,7 @@ func testFixedPortAllocator(t *testing.T, raw string) *fixedPortAllocator {
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a, err := newFixedPortAllocator(path)
+	a, err := newFixedPortAllocator(path, firstFixedPort, lastFixedPort)
 	if err != nil {
 		t.Fatal(err)
 	}

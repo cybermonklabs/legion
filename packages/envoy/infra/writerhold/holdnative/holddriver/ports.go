@@ -22,23 +22,30 @@ const (
 
 var (
 	errInvalidAutomaticPortRange = errors.New("invalid kernel automatic TCP port range")
+	errInvalidFixedPortWindow    = errors.New("invalid fixed loopback TCP port window")
 	errFixedPortsExhausted       = errors.New("fixed loopback TCP port space exhausted")
 	errFixedPortsUninitialized   = errors.New("fixed NATS port allocator is not initialized")
 )
 
 // fixedPortAllocator belongs to one TestRuntimeExclusion run, shared by every case and attempt.
-// Fixed ports stay outside the kernel's automatic range, including while NATS restarts.
-// A probe does not reserve a port against another program that explicitly binds it.
+// Fixed ports stay inside the run's window and outside the kernel's automatic range, including
+// while NATS restarts. A probe does not reserve a port against another program that explicitly
+// binds it, so runs beside each other take windows apart.
 // The cursor consumes every candidate it probes, even an occupied port or a failed batch.
 type fixedPortAllocator struct {
 	mu             sync.Mutex
 	next           int
+	last           int
 	automaticFirst int
 	automaticLast  int
 }
 
 // rangePath is the kernel range file in the runtime test. Tests can supply a private file.
-func newFixedPortAllocator(rangePath string) (*fixedPortAllocator, error) {
+// first and last bound the window of ports it allocates, within firstFixedPort..lastFixedPort.
+func newFixedPortAllocator(rangePath string, first, last int) (*fixedPortAllocator, error) {
+	if first < firstFixedPort || last > lastFixedPort || first > last {
+		return nil, fmt.Errorf("%w %d-%d: require %d <= first <= last <= %d", errInvalidFixedPortWindow, first, last, firstFixedPort, lastFixedPort)
+	}
 	raw, err := os.ReadFile(rangePath)
 	if err != nil {
 		return nil, fmt.Errorf("read kernel automatic TCP port range %q: %w", rangePath, err)
@@ -47,12 +54,12 @@ func newFixedPortAllocator(rangePath string) (*fixedPortAllocator, error) {
 	if len(fields) != 2 {
 		return nil, fmt.Errorf("%w in %q: want two port numbers", errInvalidAutomaticPortRange, rangePath)
 	}
-	first, firstErr := strconv.Atoi(fields[0])
-	last, lastErr := strconv.Atoi(fields[1])
-	if firstErr != nil || lastErr != nil || first < 1 || last > lastFixedPort || first > last {
+	automaticFirst, firstErr := strconv.Atoi(fields[0])
+	automaticLast, lastErr := strconv.Atoi(fields[1])
+	if firstErr != nil || lastErr != nil || automaticFirst < 1 || automaticLast > lastFixedPort || automaticFirst > automaticLast {
 		return nil, fmt.Errorf("%w in %q: require 1 <= first <= last <= %d", errInvalidAutomaticPortRange, rangePath, lastFixedPort)
 	}
-	return &fixedPortAllocator{next: firstFixedPort, automaticFirst: first, automaticLast: last}, nil
+	return &fixedPortAllocator{next: first, last: last, automaticFirst: automaticFirst, automaticLast: automaticLast}, nil
 }
 
 func (a *fixedPortAllocator) allocate(ctx context.Context, n int) ([]int, error) {
@@ -69,7 +76,7 @@ func (a *fixedPortAllocator) allocate(ctx context.Context, n int) ([]int, error)
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("allocate fixed NATS ports: %w", err)
 		}
-		if a.next > lastFixedPort {
+		if a.next > a.last {
 			return nil, errFixedPortsExhausted
 		}
 		port := a.next

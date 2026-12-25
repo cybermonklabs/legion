@@ -11,10 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +28,20 @@ const runtimeDriverLabel = "//packages/envoy/infra/writerhold/holdnative/holddri
 
 // runtimeCaseConcurrency bounds case contention to the ARM CI runner's 4 CPUs.
 const runtimeCaseConcurrency = 4
+
+// 2.15.4 is the release the clustered hub runs, which testnats.HubImage pins by digest as its
+// deployment image. 2.15.3, its earlier release, has no deployment pin left; its tarball's and
+// binary's SHA-256 are its only pins.
+var runtimeDeployments = []struct{ version, env, hub string }{
+	{"2.15.4", "HOLDDRIVER_NATS_2_15_4", "clustered hub / testnats.HubImage"},
+	{"2.15.3", "HOLDDRIVER_NATS_2_15_3", ""},
+}
+
+var runtimeCases = []string{
+	"existing-client", "new-client", "reconnect", "new-ordinary-credential",
+	"operator-auth-only", "queued-work", "server-originated-write", "unknown-row",
+	"unenforcing-replica", "incomplete-restart", "unsupported-topology", "release", "abort",
+}
 
 type natsRelease struct {
 	URL          string `json:"url"`
@@ -78,27 +92,26 @@ func TestRuntimeExclusion(t *testing.T) {
 	if err := json.Unmarshal(raw, &releases); err != nil {
 		t.Fatalf("decode nats-server releases: %v", err)
 	}
-	cases := []string{
-		"existing-client", "new-client", "reconnect", "new-ordinary-credential",
-		"operator-auth-only", "queued-work", "server-originated-write", "unknown-row",
-		"unenforcing-replica", "incomplete-restart", "unsupported-topology", "release", "abort",
-	}
 	runners := caseTable()
 	if len(runners) != 13 {
 		t.Fatalf("runtime case table has %d cases, want 13", len(runners))
 	}
-	ports, err := newFixedPortAllocator(kernelAutomaticPortRange)
+	first, last := firstFixedPort, lastFixedPort
+	if window := os.Getenv("HOLDDRIVER_PORTS"); window != "" {
+		low, high, _ := strings.Cut(window, "-")
+		var lowErr, highErr error
+		first, lowErr = strconv.Atoi(low)
+		last, highErr = strconv.Atoi(high)
+		if lowErr != nil || highErr != nil {
+			t.Fatalf("HOLDDRIVER_PORTS %q is not <first port>-<last port>", window)
+		}
+	}
+	ports, err := newFixedPortAllocator(kernelAutomaticPortRange, first, last)
 	if err != nil {
 		t.Fatalf("initialize runtime NATS ports: %v", err)
 	}
 	slots := make(chan struct{}, runtimeCaseConcurrency)
-	// 2.15.4 is the release the clustered hub runs, which testnats.HubImage pins by digest as its
-	// deployment image. 2.15.3, its earlier release, has no deployment pin left; its tarball's and
-	// binary's SHA-256 are its only pins.
-	for _, deployment := range []struct{ version, env, hub string }{
-		{"2.15.4", "HOLDDRIVER_NATS_2_15_4", "clustered hub / testnats.HubImage"},
-		{"2.15.3", "HOLDDRIVER_NATS_2_15_3", ""},
-	} {
+	for _, deployment := range runtimeDeployments {
 		source := "no deployment pin: the clustered hub's earlier release"
 		if deployment.hub != "" {
 			prefix := "docker.io/library/nats:" + deployment.version + "-alpine@sha256:"
@@ -116,14 +129,7 @@ func TestRuntimeExclusion(t *testing.T) {
 			t.Fatalf("nats-server version: got %q (%v), want v%s", version, err, deployment.version)
 		}
 		t.Logf("server_binary_version=%s server_binary_sha256=%s deployment_source=%s", strings.TrimSpace(string(version)), digest, source)
-		var executed atomic.Int32
-		// Parallel subtests finish after this body returns, before the parent's cleanup.
-		t.Cleanup(func() {
-			if count := executed.Load(); count != 13 {
-				t.Errorf("nats-server %s executed %d cases, want 13", deployment.version, count)
-			}
-		})
-		for _, name := range cases {
+		for _, name := range runtimeCases {
 			t.Run(deployment.version+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				slots <- struct{}{}
@@ -140,7 +146,6 @@ func TestRuntimeExclusion(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), cfg.timeout)
 				defer cancel()
 				runner(ctx, cfg, &report)
-				executed.Add(1)
 				raw, err := json.Marshal(report)
 				if err != nil {
 					t.Fatalf("marshal caseReport: %v", err)
@@ -151,6 +156,74 @@ func TestRuntimeExclusion(t *testing.T) {
 					t.Fatalf("runtime case %s/%s status=%s assertion=%s step=%s detail=%s", deployment.version, name, report.Status, report.Assertion, report.Step, report.Detail)
 				}
 			})
+		}
+	}
+}
+
+// TestEachRuntimeCaseRunsInOnePart is the census of TestRuntimeExclusion's parts, the targets
+// runtime_parts.bzl declares beside holddriver_test, whose -test.run patterns
+// HOLDDRIVER_RUNTIME_PARTS lists. Read as go test reads a pattern, split at its slashes and each
+// element matched against the same level of a test's name, each subtest TestRuntimeExclusion runs,
+// a case of caseTable under a release of runtimeDeployments, must be selected by exactly one
+// pattern, and each pattern must select one; runtimeCases, the cases it runs, must be caseTable's,
+// each once. So the census fails when caseTable gains a case that no part runs, and when a part
+// names a case or a release that TestRuntimeExclusion does not run.
+func TestEachRuntimeCaseRunsInOnePart(t *testing.T) {
+	t.Parallel()
+	given, ok := os.LookupEnv("HOLDDRIVER_RUNTIME_PARTS")
+	if !ok {
+		t.Fatal("HOLDDRIVER_RUNTIME_PARTS lists no part of TestRuntimeExclusion: holddriver_census_test sets it")
+	}
+	table := caseTable()
+	listed := map[string]bool{}
+	for _, name := range runtimeCases {
+		if _, ok := table[name]; !ok || listed[name] {
+			t.Errorf("runtimeCases lists %q, which caseTable lacks or runtimeCases lists twice", name)
+		}
+		listed[name] = true
+	}
+	cases := sortedMapKeys(table)
+	for _, name := range cases {
+		if !listed[name] {
+			t.Errorf("caseTable holds %q, which runtimeCases does not list, so TestRuntimeExclusion runs it nowhere", name)
+		}
+	}
+	holders := map[string][]string{}
+	for _, part := range strings.Fields(given) {
+		var levels []*regexp.Regexp
+		for _, element := range strings.Split(part, "/") {
+			level, err := regexp.Compile(element)
+			if err != nil {
+				t.Errorf("part %q: %v", part, err)
+				levels = nil
+				break
+			}
+			levels = append(levels, level)
+		}
+		if len(levels) != 3 {
+			t.Errorf("part %q selects no subtest: its pattern is not <test>/<release>/<case>", part)
+			continue
+		}
+		selected := 0
+		for _, deployment := range runtimeDeployments {
+			for _, name := range cases {
+				if levels[0].MatchString("TestRuntimeExclusion") && levels[1].MatchString(deployment.version) && levels[2].MatchString(name) {
+					subtest := deployment.version + "/" + name
+					holders[subtest] = append(holders[subtest], part)
+					selected++
+				}
+			}
+		}
+		if selected != 1 {
+			t.Errorf("part %q selects %d subtests of TestRuntimeExclusion, not one", part, selected)
+		}
+	}
+	for _, deployment := range runtimeDeployments {
+		for _, name := range cases {
+			subtest := deployment.version + "/" + name
+			if parts := holders[subtest]; len(parts) != 1 {
+				t.Errorf("%d parts run TestRuntimeExclusion/%s, and one must: %v", len(parts), subtest, parts)
+			}
 		}
 	}
 }
