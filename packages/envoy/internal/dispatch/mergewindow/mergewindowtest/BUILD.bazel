@@ -35,7 +35,7 @@ go_library(
 go_test(
     name = "mergewindowtest_test",
     srcs = ["origin_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindowtest/mergewindowtest_test.tsv",
     tools = ["git"],
     deps = [":mergewindowtest"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindowtest/mergewindowtest_test.tsv",
 )

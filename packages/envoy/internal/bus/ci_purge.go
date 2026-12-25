@@ -30,11 +30,6 @@ type CIPurgeOperator struct {
 	release context.CancelCauseFunc
 }
 
-// ConnectCIPurgeOperator connects to urls as the deployment's operator: CONNECT user
-// natscred.ServiceUser with token, the operator's platform identity token, as its password, which
-// the hub's auth service answers with the operator's grant, and every reply under inboxPrefix, the
-// one prefix that grant subscribes (natsgrant.OperatorInbox, which this package cannot import,
-// since natsgrant imports it).
 func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string) (*CIPurgeOperator, error) {
 	if len(urls) == 0 || strings.TrimSpace(token) == "" || inboxPrefix == "" {
 		return nil, errors.New("NATS URLs, the operator's token and the operator's inbox prefix are required")
@@ -61,7 +56,6 @@ func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string) (*CIPurgeO
 	return &CIPurgeOperator{conn: conn, js: js, refused: refused, release: refuse}, nil
 }
 
-// Close closes the operator's connection.
 func (o *CIPurgeOperator) Close() {
 	o.conn.Close()
 	o.release(nil)
@@ -85,16 +79,11 @@ func (o *CIPurgeOperator) failed(err error) error {
 	return err
 }
 
-// CIPurgeGap is the span a purge may remove unread: from the first CI message above dispatch-ci's
-// acknowledgement floor to the last sequence the purge removes, with that first message's publish
-// time.
 type CIPurgeGap struct {
 	First, Last uint64
 	From        time.Time
 }
 
-// CIPurgePlan bounds the purge to the last sequence read before the consumer was inspected. At is
-// the server's time at that read; Gap is nil when no CI message above the floor lies below Cutoff.
 type CIPurgePlan struct {
 	Epoch           int64
 	Cutoff          uint64
@@ -233,8 +222,6 @@ func (o *CIPurgeOperator) PurgeCIThrough(ctx context.Context, cutoff uint64) err
 	return nil
 }
 
-// CheckCIPurgePlan catches replacement or reconfiguration before the purge request. The check and
-// purge are not atomic, so operators must not replace the stream or change the consumer meanwhile.
 func (o *CIPurgeOperator) CheckCIPurgePlan(ctx context.Context, plan CIPurgePlan) error {
 	readCtx, cancel := o.request(ctx)
 	info, err := o.js.StreamInfo(cievidence.CopiesStream, nats.Context(readCtx))

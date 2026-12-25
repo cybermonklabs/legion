@@ -243,7 +243,6 @@ type tasksPod struct {
 	copies         map[string]podCopy
 	runs           []string
 	dropsBranch    bool
-	olderImage     bool
 	refusedResumes []string
 }
 
@@ -322,11 +321,6 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.olderImage && !checkoutOnly {
-		err := errors.New(`unknown command "working-copy" for "legion"`)
-		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
-		return err
-	}
 	if p.dropsBranch {
 		branch = ""
 	}
