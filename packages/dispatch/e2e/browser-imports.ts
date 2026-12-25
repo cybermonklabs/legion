@@ -536,13 +536,17 @@ function webUnitInputs(
     computedImports(path) {
       const module = relative(packageDir, path);
       if (!dynamic.has(module)) return [];
-      return (declared[module] ?? []).flatMap((named) =>
-        named.endsWith("/")
-          ? contentsOf(relative(root, resolve(packageDir, named)))
-              .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
-              .map((file) => `./${relative(dirname(path), join(root, file))}`)
-          : []
-      );
+      return (declared[module] ?? []).flatMap((named) => {
+        const name = relative(root, resolve(packageDir, named));
+        const files = named.endsWith("/")
+          ? contentsOf(name)
+          : Object.hasOwn(request.files, name)
+            ? [name]
+            : [];
+        return files
+          .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
+          .map((file) => `./${relative(dirname(path), join(root, file))}`);
+      });
     },
   };
   const roots = [

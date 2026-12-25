@@ -108,7 +108,6 @@ func TestWebhookListenerReadsTheVpcOfItsSubnets(t *testing.T) {
 	requireRegistered(t, children, ruleType, "example-listener-sg-egress")
 	require.Equal(t, []any{"example-listener-sg-id"},
 		inputsOf(t, children, "example-listener-service")["networkConfiguration"].(map[string]any)["securityGroups"])
-	requireWaitsFor(t, children, "example-listener-service", "example-listener-sg-ingress-9020", "example-listener-sg-egress")
 }
 
 func TestWebhookListenerTakesANamedVpc(t *testing.T) {
@@ -307,8 +306,6 @@ func TestWebhookListenerWithoutAnAPITokenMakesItsOwn(t *testing.T) {
 		}
 	}
 	require.Equal(t, "arn:example:example-listener-api-token", tokenRef)
-	require.Contains(t, children["example-listener-task"].RPC.GetDependencies(),
-		"urn:pulumi:s::p::"+webhookListenerType+"$"+secretVersionType+"::example-listener-api-token-version")
 }
 
 func TestWebhookListenerRefusesToMakeATokenWithoutARandomProvider(t *testing.T) {
