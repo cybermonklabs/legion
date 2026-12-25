@@ -6,7 +6,12 @@ import (
 	"encoding/base64"
 	"image"
 	imagepng "image/png"
+	"log/slog"
+	"math"
 	"math/rand/v2"
+	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"sync"
@@ -74,6 +79,53 @@ func TestADriverTakesNoSessionItsMemoryBudgetCannotHold(t *testing.T) {
 	})
 }
 
+// The soft memory limit comes back to the idle allowance however a turn ends: after a turn whose
+// model call failed, and after a turn the driver stopped in the middle of its model call. While a
+// turn runs, it is the idle allowance and the turn's reservation.
+func TestTheSoftLimitComesBackWhenAFailedOrStoppedTurnEnds(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "")
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1")
+	failing := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	held := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	called := make(chan string, 2)
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		called <- req.lastUser()
+		if req.lastUser() == "fail" {
+			return failed("the provider broke"), nil
+		}
+		<-ctx.Done()
+		return agentloop.CallResult{}, ctx.Err()
+	}
+	const window = 10_000
+	var rec limitRecord
+	d, stop := r.start("driver", func(c *Config) {
+		p := c.Deployment.Providers["fake"]
+		p.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: window}}
+		c.Deployment.Providers["fake"] = p
+		c.MemoryBudget, c.MemoryLimit = idleMemory+2*turnMemory(window), rec.limit
+	})
+	followed := func(what string, idle bool) {
+		t.Helper()
+		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, what, func() bool {
+			reserved, _, _ := d.Admission()
+			limit, _ := rec.last()
+			return limit == idleMemory+reserved && (reserved == 0) == idle
+		})
+	}
+	followed("the idle allowance before any turn", true)
+	r.send(failing, "fail", "fail")
+	testwait.Receive(t, "the failing model call", called)
+	r.await(failing, "the failed turn to end", turnEnded(1))
+	r.awaitRelease(failing)
+	followed("the idle allowance after the failed turn", true)
+	r.send(held, "hold", "hold")
+	testwait.Receive(t, "the held model call", called)
+	followed("the idle allowance and the held turn's reservation", false)
+	stop()
+	followed("the idle allowance after the driver stopped the held turn", true)
+}
+
 // Room goes to waiting sessions oldest first, a newcomer never passes them, a repeated notice keeps
 // a waiting session's place, and a smaller reservation lets more sessions in.
 func TestAdmissionKeepsTheWaitingOrder(t *testing.T) {
@@ -106,6 +158,140 @@ func TestAdmissionKeepsTheWaitingOrder(t *testing.T) {
 	a.resize(turn, 0)
 	if got := a.take(turn / 4); !slices.Equal(got, []uuid.UUID{ids[3], ids[4]}) || len(a.waiting) != 0 {
 		t.Fatalf("freed room started %v, leaving %v waiting", got, a.waiting)
+	}
+}
+
+// limitRecord records each soft memory limit set, as debug.SetMemoryLimit takes it.
+type limitRecord struct {
+	mu  sync.Mutex
+	set []int64
+}
+
+func (r *limitRecord) limit(v int64) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.set = append(r.set, v)
+	return 0
+}
+
+// last is the limit set last and how many were set, -1 where none was.
+func (r *limitRecord) last() (int64, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.set) == 0 {
+		return -1, 0
+	}
+	return r.set[len(r.set)-1], len(r.set)
+}
+
+// The soft memory limit follows every change of a reservation, to the process's idle allowance
+// (the driver's and, beside it, the rest of the process's) and every reservation: a session
+// admitted, one that waits or that another driver takes (no change), a reservation that shrinks
+// to the routes' window or grows with the window, a loop's end that starts a waiting session, and
+// the last loop's end, which leaves the idle allowance alone.
+func TestTheSoftLimitFollowsEveryReservation(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "")
+	const turn, beside = 10 << 20, 4 << 20
+	var rec limitRecord
+	a := newMemoryAdmission(Config{MemoryBudget: idleMemory + beside + 2*turn, MemoryBeside: beside, MemoryLimit: rec.limit}, slog.Default())
+	ids := make([]uuid.UUID, 4)
+	for i := range ids {
+		ids[i] = uuid.New()
+	}
+	for _, step := range []struct {
+		name     string
+		do       func()
+		reserved int64
+	}{
+		{"no turn yet", func() {}, 0},
+		{"the first is admitted", func() { a.admit(ids[0], turn) }, turn},
+		{"the second is admitted", func() { a.admit(ids[1], turn) }, 2 * turn},
+		{"the third waits", func() { a.admit(ids[2], turn) }, 2 * turn},
+		{"another driver takes the third", func() { a.forget(ids[2]) }, 2 * turn},
+		{"the fourth waits", func() { a.admit(ids[3], turn) }, 2 * turn},
+		{"the first's routes need less", func() { a.resize(turn, turn/2) }, turn + turn/2},
+		{"the first's window grows", func() { a.resize(turn/2, turn/2+1<<20) }, turn + turn/2 + 1<<20},
+		{"the second's loop ends and the fourth starts", func() { a.resize(turn, 0); a.take(turn) }, turn + turn/2 + 1<<20},
+		{"the first's loop ends", func() { a.resize(turn/2+1<<20, 0) }, turn},
+		{"the fourth's loop ends", func() { a.resize(turn, 0) }, 0},
+	} {
+		step.do()
+		limit, _ := rec.last()
+		if a.reserved != step.reserved || limit != idleMemory+beside+step.reserved {
+			t.Fatalf("%s: %d reserved and a limit of %d; want %d and %d", step.name, a.reserved, limit, step.reserved, idleMemory+beside+step.reserved)
+		}
+	}
+}
+
+// With no budget the driver lifts the soft memory limit and moves it no more; with GOMEMLIMIT in
+// the environment it sets none at all, budget or not, and says so once.
+func TestTheSoftLimitIsLiftedWithNoBudgetAndLeftToGOMEMLIMIT(t *testing.T) {
+	exercise := func(a *memoryAdmission) {
+		sid := uuid.New()
+		a.admit(sid, 10<<20)
+		a.resize(10<<20, 0)
+		a.take(10 << 20)
+	}
+	t.Setenv("GOMEMLIMIT", "")
+	var lifted limitRecord
+	a := newMemoryAdmission(Config{MemoryLimit: lifted.limit}, slog.Default())
+	exercise(&a)
+	if limit, n := lifted.last(); limit != math.MaxInt64 || n != 1 {
+		t.Fatalf("with no budget the limits set end at %d after %d; want math.MaxInt64, once", limit, n)
+	}
+	t.Setenv("GOMEMLIMIT", "300MiB")
+	for _, budget := range []int64{0, 1 << 30} {
+		var rec limitRecord
+		var logged bytes.Buffer
+		a := newMemoryAdmission(Config{MemoryBudget: budget, MemoryLimit: rec.limit}, slog.New(slog.NewTextHandler(&logged, nil)))
+		exercise(&a)
+		if _, n := rec.last(); n != 0 {
+			t.Fatalf("budget %d: with GOMEMLIMIT set the driver set %d limits", budget, n)
+		}
+		if n := strings.Count(logged.String(), "GOMEMLIMIT is set"); n != 1 {
+			t.Fatalf("budget %d: the driver said %d times that GOMEMLIMIT is set:\n%s", budget, n, logged.String())
+		}
+	}
+}
+
+// A live heap past the soft limit, as where turns hold more than their reservations, does not
+// stall the process: the runtime keeps the collector to at most about half the CPU, and the work
+// finishes in a small multiple of its time with no limit. The test reads the work's time and the
+// collector's share of the CPU with no limit and with one at a quarter of the live heap. Not
+// parallel: it sets the process's limit.
+func TestALiveHeapPastTheSoftLimitKeepsWorking(t *testing.T) {
+	live := make([][]byte, 64)
+	for i := range live {
+		live[i] = bytes.Repeat([]byte{byte(i)}, 1<<20)
+	}
+	work := func(limit int64) (time.Duration, float64) {
+		old := debug.SetMemoryLimit(limit)
+		defer debug.SetMemoryLimit(old)
+		runtime.GC()
+		samples := []metrics.Sample{{Name: "/cpu/classes/gc/total:cpu-seconds"}, {Name: "/cpu/classes/total:cpu-seconds"}}
+		metrics.Read(samples)
+		gc0, all0 := samples[0].Value.Float64(), samples[1].Value.Float64()
+		start := time.Now()
+		var sink [][]byte
+		for i := range 16 << 10 {
+			// 512 MiB in all, the last 4 MiB of it held at a time, as a turn's stream would.
+			sink = append(sink, make([]byte, 32<<10))
+			if i%128 == 127 {
+				sink = sink[:0]
+			}
+		}
+		took := time.Since(start)
+		metrics.Read(samples)
+		runtime.KeepAlive(sink)
+		return took, (samples[0].Value.Float64() - gc0) / max(samples[1].Value.Float64()-all0, 1e-9)
+	}
+	free, freeGC := work(math.MaxInt64)
+	over, overGC := work(16 << 20)
+	runtime.KeepAlive(live)
+	t.Logf("512 MiB of work beside a 64 MiB live heap: %v with no limit (collector %.0f%% of the CPU), %v with a 16 MiB limit (%.0f%%)",
+		free, 100*freeGC, over, 100*overGC)
+	if over > 5*free+500*time.Millisecond || overGC > 0.75 {
+		t.Fatalf("past the limit the work took %v with the collector at %.0f%% of the CPU, against %v with none", over, 100*overGC, free)
 	}
 }
 

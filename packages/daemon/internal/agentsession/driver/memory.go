@@ -1,6 +1,9 @@
 package driver
 
 import (
+	"log/slog"
+	"math"
+	"os"
 	"slices"
 
 	"github.com/google/uuid"
@@ -17,22 +20,27 @@ import (
 // A session is reserved for the largest window of the deployment until its definition is read,
 // then for the largest window of its own routes, or for its window's encoded bytes where those
 // need more (an image counts few tokens but all its bytes); a reservation grows as the window does
-// and shrinks only when the loop ends.
+// and shrinks only when the loop ends. The driver keeps the Go runtime's soft memory limit at what
+// it counted, the process's idle allowance and every reservation (memoryAdmission.follow), so the
+// collector holds the process to it rather than to twice its live heap.
 const (
 	// idleMemory is what a driver with no turn running is allowed: the spec's idle target.
 	idleMemory = 64 << 20
 	// turnFixed and turnPerToken are what one running turn may add to a driver's resident memory at
 	// its peak, for a window of a given size in estimated tokens, from the largest of five repeats
-	// in A40's worker run at 6723e061e764 (split driver, default collection), with 5% added. At
-	// 200,000 tokens: 340.02 MiB resident with 32 turns, 602.17 with 64 and 882.55 with 112, at most
-	// 8.63 MiB a turn beside idleMemory; 9.06 MiB with the margin, so 49 such turns fit 512 MiB.
-	// With 112 turns: 421.62, 613.98 and 882.55 MiB at 30,000, 100,000 and 200,000 tokens, 26 bytes
-	// more a turn for each token, 28 with the margin.
-	turnFixed    = 3_900_000
-	turnPerToken = 28
+	// in A48's build-machine Job at c58bcbfda422 (reports/A-A48-c58b-job.log: split driver, a soft
+	// limit of 10 MiB plus 4 MiB a turn), with 5% added. At 200,000 tokens: 176.12 MiB resident
+	// with 32 turns, 302.95 with 64 and 490.52 with 112, at most 3.81 MiB a turn beside idleMemory
+	// (with 112), 4.00 with the margin. With 112 turns: 428.09 and 490.52 MiB at 100,000 and 200,000
+	// tokens, 3.41 and 4.00 MiB a turn with the margin, 6.13 bytes more a turn for each token. With
+	// 2,900,000 and 7 a 200,000-token turn reserves 4.10 MiB and a 100,000-token one 3.43, so 109
+	// 200,000-token turns fit 512 MiB; the Job's largest peak at 112 such turns, 490.52 MiB with the
+	// limit and 500.24 at default collection, is under 512 MiB.
+	turnFixed    = 2_900_000
+	turnPerToken = 7
 	// heldByteMemory is what one running turn may add for each byte its window holds as the log
-	// encodes it: turnPerToken over the four bytes a token is estimated at.
-	heldByteMemory = 7
+	// encodes it: turnPerToken over the four bytes a token is estimated at, rounded up.
+	heldByteMemory = 2
 	// unknownWindow is the window reserved for a model whose catalog entry gives none.
 	unknownWindow = 200_000
 )
@@ -49,7 +57,45 @@ func turnMemory(window int) int64 {
 // for room, oldest first. Driver.mu guards it.
 type memoryAdmission struct {
 	budget, reserved int64
-	waiting          []uuid.UUID
+	// beside is what the rest of the process may hold beside the driver's idleMemory
+	// (Config.MemoryBeside): the gateway's and the executor's allowance in a process that serves
+	// them too.
+	beside int64
+	// limit sets the Go runtime's soft memory limit (Config.MemoryLimit), nil where the driver sets
+	// none: with no budget, or with GOMEMLIMIT in the environment.
+	limit   func(int64) int64
+	waiting []uuid.UUID
+}
+
+// newMemoryAdmission is the admission of a driver with cfg: its budget and, where cfg.MemoryLimit
+// is set, the soft memory limit it keeps. With no budget the limit is lifted (math.MaxInt64) and
+// stays so. A GOMEMLIMIT in the environment wins: the driver sets no limit and says so, once.
+func newMemoryAdmission(cfg Config, logger *slog.Logger) memoryAdmission {
+	a := memoryAdmission{budget: cfg.MemoryBudget, beside: cfg.MemoryBeside}
+	switch env := os.Getenv("GOMEMLIMIT"); {
+	case cfg.MemoryLimit == nil:
+	case env != "":
+		logger.Info("driver: GOMEMLIMIT is set, so the driver leaves the soft memory limit to it", "GOMEMLIMIT", env)
+	case cfg.MemoryBudget == 0:
+		cfg.MemoryLimit(math.MaxInt64)
+	default:
+		a.limit = cfg.MemoryLimit
+		a.follow()
+	}
+	return a
+}
+
+// idle is what the process may hold with no turn running.
+func (a *memoryAdmission) idle() int64 {
+	return idleMemory + a.beside
+}
+
+// follow sets the soft memory limit to what admission counts now: the idle allowance and every
+// reservation. Each change of a reservation calls it.
+func (a *memoryAdmission) follow() {
+	if a.limit != nil {
+		a.limit(a.idle() + a.reserved)
+	}
 }
 
 // admit reserves size for sid when it fits, and reports whether it did; otherwise sid waits, once,
@@ -65,11 +111,12 @@ func (a *memoryAdmission) admit(sid uuid.UUID, size int64) (admitted, queued boo
 		}
 	}
 	a.reserved += size
+	a.follow()
 	return true, false
 }
 
 func (a *memoryAdmission) fits(size int64) bool {
-	return idleMemory+a.reserved+size <= a.budget
+	return a.idle()+a.reserved+size <= a.budget
 }
 
 // forget drops sid from the waiting sessions: another driver holds it now.
@@ -77,9 +124,10 @@ func (a *memoryAdmission) forget(sid uuid.UUID) {
 	a.waiting = slices.DeleteFunc(a.waiting, func(w uuid.UUID) bool { return w == sid })
 }
 
-// resize changes a reservation of from to to.
+// resize changes a reservation of from to to: a loop's start, growth or end.
 func (a *memoryAdmission) resize(from, to int64) {
 	a.reserved += to - from
+	a.follow()
 }
 
 // take answers the waiting sessions that fit, oldest first, each reserved size.
@@ -89,6 +137,9 @@ func (a *memoryAdmission) take(size int64) []uuid.UUID {
 		start = append(start, a.waiting[0])
 		a.waiting = a.waiting[1:]
 		a.reserved += size
+	}
+	if len(start) > 0 {
+		a.follow()
 	}
 	return start
 }

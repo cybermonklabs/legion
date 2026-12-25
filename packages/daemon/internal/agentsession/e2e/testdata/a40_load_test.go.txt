@@ -64,8 +64,12 @@ func TestActiveLoadMemory(t *testing.T) {
 	}
 	if admission {
 		r.file("work/a40/release", "")
-		// The rig's model window holds no compaction; the budget reserves a turn by its window,
-		// so give the model one that holds this fixture's requests (about 206,000 tokens).
+	}
+	if budget != "0" {
+		// The rig's model window holds no compaction; the budget reserves a turn by its window, and
+		// the driver's soft memory limit follows the reservations, so give the model one that holds
+		// this fixture's requests (about 206,000 tokens). Without A40_ADMISSION every turn is held at
+		// each gate, so the budget must admit all of them at once.
 		models, err := os.ReadFile(r.modelsFile)
 		if err != nil || !bytes.Contains(models, []byte("context_window: 100000000")) {
 			t.Fatalf("the rig's model table changed: %v", err)
@@ -216,7 +220,7 @@ done
 				t.Fatal(err)
 			}
 		}
-		if admission && budget != "0" && (role == "run" || role == "driver") {
+		if budget != "0" && (role == "run" || role == "driver") {
 			// The per-turn figures divide by every turn; this says how many ran at once.
 			logged, err := os.ReadFile(r.proc(role).log)
 			if err != nil {

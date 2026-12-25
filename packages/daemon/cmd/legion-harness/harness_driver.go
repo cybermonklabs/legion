@@ -15,6 +15,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -87,7 +88,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.maxActiveDescendants, "max-active-descendants", sessionlog.DefaultMaxActiveDescendants,
 		"the maximum open descendants per root across all depths, including detached sessions; set the same positive integer on every driver")
 	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the USD limit on recorded turn spend; positive limits require input and output prices on serving routes, 0 sets none")
-	cmd.Flags().IntVar(&f.memoryBudget, "memory-budget", driver.DefaultMemoryBudget>>20, "the resident memory, in MiB, the driver's running turns may take with its idle process: it takes a session's lease only when a reservation for the session's largest context window fits, and a session that does not waits in the log; 0 takes every session")
+	cmd.Flags().IntVar(&f.memoryBudget, "memory-budget", driver.DefaultMemoryBudget>>20, "the resident memory, in MiB, the driver's running turns may take with its idle process (with run, the gateway's and the executor's too): it takes a session's lease only when a reservation for the session's largest context window fits, and a session that does not waits in the log, and it keeps the Go soft memory limit at its idle allowance and the reservations it holds, unless GOMEMLIMIT is set; 0 takes every session and sets no limit")
 }
 
 func (f *driverFlags) registerConfig(cmd *cobra.Command, gateway *harnessFlags) {
@@ -161,6 +162,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		KeepRecentTokens: driver.DefaultKeepRecentTokens,
 		MaxModelSteps:    f.maxModelSteps,
 		MemoryBudget:     int64(f.memoryBudget) << 20,
+		MemoryLimit:      debug.SetMemoryLimit,
 	}, nil
 }
 
@@ -516,6 +518,8 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		return err
 	}
 	cfg.Activity = activity
+	// The gateway and the executor share this process, and so its soft memory limit.
+	cfg.MemoryBeside = driver.TogetherMemory
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
