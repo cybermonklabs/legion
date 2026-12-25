@@ -13,7 +13,7 @@ The repository's `docs/testing/` directory holds the unit test rules; `docs/test
 
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
 
-- Read a collection of the server's records that can grow to thousands a page at a time, as the reader reaches the end of what is loaded, and mount one window of it with `components/RowWindow.tsx`.
+- Read a collection of the server's records that can grow to thousands a page at a time, as the reader reaches the end of what is loaded, and mount one window of it with `components/RowWindow.tsx` (or `useRowWindow` under your own markup), or one page with `components/RowPage.tsx` inside a card, popover or dialog.
   Reading every page before the reader asks defeats the paged read; keeping earlier rows mounted (a "Show more" that keeps the rows above it), a scroll box and a placeholder per row defeat the window.
 
 - Use the shared controls and page address module named in `ARCHITECTURE.md`.

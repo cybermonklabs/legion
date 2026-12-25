@@ -1,26 +1,18 @@
+import { Button } from "@legion/design/ui";
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { dangerText, linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
 import { type ActivityItem, buildActivityItems, dateKey } from "./activity-model";
 
@@ -133,21 +125,17 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   if (log.isPending) {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
-  if (log.isError) {
+  if (log.isError && log.data === undefined) {
     return <p className={dangerText}>Could not load the activity.</p>;
   }
 
   const firstRow = items.find(
     (item) => item.kind !== "day-divider" && item.kind !== "unread-divider"
   )?.id;
+  const olderFailed = log.isFetchNextPageError && !log.isFetchingNextPage;
 
   return (
-    <ViewportAnchor
-      as="section"
-      className="flex min-h-[60dvh] flex-col gap-3 pb-16"
-      item="data-event-seq"
-      label="Activity"
-    >
+    <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8">
       <RowWindow
         after={{
           load: () => void log.fetchNextPage(),
@@ -155,7 +143,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
             ? "end"
             : log.isFetchingNextPage
               ? "loading"
-              : log.isFetchNextPageError
+              : olderFailed
                 ? "failed"
                 : "more",
         }}
@@ -163,7 +151,10 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
         gap={4}
         label="Issue activity"
-        renderRow={(item) =>
+        rowKey={(item) => item.id}
+        rows={items}
+      >
+        {(item) =>
           item.kind === "event" ? (
             <ActivityRow
               author={agentText.label(item.author)}
@@ -179,25 +170,24 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
             </ActivityDivider>
           )
         }
-        rowKey={(item) => item.id}
-        rows={items}
-      />
+      </RowWindow>
       {items.length === 0 ? (
         <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
           No activity yet.
         </p>
       ) : null}
       {log.hasNextPage ? (
-        <div className="flex items-center justify-center">
-          <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
-            type="button"
-          >
-            {log.isFetchingNextPage ? "Loading…" : "Load older"}
-          </button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {olderFailed ? (
+            <p className={`text-sm ${dangerText}`} role="alert">
+              Could not load older activity.
+            </p>
+          ) : null}
+          <Button onClick={() => void log.fetchNextPage()} pending={log.isFetchingNextPage}>
+            {log.isFetchingNextPage ? "Loading…" : olderFailed ? "Retry" : "Load older"}
+          </Button>
         </div>
       ) : null}
-    </ViewportAnchor>
+    </section>
   );
 }
