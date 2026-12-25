@@ -502,7 +502,9 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 		ok   func(stOutcome) bool
 	}{
 		{"a decided peer above #1 holds the head, and #4 shows it", stCase{top: stMember{holder: holdAbove}, sib: plain},
-			func(o stOutcome) bool { return strings.HasPrefix(o.v1, "Held[#3") && strings.HasPrefix(o.v4, "Held[#3") }},
+			func(o stOutcome) bool {
+				return strings.HasPrefix(o.v1, "Held[#3") && strings.HasPrefix(o.v4, "Held[#3")
+			}},
 		{"a decided peer above #4 alone, below a free top, gives #4 the top's Free", stCase{top: plain, sib: stMember{holder: holdAbove}},
 			func(o stOutcome) bool { return o.v1 == "Free" && o.v4 == "Free" }},
 		{"tied tops: the head is held only when every tied top is held", stCase{tie: true, top: stMember{holder: holdAbove}, sib: plain},
