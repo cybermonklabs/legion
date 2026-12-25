@@ -33,7 +33,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		periods := boot.loopPeriods()
+		periods := state.periods
 		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"),
 			bus.WithKeepInterval(periods.keep), bus.WithStreamSubjectsRefresh(periods.streamSubjects))
 		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
@@ -44,15 +44,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		clk, logger := clock.Real(), slog.Default()
 		streamState, notFound := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
-			// Dispatch's client (bus.Connect) owns no stream, so Dispatch never makes it.
 			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, notFound))
 			natsClient.Close()
 			state.exitBoot()
 		}
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
-		presence.every = periods.streamPresence
-		go presence.follow(state.ctx, natsClient, clk, logger)
+		go presence.follow(state.ctx, natsClient, clk, periods.streamPresence, logger)
 	}
 
 	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {

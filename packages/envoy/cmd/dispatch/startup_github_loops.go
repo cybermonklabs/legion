@@ -76,7 +76,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		startup.exitBoot()
 	}
-	periods := boot.loopPeriods()
+	periods := startup.periods
 	redeliveryInterval := periods.redelivery
 	if sweeper != nil {
 		sweeper.GitHubReads = recordGitHubRead

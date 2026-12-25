@@ -473,9 +473,13 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestACapLeavesTheCIReconcilePassItsProductionBound",
-            "TestDispatchPeriodCapRefusesAnythingButAPositiveDuration",
+            "TestACapLeavesTheDeliveryReconcilePassItsProductionBounds",
+            "TestDispatchPeriodCapRefusesADurationUnderOneSecond",
             "TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter",
             "TestTheCapShortensATestHooksPeriodOnlyWhereItIsLonger",
+            "TestTheReachBackJobRefusesAPeriodCapUnderOneSecond",
+            "TestTheReachBackJobWarnsOfItsPeriodCapBeforeItConnects",
+            "TestTheReachBackJobsBusRereadsTheStreamAtItsPeriodCap",
         ],
         rule = dict(
             name = "dispatch_period_cap_test",

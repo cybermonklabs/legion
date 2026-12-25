@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -150,6 +149,6 @@ func (s *mergeStateReadiness) run(ctx context.Context, listener *mergestate.List
 			return
 		case <-timer.C:
 		}
-		delay = min(2*delay, cmp.Or(s.retryMax, mergeStateRetryMax))
+		delay = min(2*delay, s.retryMax)
 	}
 }

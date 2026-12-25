@@ -52,16 +52,16 @@ const CIResultsRunTimeLimit = 35 * 24 * time.Hour
 // fell behind that limit.
 const CIResultsSweepReach = CIResultsRerunLimit + CIResultsRunTimeLimit + CIResultsRetention
 
-// CIResultsRecentReach is how far back past one loop period before a process's first repair pass
-// its recent window opens, the runs a process lists ahead of any of its sweep's older windows
-// (CIResultsRepair.recentSince and recentUntil, readRecentRuns). A restart, or the delivery
-// reconcile's lease moving to another process, can lose the workflow_run event of a run, and the
-// new process's first listing is a sweep of CIResultsSweepReach, oldest window first, whose newest
-// windows the repair's share of a pass (CIResultsShare) and CIResultsReadsPerPass can leave for
-// much later passes. An hour is longer than one ReconcileInterval, the longest the process before
-// goes between two of its own listings, and than the half hour ci-results.yaml lets a push run's
-// jobs run, so a push run that completes around a restart is one created within it; and an hour of
-// runs is a few pages of the listing.
+// CIResultsRecentReach is how far back past the loop's own period (Reconcile.PassTimeout) before a
+// process's first repair pass its recent window opens, the runs a process lists ahead of any of
+// its sweep's older windows (CIResultsRepair.recentSince and recentUntil, readRecentRuns). A
+// restart, or the delivery reconcile's lease moving to another process, can lose the workflow_run
+// event of a run, and the new process's first listing is a sweep of CIResultsSweepReach, oldest
+// window first, whose newest windows the repair's share of a pass (CIResultsShare) and
+// CIResultsReadsPerPass can leave for much later passes. An hour is longer than one
+// ReconcileInterval, the longest the process before goes between two of its own listings, and
+// than the half hour ci-results.yaml lets a push run's jobs run, so a push run that completes
+// around a restart is one created within it; and an hour of runs is a few pages of the listing.
 const CIResultsRecentReach = time.Hour
 
 // CIResultsReadsPerPass is the most CI-results runs one pass reads from GitHub (readRun): a read is

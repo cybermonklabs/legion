@@ -335,8 +335,14 @@ func runSelfHealthMonitor(
 	rebuild func() error,
 	terminate func(),
 	interval time.Duration,
+	window time.Duration,
 	threshold int,
 ) {
+	scale := 1
+	if window > interval {
+		scale = int((window + interval - 1) / interval)
+	}
+	terminalBound, disconnectedBound := threshold*scale, disconnectedFailureThreshold*scale
 	ticks := clock.NewTicker(clk, interval, false)
 	logger.Info("self-health monitor started")
 	defer ticks.Stop()
@@ -361,15 +367,15 @@ func runSelfHealthMonitor(
 		if err != nil {
 			failures++
 			disconnected := readsDisconnected()
-			bound := threshold
+			bound := terminalBound
 			if disconnected {
-				bound = disconnectedFailureThreshold
+				bound = disconnectedBound
 			}
 			logger.Warn("self-health probe failed", slog.Int("consecutive", failures), slog.Int("threshold", bound), slog.String("error", err.Error()))
 			if disconnected {
 				disconnectedFailures++
 				terminalFailures = 0
-				if disconnectedFailures >= disconnectedFailureThreshold {
+				if disconnectedFailures >= disconnectedBound {
 					logger.Error("self-health disconnected failure threshold exceeded; terminating for restart",
 						slog.Int("consecutive", disconnectedFailures),
 						slog.String("error", err.Error()),
@@ -420,7 +426,7 @@ func runSelfHealthMonitor(
 			disconnectedFailures = 0
 			continue
 		}
-		if terminalFailures < threshold {
+		if terminalFailures < terminalBound {
 			continue
 		}
 		logger.Error("self-health terminal failure threshold exceeded; terminating for restart",
@@ -907,12 +913,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	periodCap, err := readPeriodCap(os.LookupEnv)
+	periodCap, err := readPeriodCap(logger.Slog(), os.LookupEnv)
 	if err != nil {
 		log.Fatal(err)
-	}
-	if periodCap > 0 {
-		logger.Warn(periodCapEnvVar+" is set, a test setting that no deployment sets: each periodic loop that can send a JetStream request, each retry of that work and the relay's redelivery delay runs at most this long apart", slog.String("cap", periodCap.String()))
 	}
 	periods := listenerPeriodsUnder(periodCap, intervals)
 	dialOptions = append(dialOptions, bus.WithKeepInterval(periods.keep), bus.WithStreamSubjectsRefresh(periods.streamSubjects))
@@ -1073,7 +1076,7 @@ func main() {
 	}
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerGauges(met)
-	missing := &missingBuckets{logEvery: periods.missingBucketLog}
+	missing := &missingBuckets{}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 
 	mux := http.NewServeMux()
@@ -1135,7 +1138,7 @@ func main() {
 	}
 	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
 	awaitBuckets := func() error {
-		return awaitCopiedBuckets(starting, logger, client.JS(), copied, missing)
+		return awaitCopiedBuckets(starting, logger, client.JS(), copied, missing, periods.missingBucketLog)
 	}
 	if err := awaitBuckets(); err != nil {
 		log.Fatalf("await the copied KV buckets: %v", err)
@@ -1708,6 +1711,7 @@ func main() {
 			},
 			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
 			periods.selfHealth,
+			periods.selfHealthWindow,
 			3,
 		)
 	}()

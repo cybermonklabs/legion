@@ -37,14 +37,16 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			GitHubAPIBase:      github.URL,
 			VerdictAppID:       ciReconcileVerdictApp,
 		}
+		periods := boot.loopPeriods()
+		periods.ciReconcile = 3 * time.Second
 		s := &startupState{
-			database:            database,
-			natsClient:          client,
-			appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
-			ciReconcileInterval: 3 * time.Second,
-			ciInstance:          &registeredInstance{},
-			leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
-			boot:                boot,
+			database:   database,
+			natsClient: client,
+			appCfg:     &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
+			ciInstance: &registeredInstance{},
+			leases:     startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
+			boot:       boot,
+			periods:    periods,
 		}
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
@@ -113,13 +115,13 @@ func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
 		PeriodCap:          periodCap,
 	}
 	startLegacyPollingForTest(t, &startupState{
-		database:            database,
-		natsClient:          client,
-		appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
-		ciReconcileInterval: boot.loopPeriods().ciReconcile,
-		ciInstance:          &registeredInstance{},
-		leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
-		boot:                boot,
+		database:   database,
+		natsClient: client,
+		appCfg:     &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
+		ciInstance: &registeredInstance{},
+		leases:     startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
+		boot:       boot,
+		periods:    boot.loopPeriods(),
 	})
 	awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
 }

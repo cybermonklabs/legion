@@ -24,6 +24,8 @@ const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
 
 const periodCapSetting = "DISPATCH_PERIOD_CAP"
 
+const leastPeriodCap = time.Second
+
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
@@ -197,17 +199,14 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	return nil
 }
 
-// periodCap reads periodCapSetting, which no test hook gates, so a run of the server without its
-// test hooks keeps it: unset or blank is no cap, and anything but a positive Go duration is
-// refused.
 func periodCap(env settingValues, target *time.Duration) error {
 	raw := strings.TrimSpace(env.get(periodCapSetting))
 	if raw == "" {
 		return nil
 	}
 	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 {
-		return fmt.Errorf("%s=%q (expected a positive Go duration)", periodCapSetting, raw)
+	if err != nil || value < leastPeriodCap {
+		return fmt.Errorf("%s=%q (expected a Go duration of at least %s)", periodCapSetting, raw, leastPeriodCap)
 	}
 	*target = value
 	return nil
