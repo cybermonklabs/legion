@@ -133,21 +133,36 @@ function useMergedChoice({
   readonly routes: readonly RouteRead[];
   readonly shown: number;
 }): ChoiceView {
-  const merged = mergeThreads({ mine, routes: routes.map((route) => route.pages ?? []), shown });
+  const answered = routes.filter(
+    (route) => route.pages !== undefined || route.error === null || isNotOfferedYet(route.error)
+  );
+  const whole = useRef(false);
+  const merged = mergeThreads({
+    mine,
+    routes: answered.map((route) => route.pages ?? []),
+    shown: whole.current && shown > THREADS_PAGE ? Number.POSITIVE_INFINITY : shown,
+  });
   useEffect(() => {
     if (!on) return;
     for (const at of merged.refill) {
-      const route = routes[at];
+      const route = answered[at];
       if (route?.hasNext === true && !route.fetching && !route.nextFailed) route.next();
     }
   });
-  const drawn = on && routes.every((route) => route.pages !== undefined);
+  const drawn = on && answered.length > 0 && answered.every((route) => route.pages !== undefined);
+  const settled = drawn && merged.refill.length === 0;
+  const lastSettled = useRef<readonly ThreadRecord[] | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!settled) return;
+    lastSettled.current = merged.rows;
+    whole.current = shown > THREADS_PAGE && merged.left === 0;
+  });
   return {
     busy: merged.refill.length > 0,
     failed: on ? routes.flatMap(failedRoute) : [],
     left: drawn ? merged.left : 0,
     olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
-    rows: drawn ? merged.rows : undefined,
+    rows: !drawn ? undefined : settled ? merged.rows : (lastSettled.current ?? merged.rows),
   };
 }
 
