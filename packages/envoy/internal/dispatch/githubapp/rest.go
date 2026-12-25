@@ -579,6 +579,9 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 	if errors.As(err, &refused) {
 		return nil, 0, nil, refused
 	}
+	if errors.Is(err, githubreads.ErrBudgetSpent) {
+		return nil, 0, nil, githubreads.ErrBudgetSpent
+	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && (!call.raw || call.returnLimit && call.authenticated) {
 			return answer.body, answer.status, answer.header, answer.limited

@@ -288,7 +288,7 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 }
 
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
-// whole listing.
+// whole listing (ErrEmptyPageLinksNext).
 func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
@@ -304,7 +304,8 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 	return err
 }
 
-// ListWorkflowRunJobsOfEveryAttempt lists all attempts' jobs and requires a whole listing.
+// ListWorkflowRunJobsOfEveryAttempt lists all attempts' jobs and requires a whole listing
+// (ErrEmptyPageLinksNext).
 func (c *Client) ListWorkflowRunJobsOfEveryAttempt(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=all", runID)
 	what := fmt.Sprintf("jobs of every attempt of %s/%s run %d", owner, repo, runID)
@@ -312,7 +313,8 @@ func (c *Client) ListWorkflowRunJobsOfEveryAttempt(ctx context.Context, owner, r
 	return err
 }
 
-// ListWorkflowRunAttemptJobs lists one attempt's jobs and requires a whole listing.
+// ListWorkflowRunAttemptJobs lists one attempt's jobs and requires a whole listing
+// (ErrEmptyPageLinksNext).
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
 	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
@@ -321,7 +323,7 @@ func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo str
 }
 
 // ListWorkflowRunArtifacts lists a run's artifacts (optionally filtered by name)
-// and requires a whole listing.
+// and requires a whole listing (ErrEmptyPageLinksNext).
 func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo string, runID int64, name string, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/artifacts", runID)
 	what := fmt.Sprintf("artifacts of %s/%s run %d", owner, repo, runID)
@@ -338,6 +340,14 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 type ActionsPageStatusError struct{ *StatusError }
 
 func (e *ActionsPageStatusError) Unwrap() error { return e.StatusError }
+
+// ErrEmptyPageLinksNext fails a listing that requires a whole listing (ListWorkflowRunsAtHead,
+// ListWorkflowRunJobsOfEveryAttempt, ListWorkflowRunAttemptJobs, ListWorkflowRunArtifacts) where
+// its first page lists no item and carries a Link header of any form: GitHub sends one only for a
+// listing of more than one page, so such a listing is not whole, and the page reader does not take
+// the empty page as its end. An empty later page fails the listing as one that ends short of the
+// count GitHub gave.
+var ErrEmptyPageLinksNext = errors.New("the first page lists no item and carries a Link header")
 
 func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, whole bool, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	if c == nil {
@@ -373,6 +383,13 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 			total = pageTotal
 		}
 		listed += count
+		if whole && page == 1 && count == 0 {
+			for _, link := range response.Header.Values("Link") {
+				if strings.TrimSpace(link) != "" {
+					return nil, false, fmt.Errorf("list %s (page %d): %w", what, page, ErrEmptyPageLinksNext)
+				}
+			}
+		}
 		split := page == 1 && splitAt >= 0 && total > splitAt
 		return response, split || count == 0 || listed >= pageTotal, nil
 	})

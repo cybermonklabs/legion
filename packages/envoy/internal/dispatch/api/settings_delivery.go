@@ -27,6 +27,12 @@ func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	request, err := delivery.NewestCheckCatchup(r.Context(), s.deps.Store.Pool, settings.DeployRepo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	settings.CheckCatchup = request.ScopedTo(settings)
 	WriteJSON(w, http.StatusOK, settings)
 }
 

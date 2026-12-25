@@ -136,6 +136,7 @@ export const DISPATCH_SETTINGS = {
       "last_error",
       "updated_by",
       "updated_at",
+      "check_catchup",
     ],
     unset: "unsupported",
   },

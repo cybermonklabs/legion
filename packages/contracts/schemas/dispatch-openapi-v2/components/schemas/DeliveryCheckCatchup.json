@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "enumerated_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "gaps": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "open": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "requested_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "reread_proved": {
+      "type": "boolean"
+    },
+    "unavailable": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "workflow_path": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "requested_at",
+    "workflow_path",
+    "reread_proved",
+    "enumerated_at",
+    "gaps",
+    "open",
+    "closed",
+    "unavailable"
+  ],
+  "type": "object"
+}
