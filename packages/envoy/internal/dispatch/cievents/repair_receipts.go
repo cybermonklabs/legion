@@ -31,7 +31,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	r := msg.Receipt
 	rawStream := r.RawStream
 	if rawStream == "" {
-		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
+		rawStream = bus.Stream
 	}
 	if rawStream == cievidence.CopiesStream && !r.ReceiptFirst {
 		if err := recordCopyFirstReceipt(ctx, tx, msg.PublishedAt); err != nil {

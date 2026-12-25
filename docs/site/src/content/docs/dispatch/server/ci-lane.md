@@ -216,9 +216,13 @@ When the copies are to carry every delivery again:
 
    - a receipt without the `receipt_first` mark was stored from 5 minutes before the activation on: find the listener that stores copies before their receipts and roll it forward, then suspend the lane and activate it again more than 5 minutes after it has gone, and run the full backfill again;
 
-   - the receipt intake holds no position on `ENVOY_CI_RECEIPTS` and `dispatch-ci-receipts`, has not started its ledger of committed receipts, or has not applied every receipt the stream holds, or the durable has not acknowledged them: wait for the intake, and read the [CI intake](/legion/dispatch/server/ci-intake/)'s metrics where it does not catch up;
+   - the receipt intake holds no position on `ENVOY_CI_RECEIPTS` and `dispatch-ci-receipts`, has not started its ledger of committed receipts, or has not applied every receipt either read of the stream holds, or the durable has not acknowledged them: wait for the intake, and read the [CI intake](/legion/dispatch/server/ci-intake/)'s metrics where it does not catch up;
 
-   - `dispatch-ci-receipts` is not the durable the topology declares (every receipt, explicit acknowledgements, no delivery limit, no headers-only delivery, no push subject), or its acknowledgement floor passed a receipt the intake never committed: create the durable again from the topology;
+   - `ENVOY_CI_RECEIPTS` retains no receipt, which proves no coverage of anything: wait until a copy's receipt is stored and the intake applies it, then run `serve` again;
+
+   - `ENVOY_CI_RECEIPTS` holds a receipt the intake parked and never applied (`ci_event_parked`): an acknowledged receipt nobody applied covers nothing. A row of reason `no_handler` is replayed by an intake of a release that handles its kind, so deploy that release; read an `undecodable` or `poison` row's error, fix what it names, and have the intake apply it;
+
+   - `dispatch-ci-receipts` is not the durable the topology declares (every receipt, explicit acknowledgements, no delivery limit, no headers-only delivery, no push subject), or its acknowledgement floor passed a receipt the intake never committed, which a purge of the stream, its retention or a re-created durable also leaves: create the durable again from the topology;
 
    - the ledger of committed receipts starts at or after the first receipt `ENVOY_CI_RECEIPTS` retains: create `dispatch-ci-receipts` again from the topology, or wait out the stream's 72-hour retention.
 

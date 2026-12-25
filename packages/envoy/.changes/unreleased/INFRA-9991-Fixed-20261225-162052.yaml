@@ -8,15 +8,22 @@ body: |-
   takes no answer from it. A gap the intake records for a copy left unworked past the copy stream's
   maximum age sits at a guessed sequence and is recorded of unknown extent, so no covered loss range
   clears it, until a lost prefix measured after it, starting at or before the first copy the
-  durable had not acknowledged then, holds it. `ci-backfill --statuses-only` also reads an open
-  head whose only evidence is an unanswered receipt of a commit status. `ci-lane serve` now reaches
-  NATS and refuses, with exit 2 and the reason, until a lane gap under the activation can clear: it
-  refuses an activation published within 5 minutes of the receipt-first migration, one under which
-  a listener stored a copy before its receipt, and a receipt ledger that cannot prove a gap's
-  receipt coverage (a durable not as the topology declares it, no position, an unproved floor, or a
-  ledger that starts at or after the first retained receipt). The migration adds a table, a
-  nullable column and a filter of `ci_receipt_uncovered`, so the release before reads and writes as
-  it did.
+  durable had not acknowledged then, holds it; a gap of one sequence a build before this one
+  recorded measured, whose extent is a guess, is recorded of unknown extent too. `ci-backfill
+  --statuses-only` also reads an open head whose only evidence is an unanswered receipt of a commit
+  status, and a full run no longer reads a head held behind any unanswered receipt as one GitHub
+  holds no CI for. `ci-lane serve` now reaches NATS and refuses, with exit 2 and the reason, until a
+  lane gap under the activation can clear: it refuses an activation published within 5 minutes of
+  the receipt-first migration, one under which a listener stored a copy before its receipt, and a
+  receipt ledger that cannot prove a gap's receipt coverage (a durable not as the topology declares
+  it, no position, an unproved floor, a ledger that starts at or after the first retained receipt, a
+  stream that retains no receipt, a receipt of either stream read unacknowledged or unapplied, or a
+  receipt the intake parked and never applied). The intake marks its position unproved when the
+  acknowledgement floor passes a receipt it never committed, whether or not the stream still retains
+  that receipt, so a purge of `ENVOY_CI_RECEIPTS` no longer reads as proved coverage. The prune
+  records the settlement of a delivery whose answered receipt row it removes, so an answer a build
+  before this one applied keeps the delivery settled. The migration adds a table, a nullable column
+  and a filter of `ci_receipt_uncovered`, so the release before reads and writes as it did.
 time: 2026-12-25T16:20:52Z
 custom:
   Issue: INFRA-9991

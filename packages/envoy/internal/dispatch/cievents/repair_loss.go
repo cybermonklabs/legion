@@ -469,15 +469,18 @@ func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptS
 		return "", fmt.Errorf("read %s again: %w", cievidence.ReceiptsStream, err)
 	}
 	switch {
-	case before.Epoch <= 0 || before.Epoch != after.Epoch || after.LastSeq < before.LastSeq || before.LastSeq > math.MaxInt64 ||
+	case before.Epoch <= 0 || before.Epoch != after.Epoch || after.LastSeq < before.LastSeq || after.LastSeq > math.MaxInt64 ||
 		before.FirstSeq > math.MaxInt64:
 		return fmt.Sprintf("%s changed while its state was read: read it again", cievidence.ReceiptsStream), nil
+	case before.LastSeq == 0 || before.FirstSeq > before.LastSeq:
+		return fmt.Sprintf("%s retains no receipt (first %d, last %d), so nothing proves coverage: wait until a copy's receipt is stored and applied",
+			cievidence.ReceiptsStream, before.FirstSeq, before.LastSeq), nil
 	case !receiptDurableDeclared(consumer):
 		return fmt.Sprintf("the durable %s of %s is not the one the topology declares (all receipts, explicit acknowledgements, no delivery limit): create it again from the topology",
 			cievidence.ReceiptsDurable, cievidence.ReceiptsStream), nil
-	case consumer.AckFloorStreamSeq < before.LastSeq:
+	case consumer.AckFloorStreamSeq < after.LastSeq:
 		return fmt.Sprintf("%s has not acknowledged every receipt %s holds (floor %d, last %d): wait for it",
-			cievidence.ReceiptsDurable, cievidence.ReceiptsStream, consumer.AckFloorStreamSeq, before.LastSeq), nil
+			cievidence.ReceiptsDurable, cievidence.ReceiptsStream, consumer.AckFloorStreamSeq, after.LastSeq), nil
 	}
 	var ledgerFrom *int64
 	var unproved *time.Time
@@ -495,14 +498,26 @@ func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptS
 			cievidence.ReceiptsDurable, unproved.UTC().Format(time.RFC3339)), nil
 	case ledgerFrom == nil:
 		return "the receipt intake has not started its ledger of committed receipts: wait for it to watch the durable", nil
-	case applied < int64(before.LastSeq):
+	case applied < int64(after.LastSeq):
 		return fmt.Sprintf("the receipt intake has applied %s through sequence %d, not its last receipt %d: wait for it",
-			cievidence.ReceiptsStream, applied, before.LastSeq), nil
+			cievidence.ReceiptsStream, applied, after.LastSeq), nil
 	case *ledgerFrom >= int64(before.FirstSeq):
 		return fmt.Sprintf("the ledger of committed receipts starts at sequence %d, not before the first receipt %s retains (%d): create %s again from the topology, or wait out the stream's retention",
 			*ledgerFrom, cievidence.ReceiptsStream, before.FirstSeq, cievidence.ReceiptsDurable), nil
 	}
-	return "", nil
+	var parkedSeq int64
+	var parkedReason string
+	err = q.QueryRow(ctx, `select stream_seq, reason from ci_event_parked
+		where stream_epoch = $1 and subject like $2 order by stream_seq limit 1`,
+		before.Epoch, cievidence.ReceiptsSubjectPrefix+"%").Scan(&parkedSeq, &parkedReason)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read the parked receipts: %w", err)
+	}
+	return fmt.Sprintf("%s holds the receipt at sequence %d, which the intake parked (%s) and never applied: it proves no coverage until that receipt is applied",
+		cievidence.ReceiptsStream, parkedSeq, parkedReason), nil
 }
 
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {

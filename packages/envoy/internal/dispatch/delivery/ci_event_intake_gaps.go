@@ -100,7 +100,8 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
 	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
-	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq {
+	acknowledgedSince := reading.metadataOnly && reading.ackFloor > stored.lastAppliedSeq
+	if reading.metadataOnly && (reading.lastSeq <= stored.lastAppliedSeq || acknowledgedSince) {
 		tooOld = false
 	}
 	if !createdChanged && reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1 {
@@ -130,6 +131,8 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		finding.position.behindSince = now
 	} else if reading.oldestFound {
 		finding.position.behindSince = reading.oldest
+	} else if acknowledgedSince {
+		finding.position.behindSince = now
 	}
 	return finding
 }
@@ -186,7 +189,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	ackAdvance := !watchLoss && reading.ackFloor > finding.position.lastAppliedSeq
 	floorUnproved := false
 	if ackAdvance && receiptFloor && !restart {
-		if from := max(finding.position.lastAppliedSeq+1, reading.firstSeq); from <= reading.ackFloor {
+		if from := finding.position.lastAppliedSeq + 1; from <= reading.ackFloor {
 			if err := tx.QueryRow(ctx, `select exists (select 1 from generate_series($2::bigint, $3::bigint) s
 				where not exists (select 1 from ci_receipt_commits c where c.stream_epoch = $1 and c.seq = s))`,
 				reading.epoch, int64(from), int64(reading.ackFloor)).Scan(&floorUnproved); err != nil {
@@ -298,6 +301,14 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		if gap.unappliedFrom != 0 {
 			from := int64(gap.unappliedFrom)
 			unappliedFrom = &from
+		}
+		if unappliedFrom != nil {
+			if _, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = true, unapplied_from = $3
+				where stream_epoch = $1 and closed_at is null and not unmeasured and not operator_purge
+					and unapplied_from is null and first_seq = $2 and last_seq = $2`,
+				gap.epoch, int64(gap.firstSeq), *unappliedFrom); err != nil {
+				return nil, nil, false, err
+			}
 		}
 		// Once a lost prefix is recorded, observing the same range again does not
 		// change its time or invalidate status reads made after it.

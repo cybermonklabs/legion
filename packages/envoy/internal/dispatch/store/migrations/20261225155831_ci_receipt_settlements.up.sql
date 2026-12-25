@@ -8,10 +8,15 @@
 --
 -- ci_event_gaps.unapplied_from holds, for a gap of a copy left unworked past the stream's maximum
 -- age, the first sequence the copy durable had not acknowledged: a lost prefix measured later that
--- holds that sequence gives the gap its extent.
+-- holds that sequence gives the gap its extent. A build before this one recorded such a gap
+-- measured at a guessed sequence, which a loss range that holds that one sequence clears without
+-- holding the copy, so every open gap of one sequence that no operator purge recorded is marked
+-- unmeasured here, and the intake marks one it finds again at the same sequence unmeasured too,
+-- which covers the rows that build writes during the roll.
 --
 -- Rollback: 20261225155831_ci_receipt_settlements.down.sql, which restores the view of
--- 20261224000932 and drops what this adds.
+-- 20261224000932 and drops what this adds. It does not measure those gaps again: a gap of unknown
+-- extent reads unmeasured under both builds.
 create table ci_receipt_settlements (
     delivery_guid text not null,
     repo text not null,
@@ -52,3 +57,6 @@ where d.raw_seq > d.answered_through
             and o.stream_epoch <> d.stream_epoch and o.raw_seq <= o.answered_through);
 
 alter table ci_event_gaps add column unapplied_from bigint;
+
+update ci_event_gaps set unmeasured = true
+where not unmeasured and not operator_purge and closed_at is null and first_seq = last_seq;
