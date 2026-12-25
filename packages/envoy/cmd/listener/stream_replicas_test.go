@@ -59,9 +59,9 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
 		t.Run(drift.Name, func(t *testing.T) {
 			cluster := testnats.StartCluster(t, 3)
 			js := cluster.JetStream(t)
-			deployed := bustest.DeployedThreeCopyStream(drift.Change)
-			cluster.CreateStream(t, deployed)
-			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config
+			deployed := bustest.DeployedThreeCopyStream(drift.Change); held := testnats.HoldFirstStreamElection(t)
+			cluster.CreateStream(t, deployed); held("the create")
+			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config; held("the settle")
 
 			startListenerStream(t, listenerSettings(t, cluster.URL(), map[string]string{
 				bus.ReplicasEnvVar:       "3",
