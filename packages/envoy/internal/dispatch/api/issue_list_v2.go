@@ -738,7 +738,11 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 		order by key
 	), candidates as materialized (
 		select %[5]s%[7]s
-		from ancestor_all w%[6]s
+		from (
+			select i2.* from issues i2
+			where i2.project_key = any(array(select distinct a.project_key from ancestor_all a))
+			  and exists (select 1 from ancestor_all a where a.key = i2.key offset 0)
+		) w%[6]s
 	)`, anchorParam, parentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"),
 			issueFilteredCandidateColumns, candidateWhere, lastEvent("w"), seen("i"), seen("c")), overAncestorNodes
 	case f.Key:
