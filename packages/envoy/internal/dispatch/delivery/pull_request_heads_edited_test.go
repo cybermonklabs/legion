@@ -3,40 +3,11 @@ package delivery
 import (
 	"net/http"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
-
-// If this test fails because it is brittle, delete it.
-func TestTheHeadCommitMemoHoldsItsBound(t *testing.T) {
-	t.Parallel()
-	var memo headCommitMessages
-	message := strings.Repeat("m", headCommitMemoReadBytes)
-	for number := 1; number <= 16; number++ {
-		memo.keep("acme/widgets", number, "head", "main", []string{message})
-	}
-	if _, held := memo.at("acme/widgets", 1, "head", "main"); held {
-		t.Fatal("the memo still holds #1's read after fifteen later reads of 1 MiB; want it dropped first")
-	}
-	for number := 2; number <= 16; number++ {
-		if _, held := memo.at("ACME/Widgets", number, "head", "main"); !held {
-			t.Fatalf("the memo dropped #%d's read; want the fifteen newest held", number)
-		}
-	}
-	if memo.size > headCommitMemoBytes {
-		t.Fatalf("the memo counts %d bytes; want at most %d", memo.size, headCommitMemoBytes)
-	}
-	memo.keep("acme/widgets", 16, "head", "main", []string{message + "m"})
-	if _, held := memo.at("acme/widgets", 16, "head", "main"); held {
-		t.Fatal("the memo holds #16's earlier read after a read of it past 1 MiB; want neither held")
-	}
-	if _, held := memo.at("acme/widgets", 15, "head", "other"); held {
-		t.Fatal("the memo answered #15 at another base; want no answer")
-	}
-}
 
 func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
 	t.Parallel()

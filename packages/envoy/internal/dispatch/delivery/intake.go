@@ -53,8 +53,6 @@ import (
 
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
-
 // IntakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
 // event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
@@ -90,7 +88,6 @@ type Intake struct {
 	pushes            PushImports
 	settings          *SettingsCache
 	attributor        *Attributor
-	headCommits       headCommitMessages
 	ciResults         *CIResults
 	records           heldRecordWatch
 	mergedHeadRecords CIRecords
@@ -402,7 +399,8 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 }
 
 var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict")
+	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
+	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
 
 const intakeMessageTimeout = time.Minute
 
@@ -436,7 +434,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 	return config
 }
 
-const consumerConfigGeneration = 4
+const consumerConfigGeneration = 5
 
 const consumerGenerationKey = "dispatch.consumer-generation"
 
@@ -615,14 +613,13 @@ type pullRequestWriter struct {
 	attributor        *Attributor
 	clock             pageClock
 	log               *slog.Logger
-	headCommits       *headCommitMessages
 	mergedHeadRecords CIRecords
 }
 
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
-		clock: in.clock, log: in.tuning.log, headCommits: &in.headCommits, mergedHeadRecords: in.mergedHeadRecords,
+		clock: in.clock, log: in.tuning.log, mergedHeadRecords: in.mergedHeadRecords,
 	}
 }
 
@@ -824,8 +821,8 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
-// record-time read-through, the reconcile and the intakes, but for an `edited` envelope that an
-// intake's memo of its last commit read answers (headCommitMessages.commitReads).
+// record-time read-through, the reconcile and the intakes. An intake reads no commit list for a
+// head and base whose commits' keys a write stored (storedCommitKeys).
 type CommitMessageReads struct {
 	mu    sync.Mutex
 	reads map[pullRequestKey]*commitMessageRead

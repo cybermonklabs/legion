@@ -1,13 +1,10 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -361,7 +357,7 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 	pool := r.pool
 	linkPull(t, ctx, pool, "LINK-2", twenty)
 
-	tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
 	r.pool = storetest.Traced(t, pool, tracer, nil)
@@ -465,7 +461,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			requireVerdicts(t, "the title's LINK-3 attribution before the link", windowVerdicts(t, ctx, pool),
 				map[string]string{"head-20": "failure Held by #30", "head-30": windowFree(30)})
 
-			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			traced := storetest.Traced(t, pool, tracer, nil)
@@ -666,7 +662,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	attributor := NewAttributor()
 	linkPull(t, ctx, pool, "LINK-2", url)
 
-	tracer := &pauseAfterQuery{sql: attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -749,10 +745,6 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}
-	return windowJudged(s)
-}
-
-func windowJudged(s mergewindow.Snapshot) map[string]string {
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
@@ -807,7 +799,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			requireVerdicts(t, "before the links", windowVerdicts(t, ctx, pool), row.before)
 
 			linkPull(t, ctx, pool, row.overtaken, qURL)
-			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			r.pool = storetest.Traced(t, pool, tracer, nil)
@@ -1213,247 +1205,4 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	}
 	refresh()
 	requireVerdicts(t, "when #20's commit names the highest issue", windowVerdicts(t, ctx, r.pool), map[string]string{q: windowFree(20), p: "failure Held by #20"})
-}
-
-// TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt: #20 conflicts with #30, which
-// conflicts with nothing else, and an event of #20 reaches the intake, its body cut by the listener
-// as most bodies are. An event that cannot change #20's issue leaves #20's rank decided, and one
-// that can is read from GitHub at once, so #30 gets one run across the event's pass and the next
-// pass. Only a read GitHub refuses leaves #20's issue owed until the next pass. The runs count as the
-// evaluator makes them: one at a head with none, and one more at each change of conclusion.
-func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
-	t.Parallel()
-	const (
-		repo = "acme/widgets"
-		xURL = "https://github.com/acme/widgets/pull/20"
-		none = "none"
-	)
-	at := func(minutes int) string {
-		return windowTestStart.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
-	}
-	prose := strings.Repeat("The change keeps each reader of the window in step with its last read. ", 40)
-	type pull struct {
-		title, body, head string
-		commits           []string
-	}
-	trailed := pull{title: "feat: the work", body: prose + "\n\nDispatch: LINK-1", head: "head-20"}
-	plain := pull{title: "feat: the work", body: prose, head: "head-20"}
-	committed := pull{title: "feat: the work", body: prose, head: "head-20", commits: []string{"feat: the work\n\nDispatch: LINK-1"}}
-	with := func(p pull, change func(*pull)) pull {
-		change(&p)
-		return p
-	}
-	held := "failure Held by #20"
-	for _, row := range []struct {
-		name          string
-		bot, link     bool
-		before, after pull
-		kind, action  string
-		refused       bool
-		runs, reads   int
-		owed          bool
-		issue, claim  string
-		final         string
-	}{
-		{name: "a review", bot: true, before: trailed, after: trailed, kind: "review", action: "submitted",
-			runs: 1, reads: 1, issue: "LINK-1", claim: "LINK-1"},
-		{name: "a comment", bot: true, before: trailed, after: trailed, kind: "comment", action: "created",
-			runs: 1, reads: 1, issue: "LINK-1", claim: "LINK-1"},
-		{name: "an auto-merge enabled", bot: true, before: trailed, after: trailed, kind: "pr", action: "auto_merge_enabled",
-			runs: 1, reads: 0, issue: "LINK-1", claim: "LINK-1"},
-		{name: "an auto-merge disabled", bot: true, before: trailed, after: trailed, kind: "pr", action: "auto_merge_disabled",
-			runs: 1, reads: 0, issue: "LINK-1", claim: "LINK-1"},
-		{name: "an edit of the body's prose", bot: true, before: trailed, kind: "pr", action: "edited",
-			after: with(trailed, func(p *pull) { p.body = "A clearer opening. " + p.body }),
-			runs:  1, reads: 1, issue: "LINK-1", claim: "LINK-1"},
-		{name: "an edit of the body's Dispatch line", bot: true, before: trailed, kind: "pr", action: "edited",
-			after: with(trailed, func(p *pull) { p.body = prose + "\n\nDispatch: LINK-3" }),
-			runs:  1, reads: 1, issue: "LINK-3", claim: "LINK-3", final: held},
-		{name: "an edit of the title's issue key", bot: true, before: trailed, kind: "pr", action: "edited",
-			after: with(trailed, func(p *pull) { p.title = "LINK-3: the work" }),
-			runs:  1, reads: 1, issue: "LINK-3", claim: "LINK-1"},
-		{name: "a reopen", bot: true, before: trailed, after: trailed, kind: "pr", action: "reopened",
-			runs: 1, reads: 1, issue: "LINK-1", claim: "LINK-1"},
-		{name: "an edit whose read GitHub refuses", bot: true, before: trailed, kind: "pr", action: "edited", refused: true,
-			after: with(trailed, func(p *pull) { p.body = "A clearer opening. " + p.body }),
-			runs:  2, reads: 2, owed: true, issue: "LINK-1", claim: none},
-		{name: "a push to a pull request an issue links", bot: true, link: true, before: plain, kind: "pr", action: "synchronize",
-			after: with(plain, func(p *pull) { p.head = "head-20b" }),
-			runs:  1, reads: 0, issue: "LINK-1", claim: ""},
-		{name: "a push whose commit messages name another issue", before: committed, kind: "pr", action: "synchronize",
-			after: with(committed, func(p *pull) {
-				p.head, p.commits = "head-20b", []string{"feat: more of the work\n\nDispatch: LINK-3"}
-			}),
-			runs: 1, reads: 1, issue: "LINK-3", final: held},
-		{name: "an auto-merge of a pull request credited to nobody", before: plain, after: plain, kind: "pr", action: "auto_merge_enabled",
-			runs: 1, reads: 0, issue: ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			ctx, pool := t.Context(), r.pool
-			seedWindowRepository(t, ctx, pool)
-			seedLinkIssues(t, ctx, pool, 3)
-			for key, rank := range map[string]string{"LINK-1": "0030", "LINK-2": "0020", "LINK-3": "0010"} {
-				setIssueRank(t, ctx, pool, key, rank)
-			}
-			if _, err := pool.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = 7`, repo); err != nil {
-				t.Fatal(err)
-			}
-			a := windowAttributor()
-			if row.bot {
-				a = a.WithMergeBotClaims([]string{repo})
-				r.WithEveryPullRequest([]string{repo})
-			}
-			broker := events.NewBroker()
-			r.WithHeads(a, broker)
-			if row.link {
-				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ('LINK-1', $1, 'url')`, xURL); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var commits []string
-			fake.app.handle("GET /repos/acme/widgets/pulls/20/commits", func(w http.ResponseWriter, _ *http.Request) {
-				fake.mu.Lock()
-				messages := slices.Clone(commits)
-				fake.mu.Unlock()
-				page := []any{}
-				for _, message := range messages {
-					page = append(page, map[string]any{"commit": map[string]string{"message": message}})
-				}
-				mustEncode(t, w, page)
-			})
-			other := pull{title: "feat: the other work", body: "Dispatch: LINK-2", head: "head-30"}
-			onGitHub := func(x pull, updated string) {
-				t.Helper()
-				rest := func(n int, p pull) map[string]any {
-					read := linkTestPull(n, p.title)
-					read["body"], read["updated_at"] = p.body, updated
-					read["head"].(map[string]any)["sha"] = p.head
-					return read
-				}
-				node := func(n int, head string) map[string]any {
-					listed := windowTestPullAt(n, "main", head)
-					listed["updatedAt"] = updated
-					return listed
-				}
-				fake.mu.Lock()
-				defer fake.mu.Unlock()
-				fake.rest[20], fake.rest[30] = rest(20, x), rest(30, other)
-				fake.pulls = []map[string]any{node(20, x.head), node(30, other.head)}
-				commits = x.commits
-			}
-			onGitHub(row.before, at(0))
-			for _, n := range []int{20, 30} {
-				head := fmt.Sprintf("head-%d", n)
-				if err := a.RefreshPullRequestHead(ctx, pool, r.github, broker, nil, repo, n, time.Now()); err != nil {
-					t.Fatalf("the read of #%d: %v", n, err)
-				}
-				recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(n), "head_sha": head, "base_ref": "main", "draft": "false"})
-				seedWriterApproval(t, ctx, pool, n, "alice", head)
-				recordGreenChecks(t, ctx, pool, n, head)
-			}
-			if err := r.Pass(ctx); err != nil {
-				t.Fatalf("the window's pass before the event: %v", err)
-			}
-			judge := func() mergewindow.Snapshot {
-				t.Helper()
-				now := windowSnapshotNow(t, ctx, pool)
-				load := a.LoadWindowSnapshot
-				if row.bot {
-					load = a.LoadEveryWindowSnapshot
-				}
-				s, err := load(ctx, pool, repo, now)
-				if err != nil {
-					t.Fatalf("load the window's snapshot: %v", err)
-				}
-				return s
-			}
-			if got := windowJudged(judge())["head-30"]; got != windowFree(30) {
-				t.Fatalf("setup: #30 before #20's event = %q, want %q", got, windowFree(30))
-			}
-			readsBefore := windowRESTReads(fake)["acme/widgets#20"]
-
-			onGitHub(row.after, at(1))
-			payload := map[string]string{"kind": row.kind, "action": row.action, "repo": repo, "number": "20", "title": row.after.title}
-			switch row.kind {
-			case "review":
-				maps.Copy(payload, map[string]string{"parent_kind": "pr", "author": "bob", "state": "commented", "review_id": "9001",
-					"submitted_at": at(1), "commit_id": row.after.head, "head_sha": row.after.head})
-			case "comment":
-				maps.Copy(payload, map[string]string{"parent_kind": "pr", "author": "bob", "body": "Looks right."})
-			case "pr":
-				maps.Copy(payload, map[string]string{"author": "alice", "url": xURL, "head_sha": row.after.head, "sender": "alice",
-					"head_ref": "branch-20", "head_repo": repo, "base_ref": "main", "state": "open", "draft": "false", "stack_read": "true",
-					"merged": "false", "updated_at": at(1), "body": string([]rune(row.after.body)[:2048]), "body_truncated": "true"})
-			}
-			encoded, err := json.Marshal(payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			fake.mu.Lock()
-			fake.restForbidden = row.refused
-			fake.mu.Unlock()
-			in := newIntake(tuningFor(t), nil, pool, nil, r.github, broker, nil, a)
-			in.windowRepos = []string{repo}
-			if _, err := in.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-" + row.action, Payload: string(encoded)}); err != nil {
-				t.Fatalf("route #20's %s %s: %v", row.kind, row.action, err)
-			}
-			fake.mu.Lock()
-			fake.restForbidden = false
-			fake.mu.Unlock()
-			if row.after.head != row.before.head {
-				seedWriterApproval(t, ctx, pool, 20, "carol", row.after.head)
-				recordGreenChecks(t, ctx, pool, 20, row.after.head)
-			}
-
-			owed := judge()
-			first := windowJudged(owed)["head-30"]
-			for _, pr := range owed.PullRequests {
-				if pr.Number == 20 && !pr.Rank.Known != row.owed {
-					t.Errorf("#20's issue owes a read right after the event = %t (%+v), want %t", !pr.Rank.Known, pr.Rank, row.owed)
-				}
-			}
-			if got := headIssue(readHead(t, ctx, pool, repo, 20)); !strings.HasPrefix(got, cmp.Or(row.issue, "no issue")+", ") {
-				t.Errorf("#20's head row right after the event = %s, want issue %q", got, row.issue)
-			}
-			if row.bot {
-				var claim *string
-				if err := pool.QueryRow(ctx, `
-					select (select c.body_issue_key from merge_bot_pull_request_claims c
-						where c.repo = h.repo and c.number = h.number and c.head_sha = h.head_sha and c.updated_at is not distinct from h.event_at)
-					from pull_request_heads h where h.repo = $1 and h.number = 20`, repo).Scan(&claim); err != nil {
-					t.Fatal(err)
-				}
-				got := none
-				if claim != nil {
-					got = *claim
-				}
-				if got != row.claim {
-					t.Errorf("#20's claim at its stored head and time right after the event = %q, want %q", got, row.claim)
-				}
-			}
-
-			if err := NewReconcile(pool, r.github, broker, a).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
-				t.Fatalf("the delivery reconcile's pass of the heads: %v", err)
-			}
-			if err := r.Pass(ctx); err != nil {
-				t.Fatalf("the window's next pass: %v", err)
-			}
-			second := windowJudged(judge())["head-30"]
-			runs := 1
-			if conclusion, _, _ := strings.Cut(first, " "); !strings.HasPrefix(second, conclusion+" ") {
-				runs++
-			}
-			if runs != row.runs {
-				t.Errorf("#30 got %d runs across the event's pass (%q) and the next (%q), want %d", runs, first, second, row.runs)
-			}
-			if want := cmp.Or(row.final, windowFree(30)); second != want {
-				t.Errorf("#30 after the next pass = %q, want %q", second, want)
-			}
-			if reads := windowRESTReads(fake)["acme/widgets#20"] - readsBefore; reads != row.reads {
-				t.Errorf("#20 was read over REST %d times across the event and the next pass, want %d", reads, row.reads)
-			}
-		})
-	}
 }

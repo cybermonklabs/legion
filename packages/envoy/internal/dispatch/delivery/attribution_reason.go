@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/prtext"
 )
 
 const noAttributionReason = "no source names an issue of the pull request's repository"
@@ -49,14 +51,14 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 		if texts == nil {
 			return "a Dispatch: trailer of the body names " + key
 		}
-		return fmt.Sprintf("the body's trailer %q", decidingTrailer(texts.Body, key))
+		return fmt.Sprintf("the body's trailer %q", prtext.TrailerNaming(texts.bodyTrailers(), key))
 	case rankCommitTrailer:
-		if texts == nil {
+		if texts == nil || texts.commits != nil {
 			return "a Dispatch: trailer of a commit names " + key
 		}
 		for i, message := range texts.CommitMessages {
 			_, below, _ := strings.Cut(message, "\n")
-			if line := decidingTrailer(below, key); line != "" {
+			if line := prtext.TrailerNaming(below, key); line != "" {
 				return fmt.Sprintf("the trailer %q of commit %d of %d", line, i+1, len(texts.CommitMessages))
 			}
 		}
@@ -69,7 +71,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 		}
 		return key + " mentioned in the body"
 	case rankCommitMention:
-		if texts == nil {
+		if texts == nil || texts.commits != nil {
 			return key + " mentioned in a commit message"
 		}
 		for i, message := range texts.CommitMessages {
@@ -82,15 +84,5 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 }
 
 func mentionsIssue(text, key string) bool {
-	return slices.Contains(issueKeyCandidate.FindAllString(text, -1), key)
-}
-
-func decidingTrailer(text, key string) string {
-	for _, match := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-		if !mentionsIssue(match[1], key) {
-			continue
-		}
-		return strings.Trim(match[0], " \t\r")
-	}
-	return ""
+	return slices.Contains(prtext.Keys(text), key)
 }

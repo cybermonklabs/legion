@@ -275,6 +275,9 @@ A view of a newer run can ask for another read.
 Otherwise, a refresh that reads the pull request for another reason answers the check, or the next repair pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The repair passes, the cold starts and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so none runs beside another.
+The `merge-window-github-readiness-repair` lease covers the separate reader for pull requests whose GitHub observations an event invalidated.
+The `merge-window-github-readiness-sweep` lease covers the periodic sweep.
+Neither readiness reader needs the ordinary reconcile lease.
 A pull request whose reviews are unread is not read again by a refresh: the next repair pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due.
 If the queue read still fails after the applicable retries, the next repair pass reads the queue again, subject to GitHub's wait after a rate limit.
@@ -282,7 +285,8 @@ The list is GitHub's own record of open pull requests and their reviews, unlike 
 A direct read that finds a retained pull request closed removes its reviews, so it is read once; in a repository whose merge bot mode is not `off`, an open head row that the read's repair leaves open brings it back at each pass until the row closes.
 An open pull request gets a head row if none exists.
 If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.freshPullRequestHead`, on the window's clock (`WindowReconcile.headRow`).
-In a repository whose merge bot mode is not `off`, it also refreshes an open pull request, draft or not, whose body claim is not current at its head and update time.
+In a repository whose merge bot mode is not `off`, it also refreshes an open pull request, draft or not, whose body claim is not current at its head and at GitHub's last edit of its body (`lastEditedAt`).
+A review or a comment moves GitHub's `updatedAt` and not the body, so it reads nothing; a body edit whose event never reached Dispatch is read at the next pass.
 If that refresh fails, the window owes a retry and reads the rank as unread only where the stored row still differs from its read or holds no current claim: a claim that an event stored while the refresh was in flight stands.
 An exact external link decides the issue without reading the body.
 Otherwise an agreeing row needs no GitHub read for attribution.
@@ -295,11 +299,12 @@ The reason stands, in every write of the facts a later pass makes, until a repai
 If GitHub answers that a lower layer is closed or merged, the window omits it from the stack even when the attribution read cannot repair its open row.
 This observation does not record a merge or change issue attribution.
 An authoritative open read or a newer event that says the pull request is open clears it.
-In a repository the window serves, an event of an open pull request leaves no head unread where it cannot change the pull request's issue, though the listener cuts most bodies (`delivery.UpsertPullRequestHead`).
-Where an event's body is cut and its head row holds a complete read under the current rule, at the event's head, base and head repository, with the same keys in its title and head branch, and the event is none by which GitHub changes a body (`edited`) or opens, reopens or readies a pull request, the write keeps that read and moves the merge-bot claim to the event's time; a push keeps it only where the issue came from a link, a cited issue or the head branch, which no commit outranks.
-Any other event with a cut body has the intake read the pull request once, before the write, and write that read with the event in one transaction, so a change of the issue lands at once and the reconcile has nothing to read again.
-A read GitHub refuses, fails or answers in part leaves the row unread for the reconcile.
-An older event that the write's event-time guard refuses, and that could change the issue, leaves the row unread too.
+A head row written from an event holds the issue the event decides, read as the delivery reconcile would read it, though the listener cuts most bodies (`recordPullRequestHead`).
+The listener carries the attribution inputs of a body it cuts, read from the whole body: its issue keys, the GitHub issues it cites and its `Dispatch:` trailer lines (`prtext.ReadBody`, the envelope's `body_inputs`).
+An event with them is attributed as one with the whole body, and its merge-bot claim is read from those trailer lines; an envelope that cuts the body and carries no inputs, as an older listener's does, leaves the row unread for the delivery reconcile.
+A head whose repository GitHub no longer names, a deleted fork's, credits nobody, so such an event leaves the row read.
+The commit messages are read from GitHub only for a head and base whose keys no write stored: a write that read them stores the keys they name with the head and base it read them at (`storeCommitKeys`), and a later event of that head and base is attributed from them (`storedCommitKeys`).
+So an event that cannot change the issue, a review, a comment, an auto-merge change or an edit of prose, makes no GitHub read once a write has stored its head's commit keys, or where no commit can decide the issue, and an event that can change it lands the new issue at once.
 An issue write that adds or removes a link to a pull request leaves its head row unread after its commit (`Attributor.LeaveLinkedHeadsUnread`), for the delivery reconcile.
 For a repository the window serves, `Attributor.QueueLinkedReads` records a new pending generation in the issue write's transaction and wakes the refresh and evaluator at commit.
 It records the change even if the first pull request head is not yet visible.
@@ -436,6 +441,41 @@ That pass took 38.70 seconds, including 12.47 seconds in GitHub queries and 24.9
 The driver read the real GitHub list, queue and rules through the role's App credential.
 Its attribution reads and absent CI record were fixtures.
 These times do not measure production attribution repairs.
+
+### GitHub readiness observations
+
+The independent readiness sweep records GitHub's review decision, effective review and check rules, check results with their App, and conflict state for an observed head and target base.
+It reads the complete merge queue and lists every open pull request.
+It reads the default branch's effective rules once and asks for check rollups in batches of 20, only for possible candidates whose trunk is that branch.
+For a native stack, the trunk can be the default branch even when the pull request's immediate base is another branch.
+Other pull requests count toward coverage without a rules or rollup read.
+A request for changes leaves a positive decision unread until GitHub shows that the same reviewer replaced the request with a later approval, or that GitHub dismissed the named review.
+A review dismissal leaves approval unread until GitHub reports the named review dismissed and confirms the aggregate for the observed head.
+A ruleset event leaves the rules unread until the default branch's effective rules reflect the delivered policy for that branch.
+A status or check-run event can leave a required check unread before the combined check result settles.
+That invalidation applies to the observed head or validated test merge.
+A check run from a different App does not replace a check result pinned to one App.
+Dispatch keeps recent runs by repository, commit, name, and App even before it knows which pull request uses that commit.
+A later read cannot expose a superseded run on either commit, even when a direct read was the only source of the newer run.
+Check events on a pull request already known not to be a candidate do not start a repair.
+Before the first observation, the last recorded default-branch rules can filter check events for a pull request targeting that branch, if no ruleset event has arrived.
+When an observed candidate's rules become unread, the window keeps check events without starting another repair.
+Only runs required by the verified rules can leave a pull request's check results unread.
+Status, ruleset and check-run deliveries use the Dispatch intake's explicit `notifications.github.<owner>.<repo>.readiness` subject, not the repository authority subject.
+It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
+The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
+A missing page is not coverage.
+An explicit `UNKNOWN` conflict result does not mean the pull request is mergeable.
+A candidate with that result still needs readable review, rules and head checks to count toward coverage.
+A push to the target branch marks the conflict result `UNKNOWN` and the test-merge checks unread.
+The next readiness read verifies the target ref and the test merge's two parents with GitHub before it records those facts again.
+Each sweep logs the subject count, candidate count, rule reads, time spent on GitHub calls, total elapsed time, and whether the sweep completed.
+The independent observations do not change admission in this release.
+
+To roll back the readiness reader, redeploy the previous image.
+Keep the tables and their migration record.
+For a database rollback in a maintenance window, stop all processes that use the reader before running the readiness down migration.
+It discards the observations and deletes the migration record in the same transaction so a later release can create the storage again.
 
 ### The `merge-window` check run
 

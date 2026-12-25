@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "prtext",
+    srcs = ["prtext.go"],
+    importpath = "github.com/sjawhar/envoy/prtext",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/dispatch/delivery/distinct"],
+)
+
+go_test(
+    name = "prtext_test",
+    srcs = [
+        "citation_boundary_test.go",
+        "citation_corpus_test.go",
+        "citation_reach_test.go",
+        "cited_issues_test.go",
+        "github_addresses_test.go",
+        "unique_strings_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":prtext"],
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["testdata/github-addresses.json"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

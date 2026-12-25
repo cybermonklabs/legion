@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
+	"github.com/sjawhar/envoy/prtext"
 )
 
 func appendUniqueByScan(list []string, values ...string) []string {
@@ -39,21 +39,12 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		}
 		sequences++
 	}
-	keyTexts, trailerTexts := 0, 0
+	trailerTexts := 0
 	for range 500 {
-		var text, messages strings.Builder
+		var messages strings.Builder
 		for range draw.IntN(300) {
-			key := [...]string{"ATTR", "INFRA", "LEGION", "attr"}[draw.IntN(4)] + "-" + strconv.Itoa(draw.IntN(400))
-			text.WriteString(key + [...]string{" ", ", ", "\n", "x"}[draw.IntN(4)])
 			messages.WriteString("fix: a change\n\nOmp-Session: " + strconv.Itoa(draw.IntN(200)) + "\n\x00")
 		}
-		if got, want := uniqueKeys(text.String()), appendUniqueByScan([]string{}, issueKeyCandidate.FindAllString(text.String(), -1)...); !slices.Equal(got, want) {
-			t.Fatalf("uniqueKeys keeps %v, want the scan's %v", got, want)
-		}
-		if got, want := uniqueKeys(strings.Split(text.String(), "\n")...), appendUniqueByScan([]string{}, issueKeyCandidate.FindAllString(text.String(), -1)...); !slices.Equal(got, want) {
-			t.Fatalf("uniqueKeys across text segments keeps %v, want the scan's %v", got, want)
-		}
-		keyTexts++
 		split := strings.Split(messages.String(), "\x00")
 		want := []string{}
 		for _, message := range split {
@@ -67,24 +58,17 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		trailerTexts++
 	}
 	for range 500 {
-		var body strings.Builder
 		var commits []string
 		for range draw.IntN(100) {
 			key := [...]string{"ATTR-1", "ATTR-10", "ATTR-2", "attr-1"}[draw.IntN(4)]
 			line := [...]string{"Dispatch: ", "\tdIsPaTcH:\t", "mentions ", "dispatch://"}[draw.IntN(4)] + key
-			body.WriteString(line + " " + key + "\n")
 			commits = append(commits, "dispatch: "+key+"\n\n"+line+"\n"+line)
-			n := strconv.Itoa(10 + draw.IntN(20))
-			body.WriteString("#" + n + " https://GitHub.COM/acme/old/issues/" + n + " github.com/acme/widgets/issues/" + n + "\n")
 		}
 		scanTrailers := func(text string, kept []string) []string {
-			for _, match := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-				kept = appendUniqueByScan(kept, issueKeyCandidate.FindAllString(match[1], -1)...)
+			for _, line := range prtext.TrailerLines(text) {
+				kept = appendUniqueByScan(kept, prtext.Keys(line)...)
 			}
 			return kept
-		}
-		if got, want := trailerKeys(body.String()), scanTrailers(body.String(), []string{}); !slices.Equal(got, want) {
-			t.Fatalf("trailerKeys keeps %v, want the scan's %v", got, want)
 		}
 		wantCommits := []string{}
 		for _, message := range commits {
@@ -94,26 +78,11 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		if got := commitTrailerKeys(commits); !slices.Equal(got, wantCommits) {
 			t.Fatalf("commitTrailerKeys keeps %v, want the scan's %v", got, wantCommits)
 		}
-		text := body.String()
-		citations, _ := bareOverTheWholeBody("acme/old", text)
-		for _, match := range githubIssuePath.FindAllStringSubmatchIndex(text, -1) {
-			if citation, credited := creditedOverTheWholeBody(text, match); credited {
-				citations = append(citations, citation)
-			}
-		}
-		slices.SortStableFunc(citations, func(a, b wholeBodyCitation) int { return cmp.Compare(a.at, b.at) })
-		wantURLs := []string{}
-		for _, citation := range citations {
-			wantURLs = appendUniqueByScan(wantURLs, citation.url)
-		}
-		if got := citedIssues("acme/old", citebody.New(text, nil)); !slices.Equal(got, wantURLs) {
-			t.Fatalf("citedIssues keeps %v, want the scan's %v", got, wantURLs)
-		}
 	}
-	if uniqueKeys("") == nil || uniqueKeys() == nil || trailerKeys("") == nil || commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil || citedIssues("acme/widgets", citebody.New("", nil)) == nil {
+	if commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil {
 		t.Errorf("a reading that finds nothing answers nil, want an empty list: a nil stored input means it was never read")
 	}
-	t.Logf("%d deduplication sequences, %d key texts, %d session trailer texts, 500 Dispatch trailer bodies and commit lists, 500 citation bodies checked", sequences, keyTexts, trailerTexts)
+	t.Logf("%d deduplication sequences, %d session trailer texts, 500 commit lists checked", sequences, trailerTexts)
 }
 
 func firstOccurrencesBySorting(values []string) []string {

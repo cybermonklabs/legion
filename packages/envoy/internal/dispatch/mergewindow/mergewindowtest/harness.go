@@ -66,6 +66,9 @@ type PullStack struct {
 // CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
 // the reviews incomplete by answering no pull request for their next page. Body and Commits, the
 // messages of its commits in order, are what the REST reads of it answer (ServePullReads).
+// UpdatedAt and LastEditedAt are GitHub's updatedAt, its last change of any kind, and
+// lastEditedAt, the last edit of its body, which the list read answers where they are not zero;
+// the REST read answers UpdatedAt as updated_at, and 2026-01-01T00:00:00Z where it is zero.
 type Pull struct {
 	Number                              int
 	Head, HeadRef, BaseRef, Title, Body string
@@ -77,6 +80,7 @@ type Pull struct {
 	MoreReviewPages                     bool
 	Mergeable                           string
 	ChangedFiles                        *int
+	UpdatedAt, LastEditedAt             time.Time
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -457,9 +461,13 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 			}
 			changed = len(names)
 		}
+		updated := "2026-01-01T00:00:00Z"
+		if !p.UpdatedAt.IsZero() {
+			updated = p.UpdatedAt.UTC().Format(time.RFC3339)
+		}
 		g.encode(w, http.StatusOK, map[string]any{
 			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
-			"state": "open", "merged": false, "updated_at": "2026-01-01T00:00:00Z",
+			"state": "open", "merged": false, "updated_at": updated,
 			"changed_files": changed,
 			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": headRepo}},
 			"base":          map[string]any{"ref": p.BaseRef},
@@ -575,7 +583,9 @@ type headRow struct {
 
 // Harness is the merge window end to end over a test database: the intake's record of events
 // (Deliver), the reconcile (Reconcile), the evaluator (Pass) with a real conflict worker over the
-// origin fixture, and a fake GitHub that records what the evaluator posts (Posted).
+// origin fixture, and a fake GitHub that records what the evaluator posts (Posted). Attributor is
+// the one the evaluator loads its snapshots by, and, with ReadsHeads, the one the reconcile writes
+// head rows by.
 type Harness struct {
 	t             *testing.T
 	Store         *store.Store
@@ -584,6 +594,7 @@ type Harness struct {
 	CI            *CIRecords
 	Clock         *clocktest.Fake
 	Evaluator     *mergewindow.Evaluator
+	Attributor    *delivery.Attributor
 	client        *githubapp.Client
 	work          string
 	mu            sync.Mutex
@@ -592,6 +603,8 @@ type Harness struct {
 	approvalCheck mergewindow.ApprovalCheck
 	Counter       *githubtest.Counter
 	reader        cievents.Reader
+	readsHeads    bool
+	mergeBot      bool
 }
 
 // Option configures a Harness NewHarness builds.
@@ -624,6 +637,16 @@ func WithCIReader(reader cievents.Reader) Option {
 	return func(h *Harness) { h.reader = reader }
 }
 
+// ReadsHeads has the reconcile write the head rows it reads through Attributor, which serves
+// Repo's merge window (WindowReconcile.WithHeads, Attributor.WithMergeWindow), as Dispatch's
+// reconcile does. With mergeBot, Repo is a repository whose merge bot is on, as Dispatch configures
+// one: Attributor stores its pull requests' body claims (Attributor.WithMergeBotClaims), the
+// reconcile reads every open pull request (WindowReconcile.WithEveryPullRequest), and the evaluator
+// judges each by its claim (Attributor.LoadEveryWindowSnapshot, Evaluator.ClaimRepos).
+func ReadsHeads(mergeBot bool) Option {
+	return func(h *Harness) { h.readsHeads, h.mergeBot = true, mergeBot }
+}
+
 // NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
 func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
 	t.Helper()
@@ -648,11 +671,21 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 		option(h)
 	}
 	h.client = appClient(t, gh)
-	attributor := delivery.NewAttributor().WithApprovalCheck(h.approvalCheck)
+	h.Attributor = delivery.NewAttributor().WithApprovalCheck(h.approvalCheck)
+	load := h.Attributor.LoadWindowSnapshot
+	var claimRepos []string
+	if h.readsHeads {
+		h.Attributor.WithMergeWindow([]string{Repo})
+	}
+	if h.mergeBot {
+		h.Attributor.WithMergeBotClaims([]string{Repo})
+		load, claimRepos = h.Attributor.LoadEveryWindowSnapshot, []string{Repo}
+	}
 	h.Evaluator = &mergewindow.Evaluator{
 		Pool: database.Pool, GitHub: h.client, Worker: conflicts.NewClient(worker.URL, worker.Client()), Repos: []string{Repo}, Clock: h.Clock,
+		ClaimRepos: claimRepos,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+			return load(ctx, database.Pool, repo, now)
 		},
 	}
 	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
@@ -1108,7 +1141,14 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 }
 
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	if h.readsHeads {
+		reconcile.WithHeads(h.Attributor, nil)
+	}
+	if h.mergeBot {
+		reconcile.WithEveryPullRequest([]string{Repo})
+	}
+	return reconcile
 }
 
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
@@ -1520,6 +1560,12 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if p.Mergeable != "" {
 		node["mergeable"] = p.Mergeable
+	}
+	if !p.UpdatedAt.IsZero() {
+		node["updatedAt"] = p.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	if !p.LastEditedAt.IsZero() {
+		node["lastEditedAt"] = p.LastEditedAt.UTC().Format(time.RFC3339)
 	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},

@@ -1,22 +1,19 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/prtext"
 )
 
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
@@ -76,10 +73,6 @@ const (
 	sourceNone            attributionSource = "none"
 )
 
-func (s attributionSource) outranksCommitMessages() bool {
-	return s == sourceExternalLink || s == sourceGitHubIssueLink || s == sourceBranch
-}
-
 const (
 	rankExternalLink = iota
 	rankCitedIssue
@@ -112,29 +105,19 @@ type AttributionInputs struct {
 	HeadRepo          *string
 }
 
-var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
-
-func trailerKeys(text string) []string {
-	keys := distinct.New()
-	addTrailerKeys(keys, text)
-	return keys.List()
-}
-
-func addTrailerKeys(keys *distinct.Strings, text string) {
-	for _, line := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-		keys.Add(issueKeyCandidate.FindAllString(line[1], -1)...)
-	}
-}
-
 func commitTrailerKeys(messages []string) []string {
-	keys := distinct.New()
-	for _, message := range messages {
-		_, below, _ := strings.Cut(message, "\n")
-		addTrailerKeys(keys, below)
+	belows := make([]string, len(messages))
+	for i, message := range messages {
+		_, belows[i], _ = strings.Cut(message, "\n")
 	}
-	return keys.List()
+	return prtext.TrailerKeys(belows...)
 }
 
+// attributionFacts is what the attribution reads of a pull request. body is the inputs the
+// listener read from the whole body of an envelope whose body it cut (prtext.ReadBody), which stand
+// in for Body, nil where Body is the whole body; commits is the keys the commit messages at the head
+// name as a write stored them (storedCommitKeys), which stand in for CommitMessages, nil where
+// CommitMessages are the messages read.
 type attributionFacts struct {
 	Repo           string
 	URL            string
@@ -142,99 +125,46 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
+	body           *prtext.BodyInputs
+	commits        *commitKeys
 }
 
-var (
-	githubIssuePath     = regexp.MustCompile(`/([\w.-]+)/([\w.-]+)/issues/([1-9][0-9]*)\b`)
-	githubBareReference = regexp.MustCompile(`(?:^|[^\w&/#])#([1-9][0-9]{1,5})\b`)
-)
-
-const (
-	maxHostName   = 253
-	citationReach = 2*maxHostName + 1
-)
-
-func citesGitHubIssue(text string, pathAt int) bool {
-	host := authorityBefore(text, pathAt)
-	if host < 0 {
-		return false
-	}
-	parsed, err := url.Parse("//" + text[host:])
-	return err == nil && strings.EqualFold(parsed.Hostname(), "github.com") &&
-		parsed.EscapedPath() == text[pathAt:]
+type commitKeys struct {
+	keys, trailerKeys []string
 }
 
-func authorityBefore(body string, pathAt int) int {
-	at := pathAt
-	digits := at
-	for digits > 0 && at-digits < maxHostName && isDigitByte(body[digits-1]) {
-		digits--
+func (f *attributionFacts) bodyInputs() prtext.BodyInputs {
+	if f.body != nil {
+		return *f.body
 	}
-	if digits < at && digits > 0 && body[digits-1] == ':' {
-		at = digits - 1
-	}
-	start := at
-	for start > 0 && at-start < maxHostName && isHostByte(body[start-1]) {
-		start--
-	}
-	if start == at || at-start >= maxHostName {
-		return -1
-	}
-	return start
+	return prtext.ReadBody(f.Repo, f.Body)
 }
 
-func isDigitByte(b byte) bool { return b >= '0' && b <= '9' }
-
-func isHostByte(b byte) bool {
-	return isDigitByte(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '-'
+func (f *attributionFacts) bodyTrailers() string {
+	if f.body != nil {
+		return strings.Join(f.body.Trailers, "\n")
+	}
+	return f.Body
 }
 
 func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+	body := facts.bodyInputs()
 	titleAndBody := distinct.New()
-	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Title, -1)...)
-	titleOnly := titleAndBody.List()
-	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Body, -1)...)
-	return AttributionInputs{
-		TitleOnlyKeys:     titleOnly,
+	titleAndBody.Add(prtext.Keys(facts.Title)...)
+	titleAndBody.Add(body.Keys...)
+	inputs := AttributionInputs{
+		TitleOnlyKeys:     prtext.Keys(facts.Title),
 		TitleKeys:         titleAndBody.List(),
-		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
-		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        uniqueKeys(facts.CommitMessages...),
-		BodyTrailerKeys:   trailerKeys(facts.Body),
+		CitedIssues:       body.Cites,
+		BranchKeys:        prtext.Keys(strings.ToUpper(facts.HeadRef)),
+		CommitKeys:        prtext.Keys(facts.CommitMessages...),
+		BodyTrailerKeys:   prtext.TrailerKeys(body.Trailers...),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
 	}
-}
-
-func uniqueKeys(texts ...string) []string {
-	keys := distinct.New()
-	for _, text := range texts {
-		keys.Add(issueKeyCandidate.FindAllString(text, -1)...)
+	if facts.commits != nil {
+		inputs.CommitKeys, inputs.CommitTrailerKeys = facts.commits.keys, facts.commits.trailerKeys
 	}
-	return keys.List()
-}
-
-func citedIssues(repo string, body citebody.Body) []string {
-	type citation struct {
-		at  int
-		url string
-	}
-	citations := []citation{}
-	for _, match := range body.Find(githubIssuePath) {
-		from := max(0, match[0]-citationReach)
-		if !citesGitHubIssue(body.Span(from, match[1]), match[0]-from) {
-			continue
-		}
-		citations = append(citations, citation{match[0], "https://github.com/" + body.Span(match[2], match[3]) + "/" + body.Span(match[4], match[5]) + "/issues/" + body.Span(match[6], match[7])})
-	}
-	for _, match := range body.Find(githubBareReference) {
-		citations = append(citations, citation{match[2], "https://github.com/" + repo + "/issues/" + body.Span(match[2], match[3])})
-	}
-	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
-	urls := distinct.New()
-	for _, c := range citations {
-		urls.Add(c.url)
-	}
-	return urls.List()
+	return inputs
 }
 
 type attributionColumns struct {
@@ -332,8 +262,7 @@ const attributionSubjects = `subjects as (
 	select distinct key from candidates where key is not null
 )`
 
-func attributionCandidatesQuery() string {
-	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
+var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
 select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
@@ -341,7 +270,6 @@ from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
 order by c.n, c.key collate "C"`
-}
 
 var attributionRowColumns = attributionColumns{
 	URL: "src.url", TitleKeys: "src.attribution_title_keys", CitedIssues: "src.attribution_cited_issues",
@@ -456,26 +384,22 @@ type Attributor struct {
 	mergeBotClaims     []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
-	candidatesQuery    string
 	batchQuery         string
 	resolvedQuery      string
 	headQuery          string
 	windowQuery        string
 	windowClaimsQuery  string
-	mergeInRead        headsStatement
 	waits              pageClock
 }
 
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
-		candidatesQuery:   attributionCandidatesQuery(),
 		batchQuery:        attributionBatchQuery(),
 		resolvedQuery:     resolvedCandidatesQuery(),
 		headQuery:         headAttributedQuery(),
 		windowQuery:       windowPullRequestsQuery("case when h.issue_key is null then merge_bot_linked_issue(h.url) end", false),
 		windowClaimsQuery: windowPullRequestsQuery("null::text", true),
-		mergeInRead:       mergeInRead(),
 		waits:             clock.Real(),
 	}
 }
@@ -538,7 +462,7 @@ type attributionCandidate struct {
 }
 
 func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
-	rows, err := db.Query(ctx, a.candidatesQuery,
+	rows, err := db.Query(ctx, attributionCandidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
 	if err != nil {

@@ -272,6 +272,14 @@ This ownerless event wakes no agent, changes no document and grants no access.
 A page built before the type existed reads it as an unknown event and offers a reload.
 `GitHubRepositoryInvalidatedPayloadSchema` accepts additional fields for rolling releases.
 
+### Pull request bodies
+
+A `pull_request` payload carries the body's first 2,048 characters as `body`, with `body_truncated: "true"` where the body is longer.
+A cut body comes with `body_inputs`, a JSON object the listener read from the whole body: `keys`, the issue keys it names, `cites`, the GitHub issue URLs it cites, and `trailers`, its `Dispatch:` lines, each a list in body order and each present, empty or not.
+Dispatch attributes the pull request from these as from the whole body.
+The listener sends no `body_inputs` where the object would pass the 2,048-character field cap, and a listener of an earlier release sends none; Dispatch then reads the pull request from GitHub.
+An `edited` payload carries `changes`, the keys of GitHub's `changes` object (`base`, `body`, `title`), sorted and joined with commas, and none where GitHub names no change.
+
 ### CI check settlement
 
 `notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head.
@@ -307,6 +315,15 @@ In that case, a consumer reads `check_runs` as each App's newest run.
 `check_runs`, the groups and `failing_checks` are unchanged by this field.
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
+
+The payload's `repository_id` and `repository_node_id` name the repository by GitHub's ids, beside `repo`, its owner/name: the numeric id in decimal digits, as the lane writes ids, and the GraphQL node id.
+A renamed repository keeps both ids under its new name, and a repository made later under the old name has ids of its own, so a consumer tells apart two repositories that held one name by the ids, where `repo` is the same.
+The listener's record of the head keeps the ids of the newest webhook delivery that changed it: a check run, a check suite, a workflow run, a commit status, a verdict run the listener left out, or a delivery that only gave the record its webhook mark.
+A write that names none, such as Dispatch's read of GitHub's check runs, keeps the record's.
+Each field is left out where no such delivery named it: a record such a delivery has not changed since the listener's release with the fields, or one only Dispatch's reads wrote.
+The ids are no part of the snapshot, so a settlement with them and one without them, of the same runs, have one `snapshot`.
+`fixtures/checks-settlement/repository-ids.json` holds a settlement with both.
+Older consumers ignore the fields; older listeners send neither and drop the record's ids when they next write it.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.
