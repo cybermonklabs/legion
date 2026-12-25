@@ -1,0 +1,425 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const todaysIssuedAt = 1798070400000
+
+const todaysAckWait = 3 * time.Second
+
+type todaysCase struct {
+	name string
+	run  func(t *testing.T, in *todaysInput)
+}
+
+func runTodaysInputs(t *testing.T, row string, cases []todaysCase) {
+	t.Helper()
+	tr := newTodaysTranscript(row)
+	t.Run("inputs", func(t *testing.T) {
+		for at, c := range cases {
+			in := tr.input(at, c.name)
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				c.run(t, in)
+			})
+		}
+	})
+	tr.check(t)
+}
+
+func (in *todaysInput) envelopeOn(topic, label string) contracts.Envelope {
+	return contracts.Envelope{
+		EventID:        in.id(label),
+		Source:         "agent",
+		SourceEventID:  "source-event",
+		Topic:          topic,
+		DedupeKey:      in.id(label + " key"),
+		IssuedAt:       todaysIssuedAt,
+		PayloadSummary: label,
+		TraceID:        in.id(label + " trace"),
+	}
+}
+
+func todaysBody(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:6])
+}
+
+func (in *todaysInput) noticeOrBody(data []byte, body bool) string {
+	var item contracts.Envelope
+	if json.Unmarshal(data, &item) == nil && item.Source == "envoy" {
+		if notice := in.payload(item.Payload); strings.HasPrefix(notice, "notice{") {
+			return notice
+		}
+	}
+	if !body {
+		return "body not recorded"
+	}
+	return "body " + todaysBody(data)
+}
+
+func (in *todaysInput) frame(what string, frame relayedFrame, body bool) {
+	header := frame.msg.Header
+	fields := []string{"shown=" + header.Get(bus.RelayHeaderSubject), "event=" + in.ref(frame.item.EventID), "delivered=" + header.Get(bus.RelayHeaderDelivered)}
+	if gap := header.Get(bus.RelayHeaderGap); gap != "" {
+		fields = append(fields, "gap="+gap, "gap_reason="+header.Get(bus.RelayHeaderGapReason))
+	}
+	in.add("%s: %s %s", what, strings.Join(fields, " "), in.noticeOrBody(frame.msg.Data, body))
+}
+
+func TestTodaysInputsRelayFrames(t *testing.T) {
+	t.Parallel()
+	own := contracts.LegacyAgentSubject(privIntruder)
+	hidden := "PRIV-2"
+	runTodaysInputs(t, "1", []todaysCase{
+		{"an agent message on the session's agent subject", func(t *testing.T, in *todaysInput) {
+			item := in.envelopeOn(own, "the input")
+			todaysPrivateFrames(t, in, own, todaysMarshal(t, item))
+		}},
+		{"an agent message on the session's agent subject of its project", func(t *testing.T, in *todaysInput) {
+			subject := contracts.AgentSubject("INFRA", privIntruder)
+			todaysPrivateFrames(t, in, subject, todaysMarshal(t, in.envelopeOn(subject, "the input")))
+		}},
+		{"a Dispatch event of the session's project naming an issue of a private project", func(t *testing.T, in *todaysInput) {
+			in.label("dispatch-41", "the input")
+			todaysPrivateFrames(t, in, own, routed(t, issueEvent("INFRA", "issue.updated", model.IssueEventPayload{Issue: model.Issue{
+				Key: "INFRA-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
+			}}), own, ""))
+		}},
+		{"a Dispatch event of a private project the session's token does not name", func(t *testing.T, in *todaysInput) {
+			in.label("dispatch-41", "the input")
+			todaysPrivateFrames(t, in, own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, ""))
+		}},
+		{"a message too large to relay", func(t *testing.T, in *todaysInput) {
+			rig, _ := newTooLargeRig(t, "ses_corpus_too_large")
+			in.label(rig.banded.EventID, "the input")
+			in.frame("frame", rig.standIn.receive(t, 1)[0], false)
+			marker, seq := rig.storeEvent(t, rig.agent)
+			rig.standIn.noneBefore(t, marker)
+			awaitAcked(t, rig.consumers, rig.sessionID, seq)
+		}},
+	})
+}
+
+func todaysPrivateFrames(t *testing.T, in *todaysInput, subject string, data []byte) {
+	t.Helper()
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the session's registration")
+	if _, err := rig.harness.client.JS().Publish(subject, data); err != nil {
+		t.Fatalf("store the input on %s: %v", subject, err)
+	}
+	own := contracts.LegacyAgentSubject(privIntruder)
+	marker := in.envelopeOn(own, "the marker")
+	ack, err := rig.harness.client.JS().Publish(own, todaysMarshal(t, marker))
+	if err != nil {
+		t.Fatalf("store the marker: %v", err)
+	}
+	for {
+		frame := standIn.receive(t, 1)[0]
+		in.frame("frame", frame, true)
+		if frame.item.EventID == marker.EventID {
+			break
+		}
+	}
+	awaitAcked(t, rig.consumers, privIntruder, ack.Sequence)
+	in.counters(t, rig.met, []string{"envoy_"})
+}
+
+func TestTodaysInputsPauseProbe(t *testing.T) {
+	t.Parallel()
+	runTodaysInputs(t, "2", []todaysCase{
+		{"a frame its host left unanswered, probed after another replica noted a repository gap", func(t *testing.T, in *todaysInput) {
+			rig := pausedEdgeRelay(t, "ses_corpus_paused")
+			in.label(rig.frame.item.EventID, "the paused frame")
+			in.frame("frame", rig.frame, false)
+			rig.noteMark(t, "mark-of-another-replica")
+			resend := rig.probe(t, 2)
+			in.frame("the probe's resend", resend, false)
+			in.counters(t, rig.met, []string{"envoy_"})
+		}},
+	})
+}
+
+func newTodaysRedelivery(t *testing.T, session string, proxied bool) (*relayRig, *sessionStandIn, *testnats.Proxy) {
+	t.Helper()
+	url := testnats.URL(t)
+	delivery := url
+	var proxy *testnats.Proxy
+	if proxied {
+		proxy = testnats.StartProxy(t, url)
+		delivery = proxy.URL()
+	}
+	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, delivery, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
+	rig.relays.receiptWait = math.MaxInt64
+	rig.relays.delivery.consumers.SetAckWait(todaysAckWait)
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, session, answerDone)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	first, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	requireFrames(t, standIn.receive(t, 1), first)
+	awaitAcked(t, rig.consumers, session, firstSeq)
+	return rig, standIn, proxy
+}
+
+func todaysRedelivered(t *testing.T, in *todaysInput, standIn *sessionStandIn, seq uint64, body bool) relayedFrame {
+	t.Helper()
+	var first relayedFrame
+	for {
+		frame := standIn.receive(t, 1)[0]
+		if frame.seq != seq {
+			continue
+		}
+		delivered, err := strconv.ParseUint(frame.msg.Header.Get(bus.RelayHeaderDelivered), 10, 64)
+		if err != nil {
+			t.Fatalf("the frame at %d carries %s %q: %v", seq, bus.RelayHeaderDelivered, frame.msg.Header.Get(bus.RelayHeaderDelivered), err)
+		}
+		if delivered < 2 {
+			if first.msg == nil {
+				first = frame
+				in.frame("frame", frame, body)
+			}
+			continue
+		}
+		in.frame("the server's redelivery", frame, body)
+		if first.msg != nil {
+			in.add("the redelivery carries the first delivery's event id: %t", frame.item.EventID == first.item.EventID)
+		}
+		return frame
+	}
+}
+
+func todaysSilentRedelivery(t *testing.T, in *todaysInput, session string, store func(rig *relayRig, own string) uint64, body bool) {
+	t.Helper()
+	rig, standIn, _ := newTodaysRedelivery(t, session, false)
+	standIn.silent.Store(true)
+	seq := store(rig, contracts.LegacyAgentSubject(session))
+	redelivered := todaysRedelivered(t, in, standIn, seq, body)
+	standIn.silent.Store(false)
+	standIn.reply(redelivered, bus.RelayReplyReceived)
+	standIn.reply(redelivered, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, session, seq)
+}
+
+func TestTodaysInputsServerRedelivery(t *testing.T) {
+	t.Parallel()
+	storeData := func(t *testing.T, rig *relayRig, subject string, data []byte) uint64 {
+		t.Helper()
+		ack, err := rig.harness.client.JS().Publish(subject, data)
+		if err != nil {
+			t.Fatalf("store the input on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	runTodaysInputs(t, "2b", []todaysCase{
+		{"an ordinary frame its host left unanswered", func(t *testing.T, in *todaysInput) {
+			todaysSilentRedelivery(t, in, "ses_corpus_redelivered", func(rig *relayRig, own string) uint64 {
+				return storeData(t, rig, own, todaysMarshal(t, in.envelopeOn(own, "the input")))
+			}, true)
+		}},
+		{"an ordinary frame whose acknowledgement the connection held", func(t *testing.T, in *todaysInput) {
+			const session = "ses_corpus_ack_held"
+			rig, standIn, proxy := newTodaysRedelivery(t, session, true)
+			held := proxy.Withhold("", "+ACK")
+			t.Cleanup(held.Release)
+			own := contracts.LegacyAgentSubject(session)
+			seq := storeData(t, rig, own, todaysMarshal(t, in.envelopeOn(own, "the input")))
+			testwait.Receive(t, "the relay's acknowledgement of the first delivery to stand behind the proxy", held.Held())
+			todaysRedelivered(t, in, standIn, seq, true)
+			held.Release()
+			awaitAcked(t, rig.consumers, session, seq)
+		}},
+		{"a stored message that claims to be a notice", func(t *testing.T, in *todaysInput) {
+			todaysSilentRedelivery(t, in, "ses_corpus_claimed", func(rig *relayRig, own string) uint64 {
+				data, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: 1, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, 1<<20, todaysIssuedAt)
+				if err != nil {
+					t.Fatalf("build the claimed notice: %v", err)
+				}
+				return storeData(t, rig, own, data)
+			}, true)
+		}},
+		{"a message too large to relay", func(t *testing.T, in *todaysInput) {
+			todaysSilentRedelivery(t, in, "ses_corpus_redelivered_large", func(rig *relayRig, own string) uint64 {
+				item, seq := storeSized(t, rig, own, int(rig.harness.client.Conn.MaxPayload()))
+				in.label(item.EventID, "the input")
+				return seq
+			}, false)
+		}},
+		{"a gap-marked frame its host left unanswered", func(t *testing.T, in *todaysInput) {
+			const session = "ses_corpus_gap_redelivered"
+			rig := newOutcomeRig(t)
+			rig.relays.receiptWait = math.MaxInt64
+			rig.relays.delivery.consumers.SetAckWait(todaysAckWait)
+			standIn := startSessionStandIn(t, rig.url, session, nil)
+			stored := deletedSession(t, rig, session)
+			requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, session, stored[0]-1)), true)
+			rig.relays.setOwned(true)
+			redelivered := todaysRedelivered(t, in, standIn, stored[2], false)
+			in.label(redelivered.item.EventID, "the input")
+			standIn.reply(redelivered, bus.RelayReplyReceived)
+			standIn.reply(redelivered, bus.RelayReplyDone)
+			awaitAcked(t, rig.consumers, session, stored[2])
+			in.counters(t, rig.met, []string{"envoy_"})
+		}},
+	})
+}
+
+type todaysSocket struct {
+	rig      *relaySocketRig
+	client   *relaySocketClient
+	words    *natsgo.Subscription
+	session  string
+	answered map[string]bool
+}
+
+func newTodaysSocket(t *testing.T, session string) *todaysSocket {
+	t.Helper()
+	rig := newRelaySocketRig(t)
+	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	client, _ := rig.open(t, session)
+	client.subscribeOwn(session)
+	watcher := testnats.Connect(t, rig.owner.url)
+	words, err := watcher.SubscribeSync(rig.owner.relays.replyPrefix + session + ".>")
+	if err != nil {
+		t.Fatalf("watch the owner's replies of %s: %v", session, err)
+	}
+	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the reply watcher: %v", err)
+	}
+	return &todaysSocket{rig: rig, client: client, words: words, session: session, answered: map[string]bool{}}
+}
+
+func (s *todaysSocket) store(t *testing.T, subject string, data []byte) {
+	t.Helper()
+	if _, err := s.rig.owner.harness.client.JS().Publish(subject, data); err != nil {
+		t.Fatalf("store the input on %s: %v", subject, err)
+	}
+}
+
+func (s *todaysSocket) outcome(t *testing.T, in *todaysInput, body bool) {
+	t.Helper()
+	deadline := time.Now().Add(listenerWaitBound(t))
+	for time.Now().Before(deadline) {
+		select {
+		case frame := <-s.client.frames:
+			if frame.Op != "msg" {
+				in.add("the socket sent %s", frame.Op)
+				continue
+			}
+			data := frame.data(t)
+			var item contracts.Envelope
+			_ = json.Unmarshal(data, &item)
+			in.add("the socket forwarded: shown=%s event=%s %s", strings.Join(frame.Headers[bus.RelayHeaderSubject], ","), in.ref(item.EventID), in.noticeOrBody(data, body))
+			s.answered[frame.Reply] = true
+			s.client.pub(frame.Reply, bus.RelayReplyReceived)
+			s.client.pub(frame.Reply, bus.RelayReplyDone)
+			return
+		default:
+		}
+		msg, err := s.words.NextMsg(10 * time.Millisecond)
+		if err != nil || s.answered[msg.Subject] {
+			continue
+		}
+		s.answered[msg.Subject] = true
+		in.add("the socket answered %s", msg.Data)
+		return
+	}
+	t.Fatalf("the socket neither forwarded the input nor answered it within %s", listenerWaitBound(t))
+}
+
+func TestTodaysInputsRelaySocketFrames(t *testing.T) {
+	t.Parallel()
+	const session = "ses_corpus_socket"
+	own := contracts.LegacyAgentSubject(session)
+	hidden := relaySocketOtherProject + "-2"
+	runTodaysInputs(t, "3", []todaysCase{
+		{"an agent message on the session's agent subject", func(t *testing.T, in *todaysInput) {
+			socket := newTodaysSocket(t, session)
+			socket.store(t, own, todaysMarshal(t, in.envelopeOn(own, "the input")))
+			socket.outcome(t, in, true)
+		}},
+		{"an agent message on the session's agent subject of its project", func(t *testing.T, in *todaysInput) {
+			socket := newTodaysSocket(t, session)
+			subject := contracts.AgentSubject(relaySocketProject, session)
+			socket.store(t, subject, todaysMarshal(t, in.envelopeOn(subject, "the input")))
+			socket.outcome(t, in, true)
+		}},
+		{"a Dispatch event of a project the socket's token does not hold", func(t *testing.T, in *todaysInput) {
+			socket := newTodaysSocket(t, session)
+			in.label("dispatch-41", "the input")
+			socket.store(t, own, routed(t, issueEvent(relaySocketOtherProject, "comment.created", comment(relaySocketOtherProject+"-1", "a comment")), own, ""))
+			socket.outcome(t, in, true)
+		}},
+		{"a Dispatch event of the token's project naming another project's issue", func(t *testing.T, in *todaysInput) {
+			socket := newTodaysSocket(t, session)
+			in.label("dispatch-41", "the input")
+			socket.store(t, own, routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
+				Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
+			}}), own, ""))
+			socket.outcome(t, in, true)
+		}},
+	})
+}
+
+func TestTodaysInputsRelaySocketNotices(t *testing.T) {
+	t.Parallel()
+	const session = "ses_corpus_socket_notice"
+	own := contracts.LegacyAgentSubject(session)
+	runTodaysInputs(t, "4", []todaysCase{
+		{"the owner's notice of the session's message too large to relay", func(t *testing.T, in *todaysInput) {
+			socket := newTodaysSocket(t, session)
+			item, _ := storeSized(t, socket.rig.owner, own, int(socket.rig.owner.harness.client.Conn.MaxPayload()))
+			in.label(item.EventID, "the input")
+			socket.outcome(t, in, false)
+		}},
+		{"the owner's notice of another project's Dispatch event too large to relay", func(t *testing.T, in *todaysInput) {
+			socket := newTodaysSocket(t, session)
+			in.label("dispatch-41", "the input")
+			limit := int(socket.rig.owner.harness.client.Conn.MaxPayload())
+			event := func(body string) []byte {
+				return routed(t, issueEvent(relaySocketOtherProject, "comment.created", comment(relaySocketOtherProject+"-1", body)), own, "")
+			}
+			socket.store(t, own, event(strings.Repeat("x", limit-len(event("")))))
+			socket.outcome(t, in, false)
+		}},
+		{"a claimed notice of a message the stream does not hold", func(t *testing.T, in *todaysInput) {
+			socket := newTodaysSocket(t, session)
+			data, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: 999999, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, 1<<20, todaysIssuedAt)
+			if err != nil {
+				t.Fatalf("build the claimed notice: %v", err)
+			}
+			conn := testnats.Connect(t, socket.rig.owner.url)
+			msg := &natsgo.Msg{
+				Subject: bus.DeliverSubject(session),
+				Reply:   socket.rig.owner.relays.replyPrefix + session + ".forged",
+				Header:  natsgo.Header{bus.RelayHeaderSubject: {own}, bus.RelayHeaderStreamSeq: {"999999"}, bus.RelayHeaderStreamID: {"a-stream"}},
+				Data:    data,
+			}
+			if err := conn.PublishMsg(msg); err != nil {
+				t.Fatalf("publish the claimed notice: %v", err)
+			}
+			if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("flush the claimed notice: %v", err)
+			}
+			socket.outcome(t, in, false)
+		}},
+	})
+}

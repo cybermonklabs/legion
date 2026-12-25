@@ -474,6 +474,8 @@ func laneDurable(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, se
 
 const laneEdgeLimit = 16 << 10
 
+const laneDuplicateWindowBound = 10 * time.Second
+
 func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 	t.Parallel()
 	for _, c := range laneCases() {
@@ -632,18 +634,21 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		storer := &laneStorer{srv: srv, client: rig.harness.client}
 		own := storer.underID(t, "the broker's wake under its id", wake, "", contracts.LegacyAgentSubject(session), writersID(t, native.BrokerWakeMessageID))
 		requireOwnFrames(t, standIn, session, []laneStored{own})
-		const replayAge = 250 * time.Millisecond
-		timer := time.NewTimer(max(0, replayAge-time.Since(own.stored.Time)))
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-testwait.Context(t).Done():
-			t.Fatal("the writer's message did not age before the test ended")
-		}
 		js := rig.harness.client.JS()
 		before, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("read the stream before probing its writer id: %v", err)
+		}
+		window := before.Config.Duplicates
+		forgets := window < laneDuplicateWindowBound
+		if forgets {
+			timer := time.NewTimer(max(0, window-time.Since(own.stored.Time)))
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-testwait.Context(t).Done():
+				t.Fatalf("the stream's duplicate window of %s did not pass since the writer's message before the test ended", window)
+			}
 		}
 		decoded, err := natsgo.DecodeHeadersMsg(own.stored.HeaderBlock)
 		if err != nil {
@@ -653,7 +658,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		probe.Header.Set(natsgo.MsgIdHdr, decoded.Get(natsgo.MsgIdHdr))
 		probe.Data = own.stored.Data
 		var retained bool
-		testwait.Until(t, "the stream's duplicate-id state to match the replay's age", func() (bool, bool) {
+		testwait.Until(t, "the stream's duplicate-id state to match its stated window", func() (bool, bool) {
 			ack, err := js.PublishMsg(probe, natsgo.ExpectLastMsgId("never-published-"+session))
 			switch {
 			case err == nil && ack.Duplicate && ack.Sequence == own.stored.Sequence:
@@ -667,13 +672,13 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			default:
 				t.Fatalf("the writer-id probe stored a copy: %+v, %v", ack, err)
 			}
-			return retained, retained == (before.Config.Duplicates > time.Since(own.stored.Time))
+			return retained, retained != forgets
 		})
 		after, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
 		if err != nil || after.State.LastSeq != before.State.LastSeq || after.State.Msgs != before.State.Msgs {
 			t.Fatalf("the writer-id probe changed the stream: before %+v, after %+v (%v)", before.State, after, err)
 		}
-		t.Logf("writer id retained=%t at replay age %s with duplicate window %s; probe stored nothing", retained, time.Since(own.stored.Time), before.Config.Duplicates)
+		t.Logf("writer id retained=%t at replay age %s with duplicate window %s; probe stored nothing", retained, time.Since(own.stored.Time), window)
 
 		const replay = "lane-replay"
 		if _, err := srv.daemonJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: replay, AckPolicy: natsgo.AckNonePolicy, DeliverPolicy: natsgo.DeliverAllPolicy, FilterSubject: wake}); err != nil {
