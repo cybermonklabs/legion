@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Catch-up's `tail_seq` is the newest item of the mailboxes that the context reads, not the stream's
+  last sequence: in a frames answer the newest item that the read found, and in a tail check's answer
+  the newest item that the context's next read would read, 0 for none. A tail answer's
+  `restored_through` can therefore stand above its `tail_seq`, and the codecs take it.
+time: 2026-12-25T16:50:00Z
+custom:
+    Issue: INFRA-8632
