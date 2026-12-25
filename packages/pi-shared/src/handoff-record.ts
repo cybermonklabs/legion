@@ -16,6 +16,7 @@ export interface HandoffReport {
 export interface HandoffReportInput {
   readonly phase: LegionPhase;
   readonly completionPhase?: LegionIssue["completionPhase"];
+  readonly completionPushes?: LegionIssue["completionPushes"];
   readonly step?: StepCopy;
   readonly role: LegionStepRole;
   readonly pullRequest?: StepCopy["pullRequest"];
@@ -26,7 +27,7 @@ export interface HandoffReportInput {
 
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
-  "phase" | "completionPhase" | "pullRequest" | "step"
+  "phase" | "completionPhase" | "completionPushes" | "pullRequest" | "step"
 >;
 
 export type HandoffReporter = (
@@ -68,6 +69,7 @@ export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
     findHandoffReport({
       phase: issue.phase,
       completionPhase: issue.completionPhase,
+      completionPushes: issue.completionPushes,
       pullRequest: issue.pullRequest,
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
@@ -249,19 +251,20 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
-  if (of === "step" && input.step?.phase === "step" && report !== undefined) {
-    const head = reportHead(report, COMMIT_ID_PATTERN);
-    if (head === undefined) {
+  const works = of === at;
+  const pushes = input.completionPushes ?? (of === "implementing" && handoff?.role === role);
+  if (of === "step" && input.step?.phase === "step") {
+    const head = report === undefined ? undefined : reportHead(report, COMMIT_ID_PATTERN);
+    if (report !== undefined && head === undefined) {
       throw new Error("Set report.head to the commit you checked.");
     }
-    return { commit: head };
+    if (pushes) return pushedHandoff(input, jj, "step", head);
+    if (head !== undefined) return { commit: head };
   }
   if (handoff === undefined || handoff.role !== role) {
     return { ...(await standingReport(input, jj)), ...(report === undefined ? {} : { report }) };
   }
-  const works = of === at;
   const own = issueBranch(env, FOR_HANDOFF);
-  const { issue } = own;
   const bookmark = input.step?.bookmark ?? own.bookmark;
   if (report === undefined) {
     if (!works) return standingReport(input, jj);
@@ -273,15 +276,31 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const copyArg =
     bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
   if (head === undefined) {
-    if (role !== "implementer") return { report };
+    if (!pushes && of !== "implementing") return { report };
     throw new Error(
       `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
     );
   }
-  if (role !== "implementer" || !works) return { commit: head, report };
+  if (!pushes || !works) return { commit: head, report };
+  return pushedHandoff(input, jj, handoff.word, head, report);
+}
 
-  const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
+async function pushedHandoff(
+  input: HandoffReportInput,
+  jj: JjRunner,
+  word: string,
+  reportedHead?: string,
+  report?: string
+): Promise<HandoffReport> {
+  const own = issueBranch(input.env, FOR_HANDOFF);
+  const { issue } = own;
+  const bookmark = input.step?.bookmark ?? own.bookmark;
+  const copyArg =
+    bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
+
+  const workspace = stepWorkspace(input.env, input.step, FOR_HANDOFF);
   const stands = await jj(STANDING, workspace);
+  const head = reportedHead ?? stands;
   const tip = await jj(
     ["log", "-r", `${pushedBranch(bookmark)} & ${stands}::`, "--no-graph", "-T", "commit_id"],
     workspace
@@ -307,19 +326,19 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       }
       if (head !== mergedHead) {
         throw new Error(
-          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as the daemon's record of ${issue} holds it: complete again with the report's \`head\` set to ${mergedHead}`
+          `your ${word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as the daemon's record of ${issue} holds it: complete again with the report's \`head\` set to ${mergedHead}`
         );
       }
-      return { commit: mergedHead, report };
+      return { commit: mergedHead, ...(report === undefined ? {} : { report }) };
     }
     throw new Error(
-      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
+      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`${reportedHead === undefined ? "; then complete again" : `; the report's \`head\` must name that pushed commit, and your ${word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`}`
     );
   }
   if (head !== stands) {
     throw new Error(
-      `your ${handoff.word} report names ${head} as its head, not the commit this workspace stands on, ${stands}, which ${bookmark}@origin carries: complete again with the report's \`head\` set to ${stands}`
+      `your ${word} report names ${head} as its head, not the commit this workspace stands on, ${stands}, which ${bookmark}@origin carries: complete again with the report's \`head\` set to ${stands}`
     );
   }
-  return { commit: head, report };
+  return { commit: head, ...(report === undefined ? {} : { report }) };
 }

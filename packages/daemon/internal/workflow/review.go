@@ -1179,8 +1179,8 @@ func worksLinks(s TaskScope) bool {
 	if s.plan == nil {
 		return true
 	}
-	merging, _ := s.plan.MergingTask()
-	return s.walk.Task == merging
+	merging, ok := s.plan.MergingTask()
+	return ok && s.walk.Task == merging
 }
 
 func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (roundPulls, error) {
@@ -1271,6 +1271,12 @@ func (e *Engine) undecidedReason(row record.PhaseRow, pr record.PullRequest) str
 func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string) (bool, error) {
 	if s.walk.Wait == record.StepWaitVerifying {
 		return false, nil
+	}
+	if s.plan.ReviewPreparesForLaterReview(s.walk.Task, s.walk.Place) {
+		if row.CompletedAt.IsZero() {
+			return false, nil
+		}
+		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	}
 	issue := s.issue
 	r := e.reviewRound(s.roundAt(), row, pulls)

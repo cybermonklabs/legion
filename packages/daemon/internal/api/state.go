@@ -471,6 +471,7 @@ type Issue struct {
 	ClaimLeft             *ClaimLeftView                 `json:"claimLeft,omitempty"`
 	CompletionPhase       phase.Phase                    `json:"completionPhase,omitempty"`
 	CompletionRetroReport *bool                          `json:"completionRetroReport,omitempty"`
+	CompletionPushes      *bool                          `json:"completionPushes,omitempty"`
 	Waits                 []*WaitView                    `json:"waits,omitempty"`
 	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`

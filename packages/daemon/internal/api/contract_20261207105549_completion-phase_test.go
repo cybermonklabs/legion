@@ -429,12 +429,18 @@ func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 	late := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", reviewer.token, DaemonAPIVersion())
 	wantCompletionPhase(t, late, "reviewing")
 	wantCompletionRetroReport(t, late, "false")
+	if got := string(late["completionPushes"]); got != "false" {
+		t.Fatalf("the late reviewer completion pushes = %s, want false", got)
+	}
 	if string(late["phase"]) != `"implementing"` {
 		t.Fatalf("record phase = %s, want implementing: no metadata changes the issue's standing", late["phase"])
 	}
 	current := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", implementer.token, DaemonAPIVersion())
 	wantCompletionPhase(t, current, "implementing")
 	wantCompletionRetroReport(t, current, "false")
+	if got := string(current["completionPushes"]); got != "true" {
+		t.Fatalf("the open implementer completion pushes = %s, want true", got)
+	}
 }
 
 func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testing.T) {

@@ -1192,7 +1192,11 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	at := s.at()
-	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
+	walk := s.walk
+	if s.issueOnly() {
+		walk = todaysWalk()
+	}
+	row, ok := walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
 	if !ok {
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}

@@ -639,6 +639,7 @@ const legionIssue = z.object({
     ])
     .optional(),
   completionRetroReport: z.boolean().optional(),
+  completionPushes: z.boolean().optional(),
   stepRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   tree: issueKey.optional(),

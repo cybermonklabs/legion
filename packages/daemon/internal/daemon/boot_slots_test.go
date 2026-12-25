@@ -206,13 +206,15 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	cut := slices.IndexFunc(all, func(migration migrations.Migration) bool {
+	if !slices.ContainsFunc(all, func(migration migrations.Migration) bool {
 		return migration.Version == bootFixtureLastMigration
-	})
-	if cut < 0 {
+	}) {
 		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+		if migration.Version > bootFixtureLastMigration && migration.Version != migrations.PlanMergeVeto {
+			return true
+		}
 		switch migration.Version {
 		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
 			return true

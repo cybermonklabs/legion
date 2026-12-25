@@ -581,6 +581,13 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	retroReport := run > 0
 	issue.CompletionRetroReport = &retroReport
 	issue.CompletionPhase = of
+	if of != "" && !retroReport {
+		pushes, err := s.completionPushes(ctx, tx, position)
+		if err != nil {
+			return err
+		}
+		issue.CompletionPushes = &pushes
+	}
 	return nil
 }
 

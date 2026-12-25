@@ -19,9 +19,10 @@ import (
 )
 
 type contractTask struct {
-	id    string
-	needs []string
-	roles []string
+	id        string
+	needs     []string
+	roles     []string
+	mergeVeto bool
 }
 
 func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...contractTask) error {
@@ -31,7 +32,7 @@ func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...cont
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: issueKey, Generation: 7, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: record.TaskWaiting})
+			Needs: task.needs, MergeVeto: task.mergeVeto, State: record.TaskWaiting})
 		for i, role := range task.roles {
 			kind := plan.TypeReview
 			if def, ok := roles[role]; ok {
@@ -155,6 +156,17 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 			}, want: []loadedTask{
 				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
+			}}}},
+		{name: "the vetoed sink has a historical retro place",
+			tasks: []contractTask{{id: "a", roles: pair}, {id: "b", needs: []string{"a"}, roles: pair, mergeVeto: true}},
+			stages: []stage{{name: "its old place gives it no merge", write: func(ctx context.Context, tx pgx.Tx) error {
+				if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
+					return err
+				}
+				return standTask(ctx, tx, "b", contractRetro, record.TaskDone)
+			}, want: []loadedTask{
+				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
+				{id: "b", phases: stepsLine, attests: []int64{2}, state: workflow.TaskDone},
 			}}}},
 		{name: "two merging tasks at the merge",
 			tasks: []contractTask{{id: "a", roles: pair}, {id: "b", roles: pair}},
@@ -336,6 +348,70 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 			}
 			if n := r.count(`select count(*) from core_events where core = $1 and subject = $2 and key = $3`, workflowcore.Name, issueKey, key); n != 0 {
 				t.Errorf("the refused event was spent (%d events), want none", n)
+			}
+		})
+	}
+}
+
+func TestTheReviewAfterBranchPreparationGivesTheIndependentPass(t *testing.T) {
+	t.Parallel()
+	const head = "prepared-head"
+	r := newRig(t, phase.Admitted)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := putContractPlan(ctx, tx, true,
+			contractTask{id: "a", roles: []string{"implementer"}},
+			contractTask{id: "b", needs: []string{"a"}, roles: []string{"reviewer", "auditor"}}); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "a", contractStep(1), record.TaskDone); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "b", contractStep(1), record.TaskRunning); err != nil {
+			return err
+		}
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", head); err != nil {
+			return err
+		}
+		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "b", head, map[string]string{"a": head})
+	})
+	for _, approves := range []bool{true, false} {
+		name := "the preparer hands off without approving its own work"
+		if approves {
+			name = "the preparer's approval does not count independently"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := r.load(workflow.Event{})
+			preparer, reviewer := s.Tasks[1].Line[0], s.Tasks[1].Line[1]
+			if preparer.Claim == reviewer.Claim {
+				t.Fatalf("both steps run as %s, want independent claims", preparer.Claim)
+			}
+			s.Tasks[1].PullState, s.Tasks[1].PullHead = workflow.PullRequestOpen, head
+			s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: head,
+				MergeState: workflow.MergeStateClean, Mergeability: workflow.MergeabilityMergeable,
+				HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100}
+			s.Runs = []workflow.Run{{Task: "b", Place: 1, Role: preparer.Role, Claim: preparer.Claim, Entry: 1, Given: true}}
+			if approves {
+				s.Rows = append(s.Rows, workflow.Row{Task: "b", Place: 1, Role: preparer.Role,
+					Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head}})
+			}
+			next, effects := workflow.Step(s, workflow.NewReport(200, workflow.Report{
+				Key: "prepared", Task: "b", Role: preparer.Role, Claim: preparer.Claim, Generation: 7, Serving: 7, Entry: 1,
+				Commit: head, Summary: "Prepared the branch.", Body: `{"head":"prepared-head"}`, Record: "preparation", Version: 1,
+			}))
+			if next.Tasks[1].At != 2 || next.Tasks[1].State != workflow.TaskRunning || len(next.Evidence) != 0 {
+				t.Fatalf("after preparation: task %+v, evidence %+v, effects %+v; want the second step with no review evidence",
+					next.Tasks[1], next.Evidence, effects)
+			}
+			next.Runs = append(next.Runs, workflow.Run{Task: "b", Place: 2, Role: reviewer.Role, Claim: reviewer.Claim, Entry: 1, Given: true})
+			settled, effects := workflow.Step(next, workflow.NewReport(300, workflow.Report{
+				Key: "reviewed", Task: "b", Role: reviewer.Role, Claim: reviewer.Claim, Generation: 7, Serving: 7, Entry: 1,
+				Commit: head, Summary: "Reviewed the prepared change.", Verdict: workflow.VerdictPass,
+			}))
+			if settled.Tasks[1].PassedHead != head || len(settled.Evidence) != 1 ||
+				settled.Evidence[0].Attester != "b" || settled.Evidence[0].Position != 2 || settled.Evidence[0].Verdict != workflow.VerdictPass {
+				t.Fatalf("after independent review: task %+v, evidence %+v, effects %+v; want the later step's pass at %s",
+					settled.Tasks[1], settled.Evidence, effects, head)
 			}
 		})
 	}

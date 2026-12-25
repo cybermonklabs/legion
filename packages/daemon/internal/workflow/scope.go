@@ -22,7 +22,14 @@ type TaskScope struct {
 	join   phase.Phase
 }
 
+func (s TaskScope) issueOnly() bool {
+	return s.plan != nil && !s.walk.Stored
+}
+
 func (s TaskScope) standing() (phase.Phase, *record.Hold) {
+	if s.issueOnly() {
+		return s.issue.Phase, s.issue.Hold
+	}
 	if !s.walk.Stored {
 		return derivedStanding(s.issue, []Walk{s.walk})
 	}
@@ -71,17 +78,17 @@ func standsAtStep(p phase.Phase) bool {
 
 func (s TaskScope) reviewOpen() bool {
 	at := s.at()
-	return at == phase.Reviewing || s.reviewerRunsAt(at)
+	return !s.issueOnly() && s.walk.Wait != record.StepWaitPreparation && (at == phase.Reviewing || s.reviewerRunsAt(at))
 }
 
 func (s TaskScope) reviewRoundOpen() bool {
 	at, hold := s.standing()
-	return at == phase.Reviewing || s.reviewerRunsAt(at) || hold == nil && s.joinsReview(at)
+	return !s.issueOnly() && s.walk.Wait != record.StepWaitPreparation && (at == phase.Reviewing || s.reviewerRunsAt(at) || hold == nil && s.joinsReview(at))
 }
 
 func (s TaskScope) reviewRoundStands() bool {
 	at := s.standsAt()
-	return at == phase.Reviewing || s.reviewerRunsAt(at) || s.joinsReview(at)
+	return !s.issueOnly() && s.walk.Wait != record.StepWaitPreparation && (at == phase.Reviewing || s.reviewerRunsAt(at) || s.joinsReview(at))
 }
 
 func (s TaskScope) roundAt() phase.Phase {
@@ -245,6 +252,9 @@ func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 
 func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
 	task, ok := stored.MergingTask()
+	if !ok && record.CanCarryPlan(stored, false) {
+		return TaskScope{issue: issue, plan: stored}, nil
+	}
 	if !ok {
 		return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
 	}
@@ -549,6 +559,9 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 	}
 	if issue == nil {
 		return TaskScope{}, fmt.Errorf("read %s again for task %s: the record holds no such issue", s.issue.Key, s.walk.Task)
+	}
+	if s.issueOnly() {
+		return e.mergingScope(ctx, tx, *issue)
 	}
 	return e.scopeOf(ctx, tx, *issue, s.walk.Task)
 }

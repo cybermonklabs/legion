@@ -36,6 +36,8 @@ const GatewayClass = 20261204093820
 
 const PhaseCompletedAtBackfill = 20261221145941
 
+const PlanMergeVeto = 20261225201235
+
 var ErrNoWayBack = errors.New("the migration carries no way back")
 
 const noWayBack = "carries no way back"

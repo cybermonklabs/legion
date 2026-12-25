@@ -12,6 +12,7 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -191,6 +192,28 @@ func selectCompletion(position completionPosition, c *supervise.Claim, token cla
 		of = position.phase
 	}
 	return of, servedRetroRun(*c, token, position.retro)
+}
+
+func (s *server) completionPushes(ctx context.Context, tx pgx.Tx, p completionPosition) (bool, error) {
+	if !p.ran || p.run.Mark != record.RunOpen || p.run.Ref.Kind() != record.PlaceStep {
+		return false, nil
+	}
+	if p.plan == nil {
+		return p.completion == phase.Implementing, nil
+	}
+	place := p.run.Ref.Place().TaskPlace()
+	step, ok := record.StepAt(p.steps, place)
+	if ok && step.Type == plan.TypeImplementation {
+		return true, nil
+	}
+	if !ok || p.plan.Implements(p.task) {
+		return false, nil
+	}
+	given, _, err := record.ResolvePreparation(ctx, tx, s.records, p.plan, p.taskID, place, p.run.Entry.GivenPull)
+	if err != nil {
+		return false, err
+	}
+	return p.plan.PreparesAt(p.task, place, given) == place.Position, nil
 }
 
 func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token, served *supervise.Claim) (completionPosition, error) {

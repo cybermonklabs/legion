@@ -204,3 +204,16 @@ func TestARunningInputTaskCanRecordARedundantMergeVeto(t *testing.T) {
 		t.Fatal("the plan lost a's explicit merge veto")
 	}
 }
+
+func TestAVetoThatRemovesTheMergeChangesTheTask(t *testing.T) {
+	t.Parallel()
+	upstream := Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer"}, Text: "Write a."}
+	downstream := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "tester", "needs": "a"}, Text: "Check a."}
+	held := planOf(t, 1, upstream, downstream)
+	downstream.Attributes["merges"] = "false"
+	next := planOf(t, 2, upstream, downstream)
+	accepted, changes := CompareTasks(held, next, nil)
+	if !reflect.DeepEqual(changes.Changed, []string{"b"}) || RunningChange(held, accepted, "b") == nil {
+		t.Fatalf("removing b's merge must change its workflow and respect the running-task rule, got %+v", changes)
+	}
+}

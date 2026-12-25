@@ -113,6 +113,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			given.changed = append(given.changed, id)
 			continue
 		}
+		if e.addsPreparationStep(held, fact.Plan, task) {
+			given.preparation = append(given.preparation, id)
+			continue
+		}
 		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, held) {
 			refused = append(refused, *refusal)
 			continue
@@ -128,6 +132,15 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		return intake.PlanRefused(refused), nil
 	}
 	return nil, nil
+}
+
+func (e *Engine) addsPreparationStep(held, next plan.Plan, task record.PlanTask) bool {
+	if task.State != record.TaskRunning || task.StepWait != record.StepWaitPreparation || task.Place.Kind != record.PlaceStep {
+		return false
+	}
+	step, ok := plan.PreparationStepAdded(held, next, task.Task, task.Place.Position)
+	kind := plan.RolesOf(next, e.cfg.Deployment)[step.Role].Type
+	return ok && !step.Together && kind != "" && kind != plan.TypeReview
 }
 
 func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
@@ -191,7 +204,8 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 func (e *Engine) startedTasksMoved(fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) []plan.Refusal {
 	var started []record.PlanTask
 	for _, task := range given.stored.Tasks {
-		if (task.State.RunningOrHeld() || task.State == record.TaskPassed) && !slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
+		if (task.State.RunningOrHeld() || task.State == record.TaskPassed) && !slices.Contains(given.preparation, task.Task) &&
+			!slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
 			started = append(started, task)
 		}
 	}

@@ -99,6 +99,21 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	}
 }
 
+func preparedTaskReviewReasons(t Task, defs map[string]RoleDef, found *reasons) {
+	if len(t.Needs) == 0 || len(t.Steps) == 0 || slices.ContainsFunc(t.Steps, func(step Step) bool {
+		return step.Role == "implementer" || defs[step.Role].Type == TypeImplementation || defs[step.Role].Type == ""
+	}) {
+		return
+	}
+	if !slices.ContainsFunc(t.Steps[1:], func(step Step) bool {
+		return !step.Together && step.Role != "acceptance" && defs[step.Role].Type == TypeReview
+	}) {
+		found.add(reviewAfterPreparation, t.ID, func() string {
+			return fmt.Sprintf("task %s needs a review step after the step that prepares its branch. After step 1, add `reviewer` or the name of a role defined in a `plan_role` block with `type=\"review\"`.", t.ID)
+		})
+	}
+}
+
 var runsTogether = map[string]bool{"tester": true, "reviewer": true}
 
 func RolesThatRunTogether() []string {

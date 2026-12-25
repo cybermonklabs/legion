@@ -401,6 +401,73 @@ func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
 	}
 }
 
+func TestAddingTheMissingPreparationStepClearsTheRecordedWait(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, version := preparationPlanVersion(t, "Do b.")
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		since := stepClock
+		return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "b", record.StepWaitPreparation, &since)
+	})
+	mustTake(t, "the version that gives the recorded wait a preparation step", applyFacts(t, pool, engine)("add-preparer", version))
+	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	task, _ := stored.TaskOf("b")
+	if task.State != record.TaskRunning || task.Place != stepPlace(2) || task.StepWait != record.StepWaitNone ||
+		len(stored.Steps["b"]) != 3 || stored.Steps["b"][1].Role != "tester" || stored.Steps["b"][2].Role != "reviewer" {
+		t.Fatalf("the repaired task = %+v with steps %+v, want the tester to run at step 2 without a wait", task, stored.Steps["b"])
+	}
+	if starts := startClaims(t, pool, root.Key, claim.RoleTester); len(starts) != 1 {
+		t.Fatalf("the repair queued tester claims %v, want one", starts)
+	}
+}
+
+func TestAddingAPreparationStepStillRefusesAnOrdinaryRunningTask(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, version := preparationPlanVersion(t, "Do b.")
+	assertPreparationAdditionRefused(t, pool, engine, root, version)
+}
+
+func TestPlanTextCannotClaimThePreparationWaitException(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, version := preparationPlanVersion(t, "Task b needs a step that can prepare its branch, added before the review at step 2.")
+	assertPreparationAdditionRefused(t, pool, engine, root, version)
+}
+
+func preparationPlanVersion(t *testing.T, taskText string) (*pgxpool.Pool, *Engine, record.Issue, intake.PlanGiven) {
+	t.Helper()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"planner", "reviewer"}, agents: []claim.Agent{"planner", "reviewer"}, needs: []string{"a"},
+			state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `update plan_tasks set block_text = $3 where issue = $1 and generation = $2 and task = 'b'`,
+			root.Key, root.Generation, taskText); err != nil {
+			return err
+		}
+		_, err := engine.store.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, engine.store, root.Key, root.Generation, "b"))
+		return err
+	})
+	task := keyed(t, "b", "", []string{"planner", "tester", "reviewer"}, "a")
+	task.Text = taskText
+	return pool, engine, root, laterVersion(t, root.Key, root.Generation, 2, keyed(t, "a", "", []string{"implementer"}), task)
+}
+
+func assertPreparationAdditionRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, version intake.PlanGiven) {
+	t.Helper()
+	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	result := applyFacts(t, pool, engine)("add-preparer", version)
+	want := intake.PlanRefused([]plan.Refusal{{Task: "b", Reason: "task b is running, so a later version can change only its text."}})
+	if result.Refusal == nil || result.Refusal.Message != want.Message || result.Refusal.Code != want.Code {
+		t.Fatalf("adding a step returned %+v, want %+v", result.Refusal, want)
+	}
+	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("refusing the extra step changed the plan or queued work")
+	}
+}
+
 func keyedTesterStep(t *testing.T, pool *pgxpool.Pool) (*Engine, record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Testing)

@@ -11,10 +11,11 @@ import (
 )
 
 type line struct {
-	task    record.PlanTask
-	planned bool
-	steps   []record.PlanStep
-	phases  []phase.Phase
+	task           record.PlanTask
+	planned        bool
+	steps          []record.PlanStep
+	phases         []phase.Phase
+	reviewPrepares bool
 }
 
 func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task string, position int, row record.PhaseRow, role claim.Role, verdict string, failed []string) (map[string]string, bool) {
@@ -24,7 +25,8 @@ func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task 
 		t := l.inputTask(issue)
 		t.Line = make([]workflow.LineStep, len(l.steps))
 		for i, step := range l.steps {
-			t.Line[i] = workflow.LineStep{Implements: step.Type == plan.TypeImplementation, Attests: record.AttestingStep(step)}
+			t.Line[i] = workflow.LineStep{Implements: step.Type == plan.TypeImplementation,
+				Attests: record.AttestingStep(step) && !(l.reviewPrepares && i == 0)}
 		}
 		state.Tasks = append(state.Tasks, t)
 		if t.ID == task {
@@ -70,7 +72,8 @@ func linesOf(stored *record.StoredPlan) []line {
 		if merges && stored.RetroBesideMerge {
 			phases = append(record.Line(steps, false), phase.Merging)
 		}
-		lines[i] = line{task: task, planned: true, steps: steps, phases: phases}
+		lines[i] = line{task: task, planned: true, steps: steps, phases: phases,
+			reviewPrepares: stored.ReviewPreparesForLaterReview(task.Task, record.TaskPlace{Kind: record.PlaceStep, Position: 1})}
 	}
 	return lines
 }
@@ -185,7 +188,8 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 			Agent: string(agent), ClaimAgent: string(claimAgent),
 			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
 		if tp.Kind == record.PlaceStep && found {
-			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+			read.ReviewPreparesForLaterReview = l.reviewPrepares && i == 0
+			read.Attests, read.Type, read.Owner = record.AttestingStep(step) && !read.ReviewPreparesForLaterReview, string(step.Type), step.PlanAgent().Owner()
 			read.Key = step.AgentKey
 		}
 		steps[i] = read

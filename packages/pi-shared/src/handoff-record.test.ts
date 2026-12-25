@@ -91,6 +91,30 @@ test("the implementer's round sends its report and the pushed @- it names", asyn
   expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
 });
 
+test.each([
+  ["testing", "tester", REPORT],
+  ["reviewing", "reviewer", REPORT],
+  ["step", "builder", undefined],
+] as const)(
+  "the handoff of a pushing %s step requires its commit on origin",
+  async (phase, role, report) => {
+    const { jj, calls } = fakeJj(false);
+    await expect(
+      findHandoffReport({
+        phase,
+        completionPhase: phase,
+        completionPushes: true,
+        step: { workspace: env.LEGION_WORKSPACE, bookmark: `legion/${ISSUE}`, phase },
+        role,
+        env,
+        jj,
+        report,
+      })
+    ).rejects.toThrow(`is not on legion/${ISSUE}@origin`);
+    expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
+  }
+);
+
 test("the step's working copy agrees with the daemon fixture", () => {
   const { cases } = daemonFixture("task-dirs.json") as {
     cases: { name: string; workspace: string; branch: string; dir?: string; refused?: boolean }[];

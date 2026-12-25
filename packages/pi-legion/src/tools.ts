@@ -843,7 +843,7 @@ export function createLegionTool(deps: {
         "If the task names `implementer`, other implementation steps come before it, and `tester`, `reviewer` and `acceptance:owner` steps come after it. " +
         "In a task that has no implementation step but merges or needs two or more tasks, step 1 prepares the branch, merges the input commits and opens the pull request. " +
         "A later step also does that when its recorded start found no pull request. " +
-        "In a task with one input, no implementation step and no merge, no step opens a pull request: give it only custom pass/fail steps, or add an implementation step. " +
+        "In a task with one input, no implementation step and no merge, no step opens a pull request: its reviewer reads that task's pinned input commit and reports on it, and its other steps are custom pass/fail steps. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
         "may use another key or no key. A key names one agent identity. Do not assign an implementation " +
@@ -853,9 +853,10 @@ export function createLegionTool(deps: {
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
         "passes its own steps. The step that prepares the task's branch merges the needed revisions. That pass is not an attestation permitting merge. Independent tasks " +
-        "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
+        "run at one time. Exactly one task is needed by no other task, and that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
-        "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
+        "plan_reason. A task's block may say `merges=\"false\"`, and then that task does not merge the issue's work even where no other task needs it, so no step of it opens a pull request and no task merges the issue's work. " +
+        "A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +

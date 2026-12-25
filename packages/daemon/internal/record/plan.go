@@ -51,6 +51,7 @@ const (
 	StepWaitAgent       StepWait = "agent"
 	StepWaitAttestation StepWait = "attestation"
 	StepWaitVerifying   StepWait = "verifying"
+	StepWaitPreparation StepWait = "preparation"
 )
 
 const (
@@ -447,10 +448,19 @@ func (p *StoredPlan) branchPreparationAt(task string, place TaskPlace) (at int, 
 			return 0, false
 		}
 	}
-	if atStep && place.Position > 1 && !step.Together {
+	if atStep && place.Position > 1 && !step.Together && step.Type != plan.TypeReview {
 		return place.Position, true
 	}
 	return 1, false
+}
+
+func (p *StoredPlan) PreparationBarred(task string, place TaskPlace) bool {
+	if p == nil || place.Position <= 1 || p.Implements(task) {
+		return false
+	}
+	step, ok := StepAt(p.Steps[task], place)
+	return ok && step.Type == plan.TypeReview && !step.Together &&
+		p.PreparesAt(task, place, PullRequestSnapshot{Known: true}) == 1
 }
 
 func OwnersRetro(steps []PlanStep) bool {

@@ -373,6 +373,24 @@ func RunningChange(held, next Plan, task string) *Refusal {
 	return &refusal
 }
 
+func PreparationStepAdded(held, next Plan, task string, position int) (Step, bool) {
+	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
+	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
+	if at < 0 || to < 0 {
+		return Step{}, false
+	}
+	before, after := held.Tasks[at], next.Tasks[to]
+	if position < 1 || position > len(before.Steps) || len(after.Steps) != len(before.Steps)+1 ||
+		before.Text != after.Text || before.MergeVeto != after.MergeVeto {
+		return Step{}, false
+	}
+	step := after.Steps[position-1]
+	without := next
+	without.Tasks = slices.Clone(next.Tasks)
+	without.Tasks[to].Steps = slices.Delete(slices.Clone(after.Steps), position-1, position)
+	return step, RunningChange(held, without, task) == nil
+}
+
 func RunningTaskChanged(task string) Refusal {
 	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text.", task)}
 }

@@ -41,7 +41,10 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	if at < 1 {
 		t.Fatal("the obsolete-holds migration and its predecessor schema must both be embedded")
 	}
-	applyMigrationsByHand(t, st, all[:at])
+	obsoleteHolds := all[at].Version
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return m.Version >= obsoleteHolds && m.Version != migrations.PlanMergeVeto
+	}))
 	return st
 }
 

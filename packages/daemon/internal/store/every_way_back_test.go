@@ -75,3 +75,39 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 		t.Fatalf("roll-forward read %v, want the preserved verdict with no invented identity", got)
 	}
 }
+
+func TestPlanMergeVetoDefaultsOnUpgradeAndSurvivesRollForward(t *testing.T) {
+	t.Parallel()
+	const version = migrations.PlanMergeVeto
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	execAll(t, st,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		 values ('LEGION-1', 1, 1, 'owner', 'plan-md', 'architect', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		 values ('LEGION-1', 1, 'a', 1, 'Work', 'waiting')`)
+	if _, err := st.Pool().Exec(ctx, `select merge_veto from plan_tasks`); err == nil {
+		t.Fatal("the predecessor already has merge_veto")
+	}
+	applyVersion(t, st, version)
+	const query = `select merge_veto::text from plan_tasks where issue = 'LEGION-1' and task = 'a'`
+	if got := rowsAsText(t, st, query); !slices.Equal(got, []string{"false"}) {
+		t.Fatalf("the old task's veto after migration = %v, want false", got)
+	}
+	execAll(t, st, `update plan_tasks set merge_veto = true, step_wait = 'preparation', step_wait_since = now(),
+		start_reason = 'Prepare the branch before review.' where issue = 'LEGION-1' and task = 'a'`,
+		wayBackOf(t, version, "the release that stores the plan's merge veto"))
+	if n := timesRecorded(t, st, version); n != 0 {
+		t.Fatalf("the way back left %d version records, want none", n)
+	}
+	if got := rowsAsText(t, st, `select step_wait || ':' || start_reason from plan_tasks`); !slices.Equal(got, []string{"join:"}) {
+		t.Fatalf("the way back should leave a join wait for the older daemon without the preparation reason, got %v", got)
+	}
+	if n, err := st.Migrate(ctx); err != nil || n != 1 {
+		t.Fatalf("the roll-forward applied %d migrations, %v, want the veto migration alone", n, err)
+	}
+	if got := rowsAsText(t, st, query); !slices.Equal(got, []string{"true"}) {
+		t.Fatalf("the old task's veto after roll-forward = %v, want true", got)
+	}
+}

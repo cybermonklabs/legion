@@ -22,6 +22,17 @@ func AttestingStep(step PlanStep) bool {
 	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
 }
 
+func (p *StoredPlan) ReviewPreparesForLaterReview(task string, place TaskPlace) bool {
+	if p == nil || place != (TaskPlace{Kind: PlaceStep, Position: 1}) || p.Implements(task) {
+		return false
+	}
+	steps := p.Steps[task]
+	reviews := func(step PlanStep) bool { return AttestingStep(step) && step.Type == plan.TypeReview }
+	return len(steps) > 1 && reviews(steps[0]) &&
+		slices.ContainsFunc(steps[1:], func(step PlanStep) bool { return !step.Together && reviews(step) }) &&
+		p.PreparesAt(task, place, PullRequestSnapshot{}) == place.Position
+}
+
 func (p *StoredPlan) ImplementationInputs(task string) []string {
 	if p == nil {
 		return nil
@@ -66,8 +77,9 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 }
 
 func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
-	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
-	if !ok || !AttestingStep(step) {
+	place := TaskPlace{Kind: PlaceStep, Position: position}
+	step, ok := StepAt(p.Steps[task], place)
+	if !ok || !AttestingStep(step) || p.ReviewPreparesForLaterReview(task, place) {
 		return nil
 	}
 	if p.Implements(task) {

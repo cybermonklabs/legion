@@ -794,9 +794,30 @@ func TestRegisterPlanTakesADependentReviewerWithNoImplementer(t *testing.T) {
 	if got := w.registeredAdded(t, w.root, 1); !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("first version added %v, want just a", got)
 	}
-	w.h.handoffs.givePlan(childDoc, 2, upstream, needing(taskBlock("b", "reviewer"), childRef("a")))
-	if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"b"}) {
-		t.Errorf("a version adding b with the one step reviewer added %v, want just b: no plan needs an implementer to register", got)
+	review := needing(taskBlock("b", "reviewer"), childRef("a"))
+	sink := needing(taskBlock("c", "implementer reviewer"), childRef("b"))
+	w.h.handoffs.givePlan(childDoc, 2, upstream, review, sink)
+	if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"b", "c"}) {
+		t.Errorf("a non-merging task can register with one reviewer and no implementer, added %v, want b and c", got)
+	}
+}
+
+func TestRegisterPlanRequiresAReviewStepAfterPreparation(t *testing.T) {
+	t.Parallel()
+	for _, steps := range []string{"reviewer", "reviewer tester", "tester"} {
+		t.Run(steps, func(t *testing.T) {
+			t.Parallel()
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			upstream := taskBlock("a", "implementer reviewer")
+			w.h.handoffs.givePlan(childDoc, 1, upstream, needing(taskBlock("b", steps), childRef("a")))
+			assertPlanRefused(t, registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1),
+				PlanReason{Task: "b", Reason: "task b needs a review step after the step that prepares its branch. After step 1, add `reviewer` or the name of a role defined in a `plan_role` block with `type=\"review\"`."})
+			w.h.handoffs.givePlan(childDoc, 2, roleBlock("auditor", plan.TypeReview), upstream, needing(taskBlock("b", steps+" auditor"), childRef("a")))
+			if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"a", "b"}) {
+				t.Fatalf("the plan with a later review added %v, want a and b", got)
+			}
+		})
 	}
 }
 

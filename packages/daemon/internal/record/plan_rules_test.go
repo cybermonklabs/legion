@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -24,6 +25,8 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 		{"a plan of one task that needs a task it does not hold", []PlanTask{task("a", "z")}, "a", true},
 		{"b needs a", []PlanTask{task("a"), task("b", "a")}, "b", true},
 		{"c needs a and b", []PlanTask{task("a"), task("b"), task("c", "a", "b")}, "c", true},
+		{"the only sink vetoes and no other task merges", []PlanTask{task("a"), {Task: "b", Needs: []string{"a"}, MergeVeto: true}}, "", false},
+		{"the only sink vetoes and a needed task merges", []PlanTask{{Task: "a", Merges: true}, {Task: "b", Needs: []string{"a"}, MergeVeto: true}}, "a", true},
 		{"two tasks no task needs", []PlanTask{task("a"), task("b")}, "", false},
 		{"no task", nil, "", false},
 	} {
@@ -61,8 +64,12 @@ func TestAPlanIsCarriedFromItsStartWithOneSinkAndWithItsRunWhereATaskTakesTheMer
 		{"no plan", nil, true, true},
 		{"a plan of one task", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, step)}}, true, true},
 		{"b needs a", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, step), task("b", TaskRunning, step, "a")}}, true, true},
+		{"a single sink vetoes its merge", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, step),
+			{Task: "b", State: TaskRunning, Place: step, Needs: []string{"a"}, MergeVeto: true}}}, true, true},
 		{"two tasks no task needs, each waiting", &StoredPlan{Tasks: []PlanTask{task("a", TaskWaiting, TaskPlace{}), task("b", TaskWaiting, TaskPlace{})}}, false, false},
 		{"a running at its merge with b done", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskDone, step)}}, false, true},
+		{"the only task at its merge vetoes it", &StoredPlan{Tasks: []PlanTask{
+			{Task: "a", State: TaskRunning, Place: merge, MergeVeto: true}, task("b", TaskDone, step)}}, false, false},
 		{"a done at its merge with b left", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, merge), task("b", TaskLeft, step)}}, false, true},
 		{"a at its merge with b still at a step", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskRunning, step)}}, false, false},
 		{"a and b each at its merge", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskRunning, merge)}}, false, false},
@@ -73,6 +80,31 @@ func TestAPlanIsCarriedFromItsStartWithOneSinkAndWithItsRunWhereATaskTakesTheMer
 			}
 			if got := CanCarryPlan(tc.plan, true); got != tc.withRun {
 				t.Errorf("CanCarryPlan with its run = %t, want %t", got, tc.withRun)
+			}
+		})
+	}
+}
+
+func TestMissingPullRequestDoesNotMovePreparationToTheReviewer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		second   PlanStep
+		position int
+		want     int
+	}{
+		{name: "first tester", second: PlanStep{Position: 2, Role: "reviewer", Type: plan.TypeReview}, position: 1, want: 1},
+		{name: "later reviewer", second: PlanStep{Position: 2, Role: "reviewer", Type: plan.TypeReview}, position: 2, want: 1},
+		{name: "later planner", second: PlanStep{Position: 2, Role: "planner", Type: plan.TypePlanning}, position: 2, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := &StoredPlan{
+				Tasks: []PlanTask{{Task: "a"}, {Task: "b"}, {Task: "join", Needs: []string{"a", "b"}}},
+				Steps: map[string][]PlanStep{"join": {{Position: 1, Role: "tester", Type: plan.TypeTesting}, tc.second}},
+			}
+			place := TaskPlace{Kind: PlaceStep, Position: tc.position}
+			if got := stored.PreparesAt("join", place, PullRequestSnapshot{Known: true}); got != tc.want {
+				t.Fatalf("start at position %d without a pull request prepares at %d, want %d", tc.position, got, tc.want)
 			}
 		})
 	}

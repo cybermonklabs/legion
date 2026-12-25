@@ -80,7 +80,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			migration.Version != migrations.PlanMergeVeto && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

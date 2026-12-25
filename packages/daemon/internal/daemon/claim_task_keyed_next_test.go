@@ -17,7 +17,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"x", "y", "e"}, needs: map[string][]string{"x": nil, "y": {"x"}, "e": {"x", "y"}},
-		steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "e": "reviewer"}})
+		steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "e": "tester reviewer"}})
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("x")
 	agent := starts["x"].agent

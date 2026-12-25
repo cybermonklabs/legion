@@ -162,6 +162,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	step, _ := stepAt(t, t.At)
+	preparesForReview := current && step.ReviewPreparesForLaterReview
 	endedHere := current && !lateReview && entry.Ended
 	var lateFailed []string
 	if !current || lateReview || endedHere {
@@ -267,6 +269,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	case Reviewing:
 		switch {
+		case preparesForReview:
+			st.moveOn(ti, carried, ended, worked)
 		case st.recordMergedDefects(t, row):
 			st.goesOnFailed(ti, carried, ended, worked)
 		case onMain(t) && len(namedFailed(st.s, t, row)) > 0:

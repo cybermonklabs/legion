@@ -319,7 +319,7 @@ func TestAFreshReviewerCanLaunchForThePinnedInputWithoutAPullRequest(t *testing.
 			ctx := t.Context()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			issue := record.Issue{Key: key, Tree: key, Project: "CAPTURE", Repo: "acme/widgets", DefaultBranch: "main",
+			issue := record.Issue{Key: key, Tree: key, Project: "CAPTURE", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
 				Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 			putOutboxIssue(t, pool, records, issue)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

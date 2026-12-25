@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A push that names its destination in full gets the branch preparation credential only for that
+  branch's ref, so a destination Git would resolve to a tag of the same name does not take it.
+
+  A task whose plan says `merges="false"` does not merge the issue's work, even where it is the
+  plan's only sink, and its steps are not told to open a pull request. The upgrade sets the veto
+  for no stored plan: it takes effect from the next plan version that carries the attribute.
+
+  A reviewer of a task with one input, no implementation step and no merge reviews that task's
+  pinned input commit in the issue's working copy, and its report at that commit ends the step.
+  Before, it waited for a pull request such a task never opens.
+time: 2026-12-25T21:41:05Z
+custom:
+  Issue: INFRA-3570

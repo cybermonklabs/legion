@@ -111,7 +111,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, nil
 	}
 	rs, err := e.retroScope(ctx, tx, retroStood(issue, newest.Generation))
-	if err != nil {
+	if err != nil || rs.issueOnly() {
 		return retroClosePlan{}, err
 	}
 	role, agent, err := e.retroAgent(ctx, tx, rs)
@@ -163,6 +163,9 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		var err error
 		if rs, err = e.retroScope(ctx, tx, stood); err != nil {
 			return err
+		}
+		if rs.issueOnly() {
+			return nil
 		}
 		if plan.kind == retroCloseOwed && !rs.walk.Stored {
 			if err := e.takeFirstPlan(ctx, tx, stood, nil, nil); err != nil {

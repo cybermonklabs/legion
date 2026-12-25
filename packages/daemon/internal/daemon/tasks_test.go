@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,15 +203,17 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 		t.Run(string(first), func(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
-			steps := "reviewer:r"
+			steps := "reviewer:r auditor"
 			if first == claim.RoleTester {
 				steps = "tester reviewer"
 			}
-			r.giveTasksPlan(tasksPlan{
+			given := tasksPlan{
 				order: []string{"a", "c", "join"},
 				needs: map[string][]string{"join": {"a", "c"}},
 				steps: map[string]string{"a": "implementer reviewer:r", "c": "implementer reviewer", "join": steps},
-			})
+			}
+			const auditor = ":::plan_role{#auditor type=\"review\"}\nReview the joined work and report pass or fail.\n:::\n\n"
+			r.registeredRunning(r.document("plan.md", auditor+r.planText(given)), 1)
 			r.openGate(phase.Implementing)
 			r.walkOn(func() bool { return r.took("a", phase.Reviewing) == 1 && r.took("c", phase.Reviewing) == 1 })
 			preparer, step := r.nextStep("the first step of the joining task")
@@ -247,6 +250,19 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 					t.Fatalf("joining branch %s at %s lacks %s at %s", step.branch, joined, input, r.lasts[input])
 				}
 			}
+			if first == claim.RoleReviewer {
+				r.completeReview(preparer, step, joined)
+				auditor, review := r.nextStep("the independent review of the joined branch")
+				if auditor.token == preparer.token || auditor.role != "auditor" || review.task != "join" || review.place != 2 ||
+					review.branch != step.branch {
+					t.Fatalf("after preparation got %+v from %s, want the independent auditor of the same branch", review, auditor.token)
+				}
+				if status, body := r.complete(auditor, api.HandoffCompleteRequest{Summary: "Reviewed the joined inputs.", Commit: joined, Verdict: "pass"}); status != http.StatusOK {
+					t.Fatalf("complete the independent review: %d %s", status, body)
+				}
+				auditor.endTurn()
+				return
+			}
 			reviewer, review := preparer, step
 			if first == claim.RoleTester {
 				r.workStep(preparer, step)
@@ -271,7 +287,7 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 	}
 }
 
-func TestAMigratedLaterReviewerPreparesItsSavedBranch(t *testing.T) {
+func TestAMigratedLaterReviewerWaitsForPreparationOrReadsItsBoundPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -286,6 +302,28 @@ func TestAMigratedLaterReviewerPreparesItsSavedBranch(t *testing.T) {
 			r.boot()
 			reviewer := r.token(claim.RoleReviewer)
 			branch := claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
+			if !tc.bound {
+				const reason = "Task join needs a step that can prepare its branch, added before the review at step 2."
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the preparation wait or a reviewer launch", func() bool {
+					return r.taskRows()["join"].wait == record.StepWait("preparation") || launchesOfToken(r.rt, reviewer) != 0
+				})
+				if launched := launchesOfToken(r.rt, reviewer); launched != 0 {
+					t.Fatalf("the migrated reviewer launched %d times, want no launch while task join waits for preparation", launched)
+				}
+				var state, cause, why string
+				if err := r.st.Pool().QueryRow(t.Context(), `select state, step_wait, start_reason from plan_tasks
+					where issue = $1 and generation = 1 and task = 'join'`, r.key).Scan(&state, &cause, &why); err != nil {
+					t.Fatal(err)
+				}
+				if state != "running" || cause != "preparation" || why != reason || r.openPullOf(branch) != 0 {
+					t.Fatalf("the migrated task stands %s and waits for %q (%q), want preparation with its cause and no pull request", state, cause, why)
+				}
+				want := reason + " In the plan, insert a non-review step that prepares the branch immediately before step 2 of task join. Register the new plan version."
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect to receive the preparation wait", func() bool {
+					return slices.ContainsFunc(r.architectNotices(r.key, "task-preparation-wait"), func(notice listenerPublish) bool { return notice.Payload == want })
+				})
+				return
+			}
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the migrated reviewer's step-2 run to open", func() bool {
 				row := r.taskRows()["join"]
 				return row.position == 2 && row.open
@@ -309,14 +347,9 @@ func TestAMigratedLaterReviewerPreparesItsSavedBranch(t *testing.T) {
 				}
 				return false
 			})
-			if tc.bound {
-				if launch.PrepareBranch != "" || launch.PhaseCommits.Commits || launch.ReviewHead != input {
-					t.Fatalf("the reviewer with a bound pull request launches preparing %q, commits=%t, head=%q; want review of %s",
-						launch.PrepareBranch, launch.PhaseCommits.Commits, launch.ReviewHead, input)
-				}
-			} else if launch.PrepareBranch != branch || !launch.PhaseCommits.Commits || launch.ReviewHead != "" {
-				t.Fatalf("the reviewer without a pull request launches preparing %q, commits=%t, head=%q; want it to prepare %s before reviewing",
-					launch.PrepareBranch, launch.PhaseCommits.Commits, launch.ReviewHead, branch)
+			if launch.PrepareBranch != "" || launch.PhaseCommits.Commits || launch.ReviewHead != input {
+				t.Fatalf("the reviewer with a bound pull request launches preparing %q, commits=%t, head=%q; want review of %s",
+					launch.PrepareBranch, launch.PhaseCommits.Commits, launch.ReviewHead, input)
 			}
 
 			c, step := r.stepWhere("the migrated reviewer's saved start", func(step taskStep) bool {
@@ -338,15 +371,7 @@ func TestAMigratedLaterReviewerPreparesItsSavedBranch(t *testing.T) {
 				t.Fatalf("migration changed the saved review: generation %d, position %d, attempt %d, input %q, planner starts %d",
 					generation, position, keptAttempt, forkHead, plannerStarts)
 			}
-			if !tc.bound {
-				for _, want := range []string{"`legion working-copy --branch " + branch + " --from " + input + "`",
-					"Merge each listed commit", "`gh pr create --head " + branch + "`"} {
-					if !strings.Contains(step.text, want) {
-						t.Fatalf("the carried review's brief does not contain %q: %q", want, step.text)
-					}
-				}
-				r.preparedByItsFirstStep(c, step)
-			} else if strings.Contains(step.text, "`legion working-copy --branch ") || strings.Contains(step.text, "`gh pr create") {
+			if strings.Contains(step.text, "`legion working-copy --branch ") || strings.Contains(step.text, "`gh pr create") {
 				t.Fatalf("the carrier offered to prepare a branch with a bound pull request: %q", step.text)
 			}
 

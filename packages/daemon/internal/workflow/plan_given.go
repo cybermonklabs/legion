@@ -47,24 +47,25 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 }
 
 type givenVersion struct {
-	issue      *record.Issue
-	recorded   bool
-	released   bool
-	stored     *record.StoredPlan
-	changed    []string
-	textOnly   []string
-	taskDiff   plan.TaskChanges
-	source     string
-	taken      bool
-	passedOver *record.PlanVersion
-	unread     bool
-	version    record.PlanVersion
-	tasks      []record.PlanTask
-	steps      []record.PlanStep
+	issue       *record.Issue
+	recorded    bool
+	released    bool
+	stored      *record.StoredPlan
+	changed     []string
+	textOnly    []string
+	preparation []string
+	taskDiff    plan.TaskChanges
+	source      string
+	taken       bool
+	passedOver  *record.PlanVersion
+	unread      bool
+	version     record.PlanVersion
+	tasks       []record.PlanTask
+	steps       []record.PlanStep
 }
 
 func (g givenVersion) retextsAlone() bool {
-	return g.stored != nil && len(g.changed) == 0 && len(g.textOnly) > 0
+	return g.stored != nil && len(g.changed) == 0 && len(g.preparation) == 0 && len(g.textOnly) > 0
 }
 
 func (g givenVersion) retakesDefault() bool {
@@ -72,7 +73,7 @@ func (g givenVersion) retakesDefault() bool {
 }
 
 func (g givenVersion) writesAnew(task string) bool {
-	return g.stored == nil || slices.Contains(g.changed, task)
+	return g.stored == nil || slices.Contains(g.changed, task) || slices.Contains(g.preparation, task)
 }
 
 func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (givenVersion, *intake.Refusal, error) {
@@ -146,6 +147,15 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	for i := range named {
 		if !given.writesAnew(named[i].Task) {
 			named[i].Agent = given.steps[i].Agent
+		} else if slices.Contains(given.preparation, named[i].Task) {
+			task, _ := given.stored.TaskOf(named[i].Task)
+			pos := named[i].Position
+			switch {
+			case pos < task.Place.Position:
+				named[i].Agent = given.stored.Steps[task.Task][pos-1].Agent
+			case pos > task.Place.Position:
+				named[i].Agent = given.stored.Steps[task.Task][pos-2].Agent
+			}
 		}
 	}
 	given.steps = named
@@ -223,6 +233,12 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
 	}
+	for _, id := range given.preparation {
+		task, _ := given.stored.TaskOf(id)
+		if err := e.store.MoveTask(ctx, tx, task.ID, task.Place, task.State); err != nil {
+			return writtenVersion{}, err
+		}
+	}
 	e.logOnCommit(ctx, "workflow: an owner's plan is taken", "issue", fact.Issue, "generation", fact.Generation, "version", fact.Plan.Version,
 		"document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "changed", given.changed, "text_only", given.textOnly)
 	return written, nil
@@ -271,6 +287,18 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	now, err := e.store.Issue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
+	}
+	for _, id := range given.preparation {
+		s, err := e.scopeOf(ctx, tx, *now, id)
+		if err != nil {
+			return err
+		}
+		previous, _ := given.stored.TaskOf(id)
+		reason := fmt.Sprintf("The owner added the step that prepares task %s's branch in version %d of the plan.", id, fact.Plan.Version)
+		if err := e.start(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()),
+			record.WaitedStart{StartReport: previous.StartReport, StartReason: reason, StepWaitFrom: previous.StepWaitFrom}, taskPull{}); err != nil {
+			return err
+		}
 	}
 	if len(ended) > 0 {
 		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {

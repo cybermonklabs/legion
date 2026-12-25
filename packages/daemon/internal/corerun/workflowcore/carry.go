@@ -471,6 +471,13 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 		return err
 	}
 	if entry := entryAt(runs, on, o.Role); entry != o.Entry {
+		stored, err := c.store.Plan(ctx, tx, on.issue.Key, on.issue.Generation)
+		if err != nil {
+			return err
+		}
+		if task, found := stored.TaskOf(o.Task); found && task.Place == on.place && task.StepWait == record.StepWaitPreparation {
+			return nil
+		}
 		return fmt.Errorf("start the %s's step at place %d of task %s of %s: the core owes entry %d, and the engine's start left that place's run at entry %d (0: no run, the step waits for its agent or for its task's join)",
 			o.Role, o.Place, o.Task, on.issue.Key, o.Entry, entry)
 	}

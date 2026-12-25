@@ -170,16 +170,17 @@ type Task struct {
 }
 
 type LineStep struct {
-	Phase      Phase
-	Role       string
-	Claim      string
-	Implements bool
-	Attests    bool
-	Type       string
-	Owner      bool
-	Agent      string
-	ClaimAgent string
-	Key        string
+	Phase                        Phase
+	Role                         string
+	Claim                        string
+	Implements                   bool
+	Attests                      bool
+	ReviewPreparesForLaterReview bool
+	Type                         string
+	Owner                        bool
+	Agent                        string
+	ClaimAgent                   string
+	Key                          string
 }
 
 type Run struct {

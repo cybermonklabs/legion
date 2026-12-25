@@ -435,9 +435,12 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		}
 	}
 	snapshot = snapshot.WithCurrent(pull.row)
-	told, err := planToldOf(issue, s.plan, w.Task, place, snapshot)
-	if err != nil {
-		return Standing{}, err
+	var told planTold
+	if w.Stored {
+		told, err = planToldOf(issue, s.plan, w.Task, place, snapshot)
+		if err != nil {
+			return Standing{}, err
+		}
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
 	told.hasOwnPull = snapshot.Number > 0
@@ -568,6 +571,7 @@ type planTold struct {
 	hasOwnPull             bool
 	readOnlyReview         bool
 	keepIssueBranchDeleted bool
+	preparesForReview      bool
 }
 
 func (t planTold) prepares() bool { return t.preparesAt != 0 }
@@ -585,6 +589,7 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string, plac
 		told.inputs, told.readOnlyReview = of.JoinedInputs, stored.ReadOnlyInput(of) != ""
 		return told, nil
 	}
+	told.preparesForReview = stored.ReviewPreparesForLaterReview(task, place)
 	told.hasImplementer = slices.ContainsFunc(stored.Steps[task], func(step record.PlanStep) bool {
 		return step.Role == string(claim.RoleImplementer)
 	})
@@ -785,6 +790,9 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		at.offerCopy, at.offerKind = name, branchPrepareOffer
 		if !told.hasImplementer {
 			at.branchInputs += openPullRequestFrom(branch)
+		}
+		if told.preparesForReview {
+			at.branchInputs += " Complete this step with `handoff_complete` after you push the branch. The later review step gives the independent review."
 		}
 	}
 	at.legacyJoin = told.legacyJoin

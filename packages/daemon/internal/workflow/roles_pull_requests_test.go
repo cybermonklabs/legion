@@ -59,6 +59,67 @@ func namesBoth(t *testing.T, who, text string) {
 	}
 }
 
+func TestAPlanWithoutAMergerKeepsIssueLevelWorkInItsOwnScope(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), textEngine()
+	root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a"}, mergeVeto: true,
+			state: record.TaskDone, place: stepPlace(1)})
+	root.Phase, root.OwnState = phase.Verifying, record.IssueVerifying
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		if err := engine.store.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: phase.Verifying}); err != nil {
+			return err
+		}
+		return engine.store.MarkRunStarted(ctx, tx, root.Key, root.Generation, root.Tree, stepClock, true)
+	})
+	for _, tc := range []struct {
+		name string
+		read func(*testing.T, pgx.Tx) (TaskScope, error)
+	}{
+		{"the issue's standing", func(t *testing.T, tx pgx.Tx) (TaskScope, error) {
+			return engine.standingScope(t.Context(), tx, root)
+		}},
+		{"a pull request unrelated to either task's branch", func(t *testing.T, tx pgx.Tx) (TaskScope, error) {
+			return pullRequestScope(t.Context(), engine.store, tx, root,
+				record.PullRequest{Issue: root.Key, Number: 43, Repo: root.Repo, Branch: "other-change"})
+		}},
+		{"a promoted role without an open step", func(t *testing.T, tx pgx.Tx) (TaskScope, error) {
+			return engine.PromotedScope(t.Context(), tx, root, claim.RoleReviewer)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				s, err := tc.read(t, tx)
+				if err != nil {
+					return err
+				}
+				if s.issue.Key != root.Key || s.at() != phase.Verifying || s.Task() != "" || s.walk.Merges || worksLinks(s) {
+					t.Fatalf("scope = %+v, want %s at verifying with no selected task or merge round", s, root.Key)
+				}
+				return nil
+			})
+		})
+	}
+	t.Run("the close owes no merge retro", func(t *testing.T) {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			retro, err := engine.retroAtClose(t.Context(), tx, root, record.DoneStatus)
+			if err == nil && retro.kind != retroCloseNone {
+				t.Fatalf("the close owes %+v, want no retro for a nonexistent merge", retro)
+			}
+			return err
+		})
+	})
+	t.Run("completed checks close the issue", func(t *testing.T) {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return engine.closeOnChecks(t.Context(), tx, root, closeView{}, nil)
+		})
+		issueStandsIn(t, pool, root.Key, phase.Done)
+	})
+}
+
 func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine, record.Issue) {
