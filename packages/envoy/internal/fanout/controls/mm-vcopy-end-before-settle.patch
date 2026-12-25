@@ -1,9 +1,10 @@
 Control mm-vcopy-end-before-settle of marks-v-copy (11): a new owner applies an end before its
 reconcile has settled that session's copy: no session's ends wait for the markcopy.* listing or for
 the settle of its listed copy, and MarkPending never answers ReconcileUnsettled.
-It must fail TestAPlainRestartGatesNothing (its markcopy-listing and listed-session rows), then
-TestMarksVCopy11:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAPlainRestartGatesNothing' ./internal/fanout/scan/
+It must fail TestAPlainRestartGatesNothing and
+TestAPlainRestartGatesNothingForAListedSessionHeldBeforeItsRead, then TestMarksVCopy11:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAPlainRestartGatesNothing$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAPlainRestartGatesNothingForAListedSessionHeldBeforeItsRead$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

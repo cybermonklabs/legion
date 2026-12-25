@@ -755,7 +755,11 @@ func TestMarksVCopy15CR64(t *testing.T) {
 	})
 	t.Run("an envoy_fanout emptied of wake-key after a held restore left envoy_session_marks absent", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
-		f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+		r.PutFanoutValue(t, native.WakeKeyKey, crcWakeKey(t, false))
+		create := newCRCStepHold("wake-key-create")
+		create.every = true
+		defer create.Release()
+		f := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{AtZeroStep: create.hook}}))
 		r.AwaitMarksOn(t, f)
 		c := crcContext(t, r, "ses_cr64_held")
 		crcDeleteStream(t, r, "KV_"+native.MarksBucket)
@@ -2204,6 +2208,13 @@ func TestMarksVCopy15CR42(t *testing.T) {
 				done = crcRetire(t, r, c)
 			}
 			crcRequireNever(t, crcQuiet, "the end or retire decided before the reconcile settled the session", func() (string, bool) {
+				if run.end {
+					answers := r.EndAnswersOf(t, nativeaccounts.RigOwner, sid)
+					msg, answered := r.FanoutAt(t, crcAnsweredKey(t, sid))
+					if len(answers) != 0 || answered {
+						return fmt.Sprintf("end answers %+v; answered key %s at revision %d (found %t)", answers, crcAnsweredKey(t, sid), msg.Sequence, answered), true
+					}
+				}
 				select {
 				case got := <-done:
 					return fmt.Sprintf("retire answered %+v, %v", got.replies, got.err), true

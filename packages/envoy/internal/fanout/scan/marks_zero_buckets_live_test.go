@@ -113,15 +113,22 @@ func TestBeforeTheBucketsMarksAreRefusedOff(t *testing.T) {
 
 	t.Run("an emptied envoy_fanout beside a missing envoy_session_marks with the object present", func(t *testing.T) {
 		t.Parallel()
-		w := startZeroWorld(t, zeroOptions{marks: true, ends: true, object: http.StatusOK})
+		w := startZeroWorld(t, zeroOptions{marks: true, ends: true, wake: true, object: http.StatusOK})
 		sid := w.sessionIn(t, "ses_held_restore", 0)
 		w.owned(t, sid, ctxN(1), 1)
-		r := w.start(t, 0, w.marksConfig("replica-0", w.marks(t, true)), 0, nil)
+		create := newSeamHold(t)
+		defer create.Release()
+		cfg := w.marksConfig("replica-0", w.marks(t, true))
+		cfg.MarksHooks.AtZeroStep = func(step string) {
+			if step == "wake-key-create" {
+				create.wait()
+			}
+		}
+		r := w.start(t, 0, cfg, 0, nil)
 		testwait.Until(t, "the start guard to answer", func() (scan.GuardAnswer, bool) {
 			a := r.MarkStats().GuardLastAnswer
 			return a, a == scan.GuardAnswered
 		})
-		// A held restore left envoy_session_marks absent and envoy_fanout empty of wake-key.
 		deleteStream(t, w, "KV_"+native.MarksBucket)
 		fanouttest.HeldPurge(t, w.ops, "$KV."+native.FanoutBucket+"."+native.WakeKeyKey)
 		awaitWithin(t, 15*time.Second, nil, 0, "the gate to hold the marks under section 6", func() (scan.GateAnswer, bool) {
@@ -147,8 +154,8 @@ func TestBeforeTheBucketsMarksAreRefusedOffKeepsDeliveryAndAbsence(t *testing.T)
 	w.awaitRegistered(t, c)
 	w.awaitFirstWeighing(t, clk)
 	first := w.directMail(t, sid)
-	copy := w.awaitFirstCopy(t, clk, c)
-	if ttl := natsgo.Header(copy.Header).Get(native.HeaderNatsTTL); ttl != native.FanoutCopyTTL {
+	msg := w.awaitFirstCopy(t, clk, c)
+	if ttl := natsgo.Header(msg.Header).Get(native.HeaderNatsTTL); ttl != native.FanoutCopyTTL {
 		t.Fatalf("the copy before the buckets carries Nats-TTL %q, want %q", ttl, native.FanoutCopyTTL)
 	}
 	awaitWithin(t, 5*time.Second, clk, 50*time.Millisecond, "the checkpoint to pass the copy before the buckets", func() (uint64, bool) {

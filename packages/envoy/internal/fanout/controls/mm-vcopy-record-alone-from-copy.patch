@@ -1,9 +1,9 @@
 Control mm-vcopy-record-alone-from-copy of marks-v-copy: where a mark.<sid> alone does not decode
 beside a copy that does, the reconcile rewrites the record from the copy in place of holding the
 session.
-It must fail TestAnUndecodableKeyAppliesNothing, its row "an undecodable record beside its copy under
+It must fail TestAnUndecodableKeyAppliesNothingOfARecord, its row "an undecodable record beside its copy under
 a new identity":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAnUndecodableKeyAppliesNothing' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAnUndecodableKeyAppliesNothingOfARecord$/^an_undecodable_record_beside_its_copy_under_a_new_identity$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

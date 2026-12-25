@@ -1,6 +1,6 @@
 Control mm-vcopy-repair-before-windows-close of marks-v-copy (beyond the Verification's): partition 0 writes marks-repair before every partition's window has closed.
 It must fail TestTheRepairReportSumsEachPartitionsCounts:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

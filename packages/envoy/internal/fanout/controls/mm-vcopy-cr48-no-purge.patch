@@ -1,9 +1,9 @@
 Control mm-vcopy-cr48-no-purge of copy-rules CR48: partition 0 never purges an unreadable wake-key,
 also where the setting names the marks-on object, so wake-key is never created again and the stack
 stays held.
-It must fail TestAnUndecodableKeyAppliesNothing, its row "a wake-key that cannot be read, the object
+It must fail TestAnUndecodableKeyAppliesNothingOfAWakeKey, its row "a wake-key that cannot be read, the object
 named":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUndecodableKeyAppliesNothing' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUndecodableKeyAppliesNothingOfAWakeKey$/^a_wake-key_that_cannot_be_read,_the_object_named$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
