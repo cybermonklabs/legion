@@ -51,7 +51,7 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	_, uri := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, uri)
 	testnats.Connect(t, hold.URL()).Close()
-	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0), natsgo.Timeout(untilGiveUp(t)))
+	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0))
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
