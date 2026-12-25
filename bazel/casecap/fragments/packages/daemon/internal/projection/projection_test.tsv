@@ -28,8 +28,6 @@
 ["TestHoldersBelowTheFirstWaitingIssue"]	300
 ["TestMergeWaitForJoinedReviewAtTesting"]	300
 ["TestOnlyFullStateProjectsClaimsByToken"]	300
-["TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues"]	300
-["TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn"]	300
 ["TestProjectAnswersTheMemoryFieldsOfAProjectThatDeclaresNothing"]	300
 ["TestProjectJudgesAdmissionOverThisProjectsRecordsAlone"]	300
 ["TestProjectListsEveryClaimOfARole"]	300
@@ -64,17 +62,14 @@
 ["TestTaskViewsDistinguishOwnStepPassAndAttestationWait"]	300
 ["TestTheClaimStoppedAnswerNamesTheStrandedClaimByItsClaim"]	300
 ["TestTheControllersClaimIsOnNoIssue"]	300
-["TestTheDesignGateWhyGivesAStepOnAnAncestorsApprovalItsOwnWords"]	300
 ["TestTheFiveStatesAddUpToTheSlotsInUse"]	300
 ["TestTheHeldReasonIsTheFirstThatIsTrue"]	300
 ["TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm"]	300
 ["TestTheIssueWhoseTreeRootTheRecordDoesNotHoldIsUnclassified"]	300
 ["TestTheJudgedAdmissionBlockIsTheBlockTheStateServes"]	300
-["TestTheMemberOfARootOutOfTheWorkflowUnderAnOpenGateIsUnclassified"]	300
 ["TestTheProjectedCheckHoldsNoLookID"]	300
 ["TestTheServedIssueNamesTheStartThatWaitsForItsPod"]	300
 ["TestTheStateCountsAndListsTheProjectsOpenGiveUps"]	300
-["TestTheStateNamesAnApprovedCheckMissingFromTheRead"]	300
 ["TestTheStateNamesEachPullRequestThatHoldsTheClose"]	300
 ["TestTheStateNamesTheVerifyingAPassedTaskWaitsFor"]	300
 ["TestTheStateNamesWhatTheCloseWaitsFor"]	300

@@ -2,7 +2,6 @@
 ["TestABackfilledHandoffStaysListedPastAnotherTasksEarlierCompletion"]	300
 ["TestABareProjectRowStaysInItsProjectsScope"]	300
 ["TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce"]	300
-["TestACarriedCatchUpIsPublishedWithCarriedTrue"]	300
 ["TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent"]	300
 ["TestACarriedPlanKeepsWhereEachTaskStands"]	300
 ["TestACarriedTaskKeepsItsBranch"]	300
@@ -459,7 +458,6 @@
 ["TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask"]	300
 ["TestTheArchitectEntryWaitRoundTrips"]	300
 ["TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds"]	300
-["TestTheArchitectWakeMarkTellsOncePerArmAndRun"]	300
 ["TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised"]	300
 ["TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut"]	300
 ["TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren"]	300
@@ -552,7 +550,6 @@
 ["TestTwoStepsOfOneRoleKeepTwoRows"]	300
 ["TestTwoTasksOfOneIssueKeepTwoPullRequests"]	300
 ["TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch"]	300
-["TestUnapprovedChecksNamesEachRemovedOrRewordedCheck"]	300
 ["TestUnfilledIssuesAndFillIssueRepository"]	300
 ["TestUnfinishedLanesNamesEachLaneWithARowLeft"]	300
 ["TestUnfinishedLanesPassOverAKindNoLaneHolds"]	300
