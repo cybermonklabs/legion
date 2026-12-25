@@ -26,7 +26,9 @@ const checks = [
   "A stored before delete",
   "B saved offline at count 0",
   "CLI read at count 0",
+  "delete surface accepted",
   "deleted text read is 410",
+  "restore surface accepted",
   "restored count is 1",
   "second page socket closes with 4410",
   "B is kept",
@@ -159,6 +161,26 @@ for (const [control, marker, failingCheck] of [
     );
     expect(notObserved.verdict).toBe("NORESULT");
     expect(notObserved.documents.map(({ texts }) => texts?.[marker])).toEqual([false, false]);
+    for (const name of [
+      "delete surface accepted",
+      "deleted text read is 410",
+      "restore surface accepted",
+      "restored count is 1",
+    ]) {
+      const missedLifecycle = run(control);
+      const changed = missedLifecycle.documents[1].checks.find((entry) => entry.name === name);
+      if (!changed) throw new Error(`Missing test observation ${name}`);
+      changed.passed = false;
+      for (const doc of missedLifecycle.documents) {
+        if (marker === "D") doc.rawSocket = { status: 101, scope: "read-write", sent: true };
+      }
+      const reading = verdict(
+        missedLifecycle,
+        output(...missedLifecycle.documents.flatMap((doc) => rows(doc, ["A", "C", marker])))
+      );
+      expect(reading.verdict).toBe("NORESULT");
+      expect(reading.documents.map(({ texts }) => texts?.[marker])).toEqual([true, true]);
+    }
   });
 }
 

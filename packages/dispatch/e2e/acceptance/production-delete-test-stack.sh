@@ -108,8 +108,13 @@ for file in "$DISPATCH_CHECK_DIR/doc-updates-read.sql" "$DISPATCH_CHECK_DIR/$slu
 done
 
 assert_documents() {
-  jq -e --argjson ids "$(jq -c '[.documents[].artifactId] | sort' "$scenario")" \
+  jq -e --arg page "${documents[0]}" --argjson ids "$(jq -c '[.documents[].artifactId] | sort' "$scenario")" \
     "([.documents[].artifactId] | sort) == \$ids and ($1)" "$final" >/dev/null
+}
+
+assert_read_control() {
+  assert_documents "all(.documents[]; if .artifactId == \$page then ($1) else
+    .rows > 0 and .checkpoint == false and .texts.A == true and .texts.C == true end)"
 }
 
 expect_status() {
@@ -130,27 +135,24 @@ case "$case_name" in
     ;;
   checkpoint)
     expect_status 3
-    assert_documents '([.documents[] | select(.checkpoint == true)] | length) == 1'
+    assert_read_control '.checkpoint == true and .rows > 0'
     ;;
   empty)
     expect_status 3
-    assert_documents '([.documents[] | select(.rows == 0 and .checkpoint == false)] | length) == 1'
+    assert_read_control '.rows == 0 and .checkpoint == false'
     ;;
   delete_count_fence_off) marker=B ;;
-  capability_check_off)
-    if [[ $step4 == 5 ]]; then
-      printf 'NORESULT: the earlier socket did not send text D as a writable peer; see %s.\n' "$final" >&2
-      exit 5
-    fi
-    jq -e 'all(.documents[]; .rawSocket.status == 101 and
-      .rawSocket.scope == "read-write" and .rawSocket.sent == true)' "$scenario" >/dev/null
-    marker=D
-    ;;
+  capability_check_off) marker=D ;;
   generation_check_off) marker=E ;;
 esac
 
 if [[ -n $marker ]]; then
+  if [[ $step4 == 5 ]]; then exit 5; fi
   expect_status 1
+  if [[ $marker == D ]]; then
+    jq -e 'all(.documents[]; .rawSocket.status == 101 and
+      .rawSocket.scope == "read-write" and .rawSocket.sent == true)' "$scenario" >/dev/null
+  fi
   assert_documents "all(.documents[]; .texts.$marker == true)"
 fi
 printf 'PASS: %s produced the expected decoder exit %s.\n' "$case_name" "$step4"

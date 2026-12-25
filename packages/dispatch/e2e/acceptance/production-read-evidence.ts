@@ -38,12 +38,18 @@ export interface Scenario {
   documents: [ScenarioDocument, ScenarioDocument];
 }
 
+export const lifecycleChecks = [
+  "delete surface accepted",
+  "deleted text read is 410",
+  "restore surface accepted",
+  "restored count is 1",
+] as const;
+
 const checks = [
   "A stored before delete",
   "B saved offline at count 0",
   "CLI read at count 0",
-  "deleted text read is 410",
-  "restored count is 1",
+  ...lifecycleChecks,
   "second page socket closes with 4410",
   "B is kept",
   "raw socket gets 409 EARLIER_PAGE_REFUSED",
