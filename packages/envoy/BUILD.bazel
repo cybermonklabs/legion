@@ -547,6 +547,20 @@ go_srcs(
     ],
 )
 
+# The imports of the overlaid dispatch-blocks and ask-oracle programs, not the server's main package.
+# keep
+go_srcs(
+    name = "pi_legion_parser_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/routes",
+    ],
+)
+
 # keep
 exports_files(
     ["ARCHITECTURE.md"],
