@@ -35,12 +35,15 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import { issueCoverageQuery } from "../../api/queries";
+import { legionIssueQuery } from "../../api/legion-issue";
+import { issueCoverageQuery, issueResultsQuery } from "../../api/queries";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import type {
   Agent,
   ApprovalGateLine,
   Ask,
   IssueAskRow,
+  IssueCheckResults,
   IssueCoverage,
   IssueDetails,
   RequirementCoverage,
@@ -50,8 +53,16 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
+import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
+import {
+  check,
+  COMMIT,
+  result,
+  VERIFICATION_SLUG,
+} from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -1671,6 +1682,134 @@ test("IssuePage opens the Spec tab and leaves open asks out of the main column",
     expect(screen.queryByLabelText("Issue board")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+test.each([
+  { tab: "Dashboard", pass: "1/1", unread: "0/1" },
+  { tab: "Verification", pass: "yes", unread: "unknown" },
+] as const)("legacy $tab rereads issue results when reopened without a check event", async ({
+  tab,
+  pass,
+  unread,
+}) => {
+  const verification = {
+    ...artifact("artifact-verification", VERIFICATION_SLUG),
+    role: "verification",
+  } as const;
+  const restore = stubIssuePage({
+    ...issue,
+    artifacts: [...issue.artifacts, verification],
+    verification_artifact_id: verification.id,
+  });
+  const run = "browser-tests";
+  const block = check({ block_id: "c-ci", ci_check: run, run: "" });
+  const recorded = result({
+    actor: { kind: "github_app", id: "github-actions" },
+    check_block_id: block.block_id,
+    id: "ci-run:9001",
+    role: "ci",
+    run,
+    session: "",
+  });
+  const ci = { commit: COMMIT, repo: "acme/widgets", run };
+  let available = true;
+  let requests = 0;
+  answerRequests(
+    http.get(`/api/v1/issues/${issue.key}/results`, () => {
+      requests++;
+      return Response.json({
+        checks: [
+          available
+            ? {
+                ...block,
+                ci: {
+                  ...ci,
+                  case: "success",
+                  detail: `CI run ${run} passed.`,
+                  line: `- Check ${block.block_id} passed`,
+                  result: recorded.id,
+                  state: "pass",
+                },
+                pass_stands: { answer: "yes", roles: ["ci"] },
+                results: [recorded],
+              }
+            : {
+                ...block,
+                ci: {
+                  ...ci,
+                  case: "read_failed",
+                  detail: `Dispatch could not read CI run ${run}.`,
+                  line: `- Check ${block.block_id} has no result (read_failed)`,
+                  state: "unread",
+                },
+                pass_stands: { answer: "unknown", reason: "read_failed" },
+              },
+        ],
+        issue: issue.key,
+        verification_artifact_id: verification.id,
+      } satisfies IssueCheckResults);
+    }),
+    http.get("/api/v1/reference-targets", () => Response.json({ targets: [] }))
+  );
+  const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  client.setQueryData(legionIssueQuery(issue.key).queryKey, {
+    ...configuredFalse,
+    issue: issue.key,
+    project: issue.project,
+  });
+  const key = issueResultsQuery(issue.key).queryKey;
+  const user = userEvent.setup();
+  const view = renderIssuePage(`/issues/${issue.key}/spec`, undefined, undefined, client);
+
+  function statusElement(panel: HTMLElement): HTMLElement {
+    const contents = within(panel);
+    return tab === "Dashboard"
+      ? contents.getByRole("meter", { name: "Checks passed" })
+      : contents.getByTestId("verification-check");
+  }
+
+  function statusOf(panel: HTMLElement) {
+    const status = statusElement(panel);
+    return tab === "Dashboard"
+      ? `${status.getAttribute("aria-valuenow")}/${status.getAttribute("aria-valuemax")}`
+      : status.getAttribute("data-pass-stands");
+  }
+
+  async function reopen(panel: HTMLElement, canRead: boolean) {
+    const before = requests;
+    const drawn = statusElement(panel);
+    await user.click(screen.getByRole("tab", { name: "Spec" }));
+    await screen.findByRole("tab", { name: "Spec", selected: true });
+    expect(panel).not.toBeVisible();
+    expect(drawn).toBeInTheDocument();
+    available = canRead;
+    await user.click(screen.getByRole("tab", { name: tab }));
+    await screen.findByRole("tab", { name: tab, selected: true });
+    await act(async () => {
+      await readOut(client, key);
+    });
+    return { requests: requests - before, status: statusOf(panel) };
+  }
+
+  try {
+    await user.click(await screen.findByRole("tab", { name: tab }));
+    const panel = await screen.findByRole("tabpanel", { name: tab });
+    await waitFor(() => {
+      expect(statusOf(panel)).toBe(pass);
+      expect(requests).toBe(1);
+    });
+
+    const duringOutage = await reopen(panel, false);
+    const afterRecovery = await reopen(panel, true);
+    expect({ duringOutage, afterRecovery }).toEqual({
+      duringOutage: { requests: 1, status: unread },
+      afterRecovery: { requests: 1, status: pass },
+    });
+  } finally {
+    view.unmount();
+    client.clear();
     restore();
   }
 });
