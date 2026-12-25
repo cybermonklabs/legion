@@ -5,11 +5,14 @@ package markcheck
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -662,13 +667,26 @@ func TestMarksVCopy15CR09(t *testing.T) {
 
 	replay := NewSessionGate(sid)
 	opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{BeforeMarkDecision: replay.Wait}})
-	opts.Marks.TombstoneKeep = r.AtScale(t, craTombstoneKeep)
+	keep := r.AtScale(t, craTombstoneKeep)
+	opts.Marks.TombstoneKeep = keep
 	f = r.StartFanout(t, 0, opts)
 	t.Cleanup(replay.Release)
 	r.AwaitCopy(t, "the restart's write-back of the create to its prior tombstone, holding it as pending", sid, func(c native.MarkCopy, ok bool) bool {
 		return ok && c.Tombstone != nil && craSameTombstone(*c.Tombstone, older) && c.Pending != nil && c.Pending.PublicationID == id
 	})
-	pendingOnly := r.AwaitCopy(t, "the tombstone holding pending replaced, at its keep, by the key that holds pending alone", sid, func(c native.MarkCopy, ok bool) bool {
+	craAwaitWrittenBack(t, f, sid, id)
+	if left := time.Until(older.DeletedAt.Add(keep)); left > 0 {
+		testwait.Span(t, left+time.Second, "the tombstone's keep is a clock fan-out reads; no write marks its end")
+	}
+
+	f.Crash(t, replay.Release)
+	restartReplay := NewSessionGate(sid)
+	opts = r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{BeforeMarkDecision: restartReplay.Wait}})
+	opts.Marks.TombstoneKeep = keep
+	f = r.StartFanout(t, 0, opts)
+	t.Cleanup(restartReplay.Release)
+	r.AwaitMarksOn(t, f)
+	pendingOnly := r.AwaitCopy(t, "the tombstone holding pending past its keep replaced by the key that holds pending alone", sid, func(c native.MarkCopy, ok bool) bool {
 		return ok && c.Tombstone == nil
 	})
 	if pendingOnly.Record != nil || pendingOnly.Pending == nil || pendingOnly.Pending.PublicationID != id || pendingOnly.Pending.N != 2 {
@@ -678,18 +696,6 @@ func TestMarksVCopy15CR09(t *testing.T) {
 		t.Errorf("past the keep %s's record reads %+v, want none", sid, rec)
 	}
 	craAwaitWrittenBack(t, f, sid, id)
-
-	f.Crash(t, replay.Release)
-	restartReplay := NewSessionGate(sid)
-	opts = r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{BeforeMarkDecision: restartReplay.Wait}})
-	opts.Marks.TombstoneKeep = r.AtScale(t, craTombstoneKeep)
-	f = r.StartFanout(t, 0, opts)
-	t.Cleanup(restartReplay.Release)
-	r.AwaitMarksOn(t, f)
-	craAwaitWrittenBack(t, f, sid, id)
-	if c, _, ok := r.MarkCopyOf(t, sid); !ok || c.Tombstone != nil || c.Record != nil || c.Pending == nil || c.Pending.PublicationID != id {
-		t.Errorf("after the restart %s's copy reads %+v (found %t), want the key that holds the create as pending alone", sid, c, ok)
-	}
 }
 
 // craAwaitWrittenBack waits until f's owner of partition 0 holds sid's view pending on the
@@ -1553,4 +1559,1059 @@ func TestMarksVCopy15CR21(t *testing.T) {
 func craGateOn(answer scan.GateAnswer) bool {
 	_, on := answer.(scan.On)
 	return on
+}
+
+// craPutHeld puts held.<sid> into envoy_session_marks, as the operator: the marker a restore's
+// backup holds.
+func craPutHeld(t *testing.T, r *Rig, sid string) {
+	t.Helper()
+	value, err := native.EncodeHeld(native.Held{HeldAt: time.Now().UTC().Truncate(time.Second)})
+	if err != nil {
+		t.Fatalf("encode held.%s: %v", sid, err)
+	}
+	r.PutMarksValue(t, native.HeldKeyPrefix+sid, value)
+}
+
+// craRecreateFanout makes envoy_fanout again, empty, under a new identity, while no replica of
+// fan-out runs: an empty start of envoy_fanout.
+func craRecreateFanout(t *testing.T, r *Rig) {
+	t.Helper()
+	identity := id.New()
+	fanouttest.RecreateBucket(t, r.Ops, native.FanoutBucket, r.partitions, identity, "recreate-"+native.FanoutBucket+"-"+identity)
+}
+
+// marks-v-copy (15), CR22, a held.<sid> with no markheld.<sid>: restore envoy_session_marks from a
+// backup that holds a held.<sid> of a session in each partition, each session's record and copy
+// matching; separately, start envoy_fanout empty while a held.<sid> stands, losing its
+// markheld.<sid>. The backup's held.<sid> is planted, a state the case gives. Pass: the reconcile
+// lists held.* across every partition, after its mark.* listing, settles each such session by its
+// record and copy, and deletes the marker once they match.
+func TestMarksVCopy15CR22(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{Partitions: 2})
+	settled := NewSignals()
+	f := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{ReconcileSettled: settled.Fire}}))
+	r.AwaitMarksOn(t, f)
+	var restored, emptied []string
+	for p := range uint32(2) {
+		restored = append(restored, r.SessionIn(t, "ses_cr22_restored", p))
+		emptied = append(emptied, r.SessionIn(t, "ses_cr22_emptied", p))
+	}
+	records := map[string]native.MarkRecord{}
+	for _, sid := range slices.Concat(restored, emptied) {
+		r.RegisteredContext(t, sid, 1)
+		r.MarkApplied(t, sid, 1, 1)
+		records[sid], _, _ = r.RecordAt(t, sid)
+	}
+	for _, sid := range restored {
+		craPutHeld(t, r, sid)
+	}
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
+	listings := WatchAnswers(t, f.Proxy, "$JS.API.STREAM.INFO.KV_"+native.MarksBucket, `"subjects_filter":"$KV.`+native.MarksBucket+`.`)
+	craRepairMarks(t, r, f, backup)
+	for _, sid := range restored {
+		testwait.Receive(t, "the repair's reconcile to settle "+sid, settled.Of(sid))
+		if r.HeldStands(t, sid) {
+			t.Errorf("the reconcile settled %s with held.%s standing, want it deleted by the settle, not the minute sweep", sid, sid)
+		}
+		if rec, _, ok := r.RecordAt(t, sid); !ok || !SameMark(rec, records[sid]) {
+			t.Errorf("after the settle %s's record reads %+v (found %t), want it as it stood", sid, rec, ok)
+		}
+	}
+	markListing, heldListing := -1, -1
+	for i, a := range listings.Answers() {
+		if markListing < 0 && strings.Contains(string(a.Data), `"$KV.`+native.MarksBucket+`.`+native.MarkRecordKeyPrefix) {
+			markListing = i
+		}
+		if heldListing < 0 && strings.Contains(string(a.Data), `"$KV.`+native.MarksBucket+`.`+native.HeldKeyPrefix) {
+			heldListing = i
+		}
+	}
+	if markListing < 0 || heldListing < markListing {
+		t.Errorf("the reconcile's listings of envoy_session_marks answered mark.* at %d and held.* at %d, want held.* listed after mark.*", markListing, heldListing)
+	}
+
+	f.Stop(t)
+	for _, sid := range emptied {
+		craPutHeld(t, r, sid)
+	}
+	craRecreateFanout(t, r)
+	settledEmpty := NewSignals()
+	r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{ReconcileSettled: settledEmpty.Fire}}))
+	for _, sid := range emptied {
+		testwait.Receive(t, "the empty start's reconcile to settle "+sid, settledEmpty.Of(sid))
+		if r.HeldStands(t, sid) {
+			t.Errorf("the reconcile settled %s with held.%s standing, want it deleted by the settle", sid, sid)
+		}
+		if c, _, ok := r.MarkCopyOf(t, sid); !ok || !CopiesRecord(c, records[sid]) {
+			t.Errorf("after the empty start %s's copy reads %+v (found %t), want it written from its record", sid, c, ok)
+		}
+	}
+}
+
+// marks-v-copy (15), CR23, an orphan held.<sid> and the minute sweep: a deposed owner, holding a
+// session under a new identity of envoy_fanout alone whose copy it cannot read, is paused inside its
+// reconcile before its held.<sid> create; the new owner settles the session and deletes its marker;
+// then the deposed owner creates held.<sid>. In a second run the deposed owner is paused before it
+// creates the session's markheld.<sid> and held.<sid>, and creates them once the new owner has
+// settled the session. Pass: the owner's minute sweep, outside any reconcile, finds the orphan and
+// deletes it within about a minute; in the second run the deposed owner's create of markheld.<sid>
+// is refused, and no held.<sid> of that session stands a minute later.
+func TestMarksVCopy15CR23(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	r.AwaitMarksOn(t, f)
+	const late, refused = "ses_cr23_late", "ses_cr23_refused"
+	for _, sid := range []string{late, refused} {
+		r.RegisteredContext(t, sid, 1)
+		r.MarkApplied(t, sid, 1, 1)
+	}
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.FanoutBucket)
+	f.Stop(t)
+
+	deposedRun := func(sid, holderA, holderB string, pauseAt func(*scan.MarksHooks, *SessionGate)) (*Fanout, *Fanout, *SessionGate) {
+		t.Helper()
+		r.RestoreFanout(t, backup)
+		keys := NewUnreadableKeys()
+		keys.Key(native.MarkCopyKeyPrefix + sid)
+		pause := NewSessionGate(sid)
+		hooks := scan.MarksHooks{MarkStore: keys.Wrap}
+		pauseAt(&hooks, pause)
+		a := r.StartFanout(t, 0, r.HookedFanoutOptions(holderA, CopyHooks{Marks: hooks}))
+		t.Cleanup(pause.Release)
+		testwait.Receive(t, "the deposed owner to reach its pause in the reconcile of "+sid, pause.Reached(sid))
+		b := r.StartFanout(t, 1, r.FanoutOptions(holderB))
+		r.TakeOver(t, a, b, 0)
+		return a, b, pause
+	}
+
+	a, b, pause := deposedRun(late, "fanout-a", "fanout-b", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateHeld = g.Wait })
+	craAwaitMarkersGone(t, r, late)
+	pause.Release()
+	created := testwait.Until(t, "the deposed owner's late create of held."+late, func() (time.Time, bool) {
+		return time.Now(), r.HeldStands(t, late)
+	})
+	if !craGateOn(b.Owner(0).MarksGate().MarksOn(testnats.Context(t))) {
+		t.Errorf("the new owner's gate is not On when the orphan lands, want the sweep outside any reconcile")
+	}
+	testwait.Until(t, "the new owner's minute sweep to delete the orphan held."+late, func() (bool, bool) {
+		stands := r.HeldStands(t, late)
+		return stands, !stands
+	})
+	if took := time.Since(created); took > time.Minute+15*time.Second {
+		t.Errorf("the orphan held.%s went %s after it landed, want within about a minute", late, took)
+	}
+	if _, ok := r.MarkHeldOf(t, late); ok {
+		t.Errorf("markheld.%s stands beside the swept orphan, want none", late)
+	}
+	b.Stop(t)
+	a.Stop(t)
+
+	_, d, pause := deposedRun(refused, "fanout-c", "fanout-d", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateMarkheld = g.Wait })
+	testwait.Until(t, "the new owner to settle "+refused, func() (marks.Pending, bool) {
+		owner := d.Owner(0)
+		if owner == nil {
+			return nil, false
+		}
+		pending := owner.MarkPending(refused)
+		return pending, pending == (marks.NotPending{})
+	})
+	released := time.Now()
+	pause.Release()
+	testwait.Until(t, "a minute past the deposed owner's release, with no markheld."+refused+" or held."+refused, func() (time.Duration, bool) {
+		if _, ok := r.MarkHeldOf(t, refused); ok {
+			t.Fatalf("the deposed owner's markheld.%s create landed after the new owner settled the session, want it refused", refused)
+		}
+		if r.HeldStands(t, refused) {
+			t.Fatalf("held.%s stands after the new owner settled the session", refused)
+		}
+		since := time.Since(released)
+		return since, since > time.Minute
+	})
+}
+
+// marks-v-copy (15), CR24, held.<sid> goes by delete, not purge: a session held by a record that
+// does not decode is settled once its record reads, then held again the same way. Pass: the owner
+// deletes held.<sid> by STREAM.MSG.DELETE of its one message after a leader read of the key at that
+// sequence, leaving no marker; the later hold creates held.<sid> again at expectation 0.
+func TestMarksVCopy15CR24(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	r.AwaitMarksOn(t, f)
+	const sid = "ses_cr24"
+	r.RegisteredContext(t, sid, 1)
+	r.MarkApplied(t, sid, 1, 1)
+	recordKey, heldSubject := native.MarkRecordKeyPrefix+sid, "$KV."+native.MarksBucket+"."+native.HeldKeyPrefix+sid
+	creates := f.Proxy.RecordPublishes(heldSubject)
+	hold := func(n uint64) {
+		t.Helper()
+		r.PutMarksValue(t, recordKey, []byte(`{"v":1,"not":"a mark"}`))
+		r.Mark(t, sid, 1, n)
+		testwait.Until(t, "the record that does not decode to hold "+sid, func() (bool, bool) {
+			_, markheld := r.MarkHeldOf(t, sid)
+			return markheld, markheld && r.HeldStands(t, sid)
+		})
+	}
+	good, _ := r.MarksAt(t, recordKey)
+	hold(2)
+	f.Proxy.TakeSubjects(t)
+	r.PutMarksValue(t, recordKey, good.Data)
+	craAwaitMarkersGone(t, r, sid)
+	subjects := f.Proxy.TakeSubjects(t)
+	deleted := slices.Index(subjects, "$JS.API.STREAM.MSG.DELETE.KV_"+native.MarksBucket)
+	if deleted < 0 || !slices.Contains(subjects[:deleted], "$JS.API.STREAM.MSG.GET.KV_"+native.MarksBucket) {
+		t.Errorf("the settle sent %v, want a leader read of envoy_session_marks before a STREAM.MSG.DELETE there", subjects)
+	}
+	if msgs := r.Messages(t, "KV_"+native.MarksBucket, heldSubject); len(msgs) > 0 {
+		t.Errorf("after the settle %s holds %d messages, want none: no delete or purge marker", heldSubject, len(msgs))
+	}
+	hold(3)
+	publishes := creates.Publishes()
+	if len(publishes) < 2 {
+		t.Fatalf("the proxy carried %d creates of held.%s, want the first hold's and the second's", len(publishes), sid)
+	}
+	for i, p := range publishes {
+		if !strings.Contains(string(p.Header), "Nats-Expected-Last-Subject-Sequence: 0") {
+			t.Errorf("held.%s's create %d carries the header %q, want expectation 0", sid, i, p.Header)
+		}
+	}
+}
+
+// marks-v-copy (15), CR25, a held session decides the generation: on a stack whose other mark has
+// ended and gone at its keep, a session with no record, its copy a tombstone, is held under a new
+// identity of envoy_fanout alone whose copy it cannot read; then envoy_fanout starts empty, losing
+// wake-key, every copy and the markheld.<sid>. In a variant envoy_session_marks is repaired while an
+// unreadable wake-key awaits its purge, the purge's hour at a stated two minutes. Pass: the
+// held.<sid> makes the never-on test fail, so the reconcile writes a new generation, settles the
+// session with no write and deletes the marker; in the variant the repair's reconcile also writes a
+// new generation.
+func TestMarksVCopy15CR25(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	r.AwaitMarksOn(t, f)
+	const other, held = "ses_cr25_other", "ses_cr25_held"
+	r.RegisteredContext(t, other, 1)
+	r.MarkApplied(t, other, 1, 1)
+	craOwnerEnded(t, r, other, native.MarkEndCaseA, 1, 1)
+	craDeleted(t, r, other)
+	ts := craOlderTombstone(1, 1, 2)
+	r.PutMarkCopy(t, held, native.MarkCopy{Tombstone: &ts})
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.FanoutBucket)
+	f.Stop(t)
+
+	r.RestoreFanout(t, backup)
+	keys := NewUnreadableKeys()
+	keys.Key(native.MarkCopyKeyPrefix + held)
+	f = r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: keys.Wrap}}))
+	craAwaitHeld(t, r, held, native.MarkHeldChangeFanout)
+	before, _ := r.Generation(t)
+	f.Stop(t)
+	craRecreateFanout(t, r)
+	f = r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	testwait.Until(t, "the reconcile beside held."+held+" to write a new generation", func() (native.ReconcileGen, bool) {
+		g, ok := r.Generation(t)
+		return g, ok && g.Generation > before.Generation
+	})
+	craAwaitMarkersGone(t, r, held)
+	if rec, _, ok := r.RecordAt(t, held); ok {
+		t.Errorf("settling %s wrote the record %+v, want no write", held, rec)
+	}
+	if c, _, ok := r.MarkCopyOf(t, held); ok {
+		t.Errorf("settling %s wrote the copy %+v, want no write", held, c)
+	}
+	r.AwaitMarksOn(t, f)
+	testwait.Until(t, "partition 0 to create wake-key in the emptied envoy_fanout", func() (bool, bool) {
+		_, ok := r.FanoutAt(t, native.WakeKeyKey)
+		return ok, ok
+	})
+	f.Stop(t)
+
+	wakeKey := NewUnreadableKeys()
+	wakeKey.Key(native.WakeKeyKey)
+	opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: wakeKey.Wrap}})
+	opts.Marks.UnreadablePurgeAfter = 2 * time.Minute
+	f = r.StartFanout(t, 0, opts)
+	testwait.Until(t, "the held series to name the unreadable wake-key", func() ([]SeriesSample, bool) {
+		samples := f.Series(t, service.ReconcileHeldSeries)
+		return samples, slices.ContainsFunc(samples, func(s SeriesSample) bool { return s.Labels["key"] == native.WakeKeyKey && s.Value == 1 })
+	})
+	restore := fanouttest.RestoreMarks(t, r.Ops, fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket), fanouttest.RestoreMarksOptions{MarksAlone: true, Proxies: []*testnats.Proxy{f.Proxy}})
+	restore.Lift()
+	testwait.Until(t, "the repair's reconcile, beside the unreadable wake-key, to write a new generation", func() (native.ReconcileGen, bool) {
+		g, ok := r.Generation(t)
+		return g, ok && g.Generation > restore.Generation.Generation && !g.Ended
+	})
+}
+
+// marks-v-copy (15), CR26, reconcile-gen stands wherever the bucket does: start fan-out where
+// envoy_session_marks exists and holds no reconcile-gen, and run the provisioned stack with no
+// generation write after that. Pass: partition 0's owner creates reconcile-gen at generation 0 with
+// ended true, at expectation 0, before any other write of the mark core in that bucket, and
+// marks-reconciled names generation 0.
+func TestMarksVCopy15CR26(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	if g, ok := r.Generation(t); ok {
+		t.Fatalf("envoy_session_marks holds reconcile-gen %+v before fan-out's first start, want none", g)
+	}
+	kw := &KeyWatch{}
+	r.WatchKeys(t, kw, native.MarksBucket, ">")
+	r.WatchKeys(t, kw, native.FanoutBucket, native.MarksReconciledKey)
+	var create *testnats.RecordedPublishes
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"), func(p *testnats.Proxy) {
+		create = p.RecordPublishes("$KV." + native.MarksBucket + "." + native.ReconcileGenKey)
+	})
+	r.AwaitMarksOn(t, f)
+	const sid = "ses_cr26"
+	r.RegisteredContext(t, sid, 1)
+	r.MarkApplied(t, sid, 1, 1)
+	testwait.Span(t, 2*time.Second, "a later write of reconcile-gen to reach envoy_session_marks")
+	if g, ok := r.Generation(t); !ok || g != (native.ReconcileGen{Ended: true}) {
+		t.Errorf("reconcile-gen reads %+v (found %t), want generation 0 with ended true", g, ok)
+	}
+	if m, ok := r.Reconciled(t); !ok || m.Generation != 0 {
+		t.Errorf("marks-reconciled reads %+v (found %t), want it naming generation 0", m, ok)
+	}
+	keys := kw.Keys()
+	var marksWrites []string
+	for _, k := range keys {
+		if strings.HasPrefix(k, native.MarksBucket+"/") {
+			marksWrites = append(marksWrites, k)
+		}
+	}
+	genKey := native.MarksBucket + "/" + native.ReconcileGenKey
+	if len(marksWrites) == 0 || marksWrites[0] != genKey || slices.Index(keys, native.FanoutBucket+"/"+native.MarksReconciledKey) < slices.Index(keys, genKey) {
+		t.Errorf("the writes landed as %v, want reconcile-gen's create first in envoy_session_marks and before marks-reconciled", keys)
+	}
+	if len(marksWrites) > 0 && slices.Contains(marksWrites[1:], genKey) {
+		t.Errorf("the writes landed as %v, want no generation write after the create", marksWrites)
+	}
+	if p := create.Publishes(); len(p) == 0 || !strings.Contains(string(p[0].Header), "Nats-Expected-Last-Subject-Sequence: 0") {
+		t.Errorf("reconcile-gen's create carried %+v, want expectation 0", p)
+	}
+}
+
+// marks-v-copy (15), CR27, a restore leads to a higher generation: restore envoy_session_marks from
+// a backup taken after generation g's reconcile ended; the restore's stand-in puts reconcile-gen at
+// g with ended false under its hold. Pass: the reconcile puts g + 1 with ended false, writes
+// marks-reconciled naming no marks identity and g + 1, and, once every owner key records the gate,
+// puts g + 1 with ended true and then writes marks-reconciled naming the identities and g + 1.
+func TestMarksVCopy15CR27(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	r.AwaitMarksOn(t, f)
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
+	kw := &KeyWatch{}
+	r.WatchKeys(t, kw, native.FanoutBucket, native.MarksReconciledKey, store.OwnerKey(0))
+	restore := fanouttest.RestoreMarks(t, r.Ops, backup, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{f.Proxy}})
+	r.WatchKeys(t, kw, native.MarksBucket, native.ReconcileGenKey)
+	restore.Lift()
+	g := restore.Generation.Generation
+	marks, fanout := r.StreamIdentity(t, "KV_"+native.MarksBucket), r.StreamIdentity(t, "KV_"+native.FanoutBucket)
+	r.AwaitReconciled(t, "marks-reconciled naming the restore's identity and g + 1", func(m native.MarksReconciled) bool {
+		return m == native.MarksReconciled{MarksStreamID: marks, FanoutStreamID: fanout, Generation: g + 1}
+	})
+	var order []string
+	for _, w := range kw.Seen() {
+		switch w.Key {
+		case native.MarksBucket + "/" + native.ReconcileGenKey:
+			if v, err := native.DecodeReconcileGen(w.Data); err == nil && v.Generation == g+1 {
+				order = append(order, map[bool]string{false: "gen-open", true: "gen-ended"}[v.Ended])
+			}
+		case native.FanoutBucket + "/" + native.MarksReconciledKey:
+			if m, err := native.DecodeMarksReconciled(w.Data); err == nil && m.Generation == g+1 {
+				order = append(order, map[bool]string{false: "reconciled-unnamed", true: "reconciled-named"}[m.MarksStreamID == marks])
+			}
+		case native.FanoutBucket + "/" + store.OwnerKey(0):
+			if o, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](w.Data); err == nil && o.Gate != nil && o.Gate.ReconcileGen == g+1 && !slices.Contains(order, "gate") {
+				order = append(order, "gate")
+			}
+		}
+	}
+	if want := []string{"gen-open", "reconciled-unnamed", "gate", "gen-ended", "reconciled-named"}; !slices.Equal(slices.Compact(order), want) {
+		t.Errorf("the generation's writes landed as %v, want %v (every write seen: %v)", order, want, kw.Keys())
+	}
+}
+
+// craGenValue is reconcile-gen's value at generation g.
+func craGenValue(t *testing.T, g uint64, ended bool) []byte {
+	t.Helper()
+	value, err := native.EncodeReconcileGen(native.ReconcileGen{Generation: g, Ended: ended})
+	if err != nil {
+		t.Fatalf("encode reconcile-gen: %v", err)
+	}
+	return value
+}
+
+// craDeleteStream deletes stream as its account's operator.
+func craDeleteStream(t *testing.T, r *Rig, stream string) {
+	t.Helper()
+	if err := r.Ops.JetStream(stream).DeleteStream(testnats.Context(t), stream); err != nil {
+		t.Fatalf("delete %s: %v", stream, err)
+	}
+}
+
+// marks-v-copy (15), CR28, the generation that a settle with no forward write names: the never-on
+// settle where reconcile-gen is absent and where it holds g with ended false; the branch before the
+// buckets after a repair rehearsed while envoy_session_ends is missing, and again while a reader
+// durable is missing; and a stack where envoy_session_marks exists and envoy_session_ends does not.
+// Each runs on a rig of its own. Pass: marks-reconciled names the generation that reconcile-gen
+// holds, 0 where it is absent, and a reconcile-gen with ended false is first put to the same
+// generation with ended true.
+func TestMarksVCopy15CR28(t *testing.T) {
+	t.Parallel()
+	settle := func(name string, prepare func(r *Rig) uint64) {
+		t.Helper()
+		r := StartRig(t, RigOptions{})
+		g := prepare(r)
+		kw := &KeyWatch{}
+		r.WatchKeys(t, kw, native.MarksBucket, native.ReconcileGenKey)
+		r.WatchKeys(t, kw, native.FanoutBucket, native.MarksReconciledKey)
+		f := r.StartFanout(t, 0, r.FanoutOptions("fanout-"+name))
+		m := r.AwaitReconciled(t, name+": marks-reconciled to be written", func(native.MarksReconciled) bool { return true })
+		if m.Generation != g {
+			t.Errorf("%s: marks-reconciled names generation %d, want %d, the generation reconcile-gen holds", name, m.Generation, g)
+		}
+		gen := testwait.Until(t, name+": reconcile-gen to read ended", func() (native.ReconcileGen, bool) {
+			v, ok := r.Generation(t)
+			return v, ok && v.Ended
+		})
+		if gen.Generation != g {
+			t.Errorf("%s: reconcile-gen reads %+v, want generation %d ended", name, gen, g)
+		}
+		keys := kw.Keys()
+		if at := slices.Index(keys, native.MarksBucket+"/"+native.ReconcileGenKey); at < 0 || at > slices.Index(keys, native.FanoutBucket+"/"+native.MarksReconciledKey) {
+			t.Errorf("%s: the writes landed as %v, want reconcile-gen put ended before marks-reconciled", name, keys)
+		}
+		f.Stop(t)
+	}
+	settle("never-on-absent", func(*Rig) uint64 { return 0 })
+	settle("never-on-open", func(r *Rig) uint64 {
+		r.PutMarksValue(t, native.ReconcileGenKey, craGenValue(t, 3, false))
+		return 3
+	})
+	rehearsed := func(missing func(r *Rig)) func(r *Rig) uint64 {
+		return func(r *Rig) uint64 {
+			r.Object.Set(fanouttest.MarksObjectAbsent)
+			restore := fanouttest.RestoreMarks(t, r.Ops, fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket), fanouttest.RestoreMarksOptions{})
+			restore.Lift()
+			missing(r)
+			return restore.Generation.Generation
+		}
+	}
+	settle("before-buckets-no-ends", rehearsed(func(r *Rig) { craDeleteStream(t, r, "KV_"+native.EndsBucket) }))
+	settle("before-buckets-no-reader", rehearsed(func(r *Rig) {
+		stream := "KV_" + native.EndsBucket
+		if err := r.Ops.JetStream(stream).DeleteConsumer(testnats.Context(t), stream, "envoy-fanout-"+native.EndsBucket+"-p0"); err != nil {
+			t.Fatalf("delete partition 0's end reader durable: %v", err)
+		}
+	}))
+	settle("marks-without-ends", func(r *Rig) uint64 {
+		r.PutMarksValue(t, native.ReconcileGenKey, craGenValue(t, 2, false))
+		craDeleteStream(t, r, "KV_"+native.EndsBucket)
+		return 2
+	})
+}
+
+// craHeldPurge is the hour before fan-out purges an unreadable identity record, at a stated five
+// minutes in a case that watches the reconcile read it again each minute before any purge.
+const craHeldPurge = 5 * time.Minute
+
+// marks-v-copy (15), CR29, an identity record that cannot be read: marks-identity is listed but
+// unreadable during a reconcile under a change of envoy_session_marks, a repair from a backup
+// holding a record whose owner ended it after the backup and whose record fan-out deleted at its
+// keep, and a record older than its copy; then it reads. Pass: it answers unavailable, never
+// changed or unchanged; the reconcile takes no branch, deletes and writes forward nothing, reads it
+// again once a minute, exports 1 on that key's series, and the hour rule fires, its for at
+// Settings.ReconcileHeld; once it reads, the reconcile settles every session and writes
+// marks-reconciled.
+func TestMarksVCopy15CR29(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	rule, hold := craRule(t, service.ReconcileHeldSeries), r.Settings.ReconcileHeld
+	keys := NewUnreadableKeys()
+	opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: keys.Wrap}})
+	opts.Marks.UnreadablePurgeAfter = craHeldPurge
+	f := r.StartFanout(t, 0, opts)
+	r.AwaitMarksOn(t, f)
+	scraper := StartSeriesScraper(t, service.ReconcileHeldSeries)
+	scraper.Watch(f)
+	const gone, raised = "ses_cr29_gone", "ses_cr29_raised"
+	for _, sid := range []string{gone, raised} {
+		r.RegisteredContext(t, sid, 1)
+		r.MarkApplied(t, sid, 1, 1)
+	}
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
+	craOwnerEnded(t, r, gone, native.MarkEndCaseA, 1, 1)
+	craDeleted(t, r, gone)
+	r.MarkApplied(t, raised, 1, 2)
+	raise, _, _ := r.RecordAt(t, raised)
+	restoredRaise := func() bool {
+		rec, _, ok := r.RecordAt(t, raised)
+		return ok && rec.N == 1
+	}
+
+	keys.Key(native.MarksIdentityKey)
+	fanouttest.RestoreMarks(t, r.Ops, backup, fanouttest.RestoreMarksOptions{MarksAlone: true, Proxies: []*testnats.Proxy{f.Proxy}}).Lift()
+	marks := r.StreamIdentity(t, "KV_"+native.MarksBucket)
+	testwait.Until(t, "the held series to name marks-identity", func() (float64, bool) {
+		held := f.ReconcileHeld(t, 0, "reconcile_put", native.MarksIdentityKey)
+		return held, held == 1
+	})
+	craJudgeHeld(t, scraper, rule, hold, "reconcile_put", native.MarksIdentityKey)
+	reads := testwait.Until(t, "the reconcile to read marks-identity again", func() ([]time.Time, bool) {
+		reads := keys.Reads(native.MarksIdentityKey)
+		return reads, len(reads) >= 2
+	})
+	if gap := reads[1].Sub(reads[0]); gap < 50*time.Second || gap > 75*time.Second {
+		t.Errorf("the reconcile read the unreadable marks-identity again %s after its first read, want once a minute", gap)
+	}
+	if _, _, ok := r.RecordAt(t, gone); !ok {
+		t.Errorf("while marks-identity cannot be read the restored record of %s was deleted, want no branch taken", gone)
+	}
+	if !restoredRaise() {
+		t.Errorf("while marks-identity cannot be read %s's record was written forward, want the restored N 1", raised)
+	}
+	if m, ok := r.Reconciled(t); ok && m.MarksStreamID == marks {
+		t.Errorf("while marks-identity cannot be read marks-reconciled names the new identity: %+v", m)
+	}
+
+	keys.LetRead(native.MarksIdentityKey, "")
+	r.AwaitMarksOn(t, f)
+	r.AwaitRecordOf(t, "the settled reconcile to delete "+gone+"'s restored record", gone, func(_ native.MarkRecord, ok bool) bool { return !ok })
+	if rec, _, ok := r.RecordAt(t, raised); !ok || !SameMark(rec, raise) {
+		t.Errorf("once marks-identity read %s's record reads %+v (found %t), want the raise written forward", raised, rec, ok)
+	}
+	testwait.Until(t, "the held series to drop marks-identity", func() (float64, bool) {
+		held := f.ReconcileHeld(t, 0, "reconcile_put", native.MarksIdentityKey)
+		return held, held == 0
+	})
+}
+
+// marks-v-copy (15), CR30, the remedy for an unreadable identity record in envoy_fanout:
+// marks-identity is kept unreadable at a start of fan-out until its purge hour, at
+// Settings.IdentityPurge, has passed. Pass: fan-out purges the key, with no repair of envoy_fanout;
+// before the reconcile, partition 0 puts a higher reconcile-gen with ended false and writes
+// marks-reconciled naming no marks identity; it counts only gate records of that generation; it
+// stores the restore wake before it writes marks-reconciled again for both identities.
+func TestMarksVCopy15CR30(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	r.AwaitMarksOn(t, f)
+	identity, ok := r.FanoutAt(t, native.MarksIdentityKey)
+	if !ok {
+		t.Fatalf("marks-identity is missing after the first start")
+	}
+	fanout := r.StreamIdentity(t, "KV_"+native.FanoutBucket)
+	before, _ := r.Generation(t)
+	wakes := len(r.RestoreWakesOf(t, nativeaccounts.RigOwner))
+	f.Stop(t)
+
+	kw := &KeyWatch{}
+	r.WatchKeys(t, kw, native.FanoutBucket, native.MarksIdentityKey, native.MarksReconciledKey, store.OwnerKey(0))
+	r.WatchKeys(t, kw, native.MarksBucket, native.ReconcileGenKey)
+	keys := NewUnreadableKeys()
+	keys.KeyAt(native.MarksIdentityKey, identity.Sequence)
+	f = r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: keys.Wrap}}))
+	r.AwaitMarksOn(t, f)
+	marks := r.StreamIdentity(t, "KV_"+native.MarksBucket)
+	if got := r.StreamIdentity(t, "KV_"+native.FanoutBucket); got != fanout {
+		t.Errorf("envoy_fanout's identity moved from %s to %s, want no repair of envoy_fanout", fanout, got)
+	}
+	var order []string
+	var gen uint64
+	for _, w := range kw.Seen() {
+		switch w.Key {
+		case native.FanoutBucket + "/" + native.MarksIdentityKey:
+			if w.Header.Get("KV-Operation") == "PURGE" {
+				order = append(order, "purge")
+			}
+		case native.MarksBucket + "/" + native.ReconcileGenKey:
+			if v, err := native.DecodeReconcileGen(w.Data); err == nil && v.Generation > before.Generation {
+				gen = v.Generation
+				order = append(order, map[bool]string{false: "gen-open", true: "gen-ended"}[v.Ended])
+			}
+		case native.FanoutBucket + "/" + native.MarksReconciledKey:
+			if m, err := native.DecodeMarksReconciled(w.Data); err == nil && gen > 0 && m.Generation == gen {
+				order = append(order, map[bool]string{false: "reconciled-unnamed", true: "reconciled-named"}[m.MarksStreamID == marks])
+			}
+		case native.FanoutBucket + "/" + store.OwnerKey(0):
+			if o, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](w.Data); err == nil && o.Gate != nil && gen > 0 && o.Gate.ReconcileGen == gen && !slices.Contains(order, "gate") {
+				order = append(order, "gate")
+			}
+		}
+	}
+	if want := []string{"purge", "gen-open", "reconciled-unnamed", "gate", "gen-ended", "reconciled-named"}; !slices.Equal(slices.Compact(order), want) {
+		t.Errorf("the purge and the generation's writes landed as %v, want %v (every write seen: %v)", order, want, kw.Keys())
+	}
+	wake := testwait.Until(t, "the restart's restore wake", func() (LaneMessage, bool) {
+		all := r.RestoreWakesOf(t, nativeaccounts.RigOwner)
+		if len(all) <= wakes {
+			return LaneMessage{}, false
+		}
+		return all[wakes], true
+	})
+	if reconciled, ok := r.FanoutAt(t, native.MarksReconciledKey); !ok || !wake.Time.Before(reconciled.Time) {
+		t.Errorf("the restore wake is stored at %s, want before marks-reconciled's write for both identities at %s (found %t)", wake.Time, reconciled.Time, ok)
+	}
+}
+
+// marks-v-copy (15), CR31, the gate record across takeovers, restarts and damage holds: under a new
+// identity of envoy_session_marks, with partition 2's reconcile held open at one of its sessions, a
+// session of partition 1 is held, its copy unreadable to its first owner, when partition 1 is taken
+// over; then partition 0's owner restarts on the other replica, with partition 2, whose owner key
+// an operator's planted damage holds. Pass: the new owner runs its partition's reconcile again,
+// settles the held session by its stored change and records the gate again; partition 0 keeps the
+// generation that reconcile-gen holds with ended false; the damaged partition records the gate
+// under its term; marks-reconciled is written once every owner key records the gate.
+func TestMarksVCopy15CR31(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{Partitions: 3})
+	held, stalled := r.SessionIn(t, "ses_cr31_held", 1), r.SessionIn(t, "ses_cr31_stalled", 2)
+	keys := NewUnreadableKeys()
+	stall := NewSessionGate(stalled)
+	a := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: keys.Wrap, BeforeReconcileSession: stall.Wait}}))
+	t.Cleanup(stall.Release)
+	r.AwaitMarksOn(t, a)
+	for _, sid := range []string{held, stalled} {
+		r.RegisteredContext(t, sid, 1)
+		r.MarkApplied(t, sid, 1, 1)
+	}
+	b := r.StartFanout(t, 1, r.FanoutOptions("fanout-b"))
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
+	keys.Key(native.MarkCopyKeyPrefix + held)
+	kw := &KeyWatch{}
+	r.WatchKeys(t, kw, native.FanoutBucket, native.MarksReconciledKey, store.OwnerKey(0), store.OwnerKey(1), store.OwnerKey(2))
+	fanouttest.RestoreMarks(t, r.Ops, backup, fanouttest.RestoreMarksOptions{MarksAlone: true, Proxies: []*testnats.Proxy{a.Proxy, b.Proxy}}).Lift()
+	marks, fanout := r.StreamIdentity(t, "KV_"+native.MarksBucket), r.StreamIdentity(t, "KV_"+native.FanoutBucket)
+	craAwaitHeld(t, r, held, native.MarkHeldChangeMarks)
+	testwait.Receive(t, "partition 2's reconcile to be held open at "+stalled, stall.Reached(stalled))
+	open := testwait.Until(t, "partition 0 to put the raised generation, not ended", func() (native.ReconcileGen, bool) {
+		g, ok := r.Generation(t)
+		return g, ok && !g.Ended && g.Generation > 0
+	})
+
+	ownedBy := func(f *Fanout, partitions ...uint32) {
+		t.Helper()
+		testwait.Until(t, f.Holder+" to run partitions "+fmt.Sprint(partitions), func() ([]uint32, bool) {
+			owned := f.Owned()
+			for _, p := range partitions {
+				if !slices.Contains(owned, p) {
+					return owned, false
+				}
+			}
+			return owned, true
+		})
+	}
+	gateOf := func(partition uint32) (listenerwire.FanoutOwner, bool) {
+		o := fanouttest.OwnerKey(t, r.Ops, partition)
+		g := o.Gate
+		return o, g != nil && g.MarksStreamID == marks && g.FanoutStreamID == fanout && g.ReconcileGen == open.Generation && g.Term == o.Term
+	}
+	r.TakeOver(t, a, b, 1)
+	craAwaitMarkersGone(t, r, held)
+	testwait.Until(t, "partition 1's new owner to record the gate again under its term", func() (listenerwire.FanoutOwner, bool) {
+		o, ok := gateOf(1)
+		return o, ok && o.Holder == b.Holder
+	})
+
+	a.Crash(t, stall.Release)
+	damaged := fanouttest.OwnerKey(t, r.Ops, 2)
+	damaged.Phase, damaged.Gate = listenerwire.FanoutPhaseDamaged, nil
+	damaged.Damaged = &listenerwire.FanoutDamage{Kind: listenerwire.FanoutDamageKindSkippedSequence, Stream: listenerwire.FanoutDamageStreamNotifications, StreamID: r.StreamIdentity(t, "ENVOY_NOTIFICATIONS"), Seq: 1 << 40}
+	value, err := listenerwire.EncodeFanout(damaged)
+	if err != nil {
+		t.Fatalf("encode the damaged owner key: %v", err)
+	}
+	r.PutFanoutValue(t, store.OwnerKey(2), value)
+	ownedBy(b, 0, 2)
+	if g, _ := r.Generation(t); g.Generation != open.Generation {
+		t.Errorf("after partition 0's restart reconcile-gen reads %+v, want the generation it held, %d", g, open.Generation)
+	}
+	o := testwait.Until(t, "the damaged partition to record the gate under its term", func() (listenerwire.FanoutOwner, bool) {
+		o, ok := gateOf(2)
+		return o, ok && o.Term > damaged.Term
+	})
+	if o.Phase != listenerwire.FanoutPhaseDamaged || o.Damaged == nil {
+		t.Errorf("partition 2's owner key reads %+v with its gate, want its phase kept damaged", o)
+	}
+	r.AwaitReconciled(t, "marks-reconciled naming both identities once every owner key records the gate", func(m native.MarksReconciled) bool {
+		return m.MarksStreamID == marks && m.FanoutStreamID == fanout && m.Generation == open.Generation
+	})
+	gated := map[string]bool{}
+	for _, w := range kw.Seen() {
+		if w.Key == native.FanoutBucket+"/"+native.MarksReconciledKey {
+			if m, err := native.DecodeMarksReconciled(w.Data); err == nil && m.MarksStreamID == marks {
+				var gates int
+				for _, ok := range gated {
+					if ok {
+						gates++
+					}
+				}
+				if gates != 3 {
+					t.Errorf("marks-reconciled named the new identity while the owner keys recorded the gate as %v, want all three", gated)
+				}
+				break
+			}
+			continue
+		}
+		o, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](w.Data)
+		gated[w.Key] = err == nil && o.Gate != nil && o.Gate.ReconcileGen == open.Generation && o.Gate.Term == o.Term
+	}
+}
+
+// craRecordsUpTo answers every multi_last read of envoy_session_marks' records on proxy as a copy
+// that holds the stream up to seq answers it: sid's record as restored, then an end of batch at
+// seq.
+func craRecordsUpTo(t *testing.T, r *Rig, proxy *testnats.Proxy, sid string, seq uint64) *testnats.StreamAnswers {
+	t.Helper()
+	stream := "KV_" + native.MarksBucket
+	subject := "$KV." + native.MarksBucket + "." + native.MarkRecordKeyPrefix + sid
+	rec, ok := r.MarksAt(t, native.MarkRecordKeyPrefix+sid)
+	if !ok {
+		t.Fatalf("the restored record of %s is missing", sid)
+	}
+	header := fmt.Sprintf("NATS/1.0\r\nNats-Stream: %s\r\nNats-Subject: %s\r\nNats-Sequence: %d\r\nNats-Time-Stamp: %s\r\n\r\n", stream, subject, rec.Sequence, rec.Time.UTC().Format(time.RFC3339Nano))
+	return proxy.StaleStreamAnswers(t, "$JS.API.DIRECT.GET."+stream, native.FanoutFenceKey, testnats.UntilReleased, []testnats.Answer{
+		{Header: []byte(header), Data: rec.Data},
+		{Header: []byte(fmt.Sprintf("NATS/1.0 204 EOB\r\nNats-Num-Pending: 0\r\nNats-UpTo-Sequence: %d\r\n\r\n", seq))},
+	})
+}
+
+// marks-v-copy (15), CR32, fan-out's fence against a replica added after the hold: after a restore
+// of envoy_session_marks, a copy that holds the stream between the restored messages and the
+// restore's put answers the reconcile's first record reads. Pass: the reconcile's F, the sequence
+// of its fanout-fence put, refuses those answers, and it reads again until an answer reaches F;
+// marks-reconciled and the restore wake come only from such reads.
+func TestMarksVCopy15CR32(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	const sid = "ses_cr32"
+	var armed, settled atomic.Bool
+	f := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{ReconcileSettled: func(s string) {
+		if s == sid && armed.Load() {
+			settled.Store(true)
+		}
+	}}}))
+	r.AwaitMarksOn(t, f)
+	r.RegisteredContext(t, sid, 1)
+	r.MarkApplied(t, sid, 1, 1)
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
+	armed.Store(true)
+	restore := fanouttest.RestoreMarks(t, r.Ops, backup, fanouttest.RestoreMarksOptions{MarksAlone: true, Proxies: []*testnats.Proxy{f.Proxy}})
+	marks := r.StreamIdentity(t, "KV_"+native.MarksBucket)
+	gen, ok := r.MarksAt(t, native.ReconcileGenKey)
+	if !ok {
+		t.Fatalf("the restore's reconcile-gen put is missing")
+	}
+	reads := craRecordsUpTo(t, r, f.Proxy, sid, gen.Sequence-1)
+	restore.Lift()
+	testwait.Receive(t, "a record read answered short of the fence", reads.Replaced())
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if settled.Load() {
+			t.Fatalf("while every record read is short of the fence the reconcile settled %s", sid)
+		}
+		if m, ok := r.Reconciled(t); ok && m.MarksStreamID == marks {
+			t.Fatalf("while every record read is short of the fence marks-reconciled names the new identity: %+v", m)
+		}
+		for _, w := range r.RestoreWakesOf(t, nativeaccounts.RigOwner) {
+			if w.MarksRestored.StreamID == marks {
+				t.Fatalf("while every record read is short of the fence the restore wake is stored at %s", w.Time)
+			}
+		}
+	}
+	reads.Release()
+	r.AwaitMarksOn(t, f)
+	wake := craAwaitRestoreWake(t, r, nativeaccounts.RigOwner, marks)
+	if reconciled, ok := r.FanoutAt(t, native.MarksReconciledKey); !ok || !wake.Before(reconciled.Time) {
+		t.Errorf("the restore wake is stored at %s, want before marks-reconciled's write at %s (found %t)", wake, reconciled.Time, ok)
+	}
+	if !settled.Load() {
+		t.Errorf("the reconcile wrote marks-reconciled without settling %s", sid)
+	}
+}
+
+// craFollowerPage is a, a filtered STREAM.INFO page of the leader, as a follower in mid catch-up
+// answers it: naming the new leader and listing that leader among its replicas, with key's count 0.
+func craFollowerPage(a testnats.Answer, key string) testnats.Answer {
+	var info map[string]any
+	if json.Unmarshal(a.Data, &info) != nil {
+		return a
+	}
+	if state, ok := info["state"].(map[string]any); ok {
+		if subjects, ok := state["subjects"].(map[string]any); ok {
+			delete(subjects, key)
+		}
+	}
+	if cluster, ok := info["cluster"].(map[string]any); ok {
+		replicas, _ := cluster["replicas"].([]any)
+		cluster["replicas"] = append(replicas, map[string]any{"name": cluster["leader"], "current": false, "active": 0})
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		return a
+	}
+	a.Data = data
+	return a
+}
+
+// marks-v-copy (15), CR33, trace TR-R: a follower in mid catch-up answers one of fan-out's leader
+// reads, the reconcile's filtered STREAM.INFO listing of envoy_session_marks' records after a
+// repair, naming the new leader and listing that leader among its replicas, with a count of 0 for a
+// record the leader holds: one whose owner ended it after the backup and whose record and tombstone
+// fan-out removed at their keeps, the tombstone keep shortened, so the reconcile must delete it.
+// Pass: fan-out refuses the answer and reads again: the record it would have missed is deleted.
+func TestMarksVCopy15CR33(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	opts := r.FanoutOptions("fanout-a")
+	opts.Marks.TombstoneKeep = r.AtScale(t, craTombstoneKeep)
+	f := r.StartFanout(t, 0, opts)
+	r.AwaitMarksOn(t, f)
+	const gone = "ses_cr33_gone"
+	r.RegisteredContext(t, gone, 1)
+	r.MarkApplied(t, gone, 1, 1)
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
+	craOwnerEnded(t, r, gone, native.MarkEndCaseA, 1, 1)
+	craDeleted(t, r, gone)
+	r.AwaitCopy(t, "fan-out to remove "+gone+"'s tombstone at its keep", gone, func(_ native.MarkCopy, ok bool) bool { return !ok })
+
+	key := "$KV." + native.MarksBucket + "." + native.MarkRecordKeyPrefix + gone
+	var pages, followed atomic.Int32
+	follower := f.Proxy.RewriteAnswers("$JS.API.STREAM.INFO.KV_"+native.MarksBucket, "", func(a testnats.Answer) testnats.Answer {
+		if !strings.Contains(string(a.Data), `"`+key+`"`) {
+			return a
+		}
+		pages.Add(1)
+		if followed.Add(1) > 1 {
+			return a
+		}
+		return craFollowerPage(a, key)
+	})
+	t.Cleanup(follower.Release)
+	craRepairMarks(t, r, f, backup)
+	if followed.Load() == 0 {
+		t.Fatalf("no listing of envoy_session_marks named %s's record, want the follower's page to stand in for one", gone)
+	}
+	if pages.Load() < 2 {
+		t.Errorf("after the follower's page the reconcile read the listing of %s %d times, want it read again", gone, pages.Load())
+	}
+	if rec, _, ok := r.RecordAt(t, gone); ok {
+		t.Errorf("after the repair the record of %s, which the follower's page counted 0, stands: %+v, want it deleted", gone, rec)
+	}
+}
+
+// craSettleCount counts each listed session a reconcile settles (scan.MarksHooks.ReconcileSettled).
+type craSettleCount struct {
+	mu    sync.Mutex
+	count map[string]int
+}
+
+func (c *craSettleCount) settled(sid string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.count[sid]++
+}
+
+func (c *craSettleCount) of(sid string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count[sid]
+}
+
+// craLastSeqAt rewrites a STREAM.INFO answer so its state names seq as the stream's last sequence.
+func craLastSeqAt(a testnats.Answer, seq uint64) testnats.Answer {
+	var info map[string]json.RawMessage
+	if json.Unmarshal(a.Data, &info) != nil {
+		return a
+	}
+	var state map[string]json.RawMessage
+	if json.Unmarshal(info["state"], &state) != nil || state == nil {
+		return a
+	}
+	state["last_seq"] = json.RawMessage(strconv.FormatUint(seq, 10))
+	var err error
+	if info["state"], err = json.Marshal(state); err != nil {
+		return a
+	}
+	if data, err := json.Marshal(info); err == nil {
+		a.Data = data
+	}
+	return a
+}
+
+// marks-v-copy (15), CR34, a partition lists only its own keys in envoy_fanout: with two
+// partitions, each holding marked sessions' copies, a restart's reconcile lists each partition's
+// markcopy.* through the pager, one page answered with a last_seq below the partition's own last
+// acknowledged write. Pass: each partition keeps only its own sessions' keys, each session settled
+// once by its own partition, and refuses that page and reads it again.
+func TestMarksVCopy15CR34(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{Partitions: 2})
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	r.AwaitMarksOn(t, f)
+	var sids []string
+	for p := range uint32(2) {
+		for _, prefix := range []string{"ses_cr34_a", "ses_cr34_b"} {
+			sid := r.SessionIn(t, prefix, p)
+			sids = append(sids, sid)
+			r.RegisteredContext(t, sid, 1)
+			r.MarkApplied(t, sid, 1, 1)
+		}
+	}
+	f.Stop(t)
+
+	counts := &craSettleCount{count: map[string]int{}}
+	var pages, lowered atomic.Int32
+	listing := `"subjects_filter":"$KV.` + native.FanoutBucket + `.` + native.MarkCopyKeyPrefix
+	f = r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{ReconcileSettled: counts.settled}}), func(p *testnats.Proxy) {
+		p.RewriteAnswers("$JS.API.STREAM.INFO.KV_"+native.FanoutBucket, listing, func(a testnats.Answer) testnats.Answer {
+			pages.Add(1)
+			if lowered.Add(1) > 1 {
+				return a
+			}
+			return craLastSeqAt(a, 1)
+		})
+	})
+	r.AwaitMarksOn(t, f)
+	for _, sid := range sids {
+		testwait.Until(t, "the restart's reconcile to settle "+sid, func() (int, bool) {
+			n := counts.of(sid)
+			return n, n > 0
+		})
+	}
+	testwait.Span(t, time.Second, "a second settle of any session to be counted")
+	for _, sid := range sids {
+		if n := counts.of(sid); n != 1 {
+			t.Errorf("the restart's reconcile settled %s %d times, want once, by its own partition", sid, n)
+		}
+	}
+	if pages.Load() < 3 {
+		t.Errorf("the two partitions' listings read %d pages, want the page below the partition's own write read again", pages.Load())
+	}
+}
+
+// marks-v-copy (15), CR35, the no-head fence across a restore of envoy_context_records: with
+// fan-out running, envoy_context_records is restored from a backup older than registrations fan-out
+// has read; then a session with no context is marked. Pass: fan-out drops its held revision with
+// the old identity, fences the no-head listing at a leader STREAM.INFO read first, and refuses the
+// mark not_owner once the leader confirms no live head, without waiting for the new log to pass the
+// old revision.
+func TestMarksVCopy15CR35(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	r.AwaitMarksOn(t, f)
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.ContextRecordsBucket)
+	for _, sid := range []string{"ses_cr35_after_1", "ses_cr35_after_2", "ses_cr35_after_3"} {
+		r.RegisteredContext(t, sid, 1)
+	}
+	identity := id.New()
+	fanouttest.RestoreBucket(t, r.Ops, native.ContextRecordsBucket, backup, r.partitions, identity, "restore-"+native.ContextRecordsBucket+"-"+identity)
+	const sid = "ses_cr35_no_context"
+	listings := WatchAnswers(t, f.Proxy, "$JS.API.STREAM.INFO."+store.ContextRecordsStream, native.ContextHeadKeyToken+"."+sid+".")
+	start := time.Now()
+	answer, _, _ := r.MarkAnswered(t, sid, 1, 1)
+	if answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalNotOwner {
+		t.Fatalf("the mark of a session with no context is answered %+v, want refused: not_owner", answer.MarkAnswer)
+	}
+	if took := answer.Time.Sub(start); took > 15*time.Second {
+		t.Errorf("the mark was refused %s after it was stored, want at once, not after the new log passes the old revision", took)
+	}
+	if ls := listings.Answers(); len(ls) == 0 || ls[0].At.After(answer.Time) {
+		t.Errorf("the no-head listing of %s answered %d times before the refusal at %s, want a leader STREAM.INFO read first", sid, len(ls), answer.Time)
+	}
+}
+
+// craBatch is the batch a case sets so its own mail fills part (2)'s batch bound.
+const craBatch = 4
+
+// marks-v-copy (15), CR36, a mark decided before the gate outlives the batch bound: as
+// marks-v-copy (7), a repair of envoy_session_marks shuts the gate, here held shut at the
+// reconcile's markcopy.* listing, while a mark decided before the gate has a record write the store
+// holds past the checkpoint batch bound, the batch at 4 and the authority pass an hour apart so the
+// case's own mail fills the window. Pass: the checkpoint advances below that mark's source until
+// the bound; there the mark is settled with no answer and the checkpoint passes it; the owner's retry
+// of the same N decides it once the gate opens.
+func TestMarksVCopy15CR36(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	ctx := testnats.Context(t)
+	writes := fanouttest.NewMarkHooks()
+	var gating atomic.Bool
+	listing := NewSessionGate("listing")
+	opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Writes: writes, Marks: scan.MarksHooks{BeforeMarkcopyListing: func() {
+		if gating.Load() {
+			listing.Wait("listing")
+		}
+	}}})
+	opts.Settings.Batch = craBatch
+	opts.AuthorityPassEvery = time.Hour
+	f := r.StartFanout(t, 0, opts)
+	t.Cleanup(listing.Release)
+	r.AwaitMarksOn(t, f)
+	const sid, other = "ses_cr36", "ses_cr36_other"
+	r.RegisteredContext(t, sid, 1)
+	o := r.RegisteredContext(t, other, 1)
+	status, err := r.Ops.Leader(bus.Stream).StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	r.AwaitCheckpointPast(t, 0, status.LastSequence)
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
+
+	put := writes.HoldRecordWrite(sid)
+	t.Cleanup(put.Release)
+	id, at := r.Mark(t, sid, 1, 1)
+	testwait.Receive(t, "the mark's record put to be held", put.Held())
+	gating.Store(true)
+	fanouttest.RestoreMarks(t, r.Ops, backup, fanouttest.RestoreMarksOptions{MarksAlone: true, Proxies: []*testnats.Proxy{f.Proxy}}).Lift()
+	testwait.Receive(t, "the reconcile under the new identity to reach its markcopy.* listing", listing.Reached("listing"))
+	testwait.Until(t, "the new identity's gate to shut", func() (scan.GateAnswer, bool) {
+		answer := f.Owner(0).MarksGate().MarksOn(ctx)
+		return answer, !craGateOn(answer)
+	})
+	mail := func() uint64 {
+		t.Helper()
+		seq, err := r.Senders.Daemon(ctx, other, []byte(`{"test":"a source in the window"}`))
+		if err != nil {
+			t.Fatalf("store %s's message: %v", other, err)
+		}
+		return seq
+	}
+	for range craBatch - 2 {
+		mail()
+	}
+	testwait.Until(t, "the window's sources copied while the mark's write is held", func() (int, bool) {
+		n := len(r.Copies(t, o))
+		return n, n >= craBatch-2
+	})
+	for deadline := time.Now().Add(1500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if got := r.Checkpoint(t, 0); got >= at {
+			t.Fatalf("with the window short of the batch bound the checkpoint is at %d, at or past the mark's source %d", got, at)
+		}
+	}
+	r.AwaitCheckpointPast(t, 0, mail())
+	put.Release()
+	testwait.Span(t, 2*time.Second, "an answer to the mark the batch bound settled to reach the owner's lane")
+	if answers := r.AnswersTo(t, sid, id); len(answers) > 0 {
+		t.Errorf("the mark the batch bound settled under the shut gate is answered %+v, want no answer", answers)
+	}
+	retry, _ := r.Mark(t, sid, 1, 1)
+	testwait.Span(t, time.Second, "an answer to the retry under the shut gate to reach the owner's lane")
+	if answers := r.AnswersTo(t, sid, retry); len(answers) > 0 {
+		t.Errorf("the owner's retry while the gate is shut is answered %+v, want no answer", answers)
+	}
+	listing.Release()
+	r.AwaitMarksOn(t, f)
+	answer, _, _ := r.MarkAnswered(t, sid, 1, 1)
+	if answer.Applied == nil {
+		t.Fatalf("once the gate opened the owner's retry of N 1 is answered %+v, want applied", answer.MarkAnswer)
+	}
+	r.AwaitRecordOf(t, "the retry's record", sid, func(rec native.MarkRecord, ok bool) bool { return ok && rec.N == 1 })
 }

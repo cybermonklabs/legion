@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -575,23 +576,29 @@ func (s *Signals) Of(sid string) <-chan struct{} { return s.of(sid) }
 // UnreadableKeys has a partition's marks store (scan.MarksHooks.MarkStore, Wrap) answer the reads
 // of the keys it names as keys the stream lists and cannot read (store.ErrKeyUnavailable), each
 // until the test lets it read: keys of envoy_fanout (a markcopy.<sid>, marks-identity, wake-key)
-// and of envoy_session_marks (fanout-identity, ends-identity), and the records of sessions.
+// and of envoy_session_marks (fanout-identity, ends-identity), each while it holds a value, and the
+// records of sessions.
 type UnreadableKeys struct {
 	mu      sync.Mutex
-	keys    map[string]bool
+	keys    map[string]uint64
 	records map[string]bool
+	reads   map[string][]time.Time
 }
 
 // NewUnreadableKeys names no key yet.
 func NewUnreadableKeys() *UnreadableKeys {
-	return &UnreadableKeys{keys: map[string]bool{}, records: map[string]bool{}}
+	return &UnreadableKeys{keys: map[string]uint64{}, records: map[string]bool{}, reads: map[string][]time.Time{}}
 }
 
-// Key makes key, of envoy_fanout or envoy_session_marks, unreadable.
-func (u *UnreadableKeys) Key(key string) {
+// Key makes key, of envoy_fanout or envoy_session_marks, unreadable while it holds any value.
+func (u *UnreadableKeys) Key(key string) { u.KeyAt(key, 0) }
+
+// KeyAt makes key unreadable while it holds its value at revision, any value where revision is 0:
+// a later write of the key, or its purge, reads as the stream holds it.
+func (u *UnreadableKeys) KeyAt(key string, revision uint64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.keys[key] = true
+	u.keys[key] = revision
 }
 
 // Record makes sid's record unreadable.
@@ -609,13 +616,23 @@ func (u *UnreadableKeys) LetRead(key, sid string) {
 	delete(u.records, sid)
 }
 
-func (u *UnreadableKeys) keyUnreadable(key string) error {
+// Reads are the times a read of key was answered unreadable, in order.
+func (u *UnreadableKeys) Reads(key string) []time.Time {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.keys[key] {
-		return fmt.Errorf("%w: the test reads %s as listed and unreadable", store.ErrKeyUnavailable, key)
+	return append([]time.Time(nil), u.reads[key]...)
+}
+
+// refused answers read, a read of key, unreadable where the test makes it so, and counts it.
+func (u *UnreadableKeys) refused(key string, read store.FanoutKey) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	revision, ok := u.keys[key]
+	if !ok || !read.Found || revision != 0 && read.Revision != revision {
+		return nil
 	}
-	return nil
+	u.reads[key] = append(u.reads[key], time.Now())
+	return fmt.Errorf("%w: the test reads %s as listed and unreadable", store.ErrKeyUnavailable, key)
 }
 
 func (u *UnreadableKeys) recordUnreadable(sid string) bool {
@@ -635,17 +652,25 @@ type unreadableStore struct {
 }
 
 func (s unreadableStore) ReadFanoutKey(ctx context.Context, key string) (store.FanoutKey, error) {
-	if err := s.u.keyUnreadable(key); err != nil {
+	read, err := s.MarkStore.ReadFanoutKey(ctx, key)
+	if err != nil {
+		return read, err
+	}
+	if err := s.u.refused(key, read); err != nil {
 		return store.FanoutKey{}, err
 	}
-	return s.MarkStore.ReadFanoutKey(ctx, key)
+	return read, nil
 }
 
 func (s unreadableStore) ReadMarksKey(ctx context.Context, key string) (store.FanoutKey, error) {
-	if err := s.u.keyUnreadable(key); err != nil {
+	read, err := s.MarkStore.ReadMarksKey(ctx, key)
+	if err != nil {
+		return read, err
+	}
+	if err := s.u.refused(key, read); err != nil {
 		return store.FanoutKey{}, err
 	}
-	return s.MarkStore.ReadMarksKey(ctx, key)
+	return read, nil
 }
 
 func (s unreadableStore) Record(ctx context.Context, sid string) (store.Record, error) {
@@ -858,4 +883,64 @@ func (r *Rig) RaiseMarksLimit(t *testing.T, bytes int64) {
 	if _, err := js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatalf("raise %s's byte limit to %d: %v", stream, bytes, err)
 	}
+}
+
+// KeyWrite is one write a KeyWatch saw: bucket/key, the stored time, the value and the headers.
+type KeyWrite struct {
+	Key    string
+	At     time.Time
+	Data   []byte
+	Header natsgo.Header
+}
+
+// KeyWatch keeps the writes of the keys a test watches (Rig.WatchKeys), as their streams store them.
+type KeyWatch struct {
+	mu     sync.Mutex
+	writes []KeyWrite
+}
+
+// WatchKeys watches keys of bucket from now on into kw, through an ordered consumer of the bucket's
+// stream as the operator of its account, until the test ends; ">" watches every key.
+func (r *Rig) WatchKeys(t *testing.T, kw *KeyWatch, bucket string, keys ...string) {
+	t.Helper()
+	stream := "KV_" + bucket
+	var filters []string
+	for _, k := range keys {
+		filters = append(filters, "$KV."+bucket+"."+k)
+	}
+	c, err := r.Ops.JetStream(stream).OrderedConsumer(testnats.Context(t), stream, jetstream.OrderedConsumerConfig{FilterSubjects: filters, DeliverPolicy: jetstream.DeliverNewPolicy})
+	if err != nil {
+		t.Fatalf("watch %v of %s: %v", keys, bucket, err)
+	}
+	cc, err := c.Consume(func(msg jetstream.Msg) {
+		meta, err := msg.Metadata()
+		if err != nil {
+			return
+		}
+		kw.mu.Lock()
+		defer kw.mu.Unlock()
+		kw.writes = append(kw.writes, KeyWrite{Key: bucket + "/" + strings.TrimPrefix(msg.Subject(), "$KV."+bucket+"."), At: meta.Timestamp, Data: msg.Data(), Header: msg.Headers()})
+	})
+	if err != nil {
+		t.Fatalf("consume the watch of %s: %v", bucket, err)
+	}
+	t.Cleanup(cc.Stop)
+}
+
+// Seen are the writes kw saw, in their stored order.
+func (kw *KeyWatch) Seen() []KeyWrite {
+	kw.mu.Lock()
+	defer kw.mu.Unlock()
+	out := append([]KeyWrite(nil), kw.writes...)
+	slices.SortStableFunc(out, func(a, b KeyWrite) int { return a.At.Compare(b.At) })
+	return out
+}
+
+// Keys are the bucket/key of each write kw saw, in their stored order.
+func (kw *KeyWatch) Keys() []string {
+	var out []string
+	for _, w := range kw.Seen() {
+		out = append(out, w.Key)
+	}
+	return out
 }
