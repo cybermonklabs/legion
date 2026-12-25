@@ -43,7 +43,7 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 ## Proof commands and Bazel tests
 
 [Running end-to-end proofs](./running-proofs.md) has the build-cluster and local commands.
-The entry scripts that [`lib/proofs.bzl`](./lib/proofs.md#libproofsbzl) lists also run as Bazel tests on declared inputs.
+The entry scripts that [`lib/proofs.bzl`](../lib/proofs.bzl) lists also run as Bazel tests on declared inputs; see [its page](./lib/proofs.md#libproofsbzl).
 
 ## Running the proofs
 
