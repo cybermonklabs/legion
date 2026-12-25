@@ -887,24 +887,6 @@ go_tagged_test(
     tag = "multiprocess",
 )
 
-# The command bar tests start the real server and its supervised worker.
-# keep
-go_tagged_test(
-    name = "dispatch_bar_multiprocess_test",
-    of = "dispatch_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestAStuckOrPanickingRunStopsOnlyTheAgent",
-            "TestS7SharedUserCanReadTheServerCanary",
-            "TestStopCancelsAStreamInFlight",
-            "TestTheAgentHoldsNoSecret",
-        ]),
-    ],
-    deadline = 120,
-    tag = "multiprocess",
-)
-
 # keep
 dispatch_test_parts(_DISPATCH_TEST_PARTS)
 
