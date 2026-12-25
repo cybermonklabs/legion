@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	session "github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,7 +24,7 @@ func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID strin
 // If this test fails because it is brittle, delete it.
 func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	t.Parallel()
-	client := session.GivenUpClient(t)
+	client := session.SetupNATS(t, bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())), bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())))
 	sessions := session.GivenUpRegistry(t, client)
 	if err := sessions.Put("ses_recorded", session.SessionEntry{MachineID: "test-machine", Dir: "/test"}); err != nil {
 		t.Fatalf("register ses_recorded: %v", err)
