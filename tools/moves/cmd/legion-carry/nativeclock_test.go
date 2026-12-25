@@ -331,13 +331,15 @@ func nativeClockRequireNoDownload(t *testing.T, cache string, cached []string) {
 
 // Without each input, NativeClockCarry fails naming it.
 func TestNativeClockPrerequisites(t *testing.T) {
-	declared := func(kv string) bool {
+	// Under a shard, the shard's variables would shard the child too, and its shard may not hold
+	// TestNativeClockCarry.
+	dropped := func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return name == "TEST_SRCDIR" || slices.ContainsFunc(nativeClockInputs, func(input struct{ name, variable string }) bool { return input.variable == name })
+		return slices.Contains([]string{"TEST_SRCDIR", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"}, name) || slices.ContainsFunc(nativeClockInputs, func(input struct{ name, variable string }) bool { return input.variable == name })
 	}
 	for _, input := range nativeClockInputs {
 		cmd := exec.Command(os.Args[0], "-test.run", "^TestNativeClockCarry$", "-test.v")
-		cmd.Env = append(slices.DeleteFunc(os.Environ(), declared), "TEST_SRCDIR="+t.TempDir(), nativeClockControl+"=1", nativeClockCarriedOut+"=carried.tar", nativeClockResultsOut+"=results.json")
+		cmd.Env = append(slices.DeleteFunc(os.Environ(), dropped), "TEST_SRCDIR="+t.TempDir(), nativeClockControl+"=1", nativeClockCarriedOut+"=carried.tar", nativeClockResultsOut+"=results.json")
 		for _, other := range nativeClockInputs {
 			if other != input {
 				cmd.Env = append(cmd.Env, other.variable+"=present")
