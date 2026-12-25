@@ -1,2 +1,0 @@
-# The root .gitignore's *.log would drop the test.log reports that the bep tests read.
-!*.log

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 )
 
-// A context canceled before Submit must never call Open, even when a queue place is immediately
-// available and both select cases are ready.
 func TestCanceledSubmitNeverOpensTask(t *testing.T) {
 	t.Parallel()
 	e := newEngine(t, engine.Config{Workers: 1, QueueBound: 1})

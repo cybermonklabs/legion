@@ -744,7 +744,8 @@ func attestSequences() []sequence {
 					Report: implBody, Session: "s-impl-a", Completed: 300}
 				s.MovedAt = 300
 				s.Tasks[0].State, s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = TaskPassed, "a2", "a2"
-				s.Tasks[2].Wait, s.Tasks[2].Pass, s.Tasks[2].JoinAttempt = WaitJoin, 1, 2
+				s.Tasks[2].Wait, s.Tasks[2].Pass, s.Tasks[2].JoinAttempt = "", 1, 2
+				s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "", []Input{{Key: "a", Head: "a2"}, {Key: "b", Head: "b1"}}
 				s.Rows[1] = Row{Task: "c", Place: 1, Role: Tester, Claim: cTester, Verdict: VerdictFail, Completed: 200}
 				s.Owed = nil
 				s.LastEffect = 8
@@ -753,8 +754,11 @@ func attestSequences() []sequence {
 				finished(5, "a", 1, Implementer, Implementing, "implemented", ""),
 				stepEnd(6, StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, Result: ResultPassed, Record: "rec-a", Commit: "a2"}),
 				{ID: 7, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 1, Entry: 3}},
-				{ID: 8, Kind: EffectJoin, Join: Join{Task: "c", Attempt: 2, Role: Tester, Place: 1, Phase: Testing, From: Testing,
-					Reason: "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."}},
+				{ID: 8, Kind: EffectStartCarriedTask, CarriedTask: "c", RestartFrom: Testing,
+					RestartReason: "Check that the recorded pull request's head contains every pinned input commit. " +
+						"If the pull request or any input commit is missing, ask the architect to have the built-in `implementer` prepare the pull request. " +
+						"Ask the architect to add that step if the plan lacks it. " +
+						"Do not change the branch."},
 			}}},
 		},
 	}

@@ -9,7 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/processes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/oplimit",
@@ -33,6 +33,7 @@ go_test(
         "register_rollback_cancellation_test.go",
         "register_stop_mid_statement_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/processes/processes_test.tsv",
     data = [
         "//packages/envoy/scripts:excerpt-writes.sh",  # keep
     ],
@@ -41,15 +42,14 @@ go_test(
     services = ["postgres"],
     tools = ["postgresql"],  # keep
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

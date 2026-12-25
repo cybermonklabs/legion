@@ -15,6 +15,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
@@ -52,6 +53,27 @@ func (g *rig) awaitReadyGuests(n int, not ...types.UID) []*sandbox {
 		return len(ready) >= n
 	})
 	return ready
+}
+
+func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
+	t.Parallel()
+	installs := &slotOwnerInstallations{owners: map[appauth.AppRole][]string{
+		appauth.Implement: {"sjawhar"}, appauth.Review: {"acme", "sjawhar"},
+	}}
+	g := newWarmRig(t, 1, slotOwnerRig(installs))
+	warm := g.awaitReadyGuests(1)[0]
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	if loc.Sandbox.Name != warm.Name {
+		t.Fatalf("started in %s, want adopted pod %s", loc.Sandbox.Name, warm.Name)
+	}
+	frames := g.adoptionsOf(warm.Name)
+	if len(frames) == 0 || len(frames[len(frames)-1].Roles[string(spec.Role)].GH) == 0 {
+		t.Fatal("the adopted pod received no GitHub files for its tester slot")
+	}
+	if got, want := startedGitHubOwners(t, g, spec.Claim, spec.Role), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
+		t.Errorf("adopted pod start names %q, want %q", got, want)
+	}
 }
 
 // A new issue of a repository with a warm pool takes a ready warm pod rather than making a pod of

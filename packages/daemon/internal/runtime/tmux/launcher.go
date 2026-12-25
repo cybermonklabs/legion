@@ -15,9 +15,6 @@ type Launcher interface {
 	SessionsDir(spec runtime.SpawnSpec, host Host, env map[string]string, workDir string) (string, error)
 }
 
-// (paneuser.ModesFor). Session is the Oh My Pi session a fresh launch starts under
-// (`--session-id`), which the runtime chose to register at the secrets broker before the pane
-// opens (newPaneIdentity); "" lets Oh My Pi choose its own, and the Claude Code launch reads none.
 type Host struct {
 	StateDir, Legion string
 	Modes            paneuser.Modes
@@ -33,8 +30,6 @@ type ompLauncher struct {
 	invocation string
 }
 
-// Launch is innerCommand on promptFile, under host's Session where it names one. An Oh My Pi pane
-// carries one pair of its own, and only when
 func (l ompLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (string, []string, error) {
 	var pairs []string
 	if spec.ResumeSessionFile != "" {

@@ -61,10 +61,6 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	return *read
 }
 
-//   - the tick and stalled-tree measure use unpromptedPhaseWorker to classify each step's worker;
-//
-// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). The test
-// checks which step each reader selects, not the task text composed for the selected step.
 func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"
