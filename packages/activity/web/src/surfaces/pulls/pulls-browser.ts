@@ -83,6 +83,19 @@ async function row(key: string) {
 
 const columns = () =>
   evaluate(`[...document.querySelectorAll('${table} thead th')].map(th => th.dataset.column)`);
+const behindLine = () =>
+  evaluate(`(() => {
+    const line = document.querySelector('main [data-behind]');
+    return line && { count: line.dataset.behind, since: line.dataset.since, shown: line.getClientRects().length > 0 };
+  })()`);
+const behindRows = () =>
+  evaluate(
+    `[...document.querySelectorAll('${table} tbody tr')].filter(tr => tr.querySelector('[data-row-behind]')).map(tr => tr.dataset.pull)`
+  );
+const behindHeader = () =>
+  evaluate(
+    `document.querySelector('${inspector} [data-behind-since]')?.textContent.replace(/\\s+/g, ' ') ?? null`
+  );
 const dashes = () =>
   evaluate(`document.querySelector('main [data-dashes]')?.dataset.dashes ?? null`);
 const detailUnits = () =>
@@ -140,8 +153,9 @@ await servePulls(async (api) => {
     await laptop(api);
     await browser("set", "viewport", "390", "844");
     await phone();
+    await behind(api);
     console.log(
-      "PASS /pulls at 1280x800 and 390x844 over the real routes: census, counts and attention from the records, sort with nulls last, filters, search, cutoff on both sides of a receipt, findings view first, unknown workflow state, dismissal, dashes, rows with no GitHub record, absent sources, pages, virtual rows, deep link, history, focus, scope reset, data change, experiments, layout"
+      "PASS /pulls at 1280x800 and 390x844 over the real routes: census, counts and attention from the records, sort with nulls last, filters, search, cutoff on both sides of a receipt, findings view first, pull requests behind in the list and in the opened one, unknown workflow state, dismissal, dashes, rows with no GitHub record, absent sources, pages, virtual rows, deep link, history, focus, scope reset, data change, experiments, layout"
     );
   } catch (error) {
     await screenshot("failure.png");
@@ -214,6 +228,7 @@ async function laptop(api: PullsServer) {
     { seconds: false, title: true },
     "A list time shows the minute and keeps the full time in its title"
   );
+  assert.equal(await behindLine(), null, "No pull request is behind, so no line says so");
   await checkLayout(1280);
   await screenshot("pulls-desktop-list.png");
   await openList("project=DEMO&hours=168", 55);
@@ -565,6 +580,66 @@ async function phone() {
   await firstRowWithinHalf(false);
   await checkLayout(390);
   await screenshot("pulls-phone-absent.png");
+}
+
+/** Runs last: a pull request marked behind stays in the read model for the rest of the run. */
+async function behind(api: PullsServer) {
+  api.markBehind(7, "2026-12-23T20:05:00.000Z");
+  const expected = { count: "1", since: "2026-12-23T20:05:00.000Z", shown: true };
+  await openList(`root=DEMO-1&${window(day)}`, 4);
+  assert.deepEqual(
+    await behindLine(),
+    expected,
+    "The phone names the behind pull requests above the table"
+  );
+  assert.deepEqual(
+    await behindRows(),
+    [pull(7)],
+    "Only the behind pull request's row says that its counts are older than its last change"
+  );
+  await firstRowWithinHalf(false);
+  await checkLayout(390);
+  await screenshot("pulls-phone-behind.png");
+  await browser("click", `${table} tr[data-pull="${pull(7)}"] a`);
+  await viewIs("findings");
+  assert.equal(
+    await behindHeader(),
+    "Changed since 20:05 UTC, updated soon",
+    "The opened behind pull request names the minute of its change"
+  );
+  await checkLayout(390);
+  await screenshot("pulls-phone-behind-detail.png");
+  await click("Back to pull requests");
+  await until(detailClosed);
+  await browser("click", `${table} tr[data-pull="${pull(10)}"] a`);
+  await viewIs("findings");
+  assert.equal(
+    await behindHeader(),
+    null,
+    "A pull request that is not behind says nothing in its header"
+  );
+  await click("Back to pull requests");
+  await until(detailClosed);
+  await openList(`root=DEMO-3&${window(day)}`, 2);
+  assert.equal(
+    await behindLine(),
+    null,
+    "#7 has no credit under DEMO-3, so nothing there is behind"
+  );
+  assert.deepEqual(await behindRows(), [], "No row under DEMO-3 says that it is behind");
+  await browser("set", "viewport", "1280", "800");
+  await openList(`root=DEMO-1&${window(day)}`, 4);
+  assert.deepEqual(
+    await behindLine(),
+    expected,
+    "The laptop names the behind pull requests above the table"
+  );
+  assert.deepEqual(await behindRows(), [pull(7)]);
+  await browser("click", `${table} tr[data-pull="${pull(7)}"] a`);
+  await viewIs("findings");
+  assert.equal(await behindHeader(), "Changed since 20:05 UTC, updated soon");
+  await checkLayout(1280);
+  await screenshot("pulls-desktop-behind.png");
 }
 
 function rowKeys() {

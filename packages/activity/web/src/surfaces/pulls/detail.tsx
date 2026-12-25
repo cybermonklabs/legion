@@ -18,6 +18,7 @@ import { activityPageOptions } from "../../pages";
 import { LoadError } from "../../receipt";
 import type { PullTarget } from "./page";
 import {
+  BehindSince,
   CutoffLine,
   countText,
   eventTone,
@@ -266,6 +267,11 @@ export function PullDetail({
             {pull.updatedAt && (
               <span>
                 Updated <UtcTime value={pull.updatedAt} />
+              </span>
+            )}
+            {pull.behind && detail?.behind && (
+              <span className="font-semibold text-text">
+                <BehindSince since={detail.behind.since} />
               </span>
             )}
           </p>

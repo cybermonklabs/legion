@@ -4,7 +4,7 @@ import { type Coverage, pageSize } from "../../../shared/contract";
 import { HttpError } from "../../http";
 import { type Bindings, iso, type SelectionRead, staleGeneration } from "../../selection";
 import { pullRepoSchema } from "./contract";
-import { issuesOf, type PullAt, pulledCut, pullsAt, pullsCoverage } from "./read";
+import { behindIn, issuesOf, type PullAt, pulledCut, pullsAt, pullsCoverage } from "./read";
 import { holdsSql, type PreparedHold } from "./schema";
 import { unitUrl } from "./units";
 
@@ -20,6 +20,7 @@ export type PullHold = {
   receivedAt: string;
   url: string;
 };
+/** A pull request behind (`behind`) changed after its rows were prepared, and no refresh has read it again. */
 export type OpenPull = {
   repo: string;
   number: number;
@@ -30,6 +31,7 @@ export type OpenPull = {
   updatedAt: string | null;
   url: string;
   hold: PullHold | null;
+  behind: boolean;
 };
 export type MergedPull = {
   repo: string;
@@ -38,6 +40,7 @@ export type MergedPull = {
   issueKeys: string[];
   mergedAt: string;
   url: string;
+  behind: boolean;
 };
 export type PullHolds = {
   open: {
@@ -49,6 +52,11 @@ export type PullHolds = {
     unknown: number;
   };
   merged: { rows: MergedPull[]; next: string | null; total: number };
+  /**
+   * The credited pull requests of the selection that are behind, with the earliest change among
+   * them, or null when none is. Their hold, state and decision are those of their kept rows.
+   */
+  behind: { count: number; since: string } | null;
   /** The Pulls coverage rows that the `/api/pulls` receipt adds. */
   coverage: Coverage[];
 };
@@ -228,6 +236,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
     mergedAfter === undefined
       ? null
       : continuation(mergedAfter, mergedPosition, generation, selection("merged"));
+  const behind = behindIn(db, read);
   const atCutoff = pullsAt(db, read, observedAt, { merged: true });
   const open = atCutoff.filter((pull) => pull.state === "open" || pull.state === "draft");
   const moved = holdsAt(
@@ -300,6 +309,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
           issueKeys: JSON.parse(openIssues[index] ?? "[]") as string[],
           updatedAt: pull.updated === null ? null : iso(pull.updated),
           url: pullUrl(pull.repo, pull.number),
+          behind: behind.keys.has(`${pull.repo}#${pull.number}`),
           hold:
             hold === null
               ? null
@@ -337,11 +347,13 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
           issueKeys: JSON.parse(mergedIssues[index] ?? "[]") as string[],
           mergedAt: iso(pull.mergedAt as number),
           url: pullUrl(pull.repo, pull.number),
+          behind: behind.keys.has(`${pull.repo}#${pull.number}`),
         })
       ),
       next: mergedPage.length > size && lastMerged ? token("merged", lastMerged.position) : null,
       total: mergedRows.length,
     },
+    behind: behind.summary,
     coverage: pullsCoverage(db, read, observedAt, cut, atCutoff),
   };
 }

@@ -4,10 +4,10 @@ import { readFailureCause } from "../../model/surface-steps";
 import { pullsDetailSchema, pullsListSchema } from "./contract";
 import { routes } from "./index";
 import { decode, queries } from "./source";
-import { replayStates } from "./sql-fixture";
+import { historyFills, replayStates } from "./sql-fixture";
 import {
   at,
-  fillPullsPerRead,
+  fillSizes,
   freshSteps,
   historyCut,
   incrementalCases,
@@ -562,43 +562,91 @@ describe("the surface step contract", () => {
     expect(published).toEqual({ repaired: true, tables: await fresh(name) });
   });
 
-  test("a fill larger than one budget completes over several refreshes, newest receipts first", async () => {
-    const name = "a fill over two refreshes";
-    const steps: readonly Step[] = storageSequences[name];
+  const historyRows = () => {
     const rows = storageStates.history?.();
     if (!rows) throw new Error("No history state.");
-    const credited = new Set(rows.credits.map(({ number }) => number));
-    const receivedSince = (time: number) => [
-      ...new Set(
-        [
-          ...rows.deliveries.filter((row) => row.received >= time).map(({ number }) => number),
-          ...rows.runs.filter((row) => row.received >= time).flatMap(({ pulls }) => pulls),
-        ].filter((number) => credited.has(number))
-      ),
-    ];
-    const writer = pullsWriter(states, undefined, { pullsPerRead: fillPullsPerRead });
-    try {
-      const [first, second] = steps;
-      if (!first || !second) throw new Error("The sequence has two steps.");
-      await writer.publish(first);
-      const completeFrom = writer.kept()?.completeFrom ?? null;
-      if (completeFrom === null) throw new Error("The first refresh completed the fill.");
-      expect(completeFrom % 86_400_000).toBe(0);
-      const firstLoad = loadedPulls(writer.db);
-      expect(firstLoad.size).toBeLessThan(credited.size);
-      expect(receivedSince(completeFrom).filter((number) => !firstLoad.has(number))).toEqual([]);
-      expect(hasReview(writer.db, 26, "6026")).toBe(false);
-      await writer.publish(second);
-      expect(writer.kept()?.completeFrom).toBeNull();
-      expect(loadedPulls(writer.db)).toEqual(credited);
-      expect(hasReview(writer.db, 26, "6026")).toBe(true);
-      expect(pullsTables(writer.db)).toEqual(await fresh(name));
-    } finally {
-      await writer.close();
-    }
+    const credited = [...new Set(rows.credits.map(({ number }) => number))].sort((a, b) => a - b);
+    const receivedSince = (time: number) =>
+      [
+        ...new Set(
+          [
+            ...rows.deliveries.filter((row) => row.received >= time).map(({ number }) => number),
+            ...rows.runs.filter((row) => row.received >= time).flatMap(({ pulls }) => pulls),
+            ...rows.jobs
+              .filter((job) => job.received >= time)
+              .flatMap(
+                (job) =>
+                  rows.runs.find((row) => row.run === job.run && row.attempt === job.attempt)
+                    ?.pulls ?? []
+              ),
+          ].filter((number) => credited.includes(number))
+        ),
+      ].sort((a, b) => a - b);
+    return { credited, receivedSince };
+  };
+
+  test("a fill larger than one part completes through history parts in the writer's wait", async () => {
+    const { credited } = historyRows();
+    const filled = await historyFills.parts(states);
+    expect(filled.before).toEqual({ completeFrom: expect.any(Number), loaded: [] });
+    expect(filled.parts).toBeGreaterThanOrEqual(3);
+    const parts = filled.loads.slice(1).map((loaded, index) => loaded - (filled.loads[index] ?? 0));
+    expect(parts.every((pulls) => pulls >= 1 && pulls <= fillSizes.historyPulls)).toBe(true);
+    expect(parts.slice(0, -1).some((pulls) => pulls < fillSizes.historyPulls)).toBe(true);
+    expect(filled.after).toEqual({ completeFrom: null, loaded: credited });
+    expect(filled.tables).toEqual(await fresh("a fill in history parts"));
   });
 
-  test("new credits join the budgeted fill, after the loaded pull requests that changed", async () => {
+  test("a history part loads the newest receipts first, and a refresh during the fill keeps its checkpoint", async () => {
+    const { credited, receivedSince } = historyRows();
+    const filled = await historyFills.keeps(states);
+    const checkpoint = filled.part.completeFrom;
+    if (checkpoint === null) throw new Error("One part completed the fill.");
+    expect(filled.part.loaded.length).toBeGreaterThan(0);
+    expect(filled.part.loaded.length).toBeLessThan(credited.length);
+    expect(
+      receivedSince(checkpoint).filter((number) => !filled.part.loaded.includes(number))
+    ).toEqual([]);
+    expect(filled.refreshed).toBe(checkpoint);
+    expect(filled.after).toBeNull();
+    expect(filled.tables).toEqual(await fresh("new credits beyond one budget"));
+  });
+
+  test("a list read in the generation a history part extended shows the rows it loaded", async () => {
+    const { credited } = historyRows();
+    const read = await historyFills.reread(states);
+    expect(read.before).toEqual(credited.map(() => "not_loaded"));
+    expect(read.after).not.toContain("not_loaded");
+  });
+
+  test("a list's next page asked for after a history part moved the checkpoint is stale", async () => {
+    const paged = await historyFills.cursor(states);
+    expect(paged).toEqual({
+      next: 409,
+      body: expect.objectContaining({
+        error: expect.objectContaining({ code: "stale_generation" }),
+      }),
+    });
+  });
+
+  test("a refresh after history passed the window start keeps the fill going until every pull request is loaded", async () => {
+    const { credited } = historyRows();
+    const filled = await historyFills.pastWindow(states);
+    expect(filled.part.completeFrom).toBeLessThan(historyCut.from);
+    expect(filled.part.loaded.length).toBe(credited.length - 1);
+    expect(filled.refreshed.completeFrom).toBeGreaterThan(historyCut.from);
+    expect(filled.refreshed.loaded).toEqual(filled.part.loaded);
+    expect(filled.after).toEqual({ completeFrom: null, loaded: credited });
+  });
+
+  test("a history part the store refuses loses nothing, and the next wait completes the fill", async () => {
+    const filled = await historyFills.refused(states);
+    expect(filled.failed).toEqual(filled.before);
+    expect(filled.after).toBeNull();
+    expect(filled.tables).toEqual(await fresh("a fill in history parts"));
+  });
+
+  test("new credits wait for the history fill, after a refresh reads the loaded pull requests that changed", async () => {
     const name = "new credits beyond one budget";
     const added = Array.from({ length: 15 }, (_, index) => 40 + index);
     const published = await publishSteps(
@@ -610,8 +658,7 @@ describe("the surface step contract", () => {
         return {
           changedReadFirst: hasReview(writer.db, 21, "8121"),
           partial: writer.kept()?.completeFrom !== null,
-          someLoaded: waiting.length < added.length,
-          someWaiting: waiting.length > 0,
+          waiting,
           waitingRows: waiting.flatMap((number) =>
             writer.db
               .query("SELECT id FROM pulls_snapshot WHERE repo = ? AND number = ?")
@@ -619,13 +666,12 @@ describe("the surface step contract", () => {
           ),
         };
       },
-      { pullsPerRead: fillPullsPerRead }
+      fillSizes
     );
     expect(published).toEqual({
       changedReadFirst: true,
       partial: true,
-      someLoaded: true,
-      someWaiting: true,
+      waiting: added,
       waitingRows: [],
     });
   });
@@ -637,7 +683,7 @@ describe("the surface step contract", () => {
     const credited = [
       ...new Set((storageStates[last.state]?.().credits ?? []).map(({ number }) => number)),
     ].sort((a, b) => a - b);
-    const writer = pullsWriter(states, routes, { pullsPerRead: fillPullsPerRead });
+    const writer = pullsWriter(states, routes, fillSizes);
     try {
       for (const step of steps) await writer.publish(step);
       const loaded = loadedPulls(writer.db);
@@ -690,9 +736,9 @@ describe("the surface step contract", () => {
   });
 
   test("a pull request not loaded yet shows its units as unknown, and the page says the earlier days are loading", async () => {
-    const [first] = storageSequences["a fill over two refreshes"];
+    const [first] = storageSequences["a fill in history parts"];
     if (!first) throw new Error("The sequence has a first step.");
-    const writer = pullsWriter(states, routes, { pullsPerRead: fillPullsPerRead });
+    const writer = pullsWriter(states, routes, fillSizes);
     try {
       await writer.publish(first);
       const loaded = loadedPulls(writer.db);
@@ -730,32 +776,18 @@ describe("the surface step contract", () => {
     }
   });
 
-  test("changed pull requests that do not fit one budget are dropped, not left out of date, and load in a later refresh", async () => {
-    const name = "more changes than one budget";
-    const steps: readonly Step[] = storageSequences[name];
-    const credited = (storageStates["every pull reviewed again"]?.().credits ?? []).map(
-      ({ number }) => number
-    );
-    const writer = pullsWriter(states, undefined, { pullsPerRead: fillPullsPerRead });
-    try {
-      const [filled, partial, last] = steps;
-      if (!filled || !partial || !last) throw new Error("The sequence has three steps.");
-      await writer.publish(filled);
-      expect(loadedPulls(writer.db).size).toBe(credited.length);
-      await writer.publish(partial);
-      const reread = credited.filter((number) => hasReview(writer.db, number, `${8000 + number}`));
-      const dropped = credited.filter((number) => !reread.includes(number));
-      expect(writer.kept()?.completeFrom).not.toBeNull();
-      expect(reread.length).toBeGreaterThan(0);
-      expect(dropped.length).toBeGreaterThan(0);
-      expect([...loadedPulls(writer.db)].sort()).toEqual([...reread].sort());
-      expect(dropped.flatMap((number) => events(writer.db, number))).toEqual([]);
-      await writer.publish(last);
-      expect(writer.kept()?.completeFrom).toBeNull();
-      expect(pullsTables(writer.db)).toEqual(await fresh(name));
-    } finally {
-      await writer.close();
-    }
+  test("a refresh that reads again only half of the changed pull requests loses no row, and records the others as behind", async () => {
+    const { credited, changedAt, halfway } = await historyFills.behind(states);
+    expect(halfway.loaded).toEqual(credited);
+    expect(halfway.reread.length).toBeGreaterThan(0);
+    expect(halfway.unread.length).toBeGreaterThan(0);
+    expect(halfway.unchanged).toBe(true);
+    expect(halfway.behind).toEqual(halfway.unread.map((number) => ({ number, changedAt })));
+  });
+
+  test("the wait after it updates the pull requests behind first, and brings all of them up to date", async () => {
+    const { credited, after, fresh } = await historyFills.behind(states);
+    expect(after).toEqual({ behind: [], reread: credited, completeFrom: null, tables: fresh });
   });
 });
 

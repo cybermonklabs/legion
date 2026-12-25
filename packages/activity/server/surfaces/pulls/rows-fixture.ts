@@ -67,6 +67,8 @@ export type EventRow = {
   runId?: string;
   attempt?: number;
 };
+/** A pull request recorded as behind: changed at `changedAt`, not read again since. */
+export type BehindRow = { repo?: string; number: number; changedAt: number };
 /** A merge queue or auto-merge action. */
 export type QueueRow = {
   repo?: string;
@@ -87,6 +89,7 @@ export type PullsRows = {
   snapshots?: SnapshotRow[];
   events?: EventRow[];
   queue?: QueueRow[];
+  behind?: BehindRow[];
   unloaded?: string[];
   prepareEach?: boolean;
 };
@@ -151,8 +154,12 @@ function writeRows(db: Database, rows: PullsRows, windowFrom: number) {
     "pulls_event",
     "pulls_queue",
     "pulls_load",
+    "pulls_behind",
   ])
     db.run(`DELETE FROM ${table}`);
+  const behind = db.query("INSERT INTO pulls_behind (repo, number, changed_at) VALUES (?, ?, ?)");
+  for (const row of rows.behind ?? [])
+    behind.run(row.repo ?? fixtureRepo, row.number, row.changedAt);
   const credit = db.query(`INSERT OR IGNORE INTO pulls_credit
     (repo, number, issue_key, project, terminal, terminal_at) VALUES (?, ?, ?, ?, ?, ?)`);
   const load = db.query(`INSERT OR IGNORE INTO pulls_load (repo, number, window_from, earliest)

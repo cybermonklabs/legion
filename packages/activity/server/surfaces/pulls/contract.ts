@@ -58,6 +58,8 @@ export const pullRowSchema = z.strictObject({
   failedJobs: coveredCount,
   changesRequested: coveredCount,
   record: pullRecordSchema,
+  /** True when this pull request changed after its rows were prepared and a refresh could not read it again yet. */
+  behind: z.boolean(),
 });
 
 /**
@@ -99,10 +101,21 @@ export const pullEventSchema = z.strictObject({
   finding: z.boolean(),
 });
 
+/**
+ * Pull requests in the selection that changed after their kept rows were prepared and that a
+ * refresh could not read again within its budget: their rows stay as last prepared, and the next
+ * wait updates them first. `since` is the earliest change among them.
+ */
+export const pullsBehindSchema = z.strictObject({
+  count: z.int().positive(),
+  since: timestampSchema,
+});
+
 export const pullsListSchema = z.strictObject({
   receipt: receiptSchema,
   observedAt: timestampSchema,
   total: count,
+  behind: pullsBehindSchema.nullable(),
   rows: z.array(pullRowSchema).max(pageSize),
   next,
 });
@@ -110,6 +123,7 @@ export const pullsListSchema = z.strictObject({
 export const pullsDetailSchema = z.strictObject({
   receipt: receiptSchema,
   observedAt: timestampSchema,
+  behind: pullsBehindSchema.nullable(),
   pull: pullRowSchema,
   events: z.array(pullEventSchema).max(pageSize),
   next,

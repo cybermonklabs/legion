@@ -1,5 +1,6 @@
 import { routes } from "../../../../server/surfaces/pulls/index";
 import {
+  markBehind,
   type PullsFixture,
   replayPullsSql,
   runPullsSqlFixture,
@@ -11,6 +12,8 @@ export interface PullsServer {
   generation: () => string;
   /** Make the service read the second published read model, as a new generation would. */
   publish: () => void;
+  /** Record a pull request as behind in the read model the service reads now, as a refresh over budget would. */
+  markBehind: (number: number, changedAt: string) => void;
 }
 
 /**
@@ -44,6 +47,8 @@ export async function servePulls<T>(use: (server: PullsServer) => Promise<T>): P
               publish: () => {
                 current = two;
               },
+              markBehind: (number, changedAt) =>
+                markBehind(current.db, number, Date.parse(changedAt)),
             });
           } finally {
             await server.stop(true);

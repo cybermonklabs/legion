@@ -5,6 +5,9 @@ import type { PullEvent, PullRow } from "../../../../server/surfaces/pulls/contr
 import type { UnitSource } from "./coverage";
 import {
   Attention,
+  BehindLine,
+  BehindNote,
+  BehindSince,
   CutoffLine,
   countText,
   edgeTone,
@@ -27,6 +30,7 @@ const quiet: PullRow = {
   failedJobs: 0,
   changesRequested: 0,
   record: "loaded",
+  behind: false,
 };
 const credited: PullRow = {
   ...quiet,
@@ -174,4 +178,30 @@ test("an earlier cutoff is named to the minute, and the latest cutoff names noth
   expect(text(line)).toBe("Cutoff at 23 December, 16:10 UTC");
   expect(markup(line)).toMatch(/title="[^"]*16:10:19\.826/);
   expect(markup(<CutoffLine cutoff={undefined} />)).toBe("");
+});
+
+test("pull requests behind name their count and the minute of the earliest change", () => {
+  const many = <BehindLine behind={{ count: 12, since: "2026-12-25T14:05:33.120Z" }} />;
+  expect(text(many)).toBe("12 pull requests changed since 14:05 UTC and are updated soon.");
+  expect(markup(many)).toContain('data-behind="12"');
+  expect(markup(many)).toMatch(/title="[^"]*14:05:33\.120/);
+  expect(text(<BehindLine behind={{ count: 1, since: "2026-12-25T14:05:00.000Z" }} />)).toBe(
+    "1 pull request changed since 14:05 UTC and is updated soon."
+  );
+  expect(markup(<BehindLine behind={null} />)).toBe("");
+});
+
+test("a behind row says its counts are older than its last change, from its own flag", () => {
+  const behind = <BehindNote behind={{ ...quiet, behind: true }.behind} />;
+  expect(markup(<BehindNote behind={quiet.behind} />)).toBe("");
+  expect(markup(<BehindNote behind={credited.behind} />)).toBe("");
+  expect(markup(behind)).toContain("data-row-behind");
+  expect(text(behind)).toBe("Counts are older than its last change");
+});
+
+test("an opened behind pull request names the minute of its change", () => {
+  const header = <BehindSince since="2026-12-25T14:05:33.120Z" />;
+  expect(text(header)).toBe("Changed since 14:05 UTC, updated soon");
+  expect(markup(header)).toMatch(/title="[^"]*14:05:33\.120/);
+  expect(markup(header)).toContain('data-behind-since="2026-12-25T14:05:33.120Z"');
 });
