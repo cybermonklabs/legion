@@ -403,13 +403,13 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 			continue
 		}
 		c.holder.Claim = claim.Token(c.token)
-		c.holder.WorksStep = worksStep(runs, issue, c.project, c.holder.Role, c.holder.Claim)
+		c.holder.WorksStep = ClaimWorksStep(runs, issue, c.project, c.holder.Role, c.holder.Claim)
 		holders = append(holders, c.holder)
 	}
 	return holders, nil
 }
 
-func worksStep(runs []Run, issue, project string, role claim.Role, token claim.Token) bool {
+func ClaimWorksStep(runs []Run, issue, project string, role claim.Role, token claim.Token) bool {
 	ran := false
 	for _, run := range runs {
 		if run.Ref.Issue() != issue || run.Role != role {

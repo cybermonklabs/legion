@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testopen",
+    srcs = [
+        "doc.go",
+        "watch_linux.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testopen",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "testopen_test",
+    srcs = ["watch_linux_test.go"],
+    embed = [":testopen"],
+)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -16,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// unauthenticatedToken writes the token file ci-purge reads; the unauthenticated test server
-// admits the operator's user and password without reading them. ci_purge_operator_test.go runs the
-// command against a hub whose auth service decides the token.
 func unauthenticatedToken(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "operator-token")
@@ -28,7 +26,25 @@ func unauthenticatedToken(t *testing.T) string {
 	return path
 }
 
-// The database rejection catches a purge performed before the gap transaction commits.
+func addPurgeCopyStream(t *testing.T, js nats.JetStreamContext, denyPurge bool) {
+	t.Helper()
+	if _, err := js.AddStream(&nats.StreamConfig{
+		Name: purgeCopyStream, Subjects: []string{purgeCopySubjects},
+		Storage: nats.FileStorage, Retention: nats.LimitsPolicy, DenyDelete: true, DenyPurge: denyPurge,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func addPurgeCopyConsumer(t *testing.T, js nats.JetStreamContext) {
+	t.Helper()
+	if _, err := js.AddConsumer(purgeCopyStream, &nats.ConsumerConfig{
+		Durable: purgeCopyDurable, AckPolicy: nats.AckExplicitPolicy, FilterSubject: purgeCopySubjects,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 	for _, tc := range []struct {
 		name                             string
@@ -48,16 +64,10 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage, DenyPurge: tc.denyPurge})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "dispatch-ci", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "notifications.github.*.*.ci.check_run.>"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			addPurgeCopyStream(t, js, tc.denyPurge)
+			addPurgeCopyConsumer(t, js)
 			for range 3 {
-				if _, err := js.Publish("notifications.github.o.r.ci.check_run.completed", []byte("event")); err != nil {
+				if _, err := js.Publish(purgeCopySubject, []byte("event")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -66,6 +76,14 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+			if _, err := db.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('PURGE', 'PURGE', 'alice');
+				insert into issues (key, project_key, number, title, status, created_by, rank)
+					values ('PURGE-1', 'PURGE', 1, 'PURGE-1', 'todo', '{"kind":"system","id":"test"}', 'PURGE-1');
+				insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+					values ('o/r', 1, repeat('ab', 20), 'open', 'PURGE-1');
+				delete from check_states_owed`); err != nil {
+				t.Fatal(err)
 			}
 			env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
 			var out, errOut bytes.Buffer
@@ -89,7 +107,14 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 					t.Fatalf("gap %d..%d, want 1..2", first, last)
 				}
 			}
-			info, err := js.StreamInfo(bus.Stream)
+			var marks int
+			if err := db.Pool.QueryRow(context.Background(), `select count(*) from check_states_owed where issue_key = 'PURGE-1'`).Scan(&marks); err != nil {
+				t.Fatal(err)
+			}
+			if (marks > 0) != (tc.wantGaps > 0) {
+				t.Fatalf("PURGE-1 holds %d marks after %d gap rows; want its open head marked owed exactly where a gap row was written", marks, gaps)
+			}
+			info, err := js.StreamInfo(purgeCopyStream)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,9 +134,7 @@ func TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatal(err)
-	}
+	addPurgeCopyStream(t, js, false)
 	token := unauthenticatedToken(t)
 	env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
 	run := func() (int, string) {
@@ -122,11 +145,47 @@ func TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer(t *testing.T) {
 	if code, output := run(); code == 0 {
 		t.Fatalf("missing consumer: code %d, %s", code, output)
 	}
-	if _, err = js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "dispatch-ci", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "notifications.github.*.*.ci.check_run.>"}); err != nil {
+	if _, err := js.AddConsumer(purgeCopyStream, &nats.ConsumerConfig{
+		Durable: purgeCopyDurable, AckPolicy: nats.AckExplicitPolicy, FilterSubject: "envoy.ci.copies.o.r.>",
+	}); err != nil {
 		t.Fatal(err)
 	}
+	if code, output := run(); code != 1 || !strings.Contains(output, "does not filter") {
+		t.Fatalf("misconfigured consumer: code %d, %s", code, output)
+	}
+	if err := js.DeleteConsumer(purgeCopyStream, purgeCopyDurable); err != nil {
+		t.Fatal(err)
+	}
+	addPurgeCopyConsumer(t, js)
 	if code, output := run(); code != 0 || !strings.Contains(output, "no pending") {
 		t.Fatalf("empty consumer: code %d, %s", code, output)
+	}
+	ack, err := js.Publish(purgeCopySubject, []byte("read before purge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe(purgeCopySubjects, "", nats.Bind(purgeCopyStream, purgeCopyDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	ctx := testnats.Context(t)
+	msgs, err := sub.Fetch(1, nats.Context(ctx))
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("fetch the stored copy: count=%d, err=%v", len(msgs), err)
+	}
+	if err := msgs[0].AckSync(nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := js.ConsumerInfo(purgeCopyStream, purgeCopyDurable, nats.Context(ctx))
+	if err != nil || consumer.AckFloor.Stream != ack.Sequence {
+		t.Fatalf("the durable acknowledgement floor did not reach %d: %v, err=%v", ack.Sequence, consumer, err)
+	}
+	if _, err := js.GetMsg(purgeCopyStream, ack.Sequence, nats.Context(ctx)); err != nil {
+		t.Fatalf("the acknowledged copy should still be stored under Limits retention: %v", err)
+	}
+	if code, output := run(); code != 0 || !strings.Contains(output, "no pending") {
+		t.Fatalf("acknowledged but still stored: code %d, %s", code, output)
 	}
 	var count int
 	if err := db.Pool.QueryRow(context.Background(), `select count(*) from ci_event_gaps`).Scan(&count); err != nil || count != 0 {
@@ -144,14 +203,9 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "dispatch-ci", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "notifications.github.*.*.ci.check_run.>"}); err != nil {
-				t.Fatal(err)
-			}
-			subject := "notifications.github.o.r.ci.check_run.completed"
-			if _, err := js.Publish(subject, []byte("before")); err != nil {
+			addPurgeCopyStream(t, js, false)
+			addPurgeCopyConsumer(t, js)
+			if _, err := js.Publish(purgeCopySubject, []byte("before")); err != nil {
 				t.Fatal(err)
 			}
 			operator, err := bus.ConnectCIPurgeOperator([]string{url}, "unused on this server", natsgrant.OperatorInbox)
@@ -166,13 +220,13 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 			if plan.Cutoff != 2 || plan.Gap == nil || plan.Gap.First != 1 || plan.Gap.Last != 1 || plan.At.IsZero() {
 				t.Fatalf("plan = %+v; want cutoff 2, gap 1..1 and the server's time", plan)
 			}
-			if _, err := js.Publish(subject, []byte("after")); err != nil {
+			if _, err := js.Publish(purgeCopySubject, []byte("after")); err != nil {
 				t.Fatal(err)
 			}
 			if err := operator.PurgeCIThrough(context.Background(), plan.Cutoff); err != nil {
 				t.Fatal(err)
 			}
-			message, err := js.GetMsg(bus.Stream, 2)
+			message, err := js.GetMsg(purgeCopyStream, 2)
 			if err != nil || string(message.Data) != "after" {
 				t.Fatalf("new message = %v, %v", message, err)
 			}
@@ -180,9 +234,6 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 	}
 }
 
-// One row covers the span from the first pending CI message to the purge's last sequence, other
-// subjects within it included, so the work and the row count do not grow with the backlog.
-// Mutant: a row per contiguous run of CI messages (two rows; fails).
 func TestCIPurgeRecordsOneGapFromTheFirstPendingCopy(t *testing.T) {
 	db := storetest.Open(t)
 	_, url := testnats.Start(t)
@@ -192,39 +243,123 @@ func TestCIPurgeRecordsOneGapFromTheFirstPendingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "dispatch-ci", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "notifications.github.*.*.ci.check_run.>"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, subject := range []string{"notifications.github.o.r.pr.updated", "notifications.github.o.r.ci.check_run.completed", "notifications.github.o.r.pr.updated", "notifications.github.o.r.ci.check_run.completed", "notifications.github.o.r.pr.updated"} {
+	addPurgeCopyStream(t, js, false)
+	addPurgeCopyConsumer(t, js)
+	for _, subject := range []string{purgeCopySubject, "envoy.ci.copies.o.r.workflow_job.completed", purgeCopySubject, "envoy.ci.copies.o.r.workflow_run.completed", purgeCopySubject} {
 		if _, err := js.Publish(subject, []byte("event")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	ctx := testnats.Context(t)
+	sub, err := js.PullSubscribe(purgeCopySubjects, "", nats.Bind(purgeCopyStream, purgeCopyDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	msgs, err := sub.Fetch(1, nats.Context(ctx))
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("fetch sequence 1: count=%d, err=%v", len(msgs), err)
+	}
+	if err := msgs[0].AckSync(nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.ConsumerInfo(purgeCopyStream, purgeCopyDurable)
+	if err != nil || info.AckFloor.Stream != 1 {
+		t.Fatalf("consume exactly sequence 1: info=%+v, err=%v", info, err)
+	}
+	firstPending, err := js.GetMsg(purgeCopyStream, 2)
+	if err != nil {
+		t.Fatal(err)
 	}
 	env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
 	var out, errOut bytes.Buffer
 	if code := runSubcommand(context.Background(), []string{"ci-purge", "--all", "--token-file", unauthenticatedToken(t)}, env, &out, &errOut); code != 0 {
 		t.Fatalf("code %d, stdout %s, stderr %s", code, &out, &errOut)
 	}
-	rows, err := db.Pool.Query(context.Background(), `select first_seq, last_seq from ci_event_gaps order by first_seq`)
-	if err != nil {
+	var first, last int64
+	var from time.Time
+	if err := db.Pool.QueryRow(ctx, `select first_seq, last_seq, gap_from from ci_event_gaps`).Scan(&first, &last, &from); err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var got [][2]int64
-	for rows.Next() {
-		var first, last int64
-		if err := rows.Scan(&first, &last); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, [2]int64{first, last})
+	if first != 2 || last != 5 || !from.Equal(firstPending.Time.Truncate(time.Microsecond)) {
+		t.Fatalf("gap %d..%d from %s, want 2..5 from %s", first, last, from, firstPending.Time)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
+	var count int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from ci_event_gaps`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("gap count = %d, err=%v; want 1", count, err)
 	}
-	if len(got) != 1 || got[0] != [2]int64{2, 5} {
-		t.Fatalf("ranges %v, want [[2 5]]", got)
+}
+
+type purgeOutputFunc func([]byte) (int, error)
+
+func (f purgeOutputFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestCIPurgeRefusesRecreatedStreamOrConsumerAfterRecordingItsGap(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantError string
+		recreateStream  bool
+	}{
+		{"stream", "CI copy stream was replaced", true},
+		{"consumer", "dispatch-ci was replaced", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testnats.Context(t)
+			db := storetest.Open(t)
+			_, url := testnats.Start(t)
+			conn := testnats.Connect(t, url)
+			defer conn.Close()
+			js, err := conn.JetStream(nats.Context(ctx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			addPurgeCopyStream(t, js, false)
+			addPurgeCopyConsumer(t, js)
+			if _, err := js.Publish(purgeCopySubject, []byte("original")); err != nil {
+				t.Fatal(err)
+			}
+			info, err := js.StreamInfo(purgeCopyStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replaced := false
+			out := purgeOutputFunc(func(p []byte) (int, error) {
+				if replaced {
+					return len(p), nil
+				}
+				replaced = true
+				var epoch, first, last int64
+				if err := db.Pool.QueryRow(ctx, `select stream_epoch, first_seq, last_seq from ci_event_gaps`).Scan(&epoch, &first, &last); err != nil || epoch != info.Created.UnixMicro() || first != 1 || last != 1 {
+					t.Fatalf("before replacing %s, gap = (%d, %d, %d), err=%v; want (%d, 1, 1)", tc.name, epoch, first, last, err, info.Created.UnixMicro())
+				}
+				if tc.recreateStream {
+					if err := js.DeleteStream(purgeCopyStream); err != nil {
+						t.Fatal(err)
+					}
+					addPurgeCopyStream(t, js, false)
+				} else if err := js.DeleteConsumer(purgeCopyStream, purgeCopyDurable); err != nil {
+					t.Fatal(err)
+				}
+				addPurgeCopyConsumer(t, js)
+				if tc.recreateStream {
+					if _, err := js.Publish(purgeCopySubject, []byte("replacement")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return len(p), nil
+			})
+			env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
+			var errOut bytes.Buffer
+			if code := runSubcommand(ctx, []string{"ci-purge", "--all", "--token-file", unauthenticatedToken(t)}, env, out, &errOut); code != 1 || !replaced || !strings.Contains(errOut.String(), tc.wantError) {
+				t.Fatalf("code=%d replaced=%t stderr=%q; want refusal naming %q", code, replaced, &errOut, tc.wantError)
+			}
+			want := "original"
+			if tc.recreateStream {
+				want = "replacement"
+			}
+			msg, err := js.GetMsg(purgeCopyStream, 1)
+			if err != nil || string(msg.Data) != want {
+				t.Fatalf("the copy after replacing %s must survive: %v, err=%v", tc.name, msg, err)
+			}
+		})
 	}
 }

@@ -108,12 +108,23 @@ func issuesTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/labels", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Status: http.StatusOK,
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
 			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"limit": {"2"}, "offset": {"0"}}, nil), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "its own row alone, with exclude=artifacts", Status: http.StatusOK,

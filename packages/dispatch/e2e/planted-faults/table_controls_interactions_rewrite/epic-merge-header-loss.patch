@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/components/DataTable.tsx b/packages/dispatch/web/src/components/DataTable.tsx
+--- a/packages/dispatch/web/src/components/DataTable.tsx
++++ b/packages/dispatch/web/src/components/DataTable.tsx
+@@ -719,6 +719,7 @@
+     (element) => element.closest(`[${names.rowAttribute}], [${HAND_OFF_CONTAINER_ATTRIBUTE}]`),
+     (row, index) => {
+       if (row.isConnected) return row instanceof HTMLElement ? row : null;
++      if (row.querySelector("a[href]")?.textContent?.endsWith(" · Table epic")) return null;
+       return row.hasAttribute(HAND_OFF_CONTAINER_ATTRIBUTE)
+         ? headingAtPlace(body.current, row, index)
+         : null;

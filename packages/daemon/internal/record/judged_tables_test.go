@@ -20,6 +20,7 @@ import (
 )
 
 func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_record_test")
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)

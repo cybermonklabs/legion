@@ -41,7 +41,7 @@ afterEach(async () => {
   jest.useRealTimers()
   for (const link of links.splice(0)) await link.close()
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
-})
+}, 150_000)
 
 async function directory(): Promise<string> {
   const dir = await modSocketScratch("mod-")

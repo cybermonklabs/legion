@@ -184,7 +184,7 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 	for _, m := range catalog() {
 		models = append(models, Model{Model: m})
 	}
-	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/workflows/ci.yaml", "tools/go.mod", "tools/go.sum"} {
+	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", "MODULE.bazel", "bazel/tools/defs.bzl", "bazel/ci_tools.bzl", ".github/ci-tools.yaml", "tools/go.mod", "tools/go.sum"} {
 		if got := Changed(t.Context(), moduleRoot(t), models, []string{p}, nil, io.Discard); !reflect.DeepEqual(got, models) {
 			t.Errorf("%s selected %+v", p, got)
 		}
@@ -227,11 +227,9 @@ esac
 		path string
 		want []string
 	}{
-		{".github/actions/install-elan/action.yml", []string{"airlock"}},
-		{".github/actions/install-model-tools/install.sh", []string{"fixture", "other-quint"}},
 		{".bun-version", []string{"fixture"}},
-		{".github/actions/setup-bun/action.yml", []string{"fixture"}},
-		{manifest.ToolRows, []string{"fixture", "airlock", "other-quint"}},
+		{"MODULE.bazel", []string{"fixture", "airlock", "other-quint"}},
+		{"bazel/tools/BUILD.bazel", []string{"fixture", "airlock", "other-quint"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			t.Setenv("CHANGED_PATH", tc.path)
@@ -253,16 +251,16 @@ esac
 		if err := os.Remove(filepath.Join(root, ".bun-version")); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("CHANGED_PATH", ".github/actions/setup-bun/action.yml")
+		t.Setenv("CHANGED_PATH", ".bun-version")
 		if legs, err := Matrix(t.Context(), root, models, options, &Packages{}, io.Discard); err != nil || len(legs) != 0 {
 			t.Fatalf("selected %v (%v), want no models", legs, err)
 		}
 	})
 }
 
-func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
+func TestNonModelToolChangeDoesNotSelectModels(t *testing.T) {
 	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
-	for _, path := range []string{".github/scripts/edited-migrations-base.sh"} {
+	for _, path := range []string{"bazel/change-base.sh"} {
 		if got := Changed(t.Context(), moduleRoot(t), models, []string{path}, nil, io.Discard); len(got) != 0 {
 			t.Errorf("%s selected %v", path, got)
 		}
@@ -271,7 +269,7 @@ func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
 
 func TestPostgresSettingsSelectOnlyModelsNeedingPostgres(t *testing.T) {
 	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
-	paths := []string{".github/scripts/postgres-service-settings.sh"}
+	paths := []string{"bazel/postgres/extensions.bzl"}
 	if got := Changed(t.Context(), moduleRoot(t), models, paths, nil, io.Discard); len(got) != 0 {
 		t.Fatal(got)
 	}

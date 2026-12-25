@@ -12,6 +12,7 @@ import (
 )
 
 func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	retro := started.Add(time.Hour)
 	opened := started.Add(2 * time.Hour)
@@ -79,6 +80,7 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 }
 
 func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	const issue = "LEGION-1"
@@ -107,6 +109,7 @@ func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
 }
 
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
+	t.Parallel()
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
 	}
@@ -115,8 +118,6 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		held.Hold = &Hold{From: from}
 		return held
 	}
-	heldForChildren := heldFrom(phase.Merging, "in_review", 2)
-	heldForChildren.Hold.Reason = HoldForChildren
 	heldEscalated := heldFrom(phase.Merging, "retro", 2)
 	heldEscalated.Hold.Reason = HoldEscalated
 	for _, tc := range []struct {
@@ -131,7 +132,6 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"in verifying at a later run", issue(phase.Verifying, "testing", 3), false},
 		{"held from merging for a failed worker", heldFrom(phase.Merging, "retro", 2), true},
 		{"held from merging for an escalation", heldEscalated, true},
-		{"held from merging for its children", heldForChildren, false},
 		{"held from merging at a later run", heldFrom(phase.Merging, "retro", 3), false},
 		{"held from implementing", heldFrom(phase.Implementing, "in_progress", 2), false},
 		{"sent back to implementing", issue(phase.Implementing, "in_progress", 2), false},
@@ -144,6 +144,7 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 }
 
 func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		issue Issue
@@ -161,6 +162,7 @@ func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
 }
 
 func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{{Position: 1, Role: "implementer"}, {Position: 2, Role: "tester"}}
 	today, alone := Line(steps, true), Line(steps, false)
 	beside := append(slices.Clone(alone), phase.Merging)

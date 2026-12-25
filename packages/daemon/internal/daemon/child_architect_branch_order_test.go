@@ -1,49 +1,38 @@
 package daemon
 
 import (
-	"net/http"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestAWaitingChildArchitectStartWaitsForTheReadmissionsBranch(t *testing.T) {
+// A child's first architect start waits while its tree is parked. Re-admission lets that same
+// start launch the architect without reading or writing a GitHub ref.
+func TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	parkTheRootBeforeTheChildsRowsRun(rig)
-
-	gh := newBranchGitHub(t, nil, func() (int, string) { return http.StatusBadGateway, `{"message":"bad gateway"}` })
+	gh := newBranchGitHub(t, nil, branchExists)
 	rig.runner.githubAPI = gh.url
+	parkTheRootBeforeTheChildsRowsRun(rig)
+	if architectStartAttempts(rig) == 0 {
+		t.Fatal("the outbox did not try the child's architect start while the tree was parked")
+	}
+	parked := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+	called := len(rig.rt.Calls())
 	reopenTheRoot(rig)
+	reopened := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+	if len(parked) != 1 || len(reopened) != 1 || reopened[0].row.ID != parked[0].row.ID {
+		t.Fatalf("the child's architect starts after re-admission = %+v, want the one start that waited: %+v", reopened, parked)
+	}
+	wantTheWaitingStartToAct(rig, token, called)
 
-	branchRows := func() int {
-		var n int
-		if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where issue = $1 and kind = 'issue_branch'`, doorChild).Scan(&n); err != nil {
-			t.Fatalf("count the branch rows of %s: %v", doorChild, err)
-		}
-		return n
+	if got := gh.created(); len(got) != 0 {
+		t.Fatalf("GitHub saw ref creation requests %+v, want none during re-admission", got)
 	}
-	if branchRows() == 0 {
-		t.Fatal("the re-admission queued no branch row of the child; the scenario does not hold")
-	}
-	attempts := func() int {
-		var n int
-		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(max(attempts), -1) from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' = 'start' and payload->>'role' = 'architect'`, doorChild).Scan(&n); err != nil {
-			t.Fatalf("read the attempts of the child's architect start: %v", err)
-		}
-		return n
-	}
-	before := attempts()
-	testwait.Eventually(t, "another attempt of the waiting start of the child's architect once its tree runs again", func() bool {
-		rig.drain()
-		now := attempts()
-		return now == -1 || now > before
-	})
-	if _, found := rig.sup.Machine(token); found && branchRows() > 0 {
-		t.Fatalf("the child's architect claim was created and launched while the re-admission's branch row of %s still waits (GitHub created %d refs), want the start held until the branch exists",
-			doorChild, len(gh.created()))
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	if gh.refReads != 0 {
+		t.Fatalf("GitHub saw %d ref reads, want none during re-admission", gh.refReads)
 	}
 }

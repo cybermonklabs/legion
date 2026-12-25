@@ -93,6 +93,7 @@ func messageModel(t *testing.T, frame shimwire.Frame) (string, int) {
 }
 
 func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
+	t.Parallel()
 	const twoMiB = "2097152"
 	for _, row := range []struct {
 		name   string
@@ -265,6 +266,7 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := scripted(t, modelA, row.script...)
@@ -278,6 +280,7 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 }
 
 func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := scripted(t, modelA, slices.Concat(setModelA, []string{"end acme model-a"})...)
@@ -314,6 +317,7 @@ func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
 }
 
 func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	run(t, config(t, path, newOMP(t)), newClock())
@@ -326,6 +330,7 @@ func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
 }
 
 func TestAChunkedAnswerDoesNotEndTheTurnForTheDedupe(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "FAKE_OMP_STATE_BYTES=2097152")
@@ -359,6 +364,7 @@ func isAnswerTo(frame shimwire.Frame, id string) bool {
 }
 
 func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	run(t, config(t, path, newOMP(t)), newClock())
@@ -383,6 +389,7 @@ func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
 }
 
 func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := scripted(t, modelA, "await-go", "agent-end-chunked-half", "await-go", "end-chunked-rest")
@@ -413,6 +420,7 @@ func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testi
 }
 
 func TestALineThatIsNotAFrameGoesOnWhileASequenceIsHeld(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := scripted(t, modelA, slices.Concat(setModelA, []string{

@@ -11,6 +11,7 @@ import (
 )
 
 func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -63,6 +64,7 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 }
 
 func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T) {
+	t.Parallel()
 	root, parent, keyless := "LEGION-1", "LEGION-2", "legion-3"
 	start := Issue{Key: keyless, Tree: root, Parent: &parent}
 	tree := TreeByKey([]Issue{{Key: root, Tree: root}, {Key: parent, Tree: root, Parent: &root}, start})

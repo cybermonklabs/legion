@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -344,9 +345,9 @@ func TestARequestItsEntryRefusesMintsNoToken(t *testing.T) {
 
 // TestAnEndedMintedGrantsValuesAreDropped: the proxy holds each grant's values it has read
 // (valuesFor), and a minted capability's grants come one per use - the approve capability's one
-// per review - so the values of a minted grant whose end has passed are dropped from what this pod
-// holds, by the first read of a new grant's values after that end. The values of a grant that has
-// not ended stay, and the drop reads nothing of the grant that ended.
+// per review - so the value cache's expiry index takes the entry of a minted grant out at its end
+// on the proxy's own clock, with no request of any grant. The values of a grant that has not
+// ended stay, and the drop reads nothing of the grant that ended.
 // If this test fails because it is brittle, delete it.
 func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -378,12 +379,7 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 			t.Fatalf("the write of grant %s = %d %s, want 200", g.id, answer.StatusCode, body)
 		}
 	}
-	holds := func(g mintedGrant) bool {
-		r.proxy.valuesMu.Lock()
-		defer r.proxy.valuesMu.Unlock()
-		_, held := r.proxy.values[g.id]
-		return held
-	}
+	holds := func(g mintedGrant) bool { return slices.Contains(heldGrants(r.proxy), g.id) }
 	first, second, third := grants[0], grants[1], grants[2]
 
 	write(first)
@@ -396,6 +392,9 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
 	fake.Set(first.ends)
+	if holds(first) {
+		t.Errorf("the pod still holds the values of grant %s, which ended at %s, with the clock at %s and no request since", first.id, first.ends, fake.Now())
+	}
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	write(third)
 	if holds(first) {

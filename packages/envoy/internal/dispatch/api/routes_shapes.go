@@ -47,11 +47,14 @@ type asOfQuery struct {
 type issueArtifactsQuery struct {
 	IncludeDeleted bool   `query:"include_deleted"`
 	AsOf           string `query:"as_of"`
+	Versions       string `query:"versions" enum:"latest"`
 }
 
 type issueReadQuery struct {
 	AsOf              string `query:"as_of"`
 	ReferencedByCount string `query:"referenced_by_count" enum:"none"`
+	Artifacts         string `query:"artifacts" enum:"documents"`
+	Versions          string `query:"versions" enum:"latest"`
 }
 
 type projectArtifactsQuery struct {
@@ -155,10 +158,12 @@ type referenceTargetsQuery struct {
 }
 
 type referencesQuery struct {
-	To    string `query:"to"`
-	From  string `query:"from"`
-	Kind  string `query:"kind"`
-	Since int64  `query:"since"`
+	To             string `query:"to"`
+	From           string `query:"from"`
+	Kind           string `query:"kind"`
+	DependencyKind string `query:"dependency_kind" enum:"build,runtime"`
+	Since          int64  `query:"since"`
+	View           string `query:"view" enum:"node"`
 }
 
 type referenceQuestionsQuery struct {
@@ -260,12 +265,14 @@ type handoffBodiesQuery struct {
 }
 
 type issueAsksQuery struct {
-	State  string `query:"state"`
-	Thread string `query:"thread" enum:"1"`
-	Order  string `query:"order" enum:"activity"`
-	Limit  int    `query:"limit"`
-	Before string `query:"before"`
-	Author string `query:"author"`
+	State            string `query:"state"`
+	Thread           string `query:"thread" enum:"1"`
+	Order            string `query:"order" enum:"activity"`
+	Limit            int    `query:"limit"`
+	Before           string `query:"before"`
+	Author           string `query:"author"`
+	Document         string `query:"document" description:"Limit to asks anchored to this document ID and to the sources of its copied asks on the same issue. Cannot be combined with a request for a page."`
+	IncludeIssueOpen string `query:"include_issue_open" enum:"1" description:"With document and state=all, also return all open asks on the issue for the Needs you list."`
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
 }
@@ -340,6 +347,14 @@ type publishFrameQuery struct {
 }
 
 type liveWritePauseQuery struct {
+	Wait string `query:"wait"`
+}
+
+type socketPauseQuery struct {
+	Wait string `query:"wait"`
+}
+
+type writePauseQuery struct {
 	Wait string `query:"wait"`
 }
 

@@ -110,7 +110,7 @@ func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 	const bucket, damaged = "envoy_guard_leader", 2
 	stream, subject := "KV_"+bucket, "$KV."+bucket+".k1"
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := guardMember(t, cluster)
 	kv := cluster.CreateKeyValue(t, conn, guardBucket(bucket, 3))
 	stored, err := kv.Put("k1", []byte("v1"))
 	if err != nil {
@@ -168,7 +168,7 @@ func lonelyBucket(t *testing.T, bucket string) (nats.JetStreamContext, nats.KeyV
 	t.Helper()
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	subject := func(key string) string { return "$KV." + bucket + "." + key }
 	server, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -327,10 +327,21 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	}
 }
 
+func guardMember(t *testing.T, cluster *testnats.Cluster) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
+	conn := testnats.Connect(t, cluster.Servers[0].URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream on member %s: %v", cluster.Name(0), err)
+	}
+	return conn, js
+}
+
 func replicatedStream(t *testing.T, stream, subject string) (*nats.Conn, nats.JetStreamContext, uint64) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := guardMember(t, cluster)
 	cluster.CreateStream(t, nats.StreamConfig{Name: stream, Subjects: []string{subject}, Replicas: 3, Storage: nats.FileStorage})
 	cluster.AwaitStream(t, stream, subject)
 	stored, err := js.Publish(subject, []byte("v1"))

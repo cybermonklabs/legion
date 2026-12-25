@@ -508,11 +508,11 @@ func TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt(t *testing.T) {
 	if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
 		t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
 	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil, true),
+	if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil, true, false),
 		"tmux runtime: pane variable "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
 		t.Errorf("CheckOperatorNames with the pane variable %s = %v, want %q", name, err, want)
 	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true),
+	if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true, false),
 		"tmux runtime: provider key "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
 		t.Errorf("CheckOperatorNames with the provider key %s = %v, want %q", name, err, want)
 	}

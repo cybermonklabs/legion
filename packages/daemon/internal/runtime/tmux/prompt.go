@@ -6,16 +6,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {
+func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, session, promptFile string) string {
 	model := spec.OhMyPiModel()
 	if model != runtime.OhMyPiDefaultModel {
 		model = shellprefix.Word(model)
 	}
-	resume := ""
-	if spec.ResumeSessionFile != "" {
-		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile) + " --resume-in-cwd"
+	named := ""
+	switch {
+	case spec.ResumeSessionFile != "":
+		named = " --resume=" + shellprefix.Word(spec.ResumeSessionFile) + " --resume-in-cwd"
+	case session != "":
+		named = " --session-id " + shellprefix.Word(session)
 	}
-	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
+	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + named + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }
 
 type shimCommand struct {

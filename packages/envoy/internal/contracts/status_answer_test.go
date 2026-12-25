@@ -1,0 +1,43 @@
+package contracts
+
+import (
+	"reflect"
+	"testing"
+)
+
+// A status answer's body round-trips: StatusListAnswerBody of GitHub's REST statuses decodes, by
+// DecodeStatusListAnswer, to each status's id, state (lower-cased), context, times and texts, and to
+// no creator, whatever the list names as one (INFRA-7179 v29 dropped the creator). A body with no
+// statuses member, or a status with no context, is an error. Mutant: the list's creator kept (the
+// first status names account-b; fails).
+func TestAStatusListAnswerCarriesEachStatusWithNoCreator(t *testing.T) {
+	t.Parallel()
+	body := StatusListAnswerBody([]map[string]any{
+		{"id": 41.0, "state": "FAILURE", "context": "ci/x", "created_at": "2026-12-20T02:00:00Z", "target_url": "https://example.invalid/b",
+			"description": "B failed", "creator": map[string]any{"login": "account-b", "id": 7.0}},
+		{"id": 40.0, "state": "success", "context": "ci/x", "created_at": "2026-12-20T01:00:00Z", "creator": map[string]any{"login": "bot-a[bot]", "id": 5.0}},
+		{"id": 39.0, "state": "pending", "context": "ci/x", "created_at": "2026-12-20T00:30:00Z", "creator": map[string]any{"login": "ghost", "id": 10137.0}},
+		{"id": 38.0, "state": "error", "context": "ci/x", "created_at": "2026-12-20T00:00:00Z", "creator": nil},
+	})
+	answer, err := DecodeStatusListAnswer(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := StatusListAnswer{Statuses: []StatusObservation{
+		{ID: "41", Context: "ci/x", State: "failure", CreatedAt: "2026-12-20T02:00:00Z", URL: "https://example.invalid/b", Description: "B failed"},
+		{ID: "40", Context: "ci/x", State: "success", CreatedAt: "2026-12-20T01:00:00Z"},
+		{ID: "39", Context: "ci/x", State: "pending", CreatedAt: "2026-12-20T00:30:00Z"},
+		{ID: "38", Context: "ci/x", State: "error", CreatedAt: "2026-12-20T00:00:00Z"},
+	}}
+	if !reflect.DeepEqual(answer, want) {
+		t.Errorf("decoded %+v\nwant %+v", answer, want)
+	}
+	if empty, err := DecodeStatusListAnswer(StatusListAnswerBody(nil)); err != nil || len(empty.Statuses) != 0 {
+		t.Errorf("an empty list decodes to %+v, %v; want no statuses", empty, err)
+	}
+	for _, bad := range []string{`{}`, `{"statuses":[{"state":"success","created_at":"2026-12-20T00:00:00Z"}]}`} {
+		if _, err := DecodeStatusListAnswer([]byte(bad)); err == nil {
+			t.Errorf("DecodeStatusListAnswer(%s) = nil error, want one", bad)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"regexp"
@@ -18,11 +19,16 @@ import (
 const (
 	timelineRefresh   = "issue_timeline_rows_refresh"
 	timelineReconcile = "timeline_changes_reconcile"
+	ciRefresh         = "issue_ci_rows_refresh"
+	ciDue             = "timeline_changes_ci_due"
 )
 
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	for _, view := range []string{timelineRefresh, timelineReconcile} {
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
+			continue
+		}
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
@@ -52,12 +58,34 @@ func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 	runRefreshable(t, store, timelineReconcile)
 }
 
+func refreshCI(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	runRefreshable(t, store, ciRefresh)
+}
+
+func settleCI(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	testwait.Until(t, "the newest change past the CI refresh's 10-second margin", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
+		return got, got == "1"
+	})
+	refreshCI(t, store)
+}
+
 func restoreAll(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts"); err != nil {
 		t.Fatal(err)
 	}
 	refreshUntilStored(t, store)
+}
+
+func refreshIssue(t *testing.T, store *telemetrytest.Store, project, issue string) {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) VALUES ('"+project+"', '"+issue+"')"); err != nil {
+		t.Fatal(err)
+	}
+	refreshTimeline(t, store)
 }
 
 func refreshUntilStored(t *testing.T, store *telemetrytest.Store) int {
@@ -106,13 +134,28 @@ func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live strin
 		"returned_to_stage, working_source, attempt)) FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
 	const segments = "SELECT issue_key, count(), sum(cityHash64(position, from_at, if(open, NULL, to_at), kind, segment, state, person, detail, ref)) " +
 		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
+	const spans = "SELECT issue_key, count(), sum(cityHash64(toString(tuple(field, role, step, value, started_at, ended_at)))) " +
+		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
+	const pulls = "SELECT issue_key, count(), sum(cityHash64(toString(tuple(toString(repo), number, opened_at, reviewed_at, approved_at, queued_at, merged_at, " +
+		"closed_at, code_owner_wait_s, queue_wait_s, awaiting_approval_since, in_queue_since, queue_removals, queue_stays)))) " +
+		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
 	const storedVisits = "(SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at, " +
 		"v.start_record AS start_record, v.ended_at AS ended_at, v.end_record AS end_record, v.session AS session, v.return_row AS return_row, " +
 		"v.returned_to_stage AS returned_to_stage, v.working_source AS working_source, v.attempt AS attempt FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v)"
-	stored = store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, storedVisits)) + "\n--\n" +
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_timeline"))
-	live = store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, "events.stage_visits")) + "\n--\n" +
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_intervals"))
+	const storedSpans = "(SELECT project, issue_key, s.field AS field, s.role AS role, s.step AS step, s.value AS value, s.started_at AS started_at, " +
+		"s.ended_at AS ended_at FROM events.issue_timeline_rows FINAL ARRAY JOIN spans AS s)"
+	const storedPulls = "(SELECT project, issue_key, p.repo AS repo, p.number AS number, p.opened_at AS opened_at, p.reviewed_at AS reviewed_at, " +
+		"p.approved_at AS approved_at, p.queued_at AS queued_at, p.merged_at AS merged_at, p.closed_at AS closed_at, p.code_owner_wait_s AS code_owner_wait_s, " +
+		"p.queue_wait_s AS queue_wait_s, p.awaiting_approval_since AS awaiting_approval_since, p.in_queue_since AS in_queue_since, " +
+		"p.queue_removals AS queue_removals, p.queue_stays AS queue_stays FROM events.issue_timeline_rows FINAL ARRAY JOIN pull_requests AS p)"
+	stored = strings.Join([]string{store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, storedVisits)),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_timeline")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(spans, storedSpans)),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(pulls, storedPulls))}, "\n--\n")
+	live = strings.Join([]string{store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, "events.stage_visits")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_intervals")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(spans, "events.issue_state_spans")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(pulls, "events.issue_pull_requests"))}, "\n--\n")
 	return stored, live
 }
 
@@ -283,8 +326,68 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	}
 }
 
-func TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits(t *testing.T) {
+func TestTimelineHistoryAndCredits(t *testing.T) {
 	store := migratedStore(t)
+	// The cases read live views and the insert-triggered change feed, not refreshed rows.
+	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits", githubDeliveryInsertReadsOnlyItsPullRequestsCredits},
+		storeCase{"TestALiveDispatchEventOutranksItsHistoryCopy", liveDispatchEventOutranksItsHistoryCopy},
+		storeCase{"TestAVisibilityChangeOnlyInHistoryGuardsTheReaders", visibilityChangeOnlyInHistoryGuardsTheReaders},
+		storeCase{"TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair", historyCheckFindsACrossKeyPairUntilTheRepair},
+	)
+}
+
+func historyControlFeed(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) func() {
+	t.Helper()
+	restored := restoreHistoryControlOnExit(t, store, func() []string {
+		return []string{
+			"DROP VIEW IF EXISTS events." + view + " SYNC",
+			timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+view+" "),
+		}
+	})
+	restore := changedFeed(t, store, view, replacements...)
+	return func() {
+		restore()
+		restored()
+	}
+}
+
+func historyControlView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) func() {
+	t.Helper()
+	restored := restoreHistoryControlOnExit(t, store, func() []string {
+		start := "CREATE OR REPLACE VIEW events." + view + "\n"
+		return []string{migrationStatement(t, newestMigrationHolding(t, start), start)}
+	})
+	restore := changedView(t, store, view, replacements...)
+	return func() {
+		restore()
+		restored()
+	}
+}
+
+// Register before the change: a control can fail after dropping a feed but before returning its restore function.
+func restoreHistoryControlOnExit(t *testing.T, store *telemetrytest.Store, original func() []string) func() {
+	t.Helper()
+	restored := false
+	t.Cleanup(func() {
+		if restored {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		schema := store.Client(telemetrytest.Schema)
+		for _, statement := range original() {
+			if err := schema.Exec(ctx, statement); err != nil {
+				t.Errorf("restore history control (%s): %v", statement, err)
+				return
+			}
+		}
+	})
+	return func() { restored = true }
+}
+
+func githubDeliveryInsertReadsOnlyItsPullRequestsCredits(t *testing.T, store *telemetrytest.Store) {
 	admin := store.Client(telemetrytest.Admin)
 	exec := func(statement string) {
 		t.Helper()
@@ -328,7 +431,7 @@ SELECT '%s', '%s', '', 'acme/history-%d', 'pr', 'synchronize', %d, now64(3, 'UTC
 	if bound := 2*small + 8_192; large > bound {
 		t.Errorf("one delivery's insert read %d rows over 200,000 credit events and %d over 20,000: want at most %d", large, small, bound)
 	}
-	restore := changedFeed(t, store, "timeline_changes_github_mv",
+	restore := historyControlFeed(t, store, "timeline_changes_github_mv",
 		"    WHERE (repo, number) IN (SELECT repository, number FROM events.pull_request_facts)\n", "")
 	whole := deliver(7_007)
 	t.Logf("control: without its filter, one delivery's insert read %d rows", whole)
@@ -369,8 +472,7 @@ func historyPair(t *testing.T, store *telemetrytest.Store, historyFirst bool, id
 	dispatchRow(t, store, historyEvents, id, kind, history.project, history.issue, at, history.payload)
 }
 
-func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
-	store := migratedStore(t)
+func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.Store) {
 	const filed, asked, defaulted = "2026-12-15 09:00:00", "2026-12-15 10:00:00", "2026-12-15 08:00:00"
 	const credited, defaultChange = "issue.pull_request_attribution_changed", "settings.project_default_assignee.updated"
 	dispatchRow(t, store, liveEvents, 9100900, "project.created", "PUB", "", filed, `{"visibility":"public"}`)
@@ -455,7 +557,7 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 
 	var restores []func()
 	for _, twin := range twins {
-		restores = append(restores, changedFeed(t, store, twin, "0 AS source_rank", "2 AS source_rank"))
+		restores = append(restores, historyControlFeed(t, store, twin, "0 AS source_rank", "2 AS source_rank"))
 	}
 	historyPair(t, store, true, 9100004, "issue.created", filed, issue("HX", "HX-4", "HX-4 history"), issue("HX", "HX-4", "HX-4 live"))
 	historyPair(t, store, true, 9100014, credited, asked, credit("HX", "HX-3", 4), credit("HX", "HX-4", 4))
@@ -468,7 +570,7 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 
 	restores = nil
 	for _, superseding := range []string{"issue_facts_superseded_mv", "pull_request_credit_events_superseded_mv", "project_default_assignees_superseded_mv"} {
-		restores = append(restores, changedFeed(t, store, superseding))
+		restores = append(restores, historyControlFeed(t, store, superseding))
 	}
 	historyPair(t, store, true, 9100009, "issue.created", filed, issue("PUB", "PUB-9", "PUB-9 history"), issue("PRIV", "PRIV-9", "PRIV-9 live"))
 	historyPair(t, store, true, 9100019, credited, asked, credit("PUB", "PUB-9", 9), credit("PRIV", "PRIV-9", 9))
@@ -481,7 +583,7 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 
 	restores = nil
 	for _, twin := range twins {
-		restores = append(restores, changedFeed(t, store, twin, "source_rank = 1 AND is_deleted = 0", "source_rank = 9 AND is_deleted = 0"))
+		restores = append(restores, historyControlFeed(t, store, twin, "source_rank = 1 AND is_deleted = 0", "source_rank = 9 AND is_deleted = 0"))
 	}
 	historyPair(t, store, false, 9100010, "issue.created", filed, issue("PUB", "PUB-10", "PUB-10 history"), issue("PRIV", "PRIV-10", "PRIV-10 live"))
 	historyPair(t, store, false, 9100020, credited, asked, credit("PUB", "PUB-10", 10), credit("PRIV", "PRIV-10", 10))
@@ -496,7 +598,7 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 		"        WHERE issue_key = '' AND event_id IN (SELECT event_id FROM events.dispatch_events_history))"
 	restores = nil
 	for _, twin := range []string{"issue_facts_history_mv", "pull_request_credit_events_history_mv"} {
-		restores = append(restores, changedFeed(t, store, twin, liveNoIssue, ""))
+		restores = append(restores, historyControlFeed(t, store, twin, liveNoIssue, ""))
 	}
 	historyPair(t, store, false, 9100035, "issue.created", filed, issue("PUB", "PUB-35", "PUB-35 history"), noIssue(issue("PRIV", "PRIV-35", "PRIV-35 live")))
 	historyPair(t, store, false, 9100036, credited, asked, credit("PUB", "PUB-36", 36), noIssue(credit("PRIV", "PRIV-36", 36)))
@@ -505,8 +607,7 @@ func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
 	restoreAll(restores)
 }
 
-func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
-	store := migratedStore(t)
+func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetrytest.Store) {
 	const at = "2026-12-15 09:00:00"
 	const changed = "project.access_changed"
 	shown := func(project string) string {
@@ -574,7 +675,7 @@ func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
 	merge()
 	check("after OPTIMIZE ... FINAL")
 
-	restoreTwin := changedFeed(t, store, "project_visibility_history_mv", "source_rank = 1 AND is_snapshot = 0", "source_rank = 9 AND is_snapshot = 0")
+	restoreTwin := historyControlFeed(t, store, "project_visibility_history_mv", "source_rank = 1 AND is_snapshot = 0", "source_rank = 9 AND is_snapshot = 0")
 	historyPair(t, store, false, 9200309, changed, at, visibility("VP5", "public"), visibility("VP5", "private"))
 	restoreTwin()
 	merge()
@@ -582,7 +683,7 @@ func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
 		t.Fatalf("after the merge, events.project_visibility holds %s for VP5's event 9200309, want ['public'], the history row the merge kept", got)
 	}
 	want("VP5", "0", "its live private copy and its later history public copy raced, and the merge kept the history row in events.project_visibility")
-	restore := changedView(t, store, "public_projects", "events.project_visibility_ranked", "events.project_visibility")
+	restore := historyControlView(t, store, "public_projects", "events.project_visibility_ranked", "events.project_visibility")
 	if got := shown("VP5"); got != "1" {
 		t.Errorf("control: with events.public_projects reading events.project_visibility, legion_reader reads %s issues of VP5 after the merge, want 1", got)
 	}
@@ -592,17 +693,17 @@ func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
 		withIssue(project, 9200220+i)
 	}
 	dispatchRow(t, store, liveEvents, 9200310, changed, "VY6", "", at, `{"visibility":"private"}`)
-	restoreTwin = changedFeed(t, store, "project_visibility_history_mv", "source_rank = 1 AND is_snapshot = 0", "source_rank = 9 AND is_snapshot = 0")
+	restoreTwin = historyControlFeed(t, store, "project_visibility_history_mv", "source_rank = 1 AND is_snapshot = 0", "source_rank = 9 AND is_snapshot = 0")
 	historyPair(t, store, false, 9200311, changed, at, visibility("VY6", "public"), visibility("VX6", "private"))
 	restoreTwin()
 	want("VY6", "0", "private by its own live event, with a raced history copy of VX6's event that says public")
-	restore = changedView(t, store, "public_projects", "OR event_id NOT IN (SELECT event_id FROM events.project_visibility_ranked FINAL WHERE is_snapshot = 0 AND source_rank = 1)", "OR 1")
+	restore = historyControlView(t, store, "public_projects", "OR event_id NOT IN (SELECT event_id FROM events.project_visibility_ranked FINAL WHERE is_snapshot = 0 AND source_rank = 1)", "OR 1")
 	if got := shown("VY6"); got != "1" {
 		t.Errorf("control: with events.public_projects keeping history rows beside the live rows of their event, legion_reader reads %s issues of VY6, want 1", got)
 	}
 	restore()
 
-	restore = changedFeed(t, store, "project_visibility_history_mv")
+	restore = historyControlFeed(t, store, "project_visibility_history_mv")
 	dispatchRow(t, store, liveEvents, 9200021, "project.created", "HR", "", at, `{"visibility":"public"}`)
 	withIssue("HR", 9200022)
 	dispatchRow(t, store, historyEvents, 9200023, changed, "HR", "", at, `{"visibility":"private"}`)
@@ -632,8 +733,7 @@ func referenceSQL(t *testing.T, first string) []string {
 	return statements
 }
 
-func TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair(t *testing.T) {
-	store := migratedStore(t)
+func historyCheckFindsACrossKeyPairUntilTheRepair(t *testing.T, store *telemetrytest.Store) {
 	repair := referenceSQL(t, "-- (a)")
 	check := referenceSQL(t, "SELECT 'issue_facts' AS target, count() AS pairs FROM events.issue_facts FINAL")
 	if len(check) != 1 {
@@ -658,7 +758,7 @@ func TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair(t *testing.T) {
 	var restores []func()
 	for _, view := range []string{"issue_facts_history_mv", "pull_request_credit_events_history_mv", "project_default_assignees_history_mv",
 		"issue_facts_superseded_mv", "pull_request_credit_events_superseded_mv", "project_default_assignees_superseded_mv"} {
-		restores = append(restores, changedFeed(t, store, view))
+		restores = append(restores, historyControlFeed(t, store, view))
 	}
 	historyPair(t, store, false, 9300011, "issue.created", filed,
 		historyCopy{"PUB", "PUB-11", wholeIssue("PUB-11", "PUB-11 history")}, historyCopy{"PRIV", "PRIV-11", wholeIssue("PRIV-11", "PRIV-11 live")})

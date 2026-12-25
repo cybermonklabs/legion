@@ -15,11 +15,14 @@ import (
 func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		moves bool
+		name    string
+		moves   bool
+		byClaim bool
 	}{
-		{name: "control: nothing moves the step while the compaction runs"},
-		{name: "a later entry of the step names another agent before the compaction's take", moves: true},
+		{name: "role: the step stays"},
+		{name: "role: the step moves before the compaction's take", moves: true},
+		{name: "claim: the step stays", byClaim: true},
+		{name: "claim: the step moves before the compaction's take", moves: true, byClaim: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -48,8 +51,11 @@ func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T
 				h.supervisor.beforeMachine = func() { later = movesTheTesterStep(t, h) }
 			}
 
-			recorder := h.request(http.MethodPost, "/legion/v1/claims/compact",
-				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}, nil)
+			request := ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}
+			if tc.byClaim {
+				request = ClaimRequest{GrantID: grant.GrantID, Claim: string(keyed)}
+			}
+			recorder := h.request(http.MethodPost, "/legion/v1/claims/compact", request, nil)
 			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			compactions, after, stored := len(conn.Compactions()), m.Claim(), h.stored(keyed)
 			if !tc.moves {

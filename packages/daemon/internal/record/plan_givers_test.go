@@ -32,6 +32,7 @@ func addGiver(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 }
 
 func TestTheGiversOfAPlanVersionAreASet(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
@@ -74,6 +75,7 @@ func TestTheGiversOfAPlanVersionAreASet(t *testing.T) {
 }
 
 func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)

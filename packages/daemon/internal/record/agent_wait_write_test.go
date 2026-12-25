@@ -10,6 +10,7 @@ import (
 )
 
 func TestACoreOwnedAgentWaitKeepsItsEffectIdOnTheTask(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	since := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
@@ -37,6 +38,7 @@ func TestACoreOwnedAgentWaitKeepsItsEffectIdOnTheTask(t *testing.T) {
 }
 
 func TestALegacyAgentWaitKeepsTheMarkerZero(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	since := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)

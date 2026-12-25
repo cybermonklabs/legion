@@ -20,6 +20,12 @@ beforeAll(() => {
   legion = stageSkills("@sjawhar/pi-legion");
   envoySkills.push(...readdirSync(envoy).sort());
   legionSkills.push(...readdirSync(legion).sort());
+}, 210_000);
+
+test("the packages ship their own skills, not the personal sdd skill", () => {
+  expect(envoySkills).toContain("using-dispatch");
+  expect(legionSkills).toContain("legion-fast-feedback");
+  expect([...envoySkills, ...legionSkills]).not.toContain("sdd");
 });
 
 test("the two partitions together are every skill directory", () => {

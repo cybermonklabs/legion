@@ -1,9 +1,14 @@
 package workflowcore
 
 import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -45,8 +50,22 @@ type ComposedCore = composedCore
 
 func Composed(c Core) ComposedCore { return composedCore{Core: c, step: stepWorkflow} }
 
+var (
+	LostWorkerKey      = lostWorkerKey
+	ParseLostWorkerKey = parseLostWorkerKey
+)
+
 var SettleSubject = settleSubject
 
 func (c Core) PullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	return c.pullRequestOf(issue, pr)
+}
+
+func (c Core) StartReportOf(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) (record.PhaseRow, phase.Phase, error) {
+	on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
+	if err != nil {
+		return record.PhaseRow{}, "", err
+	}
+	s, err := c.owedStart(ctx, tx, subject, f, on, owedIdentity{}, false)
+	return s.handoff, s.from, err
 }

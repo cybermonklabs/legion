@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -80,6 +78,7 @@ var settingsPathKeys = map[string]string{
 }
 
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
+	t.Parallel()
 	settings := SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile+"role_types: [security]\nmodels: [checker-model]\n"))
 	encoded, err := json.Marshal(settings)
 	if err != nil {
@@ -369,7 +368,7 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 			t.Errorf("%s = %s, want %s", key, got, want)
 		}
 	}
-	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps", "role_prompt_files"} {
+	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps"} {
 		if raw, present := top[absent]; present {
 			t.Errorf("%s = %s, want absent", absent, raw)
 		}
@@ -392,47 +391,8 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	}
 }
 
-const rolePromptFileWords = "Write the job report from this file."
-
-func rolePromptFileSettings(t *testing.T, dir, body string) Settings {
-	t.Helper()
-	for _, name := range []string{"planner.md", "reviewer.md"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(rolePromptFileWords+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	path := filepath.Join(dir, "legion.yaml")
-	if err := os.WriteFile(path, []byte(body+"role_prompt_files: {planner: planner.md, reviewer: reviewer.md}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	return SettingsOf(cfg)
-}
-
-func TestSettingsOfRolePromptFilesShowsPathsNotContents(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	encoded, err := json.Marshal(rolePromptFileSettings(t, dir, minimalSettingsFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]string
-	if err := json.Unmarshal(keysOf(t, encoded)["role_prompt_files"], &got); err != nil {
-		t.Fatalf("decode role_prompt_files: %v", err)
-	}
-	want := map[string]string{"planner": filepath.Join(dir, "planner.md"), "reviewer": filepath.Join(dir, "reviewer.md")}
-	if !maps.Equal(got, want) {
-		t.Errorf("role_prompt_files = %v, want %v", got, want)
-	}
-	if bytes.Contains(encoded, []byte(rolePromptFileWords)) {
-		t.Error("settings expose the role prompt file's words")
-	}
-}
-
 func TestSettingsOfServesTheListedModels(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, file, want string }{
 		{name: "the key", file: "models: [m-one]\n", want: `["m-one"]`},
 	} {
@@ -491,6 +451,7 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 }
 
 func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
+	t.Parallel()
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
 	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"models: ["+pasted[0]+", "+pasted[1]+", critic-model]\n"))
 	if want := []string{"models entry 1", "models entry 2", "critic-model"}; !slices.Equal(settings.Models, want) {
@@ -918,6 +879,7 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 }
 
 func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		on   bool
 		want string

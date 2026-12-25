@@ -761,7 +761,7 @@ test("a failed restore can give the established top and an inline gap the same c
   expect(historyTopControl(complete.history)).toBeUndefined();
 });
 
-test.each([true, false])("a borrowed cursor reaches a proven start (page: %s)", (page) => {
+test.each([true, false])("a borrowed cursor reaches a proven start (page: %j)", (page) => {
   const split = acceptHistoryReplay(
     liveBeforeFirstReplay(1),
     [turn(3), turn(4)],
@@ -779,7 +779,7 @@ test.each([true, false])("a borrowed cursor reaches a proven start (page: %s)", 
   expect(historyTopControl(complete.history)).toBeUndefined();
 });
 
-test.each([true, false])("an empty replay can start the top walk (live anchors: %s)", (live) => {
+test.each([true, false])("an empty replay can start the top walk (live anchors: %j)", (live) => {
   const restored = acceptHistoryReplay(liveBeforeFirstReplay(3), [], "tail", 1, true, undefined);
   expect(restored.history.gaps).toEqual([]);
   const read = readAtTop(restored.history);

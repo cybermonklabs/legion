@@ -11,25 +11,25 @@ var (
 	mergedGateFailed  = FailedInput{Task: "m", Place: 1, Input: "m", Head: "h", Lacking: ownHeadCarried}
 )
 
-func mergedGateM(inputs []Input, pull string, intoBase bool) Task {
+func mergedGateM(inputs []Input, pull string) Task {
 	return Task{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "h",
-		JoinedHead: "h", JoinedInputs: inputs, PullState: pull, PullHead: "h", PullMergedIntoIssueBase: intoBase,
+		JoinedHead: "h", JoinedInputs: inputs, PullState: pull, PullHead: "h",
 		PullRepo: "o/r", PullNumber: 7, Line: ownHeadMergeLine(), ReadCompared: ownHeadCarried, ReadComparedKnown: true}
 }
 
 func mergedGateShut(pull string) State {
-	s := mergedGateAt(nil, pull, false, mergedGatePull(pull, false))
+	s := mergedGateAt(nil, pull, mergedGatePull(pull))
 	s.Tasks = append(s.Tasks, Task{ID: "o", Line: ownHeadReadStep, At: 1, State: TaskRunning})
 	return s
 }
 
-func mergedGatePull(pull string, intoBase bool) PullRequest {
-	return PullRequest{State: pull, Head: "h", Repo: "o/r", Number: 7, Task: "m", MergedIntoIssueBase: intoBase}
+func mergedGatePull(pull string) PullRequest {
+	return PullRequest{State: pull, Head: "h", Repo: "o/r", Number: 7, Task: "m"}
 }
 
-func mergedGateAt(inputs []Input, pull string, intoBase bool, issuePull PullRequest) State {
+func mergedGateAt(inputs []Input, pull string, issuePull PullRequest) State {
 	return State{Attests: true, Issue: "L-1", Generation: 1, Owner: "arch",
-		Tasks:       []Task{ownHeadReadA(), mergedGateM(inputs, pull, intoBase)},
+		Tasks:       []Task{ownHeadReadA(), mergedGateM(inputs, pull)},
 		PullRequest: issuePull,
 		Rows:        []Row{{Task: "m", Place: 1, Role: Implementer, Completed: 1, Commit: "h"}},
 		Runs:        []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true}},
@@ -38,9 +38,7 @@ func mergedGateAt(inputs []Input, pull string, intoBase bool, issuePull PullRequ
 
 func TestMergedGateTable(t *testing.T) {
 	t.Parallel()
-	merged := mergedGatePull(PullRequestMerged, false)
-	cIssueBase := ownHeadReadPlan(ownHeadLacking, PullRequestMerged)
-	cIssueBase.Tasks[1].PullMergedIntoIssueBase = true
+	merged := mergedGatePull(PullRequestMerged)
 	for _, c := range []struct {
 		name   string
 		start  State
@@ -51,7 +49,7 @@ func TestMergedGateTable(t *testing.T) {
 		failed *FailedInput
 		also   func(t *testing.T, effects []Effect)
 	}{
-		{name: "merged_lacking_moves", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, merged), task: 1,
+		{name: "merged_lacking_moves", start: mergedGateAt(mergedGateLacking, PullRequestMerged, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
@@ -59,29 +57,25 @@ func TestMergedGateTable(t *testing.T) {
 					t.Errorf("take_merge names #%d, task %s at %d; want #7, m at 2", e.Merge.Number, e.Step.Task, e.Step.Place)
 				}
 			}},
-		{name: "merged_holding_moves", start: mergedGateAt(mergedGateHolding, PullRequestMerged, false, merged), task: 1,
+		{name: "merged_holding_moves", start: mergedGateAt(mergedGateHolding, PullRequestMerged, merged), task: 1,
 			want: Task{State: TaskVerifying, At: 2}, kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
 		{name: "open_lacking_returns", task: 1,
-			start: mergedGateAt(mergedGateLacking, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false)),
+			start: mergedGateAt(mergedGateLacking, PullRequestOpen, mergedGatePull(PullRequestOpen)),
 			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &mergedGateFailed},
-		{name: "issue_base_lacking_returns", task: 1,
-			start: mergedGateAt(mergedGateLacking, PullRequestMerged, true, mergedGatePull(PullRequestMerged, true)),
-			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &mergedGateFailed},
-		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, false, merged), task: 1,
+		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
 		{name: "merged_gate_asks_no_read", start: mergedGateShut(PullRequestMerged), task: 1,
-			want: mergedGateM(nil, PullRequestMerged, false), whole: true, kinds: []EffectKind{}},
+			want: mergedGateM(nil, PullRequestMerged), whole: true, kinds: []EffectKind{}},
 		{name: "open_gate_asks_read", start: mergedGateShut(PullRequestOpen), task: 1,
-			want: mergedGateM(nil, PullRequestOpen, false), whole: true, kinds: []EffectKind{EffectReadInputs},
+			want: mergedGateM(nil, PullRequestOpen), whole: true, kinds: []EffectKind{EffectReadInputs},
 			also: func(t *testing.T, effects []Effect) {
 				if want := (ReadInputs{Task: "m", Attempt: 0, Position: 1, Entry: 1}); effects[0].Inputs != want {
 					t.Errorf("the settle asked the read %+v, want %+v", effects[0].Inputs, want)
 				}
 			}},
-		{name: "unloaded_takes_merge", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, PullRequest{}),
+		{name: "unloaded_takes_merge", start: mergedGateAt(mergedGateLacking, PullRequestMerged, PullRequest{}),
 			task: 1, want: Task{State: TaskVerifying, At: 2},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
@@ -89,9 +83,6 @@ func TestMergedGateTable(t *testing.T) {
 					t.Errorf("take_merge names %v, task %s at %d; want o/r#7, m at 2", e.Merge, e.Step.Task, e.Step.Place)
 				}
 			}},
-		{name: "issue_base_passed_returns", start: cIssueBase, task: 1,
-			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Lacking: ownHeadCarried}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

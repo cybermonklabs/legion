@@ -13,10 +13,10 @@ const (
 	StepPhase    Phase = "step"
 	Accepting    Phase = "accepting"
 	Retro        Phase = "retro"
+	Held         Phase = "held"
 	Merging      Phase = "merging"
 	Verifying    Phase = "verifying"
 	Done         Phase = "done"
-	Held         Phase = "held"
 )
 
 const (
@@ -32,11 +32,10 @@ type TaskState string
 
 const (
 	TaskRunning   TaskState = "running"
+	TaskStopped   TaskState = "stopped"
 	TaskPassed    TaskState = "passed"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
-
-	TaskHeld TaskState = "held"
 )
 
 const (
@@ -83,7 +82,6 @@ type State struct {
 	ChildrenWaitedAt core.Time
 	OpenChildren     []OpenChild
 	Beneath          []string
-	Resting          []RestingRoot
 	Linked           []PullRequest
 	CloseHeld        bool
 	Entries          []RoleEntry
@@ -93,10 +91,12 @@ type State struct {
 	RunningAgents      []AgentOccupant
 
 	OpenRuns        []OpenRun
-	TreeWaits       bool
 	MergeCannotLand bool
-	OpenStep        StepEntry
-	LostWorkers     []LostWorker
+
+	AwaitingPerson bool
+	OwnState       string
+	OpenStep       StepEntry
+	LostWorkers    []LostWorker
 }
 
 type RoleEntry struct {
@@ -116,13 +116,13 @@ type PullRequest struct {
 	Head  string
 	Draft bool
 
-	Repo                string
-	Number              int64
-	Task                string
-	Branch              string
-	MergedIntoIssueBase bool
-	WorkingCopy         string
-	MergeForward        MergeForward
+	Repo              string
+	Number            int64
+	Task              string
+	Branch            string
+	WorkingCopy       string
+	CleanReviewFrom   string
+	PendingReviewFrom string
 
 	Pushes             []Push
 	MergeState         string
@@ -142,28 +142,24 @@ type PullRequest struct {
 }
 
 type Task struct {
-	ID                      string
-	Line                    []LineStep
-	At                      int64
-	State                   TaskState
-	Pass                    int64
-	OwnersRetro             bool
-	RetroHeldTold           []string
-	Needs                   []string
-	PassedHead              string
-	JoinedHead              string
-	JoinedInputs            []Input
-	JoinAttempt             int64
-	Wait                    string
-	JoinBlocked             bool
-	JoinUnqueued            bool
-	PullState               string
-	PullHead                string
-	PullMergeForward        MergeForward
-	PullMergedIntoIssueBase bool
+	ID           string
+	Line         []LineStep
+	At           int64
+	State        TaskState
+	Pass         int64
+	OwnersRetro  bool
+	Needs        []string
+	PassedHead   string
+	JoinedHead   string
+	JoinedInputs []Input
+	JoinAttempt  int64
+	Wait         string
+	JoinBlocked  bool
+	JoinUnqueued bool
+	PullState    string
+	PullHead     string
 
 	AgentHeldByChildren bool
-	RetroHeldMovedBack  bool
 
 	PassedHeadOnMain  bool
 	ReadCompared      []Input
@@ -199,27 +195,32 @@ type Run struct {
 
 	ReviewType bool
 	BeforeWait bool
+	Ended      bool
 }
 
 type Row struct {
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Commit       string
-	Verdict      string
-	Summary      string
-	Record       string
-	Version      int64
-	Report       string
-	Session      string
-	Completed    core.Time
-	FailedTasks  []string
-	Decision     ReviewDecision
-	Rating       int64
-	Reason       string
-	ReviewedHead string
-	Reviews      []ReviewRead
+	Task                string
+	Place               int64
+	Role                string
+	Claim               string
+	Commit              string
+	Verdict             string
+	Summary             string
+	Record              string
+	Version             int64
+	Report              string
+	Session             string
+	Completed           core.Time
+	FailedTasks         []string
+	Decision            ReviewDecision
+	Rating              int64
+	Reason              string
+	ReviewedHead        string
+	Reviews             []ReviewRead
+	MainFailureRecorded bool
+	MainFailureEntry    int64
+	MainFailureAttempt  int64
+	MainFailureNoRun    bool
 }
 
 type Applied struct {
@@ -276,6 +277,7 @@ const (
 
 	EventAgentAvailable EventKind = "agent_available"
 	EventAwaitAgent     EventKind = "await_agent"
+	EventSignOff        EventKind = "sign_off"
 	EventBackward       EventKind = "backward"
 	EventRetry          EventKind = "retry"
 	EventWorkerLost     EventKind = "worker_lost"
@@ -294,6 +296,8 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
+
+	SignOffTask string
 
 	Backward   Backward
 	Retry      Retry
@@ -394,6 +398,10 @@ func NewSettleStartAgain(at core.Time, task string, place, entry int64, role str
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }
 
+func NewSignOff(at core.Time, task string) Event {
+	return Event{Kind: EventSignOff, At: at, SignOffTask: task}
+}
+
 func NewBackward(at core.Time, b Backward) Event {
 	return Event{Kind: EventBackward, At: at, Backward: b}
 }
@@ -448,11 +456,22 @@ const EffectJudgeClose EffectKind = "judge_close"
 
 const EffectRound EffectKind = "round"
 
-const EffectReadMergeState EffectKind = "read_merge_state"
-
 const EffectTakeMerge EffectKind = "take_merge"
 
+// EffectStartCarriedTask starts a step after its input revisions have been saved.
+// RestartFrom and RestartReason carry a fresh read's instructions; otherwise it uses the saved start.
+const EffectStartCarriedTask EffectKind = "start_carried_task"
+
 const EffectCarryDefects EffectKind = "carry_defects"
+
+const EffectRecordDefect EffectKind = "record_defect"
+
+type Defect struct {
+	Task string
+	Role string
+	Head string
+	Why  string
+}
 
 type PullRequestKey struct {
 	Repo   string
@@ -469,16 +488,19 @@ type Effect struct {
 	Close     core.Close
 	Moot      core.Moot
 	Step      StepRecord
-	Read      PullRequestKey
 	Merge     PullRequestKey
 	Tell      Tell
 	Late      LateReview
 	Inputs    ReadInputs
-	Join      Join
 	AgentWait AgentWaitIdentity
 
 	Message Message
 	Forward ReadForward
+	Defect  Defect
+
+	CarriedTask   string `json:",omitempty"`
+	RestartFrom   Phase  `json:",omitempty"`
+	RestartReason string `json:",omitempty"`
 }
 
 const (
@@ -515,6 +537,7 @@ type Owe struct {
 	Failed        FailedInput
 	Resent        bool
 	FromAgentWait bool
+	Accepted      int64
 	Fresh         bool
 }
 

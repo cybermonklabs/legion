@@ -14,10 +14,8 @@ import (
 	"testing"
 )
 
-// sizeSession is the session the shared agent bearer writes this file's documents as.
 const sizeSession = "ses_two_builds_plan_task_size"
 
-// sizeOpener is the opening line of a plan_task the stored text writes, its id and its size.
 var sizeOpener = regexp.MustCompile(`:::plan_task\{#([^\s}]+)(?: size="([^"]*)")?\}`)
 
 func requireSizeBuilds(t *testing.T) (*twoBuilds, *dispatchProcess, *dispatchProcess) {
@@ -42,7 +40,6 @@ func requireSizeBuilds(t *testing.T) (*twoBuilds, *dispatchProcess, *dispatchPro
 	return builds, builds.startPrevious(t, nil), builds.startCurrent(t, nil)
 }
 
-// sizeIssue creates an issue through p, as the agent's session, and answers its key.
 func sizeIssue(t *testing.T, p *dispatchProcess, title string) string {
 	t.Helper()
 	project := uniqueProjectKey(t, "SIZE")
@@ -60,9 +57,6 @@ func sizeIssue(t *testing.T, p *dispatchProcess, title string) string {
 	return issue.Key
 }
 
-// sizeUpload uploads content as the issue's document name through p, as the agent's session,
-// replacing the document of that name where the issue holds one (its token as the precondition).
-// It answers the answer and the document's id ("" where the upload was refused).
 func sizeUpload(t *testing.T, p *dispatchProcess, issue, name, content string) (httpAnswer, string) {
 	t.Helper()
 	owner := "/api/v1/issues/" + issue + "/artifacts"
@@ -82,8 +76,6 @@ func sizeUpload(t *testing.T, p *dispatchProcess, issue, name, content string) (
 	return answer, created.Artifact.ID
 }
 
-// sizeText is the text p's GET /api/v1/artifacts/{id}/text answers, failing t unless it answers
-// 200.
 func sizeText(t *testing.T, p *dispatchProcess, name, artifactID string) string {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", asUser(dispatchTestLogin))
@@ -96,7 +88,6 @@ func sizeText(t *testing.T, p *dispatchProcess, name, artifactID string) string 
 	return text.Markdown
 }
 
-// writtenSizes is each plan_task's minute count, by task ID ("" for none).
 func writtenSizes(markdown string) map[string]string {
 	sizes := map[string]string{}
 	for _, opener := range sizeOpener.FindAllStringSubmatch(markdown, -1) {
@@ -113,9 +104,6 @@ func requireWrittenSizes(t *testing.T, what, markdown string, want map[string]st
 	}
 }
 
-// listedSizes is each plan_task's size, in whole minutes as digits, that p's GET target lists,
-// by the block's id ("" for none): a build that creates no size lists it as the string it wrote
-// (`90m`), and a later one as the JSON number. It fails t unless the read answers 200.
 func listedSizes(t *testing.T, p *dispatchProcess, name, target string) map[string]string {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, target, "", asUser(dispatchTestLogin))
@@ -160,8 +148,6 @@ func listedSizes(t *testing.T, p *dispatchProcess, name, target string) map[stri
 	return sizes
 }
 
-// requireListedSizes fails t unless p's reads that list a document's blocks, of its newest
-// version and of its live document, each list want's tasks with want's minutes.
 func requireListedSizes(t *testing.T, builds *twoBuilds, p *dispatchProcess, artifactID string, number int, want map[string]string) {
 	t.Helper()
 	name := builds.buildName(p)
