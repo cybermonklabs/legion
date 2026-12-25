@@ -91,11 +91,13 @@ func transactionRuleFixture(t *testing.T, markWrite, restore bool, title string)
 	return handler, database, deps, issue.Key, document
 }
 
+const expectedTransactionBound = 5 * time.Second
+
 // The proxy refuses PostgreSQL cancellation requests so a disconnected client cannot hide a
 // backend left waiting beyond the transaction's own deadline.
 func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
-	// Not parallel: it holds each answer to a wall-clock bound, serverTransactionBound plus half a
-	limit := serverTransactionBound + 500*time.Millisecond
+	// Other tests on this server must not add load during the wall-clock measurement.
+	limit := expectedTransactionBound + 500*time.Millisecond
 	for _, write := range transactionRuleWrites {
 		t.Run(write.name+": lock", func(t *testing.T) {
 			ctx := t.Context()
@@ -126,9 +128,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s behind the held owner lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
 					write.name, response.Code, response.Body.String())
 			}
-			if took < serverTransactionBound {
+			if took < expectedTransactionBound {
 				t.Fatalf("%s answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out",
-					write.name, took, serverTransactionBound)
+					write.name, took, expectedTransactionBound)
 			}
 			requireBackendGoneBy(t, database, callPID, started.Add(limit))
 
@@ -193,9 +195,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s behind the held room lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
 					write.name, response.Code, response.Body.String())
 			}
-			if took < serverTransactionBound {
+			if took < expectedTransactionBound {
 				t.Fatalf("%s answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out",
-					write.name, took, serverTransactionBound)
+					write.name, took, expectedTransactionBound)
 			}
 			requireBackendGoneBy(t, database, callPID, started.Add(limit))
 			requireOwnerLockFree(t, database, issueKey)
@@ -279,8 +281,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 // TRANSACTION_OUTCOME_UNKNOWN; once Postgres has ended the call's backend the document's rows are
 // as they were, and the delete sent again under the same key removes the document.
 func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.T) {
-	// Not parallel: it holds the answer to a wall-clock bound, serverTransactionBound plus half a
-	limit := serverTransactionBound + 500*time.Millisecond
+	limit := expectedTransactionBound + 500*time.Millisecond
 	const key = "keyed-delete"
 	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "BOUND", "A keyed delete whose commit step the bound ends", "# Spec\n")

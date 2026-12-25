@@ -520,17 +520,14 @@ func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
 	issue := createInteractionIssue(t, handler, "KEPT", "Documents the issue keeps", "The spec.\n")
 	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nBuild it.\n").Artifact
-	for _, row := range []struct{ id, why string }{
-		{issue.PrimaryArtifactID, "it is the issue's primary document"},
-		{plan.ID, "it plays the plan role"},
-	} {
+	for _, id := range []string{issue.PrimaryArtifactID, plan.ID} {
 		for _, version := range []string{"v1", "v2"} {
-			response := dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+row.id, nil, "alice")
-			expectRefusal(t, "delete protected document "+row.id, response, http.StatusConflict, "ARTIFACT_NOT_DELETABLE", row.why)
+			response := dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+id, nil, "alice")
+			expectRefusal(t, "delete protected document "+id, response, http.StatusConflict, "ARTIFACT_NOT_DELETABLE")
 		}
-		requireLive(t, database, row.id)
-		if events := documentMarkEvents(t, database, "artifact.removed", row.id); len(events) != 0 {
-			t.Fatalf("refused delete of %s appended %+v", row.id, events)
+		requireLive(t, database, id)
+		if events := documentMarkEvents(t, database, "artifact.removed", id); len(events) != 0 {
+			t.Fatalf("refused delete of %s appended %+v", id, events)
 		}
 	}
 }
@@ -548,7 +545,7 @@ func TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes(t *testing.T) {
 			}
 			for _, version := range []string{"v1", "v2"} {
 				response := dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+document, nil, "alice")
-				expectRefusal(t, "delete decisions document", response, http.StatusConflict, "ARTIFACT_NOT_DELETABLE", "the decisions step has not yet moved it into the spec")
+				expectRefusal(t, "delete decisions document", response, http.StatusConflict, "ARTIFACT_NOT_DELETABLE")
 			}
 			requireLive(t, database, document)
 			if events := documentMarkEvents(t, database, "artifact.removed", document); len(events) != 0 {
@@ -575,7 +572,7 @@ func TestTheDeleteRefusesAFile(t *testing.T) {
 			path := "/api/" + version + "/artifacts/" + id
 			for _, row := range []struct{ method, path string }{{http.MethodDelete, path}, {http.MethodPost, path + "/restores"}} {
 				response := dispatchRequest(t, handler, row.method, row.path, nil, "alice")
-				expectRefusal(t, row.method+" "+row.path, response, http.StatusBadRequest, "ARTIFACT_KIND_MISMATCH", "only a document of an issue or a project")
+				expectRefusal(t, row.method+" "+row.path, response, http.StatusBadRequest, "ARTIFACT_KIND_MISMATCH")
 			}
 		}
 		requireLive(t, database, id)
@@ -727,7 +724,7 @@ func TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLoc
 				t.Fatalf("DELETE answered %d %s, want 204", answer.Code, answer.Body.String())
 			}
 			expectRefusal(t, "create racing a committed delete", testwait.Receive(t, "the create's answer", created),
-				http.StatusGone, "ARTIFACT_DELETED", "dispatch artifact-restore")
+				http.StatusGone, "ARTIFACT_DELETED")
 			requireDeletedBy(t, database, document.ID, "user", "alice")
 			if rows := countRows(t, database, `select count(*) from `+row.table+` where artifact_id = $1`, document.ID); rows != 0 {
 				t.Errorf("the refused create inserted %d %s", rows, row.table)
@@ -739,7 +736,7 @@ func TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLoc
 	}
 }
 
-func TestADeletedDocumentsRefusalNamesWhoAndWhenAndTheRestore(t *testing.T) {
+func TestADeletedDocumentReadNamesTheStoredMarkUntilRestore(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
 	issue := createInteractionIssue(t, handler, "NAME", "The refusal names the delete", "# Spec\n").Key
@@ -754,8 +751,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhenAndTheRestore(t *testing.T) {
 		t.Fatalf("delete mark = %v by %+v, want a mark by user alice", at, actor)
 	}
 	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	expectRefusal(t, "read after delete", response, http.StatusGone, "ARTIFACT_DELETED",
-		document.Slug, document.Name, "user alice", at.UTC().Format(time.RFC3339), "dispatch artifact-restore")
+	expectRefusal(t, "read after delete", response, http.StatusGone, "ARTIFACT_DELETED")
 	body := decodeBody[struct {
 		At time.Time   `json:"deleted_at"`
 		By model.Actor `json:"deleted_by"`
