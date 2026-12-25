@@ -720,7 +720,6 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	var logged bytes.Buffer
 	admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	timer := timed(admission)
-	seedNoRankRoute(t, pool)
 	applySweep(t, pool, admission, "sweep")
 	before := len(admissionEvents(t, pool))
 
@@ -829,7 +828,6 @@ func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
 			pool := migratedPool(t)
 			a := quiet(t, 1)
 			timer := timed(a)
-			seedNoRankRoute(t, pool)
 			seedRewritten(t, pool)
 			oweOnePass(t, pool, a)
 			now := fixedNow
@@ -922,7 +920,6 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 				putIssue(t, pool, *tc.recorded)
 			}
 			seedWaiting(t, pool, root, "A")
-			seedNoRankRoute(t, pool)
 			reads.live = 0
 
 			applyUnsettled(t, pool, "dispatch", "the-event", tc.fact, engineStub{}, admission)
@@ -965,7 +962,6 @@ func TestAParentChangeKeepsItsOwnPassAfterTheWorkflowKeepsStatus(t *testing.T) {
 			seedRewritten(t, pool)
 			oweOnePass(t, pool, admission)
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
 			reads.live = 0
 
 			applyUnsettled(t, pool, "dispatch", "parent", intake.DispatchIssue{
@@ -1097,7 +1093,6 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 				path.arrange(t, pool)
 				seedRewritten(t, pool)
 				oweOnePass(t, pool, admission)
-				seedNoRankRoute(t, pool)
 				reads.live = 0
 
 				applyUnsettled(t, pool, "dispatch", "the-event", path.event(tc.seq, tc.parent), handlers...)
