@@ -388,6 +388,7 @@ func (f FlowAdmission) MarshalJSON() ([]byte, error) {
 		Runs         []record.FlowRun `json:"runs"`
 	}{rows, f.Runs})
 }
+
 type Admission struct {
 	Cap         int                `json:"cap"`
 	Flow        *FlowAdmission     `json:"flow,omitempty"`
