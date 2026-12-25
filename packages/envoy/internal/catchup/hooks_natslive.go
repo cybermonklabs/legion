@@ -60,6 +60,15 @@ func SetHoldTimes(cfg *Config, ttl, renewal time.Duration) {
 	cfg.hooks.holdTTL, cfg.hooks.holdRenewal = ttl, renewal
 }
 
+// SetKeySightingTimes runs cfg's missing-key sightings with window as the time after a sighting at
+// which its confirming read comes, and after a failed read at which it reads again, R2's 25
+// seconds, and drop as the time after which an uncounted sighting that is no counted sighting's
+// replacement is dropped, and between the reads of a held counted sighting, R2's 10 minutes; each
+// zero keeps R2's value. SetHooks sets every point anew, so call it after SetHooks.
+func SetKeySightingTimes(cfg *Config, window, drop time.Duration) {
+	cfg.hooks.keyWindow, cfg.hooks.keyDrop = window, drop
+}
+
 // SetCollectionAttemptTimes runs cfg's collection with attempt as T_a, R7's 120 seconds, which
 // bounds the attempt of a collection record and a held attempt; readAgain as the time after which
 // a pass reads again the hold of a context it set aside, R7's 150 seconds; and bound as the time

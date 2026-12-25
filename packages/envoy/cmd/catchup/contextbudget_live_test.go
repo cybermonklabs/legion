@@ -11,18 +11,24 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func TestTheProgramExportsEachBudgetFaultKindAtZero(t *testing.T) {
+// The program, started and scraped before any fault, exports each kind of
+// envoy_catchup_budget_faults_total, envoy_catchup_transfer_latch_written_back_total,
+// envoy_catchup_transfer_key_missing_total and envoy_catchup_transfer_key_latch_place_total at 0,
+// and the gauge envoy_catchup_transfer_key_missing_held at 0, so each counter's first count is a rise
+// that a rule on its increase reads, and the gauge's first sample at 1 follows one at 0.
+func TestTheProgramExportsItsFaultCountersAndTheMissingKeyGaugeAtZero(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	p := startProgram(t, binary, catchuptest.Environ(t, cluster))
-	if health, running := p.waitHealth(t, "the program to start before its first budget fault", func(h listenerwire.Health) bool { return h.Status == listenerwire.HealthHealthy }); !running || health.Status != listenerwire.HealthHealthy {
+	if health, running := p.waitHealth(t, "the program to start before its first fault", func(h listenerwire.Health) bool { return h.Status == listenerwire.HealthHealthy }); !running || health.Status != listenerwire.HealthHealthy {
 		t.Fatalf("program ended before metrics: %s", p.Output.String())
 	}
 	url := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(p.port)) + "/metrics"
@@ -39,8 +45,14 @@ func TestTheProgramExportsEachBudgetFaultKindAtZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var zeros []string
 	for _, kind := range []string{"unanswered_counted", "refund_unknown", "store_unanswered", "refund_late", "refund_dropped", "refunded"} {
-		want := `envoy_catchup_budget_faults_total{kind="` + kind + `"} 0`
+		zeros = append(zeros, `envoy_catchup_budget_faults_total{kind="`+kind+`"} 0`)
+	}
+	for _, series := range []string{catchup.TransferLatchWrittenBackSeries, catchup.TransferKeyMissingSeries, catchup.TransferKeyMissingHeldSeries, catchup.TransferKeyLatchPlaceSeries} {
+		zeros = append(zeros, series+" 0")
+	}
+	for _, want := range zeros {
 		if !strings.Contains(string(body), want+"\n") {
 			t.Errorf("program's first metrics lack %s", want)
 		}

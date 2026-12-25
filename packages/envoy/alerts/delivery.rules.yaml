@@ -210,10 +210,13 @@ rules:
 
   - name: EnvoyCatchupTransferKeyMissing
     owner: catchup
-    summary: A moved session's registration was refused because its transfer key is missing or names another transfer or place than its newest move.
-    expr: 'sum(increase(envoy_catchup_transfer_key_missing_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    summary: A confirming read found a moved session's transfer key missing, naming another transfer or standing at another place than its newest move.
+    expr: 'max(envoy_catchup_transfer_key_missing_held{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${sessions} or max(increase(envoy_catchup_transfer_key_latch_place_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
     for: 0s
     params:
+      sessions:
+        value: 0
+        reason: Normal running holds no counted sighting, since a moved session's transfer key is written prepared before its transition and never deleted, and a newer move replaces it before its own transition, so one session whose refused mismatch a confirming read counted means a restore, an operator write or a fault, and the page stays open on any replica while that replica holds it.
       count:
         value: 0
-        reason: Normal running cannot raise the counter, since a moved session's transfer key is written prepared before its transition and never deleted, and a newer move replaces it before its own transition, so one count means a restore, an operator write or a fault.
+        reason: The holding-latch case leaves the registrations ordinary and holds no share of the gauge, so its one confirmed count on a replica pages once and resolves within the five-minute range, as no move back repairs it.

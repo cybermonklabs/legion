@@ -91,6 +91,7 @@ For each rule it gives an input past the production threshold, whose alert fires
 Each catch-up rule also has three stack cases, with the broker's counter at 0 in each: the listener's Deployment alone, catch-up's series in another namespace, and catch-up's series and Deployment under another `project_id`; no catch-up rule fires in any of them.
 The session-hold rule stays silent with a hold at 901 seconds in another namespace, cluster or project beside the stack's own at 600, and fires at 901 with no catch-up Deployment.
 The peer rule, the one catch-up rule that can match on absence, fires with catch-up's Deployment present and its gauge absent, present only in another namespace or project, or at 0 replicas, and stays silent with the Deployment only in another namespace.
+The missing-key rule fires on a gauge held at 1 for 15 minutes, past the 10-minute range of the longest increase rule, and resolves when it falls to 0; it fires with two replicas' gauges at 1 and 0; a count of the holding-latch case on one of two replicas fires it with both gauges at 0 and is resolved 5 minutes after the count; and a count of a refused case resolves when the gauge falls a minute later, while the missing-key counter's rise still stands in a 5-minute range.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, and a last send 150 s and 120 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
@@ -283,12 +284,29 @@ Confirm which of the two restores ran, and its recovery records; the write-back 
 
 ### EnvoyCatchupTransferKeyMissing
 
-Catch-up refused a moved session's registration `transfer_pending` because the session's key in `envoy_transfers` is missing, names another transfer than the session's newest move from `legacy` to `native`, or stands at another place than that move where the registration would activate the transfer or write its latch back.
-Normal running cannot raise `envoy_catchup_transfer_key_missing_total`: the move tool writes a moved session's transfer key `prepared` before it appends the transition and never deletes it, and a newer move replaces the key before its own transition.
+The rule fires while `envoy_catchup_transfer_key_missing_held` is above 0 on any replica, or on any increase of `envoy_catchup_transfer_key_latch_place_total` on any replica over 5 minutes, and resolves when neither holds.
+A registration of a moved session whose key in `envoy_transfers` is missing, names another transfer than the session's newest move from `legacy` to `native`, or stands at another place than that move records a sighting in its replica's memory and counts nothing.
+A confirming read 25 seconds later, of the chain as it then stands and of the key and the slot record's latch each at its stream's leader, counts the sighting in `envoy_catchup_transfer_key_missing_total` only where the same mismatch still stands for the same newest move, and writes the error log line.
+That line names the session, the newest move's `transfer_id` and `place`, what the key holds (`key_held`, `key_transfer_id`, `key_state`, `key_place`) and the latch as the read found it (`latch_held`, `latch_transfer_id`, `latch_place`).
+A count of a refused case, one that a registration answers `transfer_pending`, holds the session's share of the gauge until a confirming read clears it.
+A count of the holding-latch case, an `activated` key naming the newest move's transfer at another place than the chain's under a latch at or above the chain's place, holds no share, leaves the registrations ordinary and raises `envoy_catchup_transfer_key_latch_place_total`.
+Normal running raises none of them: the move tool writes a moved session's transfer key `prepared` before it appends the transition and never deletes it, and a newer move replaces the key before its own transition.
 So a count means a restore of `envoy_transfers` or of the transition chain, an operator's write to the key, or a fault.
-The session's registrations are refused until the key and the chain agree again.
-The error log line names the session and either the transfer the chain names, whether a key was held and the transfer it names, or the key's place and the chain's place.
-Read the session's transfer key and its newest move in the chain, and the restore or write that changed either.
+
+First re-read the session's transfer key and the latch in its slot record, each at its stream's leader, through catch-up's guard reads.
+Check the alerts on `envoy_unreadable_subject_total`, on `envoy_catchup_read_misses_total` with outcome `persisting`, and the hub's alert when a server disables JetStream or logs a critical storage write error, and confirm from the error log line that its transfer id is still the session's newest move.
+If a re-read fails, one that finds the key listed but unreadable included, repair nothing yet and run these steps again 25 seconds later.
+If the re-read shows no mismatch, or the logged transfer id is no longer the newest move, repair nothing.
+While one of those alerts fires, repair nothing yet and run these steps again once it resolves.
+Then act by what the key holds.
+
+For an `activated` key, naming the newest move's transfer, at another place than the chain's, under a latch at or above the chain's place, record the session and what its key holds, find the operator's write or the fault that caused it, and move nothing back: the registrations stay ordinary, and the wrong place acts only at a later write-back, which the place check refuses and which then falls into a refused case, whose gauge holds the page.
+Under a holding latch the alert pages once at each replica's count: a replica that restarted, or one that the session's registrations newly reach, counts it again, and the alert fires again unless it is already firing; each page resolves within the rule's 5-minute range.
+
+For an `activated` key whose latch is absent or below the chain's place, at another place than the chain's, an `open` key at another place, a missing key or a key with another transfer id, run the move tool's recovery, which moves the session back, found through the transfer id that its transition's reason names; for an `open` key the activation deadline moves the session back in any case.
+The move back sets the session's `envoy_interests` row itself, so the runbook corrects no row of its own.
+For a refused case the page stays open until the mismatch is repaired, and closes at the confirming read after the repair, which the session's next registration or the replica's read of a held sighting every 10 minutes makes.
+A restart of the replicas that hold the sighting also closes the page; a mismatch that still stands pages again at the session's next registration and the confirming read after it, so re-read the key before you take a closed page as the repair.
 
 ### hub-file-store-errors
 

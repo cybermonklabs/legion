@@ -224,9 +224,16 @@ type Service struct {
 	// githubWithheld counts the GitHub copies a stored read held back, by reason
 	// (repositoryVisible).
 	githubWithheld *metrics.Counter
-	// transferKeyMissing counts the registrations of a moved session refused transfer_pending
-	// because its transfer key is missing or names another transfer: the transfer gate's alert.
+	// transferKeyMissing counts the missing-key sightings that a confirming read confirmed, and
+	// transferKeyLatchPlace those of the holding-latch case among them; keys are the sightings the
+	// replica holds (TransferKeyMissingSeries), each read again keyWindow after it, an uncounted one
+	// dropped and a counted one read again after keyDrop: keyConfirmWindow and keyDropWindow, or a
+	// test's (hooks.keyWindow, hooks.keyDrop).
 	transferKeyMissing       *metrics.Counter
+	transferKeyLatchPlace    *metrics.Counter
+	keys                     keySightings
+	keyWindow                time.Duration
+	keyDrop                  time.Duration
 	transferLatchWrittenBack *metrics.Counter
 	// noticeNonceTaken counts the dead letters whose notice's publish was answered as a duplicate
 	// of another message, under the nonce their record held, and which were stored again under a
@@ -356,6 +363,9 @@ func New(cfg Config) (*Service, error) {
 		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 		holdReplica:       nonce64(),
 		senders:           sendingLease{connections: make(map[*sendingConn]struct{}), changed: make(chan struct{})},
+		keys:              keySightings{held: map[string]*keySighting{}},
+		keyWindow:         cmp.Or(cfg.hooks.keyWindow, keyConfirmWindow),
+		keyDrop:           cmp.Or(cfg.hooks.keyDrop, keyDropWindow),
 	}
 	s.initFollows()
 	if s.step == nil {
@@ -415,8 +425,11 @@ func New(cfg Config) (*Service, error) {
 	s.passStarts = newPassStarts(s.registry)
 	s.leaseEvents = newLeaseEvents(s.registry)
 	s.confirmation = newConfirmationWriter(s.registry)
-	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing, names another transfer than its newest move from legacy to native, or stands at another place than that move where the registration would activate the transfer or write its latch back.")
+	s.transferKeyMissing = s.registry.NewCounter(TransferKeyMissingSeries, "Missing-key sightings that a confirming read confirmed, each counted once: a moved session's transfer key missing, naming another transfer than its newest move from legacy to native, or standing at another place than that move where the registration would activate the transfer or write its latch back, or activated at another place under a latch at or above that move's place.")
 	s.transferKeyMissing.Declare()
+	s.transferKeyLatchPlace = s.registry.NewCounter(TransferKeyLatchPlaceSeries, "Confirmed missing-key sightings of the holding-latch case: a moved session's transfer key activated, naming its newest move's transfer, at another place than that move under a latch at or above its place.")
+	s.transferKeyLatchPlace.Declare()
+	s.registry.NewGaugeFunc(TransferKeyMissingHeldSeries, "Sessions for which the replica holds a counted missing-key sighting of a refused case or that sighting's uncounted replacement.", s.keys.shares)
 	s.transferLatchWrittenBack = s.registry.NewCounter(TransferLatchWrittenBackSeries, "Activation latches that a committing registration of a moved session wrote back from its activated transfer key, where its slot record held none or one below the move's place in the chain: each a latch that envoy_context_records restored without envoy_transfers, or envoy_transfers restored to before the key's end after the collector deleted the slot record, left missing.")
 	s.transferLatchWrittenBack.Declare()
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")

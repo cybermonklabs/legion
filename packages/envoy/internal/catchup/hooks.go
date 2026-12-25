@@ -289,6 +289,10 @@ type hooks struct {
 	// test fails a registration that has subscribed every endpoint.
 	endpointsFlush func(ctx context.Context, flush func(context.Context) error) error
 	streamStatus   func(ctx context.Context, stream string, status bus.StreamStatus) (bus.StreamStatus, error)
+
+	keyWindow       time.Duration
+	keyDrop         time.Duration
+	keySightingRead func(sid string, outcome keyOutcome)
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -520,4 +524,10 @@ func (h hooks) conditional(ctx context.Context, kind writeKind, subject string, 
 		return h.conditionalWrite(ctx, kind, subject, expected)
 	}
 	return nil
+}
+
+func (h hooks) keySightingSettled(sid string, outcome keyOutcome) {
+	if h.keySightingRead != nil {
+		h.keySightingRead(sid, outcome)
+	}
 }
