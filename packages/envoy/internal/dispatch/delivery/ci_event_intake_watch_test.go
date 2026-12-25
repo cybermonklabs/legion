@@ -40,10 +40,16 @@ func (r *ciRig) purge(seq uint64) {
 
 func (r *ciRig) awaitGaps(n int) []ciGap {
 	r.t.Helper()
-	return testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
+	gaps := testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
 		gaps := r.gapRows()
 		return gaps, len(gaps) == n
 	})
+	want := r.watches.Load() + 1
+	testwait.Until(r.t, fmt.Sprintf("%d completed watches after gap rows", want), func() (int64, bool) {
+		got := r.watches.Load()
+		return got, got >= want
+	})
+	return gaps
 }
 
 func (r *ciRig) awaitStreamFirst(first uint64) {

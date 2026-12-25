@@ -46,6 +46,8 @@ body: |-
   a row only to the block that holds its own mark. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
   form into its canonical spelling, so a serving process opens one more connection: 139.
+  CI intake tests wait for the gap-recording watch to finish before checking its metrics and
+  logs, so a committed row cannot be mistaken for completed publication.
 time: 2026-12-18T18:37:40Z
 custom:
     Issue: INFRA-7439
