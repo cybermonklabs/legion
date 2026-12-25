@@ -615,27 +615,28 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const carded = async (address: string): Promise<string[]> => {
+  const carded = async (address: string, expected: string[], message: string): Promise<void> => {
     await page.goto(address);
-    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
-    return page
-      .locator("[data-board-card]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""));
+    await expect
+      .poll(
+        () =>
+          page
+            .locator("[data-board-card]")
+            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? "")),
+        { message }
+      )
+      .toEqual(expected);
   };
   await openIssuesTab(page, "CORE", "Board");
-  expect(await carded("/projects/CORE/issues?label=backend"), "the Board's ?label=").toEqual([
-    "CORE-2",
-    "CORE-4",
-    "CORE-6",
-  ]);
-  expect(await carded("/projects/CORE/issues?q=Ledger"), "the Board's ?q=").toEqual(["CORE-3"]);
-  expect(await carded("/projects/CORE/issues?needs-you=1"), "the Board's ?needs-you=").toEqual(
-    every
+  await carded(
+    "/projects/CORE/issues?label=backend",
+    ["CORE-2", "CORE-4", "CORE-6"],
+    "the Board's ?label="
   );
-  expect(await carded("/projects/CORE/issues?unread=1"), "the Board's ?unread=").toEqual(every);
-  expect(await carded("/projects/CORE/issues?unclaimed=1"), "the Board's ?unclaimed=").toEqual(
-    every
-  );
+  await carded("/projects/CORE/issues?q=Ledger", ["CORE-3"], "the Board's ?q=");
+  await carded("/projects/CORE/issues?needs-you=1", every, "the Board's ?needs-you=");
+  await carded("/projects/CORE/issues?unread=1", every, "the Board's ?unread=");
+  await carded("/projects/CORE/issues?unclaimed=1", every, "the Board's ?unclaimed=");
 
   await setLiveSessions([plannerSession, reviewerSession]);
   await page.goto("/agents?q=Reviewer");

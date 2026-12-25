@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+    The project Board's parameter test waits for the complete ordered card list instead of taking a snapshot while its data is loading.
+custom:
+    Issue: INFRA-7363
