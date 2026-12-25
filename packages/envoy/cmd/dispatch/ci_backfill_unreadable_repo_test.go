@@ -269,3 +269,70 @@ func TestAHeadTheBackfillCannotReadIsNotHeldWhileItsOnlyGapsAreSuitesRunning(t *
 		})
 	}
 }
+
+// A head whose status list the full backfill cannot read is held by its statuses, though the run
+// read and published its checks. After activation 3, S is an open head of acme/widgets with no row;
+// GitHub holds one completed check run of S and its suite, made after the activation, and S's
+// status list answers 500. The run publishes S's run and suite, which the CI intake applies, after
+// which S would read whole by its checks alone; the run decides from S as it read before the run
+// published anything of it (no row), exits 1, records the activation's full backfill, and its last
+// line ends `recorded; 1 heads of 1 repositories it could not read held`: S reads one gap, a hold
+// of the head by its statuses alone (head_before_activation, FromStatus), caused by its status
+// list. A second full run, with the status list answering one status, reads S whole and covers it.
+//
+// Mutant: a failed read judged once the run's own answers are applied (S reads whole after the
+// first run with no hold, so no later run reads its statuses).
+func TestAHeadWhoseStatusListFailsIsHeldByItsStatusesThoughTheRunReadItsChecks(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	rig.suspend(2, "status-list-suspend")
+	rig.activate(3, "status-list-activate")
+	activation := rig.moveLaneControl(3, time.Hour)
+	after := func(d time.Duration) time.Time { return activation.Add(d).Truncate(time.Second) }
+	s := backfillSHA(1)
+	rig.openPR(1, s)
+	checks := func() *fakeHead {
+		return &fakeHead{
+			runs:   []map[string]any{fakeRunAt(301, 31, s, "build", otherCIApp, after(10*time.Minute), after(11*time.Minute))},
+			suites: []map[string]any{fakeSuiteAt(31, s, 1, otherCIApp, after(10*time.Minute))},
+		}
+	}
+	failing := checks()
+	failing.failList, failing.failStatus = "statuses", http.StatusInternalServerError
+	rig.github.head(s, failing)
+
+	code, out := rig.run("--steady-hour", "acme=5400")
+	t.Logf("the first run:\n%s", out)
+	if code != 1 {
+		t.Errorf("the first run exited %d, want 1: it could not read S's status list", code)
+	}
+	if got, want := lastLine(t, out).completion, "full backfill of activation 3 recorded; 1 heads of 1 repositories it could not read held"; got != want {
+		t.Errorf("the first run's last line ends %q, want %q", got, want)
+	}
+	held := []cievents.Gap{{Reason: cievents.GapHeadBeforeActivation, FromStatus: true}}
+	if got := rig.record(s); !got.Known || !slices.Equal(got.Missing, held) {
+		t.Errorf("after the first run S is known %t with gaps %+v, want known with %+v alone: the run read its checks and not its statuses",
+			got.Known, got.Missing, held)
+	}
+	cause := contracts.GithubStatusKind + " backfill:unread:status_list:" + backfillRepo + ":" + s + ":"
+	if got := rig.headHolds(3, backfillRepo, s); len(got) != 1 || !strings.HasPrefix(got[0], cause) {
+		t.Errorf("after the first run S is held by %v, want one hold caused by %s…", got, cause)
+	}
+
+	readable := checks()
+	readable.statuses = []map[string]any{fakeStatusAt(3001, "ci/s", "success", after(10*time.Minute), "s-ci[bot]", 7)}
+	rig.github.head(s, readable)
+	rig.clock.Advance(time.Hour)
+	code, out = rig.run("--steady-hour", "acme=5400")
+	t.Logf("the second run:\n%s", out)
+	if code != 0 {
+		t.Fatalf("the second run exited %d, want 0", code)
+	}
+	if got, want := lastLine(t, out).completion, "full backfill of activation 3 recorded"; got != want {
+		t.Errorf("the second run's last line ends %q, want %q", got, want)
+	}
+	if got := rig.record(s); !got.Known || !got.Whole() {
+		t.Errorf("after the second run S is known %t with gaps %+v, want whole", got.Known, got.Missing)
+	}
+}

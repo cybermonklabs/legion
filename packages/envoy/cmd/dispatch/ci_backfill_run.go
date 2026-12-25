@@ -93,6 +93,8 @@ type backfillRead struct {
 type unreadHead struct {
 	head       backfillHead
 	step, kind string
+	before     backfillOutcome
+	judged     bool
 }
 
 func (r *ciBackfillRun) run(ctx context.Context) int {
@@ -246,11 +248,14 @@ func (r *ciBackfillRun) holdUnread(ctx context.Context) {
 		return
 	}
 	for _, u := range r.unread {
-		outcome, err := judgeBackfilled(ctx, r.pool, u.head, 0, true)
-		if err != nil {
-			fmt.Fprintf(r.err, "ci-backfill: %s %s: read the head it could not read again: %v\n", u.head.repo, u.head.sha, err)
-			r.failed = true
-			continue
+		outcome := u.before
+		if !u.judged {
+			var err error
+			if outcome, err = judgeBackfilled(ctx, r.pool, u.head, 0, true); err != nil {
+				fmt.Fprintf(r.err, "ci-backfill: %s %s: read the head it could not read again: %v\n", u.head.repo, u.head.sha, err)
+				r.failed = true
+				continue
+			}
 		}
 		if outcome == backfillWhole || outcome == backfillRunning {
 			continue
@@ -334,7 +339,7 @@ func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation) e
 
 func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead) backfillRead {
 	read := backfillRead{head: h}
-	activation, err := laneStartOwed(ctx, r.pool, h)
+	activation, before, err := laneStartOwed(ctx, r.pool, h)
 	if err != nil {
 		read.failed, r.failed = true, true
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane's mark: %v\n", h.repo, h.sha, err)
@@ -353,7 +358,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		}
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
 		read.failed = true
-		r.unread = append(r.unread, unreadHead{head: h, step: step, kind: kind})
+		r.unread = append(r.unread, unreadHead{head: h, step: step, kind: kind, before: backfillOutcomeOf(before, 0, true), judged: true})
 		return read
 	}
 	owner, name, _ := strings.Cut(h.repo, "/")
@@ -524,21 +529,21 @@ func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
 	return held, nil
 }
 
-func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, error) {
+func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, cievents.Head, error) {
 	var activation int64
 	if err := pool.QueryRow(ctx, `select coalesce(max(generation), 0) from ci_lane_controls where op = 'activate'`).Scan(&activation); err != nil {
-		return 0, err
+		return 0, cievents.Head{}, err
 	}
 	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
-		return 0, err
+		return 0, cievents.Head{}, err
 	}
 	if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
 		return gap.Reason == cievents.GapBeforeActivation || gap.Reason == cievents.GapHeadBeforeActivation
 	}) {
-		return 0, nil
+		return 0, head, nil
 	}
-	return activation, nil
+	return activation, head, nil
 }
 
 func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch, activation int64, components []string) error {

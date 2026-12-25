@@ -111,19 +111,23 @@ func judgeBackfilled(ctx context.Context, pool *store.Pool, h backfillHead, answ
 	if err != nil {
 		return 0, err
 	}
+	return backfillOutcomeOf(head, answered, failed), nil
+}
+
+func backfillOutcomeOf(head cievents.Head, answered int, failed bool) backfillOutcome {
 	gaps := backfillGaps(head)
 	switch {
 	case !head.Known && answered == 0 && !failed:
-		return backfillNoCI, nil
+		return backfillNoCI
 	case !head.Known:
-		return backfillNotWhole, nil
+		return backfillNotWhole
 	case len(gaps) == 0:
-		return backfillWhole, nil
+		return backfillWhole
 	}
 	for _, gap := range gaps {
 		if gap.Reason != cievents.GapSuiteRunning {
-			return backfillNotWhole, nil
+			return backfillNotWhole
 		}
 	}
-	return backfillRunning, nil
+	return backfillRunning
 }
