@@ -269,7 +269,7 @@ func (c *checker) refusal(pol *policy, file string, imp fileImport, importer, ru
 	why, fix := refusalReason(pol, rule, module, note, imp.path)
 	line := strings.Join([]string{importer, baselineName(c.repo.modulePath, imp.path), rule, "<ISSUE-KEY>"}, " ")
 	return fmt.Sprintf("%s:%d: the rule %s refuses the import of %s.\n"+
-		"  The module %s holds the file, and its note %s makes the rule: %s.\n"+
+		"  The module %s holds the file (note %s): %s.\n"+
 		"  To fix it, %s.\n"+
 		"  Only an import that an issue will remove may stay, by the line %q in %s.",
 		file, imp.line, rule, imp.path, module, note, why, fix, line, tables.EnvoyTree+"/"+baselineFile)
