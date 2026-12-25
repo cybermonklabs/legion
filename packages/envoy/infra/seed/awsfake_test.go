@@ -437,6 +437,17 @@ func (f *fakeAWS) loadProfile(ctx context.Context) (config.SharedConfig, error) 
 	return loadAWSProfile(ctx, profile, configFiles, credentialsFiles)
 }
 
+type fixtureAssumeRole struct {
+	stscreds.AssumeRoleAPIClient
+	endpoint string
+}
+
+func (client fixtureAssumeRole) AssumeRole(ctx context.Context, input *sts.AssumeRoleInput, opts ...func(*sts.Options)) (*sts.AssumeRoleOutput, error) {
+	return client.AssumeRoleAPIClient.AssumeRole(ctx, input, append(opts, func(o *sts.Options) {
+		o.BaseEndpoint = aws.String(client.endpoint)
+	})...)
+}
+
 func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 	env := f.env
 	var shared config.SharedConfig
@@ -461,6 +472,14 @@ func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 		config.WithBaseEndpoint(env["AWS_ENDPOINT_URL"]),
 		config.WithAppID(env["AWS_SDK_UA_APP_ID"]),
 		config.WithEC2IMDSEndpoint(env["AWS_EC2_METADATA_SERVICE_ENDPOINT"]),
+		config.WithAssumeRoleCredentialOptions(func(o *stscreds.AssumeRoleOptions) {
+			if o.Client == nil {
+				return
+			}
+			if endpoint := firstSet(endpointFor("AWS_ENDPOINT_URL_STS", "STS"), env["AWS_ENDPOINT_URL"]); endpoint != "" {
+				o.Client = fixtureAssumeRole{AssumeRoleAPIClient: o.Client, endpoint: endpoint}
+			}
+		}),
 		config.WithServiceOptions(func(_ string, opts any) {
 			switch o := opts.(type) {
 			case *secretsmanager.Options:
