@@ -536,7 +536,7 @@ pane_rig_claims() {
 pane_rig_spawn() {
   local answer
   answer=$(pane_rig_claims spawn --json --tree "$1" --issue "$2" --role "$3" \
-    --prompt-file "$work/role-prompt.md" 2>>"$evidence/logs/legion-cli.log") ||
+    2>>"$evidence/logs/legion-cli.log") ||
     fail "the claim on $3 of $2 was not spawned; see $evidence/logs/legion-cli.log"
   printf '%s\n' "$answer" >"$evidence/answers/spawn-$2-$3.json"
   pane_rig_at "$answer" token

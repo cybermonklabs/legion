@@ -492,8 +492,7 @@ func (d *operatorDaemon) ready(token legionclaim.Token) {
 
 func (d *operatorDaemon) spawnArgs(extra ...string) []string {
 	args := append([]string{"spawn"}, d.reach()...)
-	args = append(args, "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect",
-		"--prompt-file", writeFile(d.t, "architect.md", "Reply ready and wait.\n"))
+	args = append(args, "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect")
 	return append(args, extra...)
 }
 
@@ -604,7 +603,7 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 	d.succeed(d.spawnArgs()...)
 	d.ready(architectClaim)
 	d.succeed(append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))...)
+		"--role", "implementer")...)
 	const workerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
 
 	for _, step := range []struct {
@@ -732,7 +731,7 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 		t.Fatalf("spawn whose every launch the runtime refused exited %d, want 1", code)
 	}
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+		"--role", "implementer")
 	d.succeed(worker...)
 	before := len(d.operatorRequests())
 
@@ -772,7 +771,7 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	d := newOperatorDaemon(t)
 	d.succeed(d.spawnArgs()...)
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+		"--role", "implementer")
 	d.succeed(worker...)
 	d.ready(architectClaim)
 
@@ -797,7 +796,7 @@ func TestClaimsListFiltersByIssue(t *testing.T) {
 	d := newOperatorDaemon(t)
 	d.succeed(d.spawnArgs()...)
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+		"--role", "implementer")
 	d.succeed(worker...)
 	out := d.succeed(append([]string{"list", "--json", "--issue", "LEGION-209"}, d.reach()...)...)
 	seen := d.lastOperatorRequest()
@@ -1021,8 +1020,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 			name: "a spawn the daemon cannot name",
 			args: func(d *operatorDaemon) []string {
 				args := append([]string{"spawn"}, d.reach()...)
-				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
-					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
+				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller")
 			},
 			want: `the daemon answered 400 Bad Request: role "controller" is not one the operator spawns (architect, planner, implementer, tester, reviewer, merger)`,
 		},
@@ -1160,9 +1158,8 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 		},
 	}
 	d := newOperatorDaemon(t)
-	prompt := writeFile(t, "prompt.md", "Reply ready and wait.")
 	for _, sub := range [][]string{
-		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", prompt},
+		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect"},
 		{"deliver", "--claim", string(architectClaim), "--task", "Review the plan."},
 		{"suspend", "--claim", string(architectClaim)},
 		{"resume", "--claim", string(architectClaim)},

@@ -366,7 +366,7 @@ clean_stop_recorded() {
 spawn_claim() {
   local spawned
   spawned=$(legion claims spawn --json --tree "$tree" --issue "$1" --role "$2" \
-    --prompt-file "$work/role-prompt.md" 2>>"$evidence/logs/legion-cli.log") ||
+    2>>"$evidence/logs/legion-cli.log") ||
     return 1
   printf '%s\n' "$spawned" >"$evidence/answers/spawn-$1-$2.json"
   jq -er .token <<<"$spawned"

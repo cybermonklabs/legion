@@ -1600,6 +1600,22 @@ func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 		return slices.Sorted(maps.Keys(fields))
 	}
 
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	override := filepath.Join(cfg.StateDir, "prompts", string(seeded)+".md")
+	if err := os.MkdirAll(filepath.Dir(override), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(override, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	header, answer := spawn("LEGION-1", &old)
 	if note := header.Get(api.PromptNotReadHeader); !strings.Contains(note, "composes") {
 		t.Errorf("the answer's %s = %q, want it to say the daemon composes the role prompt", api.PromptNotReadHeader, note)
