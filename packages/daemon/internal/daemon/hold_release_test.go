@@ -1690,7 +1690,7 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 		{name: "unheld_parent", wantSlots: []string{next}},
 		{name: "pending_relationship_update", pendingUpdate: true, wantHeld: []string{root, child}},
 		{name: "held_parent", heldParent: true, wantHeld: []string{root, child, parent}},
-		{name: "live_parent", liveParent: true, wantChildRecorded: true, wantSlots: []string{next, parent}},
+		{name: "live_parent", liveParent: true, wantChildRecorded: true, wantSlots: []string{next}},
 		{name: "live_parent_without_receipt", liveParent: true, withoutReceipt: true, wantHeld: []string{root, child}, wantSlots: []string{parent}},
 		{name: "live_parent_pending_relationship", liveParent: true, pendingUpdate: true, wantHeld: []string{root, child}, wantSlots: []string{parent}},
 	} {
@@ -1926,6 +1926,10 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 				if recorded := readIssue(t, pool, child); recorded == nil || recorded.Tree != parent || intake.ParentKey(recorded.Parent) != parent ||
 					recorded.Phase != phase.Admitted || recorded.LastDispatchSeq != checkedChildSeq {
 					t.Errorf("the release check recorded %s as %+v, want an admitted child in %s at checked sequence %d", child, recorded, parent, checkedChildSeq)
+				}
+				if waiting := readIssue(t, pool, parent); waiting == nil || waiting.Phase != phase.AwaitingChildren ||
+					waiting.ChildrenWait == nil || !slices.Contains(waiting.ChildrenWait.Children, child) {
+					t.Errorf("the parent %s after releasing its slot = %+v, want it waiting on child %s", parent, waiting, child)
 				}
 			} else if _, recorded := state.Issues[child]; recorded {
 				t.Errorf("the release check recorded %s without a verified creation under a live parent", child)
