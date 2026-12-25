@@ -170,7 +170,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + glob(
     "//packages/envoy-client:srcs",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/testnats:reads_controller_p0",
-    "//packages/envoy/scripts:reads_pi_legion",
+    "//packages/envoy/scripts:reads_controller_p0",
     "//packages/pi-envoy:reads_controller_p0",
     "//packages/pi-shared:reads_controller_p0",
     "//packages/test-fixtures:srcs",

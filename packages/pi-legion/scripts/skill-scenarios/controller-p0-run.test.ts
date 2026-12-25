@@ -303,7 +303,7 @@ const WAKE_FOR_ONE_CARD =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";
 
 test.skipIf(skip)(
-  "controller-p0 T36: the label's controller holds its kept tick until the daemon's start, runs the start turn and the tick's wake turn, and exits idle",
+  "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
     if (process.env.TEST_SRCDIR) {
       for (const [name, value] of Object.entries(prebuilt)) {

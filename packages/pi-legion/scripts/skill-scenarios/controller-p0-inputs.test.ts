@@ -93,8 +93,6 @@ const DECLARED: Readonly<Record<string, string>> = {
   "package.json": "Bun, the root manifest",
   ".gitignore":
     "git status in the rig's tree key, which would otherwise hash the installed node_modules",
-  "bazel/bun/case-caps.ts": "the runner's Bun preload",
-  "bazel/bun/case-hook.ts": "the runner's Bun preload",
   "packages/pi-legion/.env.test": "Bun in packages/pi-legion",
   "packages/pi-legion/bunfig.toml": "Bun in packages/pi-legion",
   "packages/cipher-client/tsconfig.json": TSCONFIG,
@@ -138,6 +136,17 @@ const T36_DECLARED: Readonly<Record<string, string>> = {
 
 const T37_DECLARED: Readonly<Record<string, string>> = { "packages/envoy-client/bin": BUN_LISTS };
 
+// Files the runner gives Bun from the runfiles, not the copy: it keeps the case-cap preload out of
+// the copy and passes it as --preload from $TEST_SRCDIR (bazel/bun/runner.sh).
+const RUNFILES: Readonly<Record<string, string>> = {
+  "bazel/bun/case-caps.ts": "the runner's Bun preload, from the runfiles",
+};
+const runfiles = process.env.TEST_SRCDIR ? path.join(process.env.TEST_SRCDIR, "_main") : root;
+const runfilesMissing = (exists: (relative: string) => boolean): Input[] =>
+  Object.entries(RUNFILES)
+    .filter(([file]) => !exists(file))
+    .map(([file, by]) => ({ path: file, by, how: "declared" }));
+
 // Named paths the rig writes and never reads: it builds the Dispatch binary there when no prebuilt
 // one is given.
 const WRITTEN = new Set(["packages/envoy/dispatch-e2e"]);
@@ -153,7 +162,10 @@ const declared =
   label === "T36" ? { ...DECLARED, ...T36_DECLARED } : { ...DECLARED, ...T37_DECLARED };
 const unwritten = (inputs: readonly Input[]) => inputs.filter((input) => !WRITTEN.has(input.path));
 const inputs = labelInputs(root, roots, declared);
-const missing = unwritten(inputs.missing);
+const missing = [
+  ...unwritten(inputs.missing),
+  ...runfilesMissing((file) => existsSync(path.join(runfiles, file))),
+];
 
 test(`controller-p0 ${label}: every file the case reaches is in its data`, () => {
   expect(missing.map((input) => `${input.path} (${input.how} by ${input.by})`)).toEqual([]);
@@ -199,6 +211,15 @@ test.each(PLANTED)(
       unwritten(removed.missing)
         .map((input) => input.path)
         .sort()
-    ).toEqual([...missing.map((input) => input.path), planted].sort());
+    ).toEqual([...unwritten(inputs.missing).map((input) => input.path), planted].sort());
   }
 );
+
+test("a planted removal of the runner's preload from the runfiles fails by its name", () => {
+  const planted = "bazel/bun/case-caps.ts";
+  expect(
+    runfilesMissing((file) => file !== planted && existsSync(path.join(runfiles, file))).map(
+      (input) => input.path
+    )
+  ).toEqual([planted]);
+});
