@@ -718,3 +718,44 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 		})
 	}
 }
+
+// A launcher built before 64-digit commit ids refuses an ordinary read whose side head has 64
+// digits. Its all-head read, which reads no side head, still answers; the read takes it. Any other
+// refusal of the ordinary read stands.
+func TestAnOlderLaunchersSideHeadRefusalIsReadAgainWithEveryHead(t *testing.T) {
+	t.Parallel()
+	side, head := strings.Repeat("cd", 32), strings.Repeat("ef", 32)
+	for _, tc := range []struct {
+		name    string
+		refusal string
+		allRead bool
+	}{
+		{name: "a 64-digit side head", refusal: "jj answered " + strconv.Quote(side) + " for a side head, not a commit id", allRead: true},
+		{name: "control: another refusal", refusal: "jj: the workspace is locked by another operation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				if !request.AllHeads {
+					return shimwire.WorkspaceWorkResult{ID: request.ID, Error: tc.refusal}
+				}
+				return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head, Count: 1, Commits: []string{side}, AllHeads: true}
+			}))
+			loc := g.spawn(workerSpec(t))
+
+			work, err := g.r.PodWorkspaceWork(g.ctx, testTree, false, nil)
+			if !tc.allRead {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("the read = %+v, %v; want the launcher's refusal %q", work, err, tc.refusal)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(work.Commits, []string{side}) || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("the read = %+v, %v; want the all-head answer, %s as work in pod %s", work, err, side, loc.Sandbox.PodUID)
+			}
+			if sent := g.workspaceReadsSent(); len(sent) != 2 || sent[0].AllHeads || !sent[1].AllHeads {
+				t.Fatalf("the launcher was sent %+v, want an ordinary read, then an all-head read", sent)
+			}
+		})
+	}
+}
