@@ -136,7 +136,7 @@ func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 func newVersionNewsLive(t *testing.T) *versionNewsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
 		natsURL = testnats.URL(t)
 	} else if natsURL == "" {
 		t.Skipf("%s is unset, so there is no broker to carry Dispatch's events; scripts/e2e/approved-version-news.sh starts a nats-server and sets it", liveNATSURLEnv)
