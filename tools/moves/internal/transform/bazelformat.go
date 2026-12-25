@@ -337,11 +337,6 @@ func compareFreshNames(ctx context.Context, tools bazelTools, checkout string, m
 }
 
 func goRules(ctx context.Context, tools bazelTools, checkout, d string) ([]string, error) {
-	if _, err := os.Stat(filepath.Join(checkout, filepath.FromSlash(d), buildFile)); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
 	printed, err := tools.run(ctx, checkout, "buildozer", nil, "print kind name", bazelLabel(d, "all"))
 	if err != nil {
 		return nil, err
