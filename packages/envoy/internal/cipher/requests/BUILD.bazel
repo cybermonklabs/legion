@@ -151,6 +151,7 @@ go_test(
         "person_pod_test.go",
         "pod_person_test.go",
         "pod_project_record_test.go",
+        "pod_session_reuse_test.go",
         "policy_age_test.go",
         "policy_fence_test.go",
         "profile_check_project_test.go",
