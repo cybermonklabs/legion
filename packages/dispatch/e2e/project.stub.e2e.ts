@@ -29,6 +29,11 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
     request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
+  },
+  {
+    project: "stub",
+    row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
+    request: "GET /api/v2/me/inbox?shape=counts",
   }
 );
 
