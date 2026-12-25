@@ -356,15 +356,24 @@ func TestAFreedAgentKeepsItsOwedStepPendingWhileTheModelIsMissing(t *testing.T) 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "busy", record.TaskDone, stepPlace(1))
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "owed", record.TaskRunning, stepPlace(1))
 	assertNothingStarted(t, pool, root.Key, "owed", stepPlace(1))
-	if errs := startErrorsOf(t, pool, root.Key); len(errs) != 1 || !strings.Contains(errs[0], "checker") || !strings.Contains(errs[0], "m-b") {
+	errs := startErrorsOf(t, pool, root.Key)
+	if len(errs) != 1 || !strings.Contains(errs[0], "checker") || !strings.Contains(errs[0], "m-b") {
 		t.Fatalf("the freed-agent start errors are %q, want one naming checker and its missing model", errs)
 	}
-	reason := startErrorsOf(t, pool, root.Key)[0]
+	reason := errs[0]
 	owed := refusalForArchitect(t, pool, root.Key, reason)
 	seedTreeLifecycle(t, pool, root.Key)
 
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "owed", record.TaskRunning, stepPlace(1))
+	assertNothingStarted(t, pool, root.Key, "owed", stepPlace(1))
+	if got := refusalForArchitect(t, pool, root.Key, reason); got != owed {
+		t.Fatalf("the boot kept notice %+v, want the freed agent's pending obligation %+v", got, owed)
+	}
+
 	engine.cfg.Deployment = listingModels("m-a", "m-b").cfg.Deployment
-	for boot := int64(1); boot <= 2; boot++ {
+	for boot := int64(2); boot <= 3; boot++ {
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
 		starts := roleStartsOf(t, pool, root.Key, "checker")

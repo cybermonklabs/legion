@@ -893,8 +893,13 @@ func TestABootFirstFindingAMissingModelKeepsTheOwedStep(t *testing.T) {
 	engine := lostChecker()
 	rebooted(t, pool)
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
-	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
-	if got := refusalForArchitect(t, pool, root.Key, checkerRefused(2)); got != owed {
+	reasons := startErrorsOf(t, pool, root.Key)
+	if len(reasons) != 1 || !strings.Contains(reasons[0], "checker") || !strings.Contains(reasons[0], "m-b") {
+		t.Fatalf("start errors after the first boot = %q, want one naming the checker and missing model m-b", reasons)
+	}
+	reason := reasons[0]
+	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, reason)
+	if got := refusalForArchitect(t, pool, root.Key, reason); got != owed {
 		t.Fatalf("the first boot refused %+v, want the unlaunched step's obligation %+v", got, owed)
 	}
 
@@ -902,7 +907,7 @@ func TestABootFirstFindingAMissingModelKeepsTheOwedStep(t *testing.T) {
 	for boot := int64(2); boot <= 3; boot++ {
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
-		assertRefusedStartHandedBack(t, pool, engine, root.Key, owed, root.Generation, checkerRefused(2))
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, owed, root.Generation, reason)
 	}
 }
 
