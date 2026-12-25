@@ -191,7 +191,8 @@ type AuthorityWriter struct {
 	projects                             []string
 	passEvery, rewriteEvery, readTimeout time.Duration
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	passDue time.Time
 	// standing is each project's authority as the writer knows it.
 	standing map[string]*projectAuthority
 	// inForce is each key's sets in force as the stream holds them, by what the writer proved and
@@ -447,6 +448,7 @@ func (a *AuthorityWriter) Run(ctx context.Context) error {
 func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.passDue = a.owner.clock.Now().Add(a.passEvery)
 	err := a.passLocked(ctx)
 	if err != nil && a.owner.Err() == nil && ctx.Err() == nil && !errors.Is(err, ErrRestoredAfterCopy) {
 		a.cfg.Discarded.Inc()
@@ -589,12 +591,11 @@ func (a *AuthorityWriter) prove(ctx context.Context) error {
 	for key := range a.inForce {
 		keys[key] = true
 	}
-	newest, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, native.AuthorityIndexSubject)
+	newest, found, err := newestOrNone(ctx, a.owner.h.client, a.owner.h.api.Unreadable, bus.Stream, native.AuthorityIndexSubject)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
 	case err != nil:
 		return fmt.Errorf("read the newest authority index: %w", err)
-	default:
+	case found:
 		index, err := listenerwire.DecodeCatchup[listenerwire.CatchupAuthorityIndex](newest.Data)
 		if err != nil {
 			return fmt.Errorf("the newest authority index at %d: %w", newest.Sequence, err)
@@ -998,7 +999,9 @@ func (o *Owner) storeValidation(ctx context.Context, stream, subject string, exp
 		jetstream.ExpectedLastSubjSeqHeader:           {strconv.FormatUint(expected, 10)},
 		listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(expected)},
 	}
-	ack, err := o.h.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Header: header})
+	write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
+	defer cancel()
+	ack, err := o.h.js.PublishMsg(write, &nats.Msg{Subject: subject, Header: header})
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
@@ -1055,14 +1058,14 @@ func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) 
 	return o.fencedWrite(ctx, o.copyFenceLocked, subject, body, false)
 }
 
-// copyFenceLocked is the owner's copy fence, which its caller holds o.mu to read.
+// copyFenceLocked is the owner's copy fence, which its caller holds o.fences to read.
 func (o *Owner) copyFenceLocked() Fence {
 	f := copyFenceOf(o.cfg.Partition)
 	f.Seq = o.record.CopyFenceSeq
 	return f
 }
 
-// controlFenceLocked is partition 0's owner's control fence, which its caller holds o.mu to read.
+// controlFenceLocked is partition 0's owner's control fence, which its caller holds o.fences to read.
 func (o *Owner) controlFenceLocked() Fence {
 	f := controlFenceOf(o.cfg.Partition)
 	if o.record.ControlFenceSeq != nil {
@@ -1074,11 +1077,12 @@ func (o *Owner) controlFenceLocked() Fence {
 // fencedWrite makes one attempt at a write of the owner's on subject, conditional on the fence
 // fenceLocked reads as the owner key records it, the copy fence for a control record in
 // ENVOY_NOTIFICATIONS or partition 0's control fence for a pass copy in ENVOY_CONTROL, and carrying
-// no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). It reads the fence and writes under the
-// owner's lock, so the owner's own refresh (RefreshFences) never moves the fence in between, and
-// answers the fence the attempt named, whether it sent the write, the sequence the write is stored
-// at, and the publication's error. A stopped owner sends nothing and answers its stop, and so does
-// one whose replica's clock skew holds its writes (ClockSkew.Held), which answers the hold.
+// no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). It reads the fence and writes holding
+// the owner's fence lock shared, so the owner's own refresh (RefreshFences) never moves the fence
+// in between, and answers the fence the attempt named, whether it sent the write, the sequence the
+// write is stored at, and the publication's error. A stopped owner sends nothing and answers its
+// stop, and so does one whose replica's clock skew holds its writes (ClockSkew.Held), which answers
+// the hold.
 //
 // A refusal by the fence, a wrong last sequence (JetStream 10071 or 10164), does not prove that
 // another writer moved the fence, so the owner reads the fence's subject at its stream's leader
@@ -1091,8 +1095,8 @@ func (o *Owner) controlFenceLocked() Fence {
 // maxAttempts sends in all, and past them, or where the read cannot decide, the attempt answers
 // ErrWriteUnavailable with the owner running.
 func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subject string, body []byte, ofPass bool) (Fence, bool, uint64, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.fences.RLock()
+	defer o.fences.RUnlock()
 	if stop := o.stopped.Load(); stop != nil {
 		return Fence{}, false, 0, stop
 	}
@@ -1105,16 +1109,16 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
 		if !errors.Is(err, bus.ErrWrongLastSequence) {
 			return fence, true, seq, err
 		}
-		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, fence.Stream, fence.Subject, guardWriter)
+		read, readErr := readGuarded(ctx, o.h.api, fence.Stream, fence.Subject)
 		switch {
 		case errors.Is(readErr, bus.ErrUnreadableSubject):
 			return fence, true, 0, fmt.Errorf("store: %w: %w", ErrWriteUnavailable, keyUnavailable(o.log, fence.Stream, fence.Subject, readErr))
 		case readErr != nil:
 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the fence's read failed: %w", ErrWriteUnavailable, err, readErr)
 		case !o.holdsCopyFenceLocked(read, fence):
-			return fence, true, 0, o.stopLocked(ErrFenceRefused, err)
+			return fence, true, 0, o.stop(ErrFenceRefused, err)
 		case ofPass:
-			return fence, true, 0, o.stopLocked(ErrUnanswered, fmt.Errorf("the write of a pass on %s was answered %v while %s held the owner's version at %d, so it may be stored", subject, err, fence.Subject, fence.Seq))
+			return fence, true, 0, o.stop(ErrUnanswered, fmt.Errorf("the write of a pass on %s was answered %v while %s held the owner's version at %d, so it may be stored", subject, err, fence.Subject, fence.Seq))
 		case attempt == maxAttempts:
 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %d sends as a wrong last sequence while %s held the owner's version at %d: %w", ErrWriteUnavailable, maxAttempts, fence.Subject, fence.Seq, err)
 		}
@@ -1170,11 +1174,23 @@ func (a *AuthorityWriter) readEach(ctx context.Context) ([][]string, []error, []
 // readVisibility reads project's visibility from Dispatch's project record
 // (AuthorityConfig.Visibility), bounded by the writer's ReadTimeout. A read that fails or reaches its
 // bound fails that project's visibility alone: it is reported, and answers the zero
-// ProjectVisibility, so the project's line of the pass names no visibility and no revision.
+// ProjectVisibility, so the project's line of the pass names no visibility and no revision. A read
+// Dispatch answered 503 VISIBILITY_NOT_READY is made once more after its Retry-After, where that is
+// at most 2 s and ends before both the read's bound and the pass's due time; a second such answer
+// fails it as any failed read.
 func (a *AuthorityWriter) readVisibility(ctx context.Context, project string) protocol.ProjectVisibility {
+	end := a.owner.clock.Now().Add(a.readTimeout)
 	ctx, cancel := a.owner.clock.WithTimeout(ctx, a.readTimeout)
 	defer cancel()
 	visibility, err := a.cfg.Visibility.Visibility(ctx, project)
+	var notReady *visibilityNotReady
+	if errors.As(err, &notReady) && notReady.wait <= visibilityNotReadyWait {
+		if again := a.owner.clock.Now().Add(notReady.wait); again.Before(end) && again.Before(a.passDue) {
+			if err = a.owner.clock.Sleep(ctx, notReady.wait); err == nil {
+				visibility, err = a.cfg.Visibility.Visibility(ctx, project)
+			}
+		}
+	}
 	if err != nil {
 		a.owner.log.Warn("partition 0's authority pass could not read a project's visibility; the pass names none for it",
 			"project", project, "error", err)

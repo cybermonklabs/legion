@@ -25,10 +25,11 @@ import (
 // drain's bound before it ends the owner, so it cuts no write of the pass. Where the pass's copy
 // is held and let go within the bound, the pass is stored in both streams and no pass after it,
 // the drain answers no failure, the owner's liveness key is taken out, and the next replica takes
-// the partition with no alert on that key. Where the pass record is held past the bound, the drain
-// ends at its bound, which cuts that write: its outcome unknown, the owner stops
-// (store.ErrUnanswered). The record lands once let go, and the next replica's takeover proves the
-// chain and finds a lead of nothing: ENVOY_NOTIFICATIONS holds that pass once, with no second copy.
+// the partition with no alert on that key. Where the pass record is held past the bound, a bound
+// shorter than the write's own wait (store.StorageRequestWait), the drain ends at its bound, which
+// cuts that write: its outcome unknown, the owner stops (store.ErrUnanswered). The record lands
+// once let go, and the next replica's takeover proves the chain and finds a lead of nothing:
+// ENVOY_NOTIFICATIONS holds that pass once, with no second copy.
 func TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd(t *testing.T) {
 	t.Run("the pass ends within the bound", func(t *testing.T) {
 		w := startWorld(t, 1, fanouttest.Options{})
@@ -69,7 +70,7 @@ func TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd(t *testing.T) {
 		}
 	})
 	t.Run("the hold outlasts the bound", func(t *testing.T) {
-		const bound = 3 * time.Second
+		const bound = store.StorageRequestWait / 2
 		w := startWorld(t, 1, fanouttest.Options{})
 		conn, proxy := w.rig.ConnectFanout(t, 0)
 		held := proxy.Withhold(native.AuthorityPassSubject, `"projects"`)

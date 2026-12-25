@@ -779,7 +779,11 @@ func drainCatchesUp(t *testing.T) {
 		want = append(want, copyOf(w.directMail(t, held)))
 	}
 	w.awaitHeldValue(t, held, ctxN(1))
-	withheld := r.proxy.Withhold("$KV."+topology.FanoutStateBucket+"."+listenerwire.CheckpointKey(0), "")
+	// While the drain runs only the batch that drops the hold position writes the context's value,
+	// so withholding the value keeps that batch from landing and lets the batches before it commit;
+	// a withheld checkpoint would hold the partition's goroutine in each commit for five batches'
+	// request timeouts.
+	withheld := r.proxy.Withhold("$KV."+topology.FanoutStateBucket+"."+store.ContextPrefix(0)+held+"."+contextOf(t, held, ctxN(1)), "")
 	delay.Store(int64(300 * time.Millisecond))
 	caller.call(t, func(_ context.Context, p *scan.Partition) {
 		p.EndHoldCause(held, protocol.HoldUnavailable, contextOf(t, held, ctxN(1)))

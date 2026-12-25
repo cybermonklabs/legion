@@ -40,9 +40,10 @@ type hooks struct {
 }
 
 // RegisterStandingMark registers the replica's reader of every standing mark, which the hold
-// gauges call from the scrape goroutine; until it is registered, the reader answers no standing
-// mark. It registers once per replica, before the replica's first partition activates: a second
-// registration, or one after that, returns ErrHookRegistered and stops the service.
+// gauges call from the scrape goroutine, so the reader answers from a snapshot its own loop
+// publishes and never reads a partition's state; until it is registered, the reader answers no
+// standing mark. It registers once per replica, before the replica's first partition activates: a
+// second registration, or one after that, returns ErrHookRegistered and stops the service.
 func (s *Service) RegisterStandingMark(read func() ([]StandingMark, error)) error {
 	return s.register("RegisterStandingMark", read == nil, func(h *hooks) bool {
 		if h.standingMark != nil {
@@ -132,6 +133,16 @@ func (h *hooks) moveBackHandler() func(ctx context.Context, req []byte, ops Move
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.moveBack
+}
+
+func (h *hooks) standingMarks() ([]StandingMark, error) {
+	h.mu.Lock()
+	read := h.standingMark
+	h.mu.Unlock()
+	if read == nil {
+		return nil, nil
+	}
+	return read()
 }
 
 func (h *hooks) retire(ctx context.Context, sid string) (bool, error) {

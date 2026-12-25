@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -48,7 +50,7 @@ func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject,
 	if !errors.Is(err, bus.ErrNoMessage) {
 		return msg, err == nil, err
 	}
-	read, err := bus.ReadSubjectMessage(ctx, h.api, stream, subject, guardWriter)
+	read, err := readGuarded(ctx, h.api, stream, subject)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
 		return bus.SubjectMessage{}, false, keyUnavailable(log, stream, name, err)
@@ -78,17 +80,24 @@ var ErrLiveOwner = errors.New("store: a live owner holds the partition")
 // ErrLiveOwner. A key the leader's index does not list, or whose last message is its delete or
 // purge marker, is absent, and a record the leader lists and cannot read is ErrKeyUnavailable. A
 // key that leaves by its age between the guard's reads is absent: the guard reads the index again
-// where its get finds no message.
+// where its get finds no message. Each read waits for its answer as a renewal's does
+// (livenessWait), so a read the stream's old leader drops at a leader change costs at most half of
+// LivenessEvery.
 func (c *Contender) livenessFree(ctx context.Context) error {
 	key := LivenessKey(c.cfg.Partition)
-	entry, err := c.h.liveness.Get(ctx, key)
+	clk := cmp.Or[clock.Clock](c.cfg.Clock, clock.Real())
+	get, cancel := livenessWait(ctx, clk, c.cfg.LivenessEvery)
+	entry, err := c.h.liveness.Get(get, key)
+	cancel()
 	switch {
 	case err == nil:
 		return c.liveOwner(entry.Value())
 	case !errors.Is(err, jetstream.ErrKeyNotFound):
 		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
 	}
-	read, err := bus.ReadSubjectMessage(ctx, c.h.api, livenessStream, livenessSubject(key), guardWriter)
+	guard, cancel := livenessWait(ctx, clk, c.cfg.LivenessEvery)
+	defer cancel()
+	read, err := bus.ReadSubjectMessage(guard, c.h.api, livenessStream, livenessSubject(key), guardWriter)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
 		return keyUnavailable(logger(c.cfg), livenessStream, key, err)
@@ -127,6 +136,11 @@ type storedCheckpoint struct {
 	value    *listenerwire.FanoutCheckpoint
 	data     []byte
 	seq      uint64
+	stored   uint64
+	identity string
+}
+
+type checkpointWitness struct {
 	stored   uint64
 	identity string
 }
@@ -187,15 +201,12 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 		return storedCheckpoint{}, 0, errors.New("store: state stream has no identity")
 	}
 	read.identity = status.ID
-	header := map[string][]string{
-		witnessedSeqHeader:      {strconv.FormatUint(read.stored, 10)},
-		witnessedIdentityHeader: {status.ID},
-	}
+	witness := &checkpointWitness{stored: read.stored, identity: status.ID}
 	// The first entry checks checkpoint currency; the second checks ownership.
 	// Both write identical bytes, and neither can commit without the other.
 	seq, err := commitBatchSequence(ctx, h.js, stateSubject(OwnerKey(partition)), ownerRevision, []batchEntry{
-		{key: listenerwire.CheckpointKey(partition), value: read.data, header: header, last: &read.seq},
-		{key: listenerwire.CheckpointKey(partition), value: read.data, header: header},
+		{key: listenerwire.CheckpointKey(partition), value: read.data, witness: witness, last: &read.seq},
+		{key: listenerwire.CheckpointKey(partition), value: read.data, witness: witness},
 	})
 	switch {
 	case wrongStateRevision(err), errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout):
@@ -215,8 +226,8 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 // at: what the router recovers from at its takeover, and what it rewinds to after a writer hold.
 // A read the rewrite cannot witness is ErrUndecided, and the caller reads again.
 func (o *Owner) WitnessCheckpoint(ctx context.Context) (*listenerwire.FanoutCheckpoint, uint64, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.writes.Lock()
+	defer o.writes.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
 		return nil, 0, stop
 	}

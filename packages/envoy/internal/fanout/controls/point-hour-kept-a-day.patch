@@ -5,7 +5,7 @@ It must fail TestEachMinuteOfAnOwnersClockStoresOneRecoveryPointKeptADayAndTheFi
 
 --- a/packages/envoy/internal/fanout/store/point.go
 +++ b/packages/envoy/internal/fanout/store/point.go
-@@ -84,8 +84,9 @@
+@@ -82,8 +82,9 @@
  		return batchEntry{}, false
  	}
  	ttl := pointTTL
@@ -15,4 +15,4 @@ It must fail TestEachMinuteOfAnOwnersClockStoresOneRecoveryPointKeptADayAndTheFi
 +		ttl = pointTTL
  	}
  	return batchEntry{
- 		key:    PointKey(o.cfg.Partition, head.mailboxes, head.source, head.covered, minute),
+ 		key:   PointKey(o.cfg.Partition, head.mailboxes, head.source, head.covered, minute),

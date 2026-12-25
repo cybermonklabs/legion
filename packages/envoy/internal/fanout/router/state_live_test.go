@@ -3,6 +3,7 @@
 package router_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -48,25 +49,47 @@ func TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView(t *testing.T) {
 		t.Fatal("router committed no private view")
 	}
 	conn, proxy := w.rig.ConnectFanout(t, 2)
-	// These gates make a partition-context read observable without permitting it.
 	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream), "$KV.envoy_fanout.context.")
 	chunk := proxy.Withhold("$JS.API.DIRECT.GET."+fanouttest.StateStream, "$KV.envoy_fanout.context.")
 	cfg.Holder = "replica-b"
-	b, err := router.ActivateRouter(testnats.Context(t), conn, cfg)
-	if err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	type activation struct {
+		router *router.Router
+		err    error
 	}
-	t.Cleanup(b.Close)
+	activated := make(chan activation, 1)
+	go func() {
+		b, err := router.ActivateRouter(ctx, conn, cfg)
+		activated <- activation{b, err}
+	}()
+	received := false
+	t.Cleanup(func() {
+		cancel()
+		index.Release()
+		chunk.Release()
+		if !received {
+			result := testwait.Receive(t, "the router's cancelled activation to end", activated)
+			if result.router != nil {
+				result.router.Close()
+			}
+		}
+	})
+	var result activation
 	select {
 	case <-index.Held():
 		t.Fatal("router listed partition contexts")
-	default:
-	}
-	select {
 	case <-chunk.Held():
 		t.Fatal("router loaded partition contexts")
-	default:
+	case result = <-activated:
+		received = true
+	case <-ctx.Done():
+		t.Fatalf("router activation did not end: %v", ctx.Err())
 	}
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	b := result.router
+	t.Cleanup(b.Close)
 	next := w.topic(t, alpha)
 	for !slices.Contains(w.copiedSources(t, sid, ctxN(1)), next) {
 		if err := b.CopyStep(testnats.Context(t)); err != nil {

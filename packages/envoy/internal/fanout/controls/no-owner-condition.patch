@@ -5,16 +5,12 @@ It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms:
 
 --- a/packages/envoy/internal/fanout/store/batch.go
 +++ b/packages/envoy/internal/fanout/store/batch.go
-@@ -73,12 +73,10 @@
- 		header.Set(batchIDHeader, batch)
- 		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
- 		header.Set(jetstream.ExpectedStreamHeader, stateStream)
--		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
--		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
- 		if entry.last != nil {
- 			header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(*entry.last, 10))
- 			header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
- 		}
- 		commit := i == len(entries)-1
- 		if entry.purgeTTL != 0 {
- 			header.Set(kvOperationHeader, kvOperationPurge)
+@@ -102,8 +102,6 @@
+ 	header.Set(batchIDHeader, batch)
+ 	header.Set(batchSequenceHeader, strconv.Itoa(sequence))
+ 	header.Set(jetstream.ExpectedStreamHeader, stateStream)
+-	header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
+-	header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
+ 	if entry.last != nil {
+ 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(*entry.last, 10))
+ 		header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)

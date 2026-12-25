@@ -129,16 +129,18 @@ func (a *Arm) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("router: open JetStream: %w", err)
 	}
-	liveness, err := js.KeyValue(ctx, topology.FanoutLivenessBucket)
-	if err != nil {
-		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
-	}
 	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
 	next := clk.NewTimer(every)
 	defer next.Stop()
+	var liveness jetstream.KeyValue
 	for {
-		a.contend(ctx, liveness)
+		if liveness == nil {
+			liveness = a.openLiveness(ctx, js)
+		}
+		if liveness != nil {
+			a.contend(ctx, liveness)
+		}
 		select {
 		case <-ctx.Done():
 			a.runs.Wait()
@@ -147,6 +149,20 @@ func (a *Arm) Run(ctx context.Context) error {
 		}
 		next.Reset(every)
 	}
+}
+
+func (a *Arm) openLiveness(ctx context.Context, js jetstream.JetStream) jetstream.KeyValue {
+	open, cancel := context.WithTimeout(ctx, store.OpenRequestWait)
+	defer cancel()
+	liveness, err := js.KeyValue(open, topology.FanoutLivenessBucket)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Warn("the router arm could not open the liveness bucket; it opens it again next round",
+				"bucket", topology.FanoutLivenessBucket, "holder", a.cfg.Holder, "error", err)
+		}
+		return nil
+	}
+	return liveness
 }
 
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
@@ -305,7 +321,9 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
-			entry, err := liveness.Get(ctx, key)
+			get, cancel := a.cfg.clock().WithTimeout(ctx, store.LivenessRequestWait(a.cfg.LivenessEvery))
+			defer cancel()
+			entry, err := liveness.Get(get, key)
 			switch {
 			case errors.Is(err, jetstream.ErrKeyNotFound):
 				reads[i].ok = true

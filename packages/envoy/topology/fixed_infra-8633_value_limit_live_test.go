@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -24,41 +25,44 @@ import (
 )
 
 // Each of fan-out's buckets, made as its fixed settings declare it through the applier production
-// uses, on a three-server cluster, stores its largest value under the header block of the write
-// that stores it, and its value limit is that value plus the block at its longest, a uint64's 20
-// digits in each sequence it expects: nats-server holds a message's header block and its data
-// together to the stream's max_msg_size (server/stream.go, v2.15.4). The file store marks a stored
-// sequence's bits 62 and 63 as a tombstone and an erased message, so a message at 2^62 or past is
-// acknowledged and then read as none; so each bucket's stream is first purged to just below 2^62,
-// and every revision a write expects takes 19 digits, the widest the file store reads back.
-// envoy_fanout stores the largest authority state, FanoutAuthorityStateMaxBytes, as the last message
-// of a state batch of as many messages as FanoutStateBatchHeader's longest sequence, each message
-// carrying FanoutStateBatchHeader's lines, no value longer than it states: the batch id from
-// internal/id, the message's sequence and the revision of the owner key whose subject the header
-// names, and on the last the commit. envoy_fanout_liveness stores the largest liveness record, a
-// holder of FanoutHolderMaxBytes and a term of JSONSequenceMax, through the compare-and-set an
-// owner's renewal makes, jetstream.KeyValue.Update. Each store is read back at its sequence: the
-// stored data is the value and the stored header block the one sent.
+// uses, in its store account of the account layout nativeaccounts renders (fanouttest's rig), on a
+// three-server cluster, stores its largest value written as fan-out's storage user writes it, from
+// the JetStream-disabled fan-out account across that account's service import, under the header
+// block of the write that stores it, and its value limit is that value plus the block at its
+// longest, a uint64's 20 digits in each sequence it expects, plus RequestInfoHeaderMaxBytes:
+// nats-server holds a message's header block and its data together to the stream's max_msg_size
+// (server/stream.go, v2.15.4), and the import adds a Nats-Request-Info line to the block that a
+// three-copy stream counts before it removes it (server/jetstream_cluster.go,
+// processClusteredInboundMsg), as an atomic batch's message does on any stream (server/stream.go,
+// processJetStreamAtomicBatchMsg). The file store marks a stored sequence's bits 62 and 63 as a
+// tombstone and an erased message, so a message at 2^62 or past is acknowledged and then read as
+// none; so each bucket's stream is first purged, as the store account's operator, to just below
+// 2^62, and every revision a write expects takes 19 digits, the widest the file store reads back.
+// envoy_fanout stores the largest authority state, FanoutAuthorityStateMaxBytes, as the last
+// message of a state batch of as many messages as FanoutStateBatchHeader's longest sequence, each
+// message carrying FanoutStateBatchHeader's lines, no value longer than it states: the batch id
+// from internal/id, the message's sequence and the revision of the owner key whose subject the
+// header names, and on the last the commit. envoy_fanout_liveness stores the largest liveness
+// record, a holder of FanoutHolderMaxBytes and a term of JSONSequenceMax, through the
+// compare-and-set an owner's renewal makes, jetstream.KeyValue.Update. Each store is read back at
+// its sequence as the operator: the stored data is the value and the stored header block the one
+// sent, without the import's line.
 func TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit(t *testing.T) {
 	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.URL())
-	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	legacy, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open the legacy JetStream context: %v", err)
-	}
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
 	state, liveness := topology.FanoutStateFixedSettings(), topology.FanoutLivenessFixedSettings()
-	if _, err := reconcile.Apply(testnats.Context(t), conn, []topology.Store{state, liveness}); err != nil {
-		t.Fatalf("make fan-out's buckets through the applier: %v", err)
+	ops := rig.ConnectOperators(t, 0)
+	operator := ops.Conn(state.Name())
+	if _, err := reconcile.Apply(testnats.Context(t), operator, []topology.Store{state, liveness}); err != nil {
+		t.Fatalf("make fan-out's buckets in their store account through the applier: %v", err)
+	}
+	legacy, err := operator.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the operator's legacy JetStream context: %v", err)
 	}
 	for _, store := range []topology.Store{state, liveness} {
 		testnats.AwaitStreamCopies(t, legacy, store.Name(), store.Config().Replicas)
-		stream, err := js.Stream(testnats.Context(t), store.Name())
+		stream, err := ops.JetStream(store.Name()).Stream(testnats.Context(t), store.Name())
 		if err != nil {
 			t.Fatalf("read %s: %v", store.Name(), err)
 		}
@@ -67,11 +71,16 @@ func TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit(t *
 			t.Fatalf("purge %s to sequence %d: %v", store.Name(), purgedThrough, err)
 		}
 	}
+	fanout := rig.Connect(t, 0, rig.Fanout)
+	js, err := jetstream.New(fanout, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream as fan-out's storage user: %v", err)
+	}
 	t.Run(topology.FanoutStateBucket, func(t *testing.T) {
-		requireLargestStateBatchMessageStored(t, conn, js, state)
+		requireLargestStateBatchMessageStored(t, fanout, operator, js, state)
 	})
 	t.Run(topology.FanoutLivenessBucket, func(t *testing.T) {
-		requireLargestLivenessRenewalStored(t, conn, js, liveness)
+		requireLargestLivenessRenewalStored(t, operator, js, liveness)
 	})
 }
 
@@ -94,7 +103,7 @@ func requireWidestReadable(t *testing.T, what string, revision uint64) {
 	}
 }
 
-func requireLargestStateBatchMessageStored(t *testing.T, conn *natsgo.Conn, js jetstream.JetStream, state topology.Store) {
+func requireLargestStateBatchMessageStored(t *testing.T, writer, operator *natsgo.Conn, js jetstream.JetStream, state topology.Store) {
 	t.Helper()
 	longest := stateBatchHeader(t, true, nil)
 	owner, err := js.Publish(testnats.Context(t), headerValue(t, longest, jetstream.ExpectedLastSubjSeqSubjHeader), []byte("{}"))
@@ -121,12 +130,12 @@ func requireLargestStateBatchMessageStored(t *testing.T, conn *natsgo.Conn, js j
 			msg.Subject, msg.Data = subject, value
 		}
 		if sequence > 1 && !commit {
-			if err := conn.PublishMsg(msg); err != nil {
+			if err := writer.PublishMsg(msg); err != nil {
 				t.Fatalf("send message %d of the state batch: %v", sequence, err)
 			}
 			continue
 		}
-		reply, err := conn.RequestMsgWithContext(testnats.Context(t), msg)
+		reply, err := writer.RequestMsgWithContext(testnats.Context(t), msg)
 		if err != nil {
 			t.Fatalf("send message %d of the state batch: %v", sequence, err)
 		}
@@ -148,16 +157,16 @@ func requireLargestStateBatchMessageStored(t *testing.T, conn *natsgo.Conn, js j
 		t.Fatalf("decode the stream's answer to the state batch's commit %s: %v", answer, err)
 	}
 	if ack.Error != nil {
-		t.Fatalf("%s refused the largest authority state, %d bytes, under a state batch message's header block of %d bytes, with a value limit of %d: %v",
+		t.Fatalf("%s refused the largest authority state, %d bytes, written across fan-out's import under a state batch message's header block of %d bytes, with a value limit of %d: %v",
 			state.Name(), len(value), sent, state.Bucket.MaxValueSize, ack.Error)
 	}
 	if ack.Stream != state.Name() || ack.Batch != batch || ack.Count != messages {
 		t.Fatalf("the stream acknowledged %s, want the batch %s of %d messages in %s", answer, batch, messages, state.Name())
 	}
-	requireStoredAtTheLimit(t, conn, state, ack.Seq, value, sent, widest)
+	requireStoredAtTheLimit(t, operator, state, ack.Seq, value, sent, widest)
 }
 
-func requireLargestLivenessRenewalStored(t *testing.T, conn *natsgo.Conn, js jetstream.JetStream, liveness topology.Store) {
+func requireLargestLivenessRenewalStored(t *testing.T, operator *natsgo.Conn, js jetstream.JetStream, liveness topology.Store) {
 	t.Helper()
 	kv, err := js.KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
 	if err != nil {
@@ -179,10 +188,10 @@ func requireLargestLivenessRenewalStored(t *testing.T, conn *natsgo.Conn, js jet
 	sent := headerBlockLen(t, compareAndSetHeader(first))
 	revision, err := kv.Update(testnats.Context(t), key, value, first)
 	if err != nil {
-		t.Fatalf("%s refused the largest liveness record, %d bytes, under the compare-and-set's header block of %d bytes, with a value limit of %d: %v",
+		t.Fatalf("%s refused the largest liveness record, %d bytes, written across fan-out's import under the compare-and-set's header block of %d bytes, with a value limit of %d: %v",
 			liveness.Name(), len(value), sent, liveness.Bucket.MaxValueSize, err)
 	}
-	requireStoredAtTheLimit(t, conn, liveness, revision, value, sent, headerBlockLen(t, compareAndSetHeader(math.MaxUint64)))
+	requireStoredAtTheLimit(t, operator, liveness, revision, value, sent, headerBlockLen(t, compareAndSetHeader(math.MaxUint64)))
 }
 
 func requireStoredAtTheLimit(t *testing.T, conn *natsgo.Conn, store topology.Store, seq uint64, value []byte, sent, widest int) {
@@ -192,9 +201,9 @@ func requireStoredAtTheLimit(t *testing.T, conn *natsgo.Conn, store topology.Sto
 		t.Fatalf("%s holds a %d-byte header block and %d data bytes at %d, want the %d-byte block sent and the %d-byte value written there",
 			store.Name(), len(header), len(data), seq, sent, len(value))
 	}
-	if len(value)+widest != int(store.Bucket.MaxValueSize) {
-		t.Errorf("%s's value limit is %d, want its largest value, %d bytes, plus the write's header block at a uint64's widest revision, %d bytes",
-			store.Name(), store.Bucket.MaxValueSize, len(value), widest)
+	if len(value)+widest+topology.RequestInfoHeaderMaxBytes != int(store.Bucket.MaxValueSize) {
+		t.Errorf("%s's value limit is %d, want its largest value, %d bytes, plus the write's header block at a uint64's widest revision, %d bytes, plus RequestInfoHeaderMaxBytes, %d bytes",
+			store.Name(), store.Bucket.MaxValueSize, len(value), widest, topology.RequestInfoHeaderMaxBytes)
 	}
 }
 

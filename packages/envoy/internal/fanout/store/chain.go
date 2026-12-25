@@ -96,19 +96,20 @@ func frontOnly(status bus.StreamStatus, subject string, x uint64) error {
 // on until a read answers no message. A read of a next message can pass over a message whose load
 // fails and answer a later one (filestore.go firstMatching), so the scan is taken only where it is
 // complete. After it, one STREAM.INFO filtered to the subject (bus.Client.StreamStatus) reads the
-// subject's count, the stream's last sequence L and its settings; the scan reads on through L, and
-// a get by sequence of each scanned message, oldest first, finds the front, the oldest one the
-// stream still holds: one that answers no message left by age. The front is the reason the count
-// can be compared at all, and it holds only where a message leaves a subject by age alone, so a
-// reading whose settings allow a delete, a purge or a per-message TTL is unavailable (frontOnly).
-// The scan is complete where the count equals the scanned messages from the front through L. A
-// read that answers no message before x ends the scan short, and a no-message answer at the front
-// that was a load error moves the front past a message the count still holds, so either falls
-// short. Any scan that is not complete is made again: a sound subject can fall short once, since
-// the reading samples L before it counts the subject and counts a message landing between above
-// L, and on a busy stream L moves with every write, so no reading repeats. claimShortfalls such
-// scans in a row, whatever L does, are ErrClaimUnavailable, counted on unreadable as an unreadable
-// subject.
+// subject's count, the stream's first and last sequences F and L and its settings; the scan reads
+// on through L, and a get by sequence of each scanned message, oldest first, finds the front, the
+// oldest one the stream still holds: one that answers no message below F left by age. The front is
+// the reason the count can be compared at all, and it holds only where a message leaves a subject
+// by age alone, so a reading whose settings allow a delete, a purge or a per-message TTL is
+// unavailable (frontOnly); under the settings it takes, a message at or above F is still held, so
+// one that answers no message there is a message the leader cannot load, and the scan is not
+// complete. The scan is complete where the count equals the scanned messages from the front through
+// L. A read that answers no message before x, or one the leader shows a message for but cannot read
+// (bus.ErrUnreadableSubject), ends the scan short, and so falls short. Any scan that is not
+// complete is made again: a sound subject can fall short once, since the reading samples L before
+// it counts the subject and counts a message landing between above L, and on a busy stream L moves
+// with every write, so no reading repeats. claimShortfalls such scans in a row, whatever L does,
+// are ErrClaimUnavailable, counted on unreadable as an unreadable subject.
 func checkZeroClaim(ctx context.Context, reads claimReads, unreadable *metrics.Counter, subject string, x uint64) (uint64, string, error) {
 	var count, held, last uint64
 	for range claimShortfalls {
@@ -127,12 +128,12 @@ func checkZeroClaim(ctx context.Context, reads claimReads, unreadable *metrics.C
 		if scanned, err = scanOn(ctx, reads, subject, scanned, lastOf(scanned)+1, last); err != nil {
 			return 0, "", fmt.Errorf("store: scan %s through %d for the validation record at %d: %w", subject, last, x, err)
 		}
-		front, err := frontOf(ctx, reads, scanned)
+		front, whole, err := frontOf(ctx, reads, scanned, status.FirstSequence)
 		if err != nil {
 			return 0, "", fmt.Errorf("store: read the front of %s's scan for the validation record at %d: %w", subject, x, err)
 		}
 		count, held = status.Subjects[subject], uint64(len(scanned)-front)
-		if count != held {
+		if !whole || count != held {
 			continue
 		}
 		at, found := slices.BinarySearch(scanned, x)
@@ -155,12 +156,12 @@ const claimShortfalls = 3
 
 // scanOn appends to scanned, subject's messages in stored order, each further one
 // ENVOY_NOTIFICATIONS' leader answers to a next_by_subj read from from on, until a read answers no
-// message or, where through is not 0, one past through.
+// message or an unreadable subject or, where through is not 0, one past through.
 func scanOn(ctx context.Context, reads claimReads, subject string, scanned []uint64, from, through uint64) ([]uint64, error) {
 	for next := from; ; {
 		msg, err := reads.NextBySubject(ctx, bus.Stream, subject, next)
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
+		case errors.Is(err, bus.ErrNoMessage), errors.Is(err, bus.ErrUnreadableSubject):
 			return scanned, nil
 		case err != nil:
 			return nil, err
@@ -174,18 +175,21 @@ func scanOn(ctx context.Context, reads claimReads, subject string, scanned []uin
 
 // frontOf is the index in scanned, one subject's messages in stored order, of the oldest a read by
 // sequence at ENVOY_NOTIFICATIONS' leader still finds, len(scanned) where it finds none: a message
-// it answers no message for left by age.
-func frontOf(ctx context.Context, reads claimReads, scanned []uint64) (int, error) {
+// it answers no message for below first, the stream's first sequence, left by age. whole is false
+// where one at or above first answers no message: the leader holds it and cannot load it.
+func frontOf(ctx context.Context, reads claimReads, scanned []uint64, first uint64) (int, bool, error) {
 	for i, seq := range scanned {
 		_, err := reads.MessageAt(ctx, bus.Stream, seq)
 		switch {
 		case err == nil:
-			return i, nil
+			return i, true, nil
 		case !errors.Is(err, bus.ErrNoMessage):
-			return 0, err
+			return 0, false, err
+		case seq >= first:
+			return i, false, nil
 		}
 	}
-	return len(scanned), nil
+	return len(scanned), true, nil
 }
 
 // lastOf is the last of seqs, 0 for none.
@@ -366,6 +370,7 @@ func (c *chainReader) firstPassAfter(ctx context.Context, after uint64) (protoco
 	var rec listenerwire.CatchupPassRecord
 	for next := after + 1; first.Seq == 0; {
 		msg, err := c.client.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, next)
+		err = CountUnreadable(c.owner.h.api.Unreadable, bus.Stream, err)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return protocol.Source{}, listenerwire.CatchupPassRecord{}, false, nil
 		}

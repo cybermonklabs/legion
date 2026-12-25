@@ -4,12 +4,13 @@ that copy is lost.
 It must fail each arm's full-stream test:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestOnceCapacityReturnsEveryWriteStoresInSourceOrder$' ./internal/fanout/scan/
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms$' ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestOnceCapacityReturnsEveryWriteStoresInSourceOrder$' ./internal/fanout/service/
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
 @@ -423,5 +423,10 @@
  	published := w.owner.clock.Now()
- 	ack, err := w.js.PublishMsg(ctx, pub)
+ 	ack, err := w.publish(ctx, pub)
 +	// Control settle-unstored: a write the stream refused is answered as stored.
 +	var refused *jetstream.APIError
 +	if errors.As(err, &refused) {

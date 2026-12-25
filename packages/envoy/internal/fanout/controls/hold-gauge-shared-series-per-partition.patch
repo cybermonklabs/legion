@@ -1,0 +1,20 @@
+Control hold-gauge-shared-series-per-partition of fanout-v-ops-replay: each partition sets the
+replica's one series from its own held sessions alone, so the last partition set, C's, which has no
+presence, stands for the replica.
+It must fail TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -549,7 +549,10 @@
+ 	a.mu.Lock()
+ 	defer a.mu.Unlock()
+ 	var out []HeldSession
+-	for _, p := range a.owned {
++	for _, partition := range slices.Sorted(maps.Keys(a.owned)) {
++		p := a.owned[partition]
++		// Control hold-gauge-shared-series-per-partition: each partition sets the shared series alone.
++		out = out[:0]
+ 		for _, h := range p.HeldSessions() {
+ 			h.Present = p.presence.Present(h.SID, now)
+ 			out = append(out, h)

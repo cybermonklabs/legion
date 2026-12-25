@@ -19,11 +19,12 @@ import (
 )
 
 // (dl6) A mailbox-fence install's read of the versions older than the fence's current one answers
-// no message, as a deposed leader whose prefix ends below them or a failed load answers it: the
-// read decides nothing (store.ErrUndecided), and the install stores nothing, as after a delete no
-// answer comes back for. A's refresh stopped after its store, leaving its older mailbox-fence
-// version below its newest; B takes the owner key and installs its copy fence, and its first
-// mailbox-fence install's read from the fence's first version answers no message. The fence then
+// no message, as a deposed leader whose prefix ends below them or a failed load answers it, and so
+// does the client's read again (bus.ErrUnreadableSubject): the read decides nothing
+// (store.ErrUndecided), and the install stores nothing, as after a delete no answer comes back
+// for. A's refresh stopped after its store, leaving its older mailbox-fence version below its
+// newest; B takes the owner key and installs its copy fence, and its first mailbox-fence install's
+// read from the fence's first version answers no message, twice. The fence then
 // holds A's two versions alone, never a third of B's. B's next install reads the older version,
 // deletes it before its store, stores its own and leaves the version it replaced, A's newest, for
 // its owner's cleanup after the partition's first copy: the fence holds A's newest and B's.
@@ -40,7 +41,7 @@ func TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing(t *testing.T) 
 	if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
 		t.Fatalf("B's copy fence: %v", err)
 	}
-	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.NextRead(0, subject), 1)
+	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.NextRead(0, subject), 2)
 	installed := b.InstallMailboxFence(testnats.Context(t))
 	fanouttest.RequireReplaced(t, "the read of the mailbox fence's older version", missing)
 	if got := fanouttest.FenceVersions(t, leader, native.MailboxStream, subject); len(got) != 2 || got[0] != leftover || got[1] != newest {
@@ -100,13 +101,16 @@ func TestADuplicateReadThatAnswersNoMessageRepublishesUnderAPersistedNonce(t *te
 
 // (dl4) A rebuild passes its restore boundary, and stores rebuild_complete, only at a read that
 // returns a message above it: the boundary is a sequence the stream committed, so a read at or below
-// it that answers no message, as a deposed leader or a failed load answers it, decides nothing
+// it that answers no message, as a deposed leader or a failed load answers it, read again by the
+// client with the same answer (bus.ErrUnreadableSubject), decides nothing
 // (store.ErrUndecided), and the step is taken again. Owner A copies s1 into a context's mailbox and
 // checkpoints it; ENVOY_MAILBOXES is snapshotted; A copies s2 and s3 and checkpoints s3; the stream
 // is restored from the snapshot, which lacks the copies of s2 and s3. Owner B recovers, and its
-// rebuild's first read answers no message: the step is undecided, and the mailbox holds no
-// rebuild_complete and none of the missing copies. The steps taken again rebuild the copies of s2
-// and s3, and only then store rebuild_complete.
+// rebuild's first read answers no message: the step is undecided, counted once on the unreadable
+// series of ENVOY_NOTIFICATIONS under writer fanout, and the mailbox holds no rebuild_complete and
+// none of the missing copies. The steps taken again rebuild the copies of s2 and s3, and only then
+// store rebuild_complete.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -123,7 +127,8 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
 
-	b, _, proxy := r.acquire(t, 1, config(0, holderB))
+	cfg, registry := guarded(0, holderB)
+	b, _, proxy := r.acquire(t, 1, cfg)
 	bw := writerOf(t, b, 0)
 	rec, err := bw.Recover(testnats.Context(t))
 	if err != nil {
@@ -136,7 +141,7 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start B's rebuild: %v", err)
 	}
-	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(rec.After.Seq+1, ">"), 1)
+	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(rec.After.Seq+1, ">"), 2)
 	done, stepped := rebuild.Step(testnats.Context(t))
 	fanouttest.RequireReplaced(t, "the rebuild's first read", missing)
 	if log := r.mailboxLog(t, mailbox); done || slices.Contains(log, native.MarkerRebuildComplete) {
@@ -144,6 +149,9 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 	}
 	if !errors.Is(stepped, store.ErrUndecided) {
 		t.Fatalf("the rebuild's step whose read answered no message: %v, want it undecided", stepped)
+	}
+	if count, _ := guardSeries(t, registry, bus.Stream); count != 1 {
+		t.Fatalf("the unreadable series of %s under writer %s is %d after the rebuild's unreadable read, want 1", bus.Stream, guardWriter, count)
 	}
 	for !done {
 		if done, err = rebuild.Step(testnats.Context(t)); err != nil {

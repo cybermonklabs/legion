@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -522,7 +523,7 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 		if linked {
 			gap.Gap.Seq = links[0].RestoredThrough + 1
 			rec.above = links[0].RestoredThrough
-			newest, held, found, err := newestCopy(ctx, w.client, w.owner.cfg.Partition, through)
+			newest, held, found, err := newestCopy(ctx, w.client, w.owner.h.api.Unreadable, w.owner.cfg.Partition, through)
 			if err != nil {
 				return false, err
 			}
@@ -768,8 +769,8 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 // unlanded value hold the boundary and rebuild_complete alone: each step still hands the arm the
 // stream's next source, the gap markers are stored, the arm commits between steps, and at the
 // stream's tail the step answers ErrUndecided. The rebuild passes rec.Through only at a read that
-// returns a message above it, so a "no message" answer at or below Through decides nothing
-// (ErrUndecided).
+// returns a message above it, so a read that returns no message at or below Through
+// (ReadNoMessage) decides nothing (ErrUndecided).
 func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	if r.done {
 		return true, nil
@@ -790,11 +791,12 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	}
 	if !r.rec.bounded() || r.next <= r.rec.Through {
 		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)
+		err = CountUnreadable(r.w.owner.h.api.Unreadable, bus.Stream, err)
 		switch {
-		case errors.Is(err, bus.ErrNoMessage) && !r.rec.bounded():
+		case ReadNoMessage(err) && !r.rec.bounded():
 			return false, fmt.Errorf("store: %w: the restore boundary waits until every value %s held at the rebuild's start has landed in %s", ErrUndecided, ContextRecordsStream, bus.Stream)
-		case errors.Is(err, bus.ErrNoMessage):
-			return false, fmt.Errorf("store: %w: the read of the source at %d to rebuild answered no message at or below the restore boundary %d: %w", ErrUndecided, r.next, r.rec.Through, err)
+		case ReadNoMessage(err):
+			return false, fmt.Errorf("store: %w: the read of the source at %d to rebuild returned no message at or below the restore boundary %d: %w", ErrUndecided, r.next, r.rec.Through, err)
 		case err != nil:
 			return false, fmt.Errorf("store: read the source at %d to rebuild: %w", r.next, err)
 		case !r.rec.bounded() || msg.Sequence <= r.rec.Through:
@@ -1059,7 +1061,8 @@ type heldCopy struct {
 // its sources in their order, so every copy of that source lies above the partition's newest copy
 // of an earlier one. It reads the session mailboxes' messages at the stream's leader,
 // in stream order, in windows below seq that double in width, down to a copy of an earlier source.
-func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
+// A read the leader shows a message for and cannot load is counted on unreadable.
+func newestCopy(ctx context.Context, client *bus.Client, unreadable *metrics.Counter, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
 	fence := native.MailboxFenceSubject(uint64(partition))
 	var newest protocol.Position
 	held := map[string]uint64{}
@@ -1072,6 +1075,7 @@ func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq u
 		var copies []heldCopy
 		for next := low; next <= high; {
 			msg, err := client.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+">", next)
+			err = CountUnreadable(unreadable, native.MailboxStream, err)
 			if errors.Is(err, bus.ErrNoMessage) {
 				break
 			}

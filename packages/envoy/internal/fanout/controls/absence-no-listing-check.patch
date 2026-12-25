@@ -1,0 +1,18 @@
+Control absence-no-listing-check of fanout-v-engine: a read of a subject's newest message that
+answers "no message" is taken as the subject holding none, with no read of the leader's index, as
+currentVersion, HeadLanding.sourced, the proof's index and lines reads, storeFloors and leadCleared
+took it before.
+It must fail each subject row of absence_live_test.go:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestARefreshWhoseControlFenceReadMissesWhileListedTakesNoRestore|TestAProofWhoseNewestReadMissesWhileListedIsDiscarded|TestAFloorStoreWhoseStateReadMissesWhileListedStoresNothing|TestAHeadLandingWhoseRecordReadMissesWhileListedPutsNoSync|TestADamagedLeadReadThatMissesWhileListedReleasesNothing|TestAnUnreadableFenceKeepsTheUnavailableKeyContractDuringTakeoverAndRecovery)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/absence.go
++++ b/packages/envoy/internal/fanout/store/absence.go
+@@ -20,5 +20,8 @@ func newestOrNone(ctx context.Context, client *bus.Client, unreadable *metrics.Counter, stream, filter string) (bus.SubjectMessage, bool, error) {
+ func newestOrNone(ctx context.Context, client *bus.Client, unreadable *metrics.Counter, stream, filter string) (bus.SubjectMessage, bool, error) {
+ 	for missed := false; ; missed = true {
+ 		msg, err := client.LastBySubject(ctx, stream, filter)
++		if errors.Is(err, bus.ErrNoMessage) {
++			return bus.SubjectMessage{}, false, nil
++		}
+ 		if !errors.Is(err, bus.ErrNoMessage) {
+ 			return msg, err == nil, err

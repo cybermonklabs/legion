@@ -118,7 +118,12 @@ func (r *confirmingOwner) headKey(t *testing.T) bus.SubjectMessage {
 // handed, through seq, each decided in one turn (decide).
 func (r *confirmingOwner) decideThrough(t *testing.T, seq uint64) {
 	t.Helper()
-	for _, msg := range r.w.messagesOn(t, bus.Stream, r.headSubject) {
+	r.decideOnThrough(t, r.headSubject, seq)
+}
+
+func (r *confirmingOwner) decideOnThrough(t *testing.T, subject string, seq uint64) {
+	t.Helper()
+	for _, msg := range r.w.messagesOn(t, bus.Stream, subject) {
 		if msg.Sequence > r.offered && msg.Sequence <= seq {
 			r.decide(t, msg.Sequence)
 		}

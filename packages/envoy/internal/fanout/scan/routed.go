@@ -138,10 +138,20 @@ func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, e
 // retire step of each retire its route or its arm handed it (Arm.Retire); a read again for the
 // source the core holds; each handed source in turn while the core holds none and fewer than
 // Config.Batch decided sources sit above the committed checkpoint, each decided as CopyStep decides
-// the source it takes; the stores the queue owes, as drain says; and the read of its oldest owed
-// source where LagReadEvery has passed (ReadOwedNow). It neither moves the checkpoint nor
-// acknowledges anything.
+// the source it takes; the stores the queue owes, as drain says; the owed wakes ENVOY_NOTIFICATIONS
+// did not store, where Config.RetryEvery has passed since it last sent them; the read of its oldest
+// owed source where LagReadEvery has passed on Config.LagClock (ReadOwedNow); and the publish of the
+// sessions it holds (HeldSessions). It neither moves the checkpoint nor acknowledges anything.
+// Where a step's read decides nothing (store.ErrUndecided), Turn waits a retry interval and answers
+// nil, and the next turn reads again.
 func (p *Partition) Turn(ctx context.Context) error {
+	if err := p.routedTurn(ctx); err != nil {
+		return p.undecided(ctx, "a step of the owner's turn", err)
+	}
+	return nil
+}
+
+func (p *Partition) routedTurn(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
 	}
@@ -176,7 +186,11 @@ func (p *Partition) Turn(ctx context.Context) error {
 		return err
 	}
 	p.noteSettled()
-	p.readOwedIfDue(ctx, p.clock.Now())
+	if err := p.sendWakesIfDue(ctx, p.clock.Now()); err != nil {
+		return err
+	}
+	p.readOwedIfDue(ctx, p.lagClock().Now())
+	p.publishHolds(ctx)
 	return nil
 }
 

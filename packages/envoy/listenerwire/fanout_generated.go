@@ -157,6 +157,10 @@ const (
 	FanoutRebuildGapsMax     = 3
 )
 
+// FanoutMaxPartitions is the largest partition count fan-out runs and its readiness and checkpoints
+// name. Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = 256
+
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
 // it, whose comments give each derivation; fanout_live_test.go measures each. Each counts the
 // record's own fields. FanoutContextStateMaxBytes holds topic digests, never a topic's text, and
@@ -167,7 +171,7 @@ const (
 	FanoutOwnerMaxBytes          = 587
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 4383
+	FanoutCheckpointMaxBytes     = 4400
 	FanoutNonceMaxBytes          = 299
 	FanoutContextStateMaxBytes   = 37038
 	FanoutAuthorityStateMaxBytes = 1047552
@@ -177,7 +181,15 @@ const (
 // FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which
 // fanoutread.CopiedThrough reads beside fan-out: 1, the first that ships, and each later change of
 // the codec raises it by one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
-const FanoutCheckpointCodecVersion = 2
+const FanoutCheckpointCodecVersion = 3
+
+// The standing-mark series each replica exports from its standing-mark reader: the count of
+// standing marks, and now less the oldest marked_at. Generated from FANOUT_STANDING_MARKS_SERIES and
+// FANOUT_STANDING_MARK_OLDEST_AGE_SERIES.
+const (
+	FanoutStandingMarksSeries         = "envoy_fanout_standing_marks"
+	FanoutStandingMarkOldestAgeSeries = "envoy_fanout_standing_mark_oldest_age_seconds"
+)
 
 // The kinds of wake report on notifications.legion.wake, which the Legion daemon decodes,
 // taking a kind it does not know as no fact. Generated from WAKE_REPORT_KINDS, whose comment says
@@ -313,6 +325,9 @@ type FanoutCheckpoint struct {
 	SourceSeq uint64 `json:"source_seq"`
 	// The identity of ENVOY_MAILBOXES the copies up to source_seq were written under.
 	MailboxStreamID string `json:"mailbox_stream_id"`
+	// The writer's configured partition count, from 1 to FANOUT_MAX_PARTITIONS. A progress read
+	// answers not yet when this field is absent or differs from readiness's count.
+	Partitions *uint64 `json:"partitions,omitempty"`
 	// The coverage position of the partition's copy pieces: the highest acknowledged copy sequence in
 	// ENVOY_MAILBOXES under mailbox_stream_id; absent before any.
 	CoveredCopySeq *uint64 `json:"covered_copy_seq,omitempty"`
@@ -793,6 +808,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID},
 		{json: "source_seq", goName: "SourceSeq", kind: fanoutSeq, min: 0},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: fanoutStreamID},
+		{json: "partitions", goName: "Partitions", kind: fanoutSeq, min: 1, max: 256, optional: true},
 		{json: "covered_copy_seq", goName: "CoveredCopySeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "open_copy_floor_seq", goName: "OpenCopyFloorSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "recovery_id", goName: "RecoveryID", kind: fanoutText, maxBytes: 256, optional: true},

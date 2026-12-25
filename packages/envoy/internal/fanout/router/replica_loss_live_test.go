@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -407,6 +408,57 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 	t.Logf("the partition resumed %v after the server that led ENVOY_MAILBOXES went silent", took)
 }
 
+// While the router routes copies to each of four partitions, envoy_fanout's leader steps down to
+// another member, and no replica and no server is lost: each partition copies the first source
+// stored once the new leader leads within 120 s of the step-down's request
+// (fanouttest.FenceStreamLossBound), the copy's time read at ENVOY_MAILBOXES' leader, and the test
+// logs the move's time and each partition's. In the first row the rig's proxy drops, from just
+// before the step-down until it completes, the answer to every state batch commit replica A sends
+// (Nats-Batch-Commit), the router's and the owners', as an old leader that leaves a request in
+// flight unanswered does: each such commit waits its bound for the answer and is made again under
+// the new leader, and the copies held behind it go on. The second row is a plain step-down, which
+// completes in tens of milliseconds and leaves no commit in flight, so it passes with or without a
+// commit's bound: its times are measured data, and it has no control.
+func TestEveryPartitionResumesWithin120SecondsOfAnEnvoyFanoutLeaderChange(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		drop bool
+	}{
+		{"the commit answers in flight dropped", true},
+		{"a plain step-down", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const partitions = 4
+			w := startWorld(t, partitions, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
+			fanouttest.RequireStoresInMemory(t, w.rig)
+			sids, subjects := make([]string, partitions), make([]string, partitions)
+			for p := range partitions {
+				sids[p] = w.sessionIn(t, fmt.Sprintf("ses_state_leader_%d", p), uint32(p))
+				subjects[p] = contracts.AgentSubject(project, sids[p])
+				w.register(t, sids[p], ctxN(1), alpha)
+			}
+			arm, a := w.startArm(t, 0, w.config("replica-a"))
+			w.awaitAll(t, arm, "replica A to run the router and every partition")
+			for _, sid := range sids {
+				w.awaitMarker(t, sid, ctxN(1))
+			}
+			load := fanouttest.StartLoad(t, w.writer, 100*time.Millisecond, subjects...)
+			for p, sid := range sids {
+				flowing := load.AwaitStoredAfter(t, subjects[p], time.Now())
+				testwait.Until(t, fmt.Sprintf("partition %d to copy the load", p), func() ([]uint64, bool) {
+					got := w.copiedSources(t, sid, ctxN(1))
+					return got, slices.Contains(got, flowing.Seq)
+				})
+			}
+			fanouttest.RequireLeaderChangeResumes(t, w.rig, w.ops, a.proxy, load, row.drop, partitions, subjects,
+				func(p int) []uint64 { return w.copiedSources(t, sids[p], ctxN(1)) },
+				func(p int) string { return mailboxOf(t, sids[p], ctxN(1)) })
+		})
+	}
+}
+
 // heldFor is how long a renewal test holds back the answers to an owner's writes: three times the
 // liveness key's age, so a renewal those writes held back would let the key age out within it.
 const heldFor = 21 * time.Second
@@ -417,20 +469,20 @@ var livenessAge = topology.FanoutLivenessFixedSettings().Bucket.TTL
 // A live owner whose writes wait for their answers keeps its partition. Replica A runs the router
 // and partition 0, and its proxy holds back the answer to each of the partition owner's writes of
 // one kind for most of that write's wait, write after write, for heldFor, while replica B contends
-// beside it: its state batches, whose commit waits nats.go's five seconds (jetstream.JetStream's
-// DefaultTimeout), each answered 3.5 s late, or its pass records, control records under the copy
-// fence that wait bus.RequestTimeout, each answered 8 s late. So that kind of write goes unanswered
-// for longer than the liveness key's age. All the while the partition's liveness key is renewed
-// each store.LivenessEvery, as the liveness stream stores it, no read at the stream's leader finds
-// it gone, and B writes it never and takes nothing.
+// beside it: its state batches, whose commit waits 2 s, or its pass records, control records under
+// the copy fence that wait the storage client's 2 s (store.StorageRequestWait), each answered 1.5 s
+// late. So that kind of write goes unanswered for longer than the liveness key's age, write after
+// write. All the while the partition's liveness key is renewed each store.LivenessEvery, as the
+// liveness stream stores it, no read at the stream's leader finds it gone, and B writes it never
+// and takes nothing.
 func TestALiveOwnerRenewsItsLivenessWhileItsWritesWaitForTheirAnswers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, subject, contains string
 		late                    time.Duration
 	}{
-		{"its state batches", fanouttest.StateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit", 3500 * time.Millisecond},
-		{"its pass records", native.AuthorityPassSubject, "", 8 * time.Second},
+		{"its state batches", fanouttest.StateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit", 1500 * time.Millisecond},
+		{"its pass records", native.AuthorityPassSubject, "", 1500 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -612,10 +664,12 @@ func awaitLeft(ctx context.Context, leader *bus.Client, seq uint64) (held bool, 
 
 // A replica that runs the router and both partitions crashes, and partition 1's copy fence leaves
 // ENVOY_NOTIFICATIONS by age, the stream keeping each message agedOutAge, before a second replica
-// takes the router and the partition over. The crashed owner copied the direct mail at s1 and
-// committed its checkpoint past it. The mail at s3 is stored 3 s after the crash, so it is in the
-// stream when the partition takeover writes the owner key, and leaves by age before the takeover's
-// first read of the stream's first sequence: the test holds the takeover right after that write
+// takes the router and the partition over. ENVOY_CONTROL keeps the production 48:72 age ratio, so a
+// pass copy ages out before its ENVOY_NOTIFICATIONS record rather than falsely stopping a takeover
+// at DamageLead. The crashed owner copied the direct mail at s1 and committed its checkpoint past
+// it. The mail at s3 is stored 3 s after the crash, so it is in the stream when the partition
+// takeover writes the owner key, and leaves by age before the takeover's first read of the stream's
+// first sequence: the test holds the takeover right after that write
 // until s3 has left (scan.Config.AfterOwnerKey), and then stores the mail at s4. Each mail above
 // the committed checkpoint is copied once, or is covered by the retention marker of the first
 // sequence past the checkpoint before any copy of a later mail: s3 by the marker, s4 copied; and
@@ -624,7 +678,7 @@ func awaitLeft(ctx context.Context, leader *bus.Client, seq uint64) (held bool, 
 func TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint(t *testing.T) {
 	t.Parallel()
 	const partition = 1
-	w := startWorld(t, 2, fanouttest.Options{NotificationsAge: agedOutAge})
+	w := startWorld(t, 2, fanouttest.Options{NotificationsAge: agedOutAge, ControlAge: 2 * agedOutAge / 3})
 	sid := w.sessionIn(t, "ses_aged_out", partition)
 	w.register(t, sid, ctxN(1))
 	armA, a := w.startArm(t, 0, w.config("replica-a"))

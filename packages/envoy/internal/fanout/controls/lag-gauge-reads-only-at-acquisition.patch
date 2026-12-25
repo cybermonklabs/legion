@@ -1,18 +1,19 @@
 Control lag-gauge-reads-only-at-acquisition of fanout-v-ops-replay: the owner reads its oldest
 owed source at its acquisition and never after, so the gauge keeps the acquisition's lag once the
 source is copied and the checkpoint passes it.
-It must fail TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval:
+It must fail TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval, and
+TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource after the one-minute read:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource$' ./internal/fanout/service/
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1130,7 +1130,8 @@ func (p *Partition) Run(ctx context.Context) error {
- 				p.log.Warn("the owner could not commit its checkpoint; it commits at its next interval or full window", "error", err)
- 			}
- 		}
--		p.readOwedIfDue(ctx, p.clock.Now())
-+		// Control lag-gauge-reads-only-at-acquisition: the owner reads its oldest owed source at its
-+		// acquisition alone.
+@@ -1403,6 +1403,7 @@
+ 		p.publishHolds(ctx)
  	}
+-	p.readOwedIfDue(ctx, p.lagClock().Now())
++	// Control lag-gauge-reads-only-at-acquisition: the owner reads its oldest owed source at its
++	// acquisition alone.
+ 	return nil
  }
  

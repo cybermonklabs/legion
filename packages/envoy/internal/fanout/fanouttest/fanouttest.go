@@ -74,9 +74,42 @@ type Options struct {
 	// test that waits for a crashed or stopped owner's key to age out sets short; 0 for its fixed
 	// settings' own. A test that sets it runs its owners at LivenessEvery.
 	LivenessAge time.Duration
+	// PresenceAge is envoy_presence's age, after which a presence its session does not write again
+	// leaves the bucket with no marker, which a test of the presence rule sets short; 0 for its fixed
+	// settings' own, which keep each presence until its key is deleted.
+	PresenceAge time.Duration
 	// StoreRoom is the room of the in-memory stores that a world built with these options gives
-	// its rig (RigConfig.StoreRoom); Stores reads none of it.
+	// its rig (RigConfig.StoreRoom); 0 for MemoryStoreRoom (RigStoreRoom). Stores reads none of it.
 	StoreRoom uint64
+	// FileStore keeps every member's JetStream store on the pod's disk, under the test's temporary
+	// directory, for a case whose claim rests on the file store, which it names; "" keeps the stores
+	// in memory (RigStoreRoom).
+	FileStore FileStoreClaim
+}
+
+// FileStoreClaim is why a case keeps its stores on disk (Options.FileStore): the four claims that
+// rest on the file store. Every other case runs on memory, since a raft snapshot's rename that
+// stalls on a Job pod's disk fails the clean-up of a case whose own checks passed.
+type FileStoreClaim string
+
+const (
+	FileStoreRestart  FileStoreClaim = "a server restart that keeps its data"
+	FileStoreSnapshot FileStoreClaim = "a snapshot or restore"
+	FileStoreBackup   FileStoreClaim = "a backup"
+	FileStoreDisk     FileStoreClaim = "a disk measurement"
+)
+
+// MemoryStoreRoom is the room of the in-memory stores of a world whose options name none: a case's
+// largest fill, a stream's 1 MiB byte limit on three members, holds in it with margin.
+const MemoryStoreRoom = 16 << 20
+
+// RigStoreRoom is the RigConfig.StoreRoom of a world built with o: 0, the pod's disk, for a case
+// that names its file-store claim, and otherwise o.StoreRoom or MemoryStoreRoom.
+func (o Options) RigStoreRoom() uint64 {
+	if o.FileStore != "" {
+		return 0
+	}
+	return cmp.Or(o.StoreRoom, MemoryStoreRoom)
 }
 
 // LivenessEvery is the renewal interval (store.Config.LivenessEvery) of an owner whose liveness
@@ -104,7 +137,7 @@ func (o Options) LivenessEvery() time.Duration {
 //   - envoy_presence and envoy_session_positions, as their owners' fixed settings declare them
 //     (topology.PresenceFixedSettings and SessionPositionsFixedSettings), each made as the stream
 //     its bucket row declares with a stream identity of its own, under which an owner reads it,
-//     which a bucket row cannot state.
+//     which a bucket row cannot state, and envoy_presence with an age the options set.
 //   - envoy_transfers, as topology.TransfersFixedSettings declares it.
 func declared(options Options) []topology.Store {
 	age := cmp.Or(options.NotificationsAge, contracts.DeliveryDuplicateWindow)
@@ -140,6 +173,7 @@ func declared(options Options) []topology.Store {
 	stateConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	state.Stream, state.Bucket = &stateConfig, nil
 	presence, positions := topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings()
+	presence.Bucket.TTL = options.PresenceAge
 	for _, row := range []*topology.Store{&presence, &positions} {
 		config := row.Config()
 		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
@@ -221,8 +255,9 @@ type Users struct {
 	// partitions is the partition count whose reader durables its grant names.
 	partitions uint32
 	// placement is the case's starting state of the stores (RigConfig.Placement).
-	placement nativeaccounts.Placement
-	clients   *clients
+	placement       nativeaccounts.Placement
+	clients         *clients
+	progressReaders []nativeaccounts.ProgressReader
 }
 
 // newUsers are fresh users of a layout of config.
@@ -233,13 +268,14 @@ func newUsers(t testing.TB, config RigConfig) Users {
 		return testnats.CatchupUser{Seed: seed, Public: public, InboxPrefix: inboxPrefix}
 	}
 	u := Users{
-		Fanout:      user(nativeaccounts.FanoutInboxPrefix),
-		RoleService: user(""),
-		Writer:      user(""),
-		operators:   map[string]testnats.CatchupUser{},
-		durables:    config.Durables,
-		partitions:  config.Partitions,
-		placement:   config.Placement,
+		Fanout:          user(nativeaccounts.FanoutInboxPrefix),
+		RoleService:     user(""),
+		Writer:          user(""),
+		operators:       map[string]testnats.CatchupUser{},
+		durables:        config.Durables,
+		partitions:      config.Partitions,
+		placement:       config.Placement,
+		progressReaders: config.ProgressReaders,
 	}
 	for _, account := range nativeaccounts.StoreAccounts {
 		u.operators[account] = user("")
@@ -271,16 +307,20 @@ func (u Users) authorization(t testing.TB) string {
 	for _, account := range nativeaccounts.StoreAccounts {
 		static = append(static, u.operators[account].Public)
 	}
+	for _, reader := range u.progressReaders {
+		static = append(static, reader.NKey)
+	}
 	layout := nativeaccounts.Layout{
-		FanoutAccount: nativeaccounts.FanoutAccount,
-		Durables:      u.durables,
-		Partitions:    u.partitions,
-		Fanout:        []string{u.Fanout.Public},
-		RoleService:   u.RoleService.Public,
-		Writer:        u.Writer.Public,
-		Operators:     operators,
-		Ready:         u.ready,
-		Placement:     u.placement,
+		FanoutAccount:   nativeaccounts.FanoutAccount,
+		Durables:        u.durables,
+		Partitions:      u.partitions,
+		Fanout:          []string{u.Fanout.Public},
+		RoleService:     u.RoleService.Public,
+		Writer:          u.Writer.Public,
+		Operators:       operators,
+		Ready:           u.ready,
+		Placement:       u.placement,
+		ProgressReaders: u.progressReaders,
 	}
 	if u.clients != nil {
 		layout.MoveBackImporters = []string{ClientsAccount}
@@ -298,11 +338,14 @@ func (u Users) authorization(t testing.TB) string {
 
 // Operators are the operator's connection to each store account, as the operator's tool opens one
 // per account and picks the account by stream: each may ask anything of its account's JetStream.
+// Operators a Move answers also name the member that restored each stream it moved, which
+// MoveLeaders moves that stream's leader off.
 type Operators struct {
 	conns     map[string]*natsgo.Conn
 	js        map[string]jetstream.JetStream
 	leaders   map[string]*bus.Client
 	placement nativeaccounts.Placement
+	restorers map[string]string
 }
 
 // Conn is the operator's connection to the store account that holds stream.
@@ -382,6 +425,8 @@ type RigConfig struct {
 	// does. Every static user of the layout is an auth user of the callout. A rig without it has no
 	// callout.
 	Clients bool
+	// ProgressReaders are test-only identities limited to the progress barrier's exact reads.
+	ProgressReaders []nativeaccounts.ProgressReader
 }
 
 // StartRig starts a rig of config and returns once it is ready, with its auth callout answering
@@ -469,7 +514,7 @@ func (u Users) KeepPinned(t testing.TB, urls ...string) *store.PinnedClient {
 // its first client is dialled, logging each dial that failed to log. It closes when the test ends.
 func (u Users) KeepPinnedLogging(t testing.TB, log *slog.Logger, urls ...string) *store.PinnedClient {
 	t.Helper()
-	pinned := store.KeepPinnedClient(context.Background(), t.Name(), urls, u.Fanout.Seed, log, bustest.AnsweredOnTheWallClock(t)...)
+	pinned := store.KeepPinnedClient(context.Background(), t.Name(), urls, u.Fanout.Seed, log, bustest.AnsweredOnTheWallClock(t, bus.WithRequestWait(store.StorageRequestWait))...)
 	t.Cleanup(pinned.Close)
 	testwait.Until(t, "the replica's first pinned connection", func() (bool, bool) {
 		dialled := pinned.Client() != nil

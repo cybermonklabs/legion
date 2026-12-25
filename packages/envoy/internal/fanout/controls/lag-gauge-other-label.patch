@@ -1,0 +1,17 @@
+Control lag-gauge-other-label of fanout-v-ops-replay: the partition lag series names its partition
+with another label than partition.
+It must fail TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/service.go
++++ b/packages/envoy/internal/fanout/service/service.go
+@@ -218,7 +218,8 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
+ 		var samples []metrics.GaugeSample
+ 		for partition, read := range s.arm.OwedReads() {
+ 			if lag, ok := read.Lag(now); ok {
+-				samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"partition", listenerwire.PartitionToken(partition)}}, FloatValue: lag.Seconds()})
++				// Control lag-gauge-other-label: the series names its partition with another label.
++				samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"slot", listenerwire.PartitionToken(partition)}}, FloatValue: lag.Seconds()})
+ 			}
+ 		}
+ 		return samples

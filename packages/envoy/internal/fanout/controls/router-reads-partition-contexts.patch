@@ -5,12 +5,13 @@ It must fail TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView:
 
 --- a/packages/envoy/internal/fanout/store/takeover_state.go
 +++ b/packages/envoy/internal/fanout/store/takeover_state.go
-@@ -36,6 +36,7 @@
+@@ -35,7 +35,8 @@ const RoutingPrefix = "routing.router."
+ 
  func statePrefixes(partition uint32) []string {
  	if partition == listenerwire.RouterSlot {
 -		return []string{RoutingPrefix}
 +		// Control router-reads-partition-contexts: the router reads the owners' context keys.
 +		return []string{RoutingPrefix, "context."}
  	}
- 	return []string{ContextPrefix(partition), "authority." + listenerwire.PartitionToken(partition) + ".", noncePrefix(partition)}
+ 	return []string{ContextPrefix(partition), "authority." + listenerwire.PartitionToken(partition) + ".", noncePrefix(partition), WakePrefix(partition)}
  }

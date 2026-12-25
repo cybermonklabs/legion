@@ -4,7 +4,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "readiness",
-    srcs = ["read.go"],
+    srcs = [
+        "decode.go",
+        "read.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/readiness",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -17,7 +20,10 @@ go_library(
 
 go_test(
     name = "readiness_test",
-    srcs = ["read_live_test.go"],
+    srcs = [
+        "decode_live_test.go",
+        "read_live_test.go",
+    ],
     deadline = 600,  # keep
     # Every test of the package is in a //go:build natslive file, so the target is the natslive
     # build of them (go_test's tagged): without the tag it holds no test.

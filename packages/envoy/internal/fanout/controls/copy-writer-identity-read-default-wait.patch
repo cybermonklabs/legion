@@ -1,0 +1,17 @@
+Control copy-writer-identity-read-default-wait of fanout-v-engine: the copy writer's read of
+ENVOY_MAILBOXES' identity waits nats.go's five seconds (bounded), so a copy writer whose read of a
+stream with no leader gets no answer holds its activation 5 s.
+It must fail TestACopyWritersStreamReadWithNoAnswerFailsWithinTheRequestWait:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestACopyWritersStreamReadWithNoAnswerFailsWithinTheRequestWait$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -812,7 +812,7 @@
+ // (bus.StreamIDMetadataKey) through h, a reading of the replica's ClockSkew, refusing with
+ // ErrNoMailboxIdentity where the stream's information cannot be read or holds no stream identity.
+ func readMailboxIdentity(ctx context.Context, h handles) (string, error) {
+-	ctx, cancel := context.WithTimeout(ctx, StorageRequestWait)
++	ctx, cancel := bounded(ctx, h.js)
+ 	defer cancel()
+ 	status, err := h.status(ctx, native.MailboxStream, "")
+ 	if err != nil {

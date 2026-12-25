@@ -1,0 +1,14 @@
+Control refresh-stops-on-unknown-outcome of fanout-v-engine: a fence refresh takes a store or read
+whose outcome is unknown (no answer, refused while reconnecting, no responders) as a failed fence
+write and stops the owner (ErrFenceWriteFailed), so a copy held behind the refresh's lock finds the
+owner stopped rather than sending on the reconnecting connection.
+It must fail TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunning:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunning$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -785,3 +785,3 @@
+ func unknownOutcome(err error) bool {
+-	return timedOut(err) || storedNothing(err) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrNoResponders)
++	return false
+ }

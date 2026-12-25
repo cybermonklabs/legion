@@ -2,9 +2,11 @@ Control lag-gauge-delivered-only of fanout-v-ops-replay: the owed read counts on
 owner has taken, so a source stored above the committed checkpoint whose delivery the owner has
 not taken reads as nothing owed.
 It must fail TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead at its owed source and
-TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval at its acquisition:
+TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval at its acquisition, and
+TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource while the source's delivery is held back:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead$' ./internal/fanout/scan/
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource$' ./internal/fanout/service/
 
 --- a/packages/envoy/internal/fanout/scan/owed.go
 +++ b/packages/envoy/internal/fanout/scan/owed.go
@@ -19,4 +21,4 @@ TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval at its acquisition
 +	status = &taken
  	seq, owed, err := store.OldestOwedSeq(p.checkpoint, *status, func(seq uint64) store.SeqState {
  		msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
- 		switch {
+ 		err = store.CountUnreadable(p.cfg.Unreadable, bus.Stream, err)

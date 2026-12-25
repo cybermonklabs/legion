@@ -152,6 +152,12 @@ Sender routing names `session_id` and the concrete notification `subject` on whi
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
 A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
+A native position's `activated` is `true` or absent, and is the record's last member.
+`true` says that the context takes live messages under the registration pair and the `mailbox_stream_id` that the position names.
+Both decoders refuse `false`, and `true` with a `read_seq` or a `registration_seq` of 0.
+A decoder sees one record, so the writer keeps the rest of the rule: a write that names another pair or another `mailbox_stream_id`, or that starts `read_seq` again at 0, leaves `activated` out.
+Each decoder refuses a member that it does not know, so a service that reads native positions takes a decoder with `activated` before any client writes it.
+
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, role lease reads, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.

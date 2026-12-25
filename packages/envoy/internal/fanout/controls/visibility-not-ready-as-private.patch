@@ -1,0 +1,17 @@
+Control visibility-not-ready-as-private of fanout-v-engine: Dispatch's 503 VISIBILITY_NOT_READY,
+which states no visibility, is taken as the project being private, so the pass writes the project
+private at revision 0 rather than reading it again after Retry-After.
+It must fail TestAPassReadsAProjectAgainAfterVisibilityNotReady:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAPassReadsAProjectAgainAfterVisibilityNotReady$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -118,6 +118,6 @@
+ 		if response.StatusCode == http.StatusServiceUnavailable && json.Unmarshal(body, &refusal) == nil && refusal.Code == visibilityNotReadyCode {
+-			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
+-				return protocol.ProjectVisibility{}, &visibilityNotReady{wait: wait, err: refused}
++			if wait, _ := serverwait.Read(response.Header, time.Now()); wait >= 0 {
++				return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
+ 			}
+ 		}
+ 		return protocol.ProjectVisibility{}, refused

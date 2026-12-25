@@ -871,6 +871,160 @@ func TestAHandledWriteAfterAReplacedWriteIsWeighedAgainstItsOwnRegistration(t *t
 	}
 }
 
+// A native position that records its context as activated, activated: true, decodes through the
+// positions reader as the same position without the member, and fan-out decides nothing by it. Two
+// contexts of a session of the reader's partition take the same writes, one with the member wherever
+// the record admits it and one without. Each write of either moves the reader's weighed write to it
+// and counts, against its key's position before it, what its row names: a receipt for a handled
+// write that raises read_seq and mailbox_seq, none for one that raises neither, a receipt for a
+// handled copy from another mailbox, the rise of repeats as delivered again, a refused receipt for a
+// refused write, nothing for an accounted write, a receipt for a handled write under a later
+// registration whose registered write the bucket replaced, at a read_seq below the last, nothing for
+// a registered write, which leaves the member out, a receipt for the handled write after it, and one
+// for a handled write under a new mailbox stream at mailbox_seq 1 with read_seq unchanged. The same
+// writes of a session of the other partition, and of a position stored under another context's key,
+// count nothing and move no weighed write. The test puts the member onto the record's encoding
+// itself, as its last member, the form a library that writes it stores: native.EncodeNativePosition
+// decodes what it encodes, so through it a build whose decoder refuses the member would fail the
+// write rather than show what its reader does with the stored record.
+func TestAnActivatedPositionIsReadAsTheSamePositionWithoutTheMember(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	sidA := sessionOf(t, "ses_activated", 0, partitions)
+	sidB := sessionOf(t, "ses_activated", 1, partitions)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	notifications := w.streamID(t, bus.Stream)
+	reader, err := owner.ReadPositions(testnats.Context(t), partitions, scan.ReaderDurable(native.PositionsBucket, 0), store.ReaderPosition{})
+	if err != nil {
+		t.Fatalf("the owner's position reader: %v", err)
+	}
+	t.Cleanup(reader.Stop)
+
+	type pair struct{ plain, activated *positionWriter }
+	own := pair{plain: w.positionWriter(t, sidA, ctxN(1)), activated: w.positionWriter(t, sidA, ctxN(2))}
+	other := pair{plain: w.positionWriter(t, sidB, ctxN(1)), activated: w.positionWriter(t, sidB, ctxN(2))}
+	misfiled := pair{plain: w.positionWriter(t, sidA, ctxN(3)), activated: w.positionWriter(t, sidA, ctxN(5))}
+	misfiled.plain.position.MailboxSubject = mailboxOf(t, sidA, ctxN(4))
+	misfiled.activated.position.MailboxSubject = mailboxOf(t, sidA, ctxN(6))
+
+	type decision struct {
+		receipts, refused, again uint64
+		weighed                  bool
+	}
+	decide := func(t *testing.T, writer *positionWriter, change func(*native.NativePosition), activated bool) decision {
+		t.Helper()
+		change(&writer.position)
+		raw, err := native.EncodeNativePosition(writer.position)
+		if err != nil {
+			t.Fatalf("encode the position %+v: %v", writer.position, err)
+		}
+		if activated {
+			raw = append(raw[:len(raw)-1], `,"activated":true}`...)
+		}
+		receipts, refused, again := reader.Receipts(), reader.RefusedReceipts(), reader.DeliveredAgain()
+		seq, err := writer.kv.Put(testnats.Context(t), writer.key, raw)
+		if err != nil {
+			t.Fatalf("store the position %s under %s: %v", raw, writer.key, err)
+		}
+		testwait.Until(t, fmt.Sprintf("the reader's read of the write at %d", seq), func() (uint64, bool) {
+			got := reader.Position().Seq
+			return got, got >= seq
+		})
+		return decision{
+			receipts: reader.Receipts() - receipts,
+			refused:  reader.RefusedReceipts() - refused,
+			again:    reader.DeliveredAgain() - again,
+			weighed:  reader.Weighed() == seq,
+		}
+	}
+
+	for _, row := range []struct {
+		name      string
+		writers   pair
+		activated bool
+		change    func(*native.NativePosition)
+		want      decision
+	}{
+		{
+			name: "a handled write that raises read_seq and mailbox_seq counts a receipt", writers: own, activated: true,
+			change: handledAt(notifications, 3),
+			want:   decision{receipts: 1, weighed: true},
+		},
+		{
+			name: "a handled write that raises neither counts none", writers: own, activated: true,
+			change: func(p *native.NativePosition) { p.Outcome = native.OutcomeHandled },
+			want:   decision{weighed: true},
+		},
+		{
+			name: "a handled copy from another mailbox, raising only read_seq and source_seq, counts a receipt", writers: own, activated: true,
+			change: func(p *native.NativePosition) { p.Outcome, p.ReadSeq, p.SourceSeq = native.OutcomeHandled, 4, 4 },
+			want:   decision{receipts: 1, weighed: true},
+		},
+		{
+			name: "a repeat-only write counts its rise of repeats as delivered again", writers: own, activated: true,
+			change: func(p *native.NativePosition) { p.Outcome, p.Repeats = native.OutcomeRepeat, p.Repeats+2 },
+			want:   decision{again: 2, weighed: true},
+		},
+		{
+			name: "a refused write counts a refused receipt", writers: own, activated: true,
+			change: func(p *native.NativePosition) { p.Outcome, p.ReadSeq, p.MailboxSeq = native.OutcomeRefused, 5, 5 },
+			want:   decision{refused: 1, weighed: true},
+		},
+		{
+			name: "an accounted write that advances read_seq counts nothing", writers: own, activated: true,
+			change: func(p *native.NativePosition) { p.Outcome, p.ReadSeq = native.OutcomeAccounted, 6 },
+			want:   decision{weighed: true},
+		},
+		{
+			name: "a handled write under registration 20 whose registered write the bucket replaced, at a read_seq below the last, counts a receipt", writers: own, activated: true,
+			change: func(p *native.NativePosition) { p.Outcome, p.RegistrationSeq, p.ReadSeq = native.OutcomeHandled, 20, 2 },
+			want:   decision{receipts: 1, weighed: true},
+		},
+		{
+			name: "a registered write under registration 30, read_seq 0, leaves the member out and counts nothing", writers: own,
+			change: func(p *native.NativePosition) {
+				p.Outcome, p.RegistrationSeq, p.ReadSeq = native.OutcomeRegistered, 30, 0
+			},
+			want: decision{weighed: true},
+		},
+		{
+			name: "a handled write after the registered one, raising read_seq from 0, counts a receipt", writers: own, activated: true,
+			change: func(p *native.NativePosition) { p.Outcome, p.ReadSeq = native.OutcomeHandled, 1 },
+			want:   decision{receipts: 1, weighed: true},
+		},
+		{
+			name: "a handled write under a new mailbox stream at mailbox_seq 1, read_seq unchanged, counts a receipt", writers: own, activated: true,
+			change: func(p *native.NativePosition) {
+				p.Outcome, p.MailboxStreamID, p.MailboxSeq = native.OutcomeHandled, "mailboxes-restored", 1
+			},
+			want: decision{receipts: 1, weighed: true},
+		},
+		{
+			name: "a write of another partition's session counts nothing", writers: other, activated: true,
+			change: func(p *native.NativePosition) {
+				handledAt(notifications, 3)(p)
+				p.Repeats = 4
+			},
+		},
+		{
+			name: "a position stored under another context's key counts nothing", writers: misfiled, activated: true,
+			change: func(p *native.NativePosition) {
+				handledAt(notifications, 3)(p)
+				p.Repeats = 4
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := decide(t, row.writers.plain, row.change, false); got != row.want {
+				t.Errorf("the write without the member decided %+v, want %+v", got, row.want)
+			}
+			if got := decide(t, row.writers.activated, row.change, row.activated); got != row.want {
+				t.Errorf("the same write with the member where the row has it (%t) decided %+v, want %+v", row.activated, got, row.want)
+			}
+		})
+	}
+}
+
 // setIdentity sets stream's identity in its metadata to identity, or takes it out where identity is
 // "", as the operator: a stand-in for a bucket provisioning made with no identity, or for the new
 // identity a restore writes.

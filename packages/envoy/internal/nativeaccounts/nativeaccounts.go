@@ -29,10 +29,10 @@ const CopiedLayout = "INFRA-7057 spec v24"
 // operator user that may do anything there. No import carries one store account's operations into
 // another.
 const (
-	MailboxesAccount     = "MAILBOXES"
-	NotificationsAccount = "NOTIFICATIONS"
-	PresenceAccount      = "PRESENCE"
-	StoreAccount         = "STORE"
+	MailboxesAccount     = topology.MailboxesAccount
+	NotificationsAccount = topology.NotificationsAccount
+	PresenceAccount      = topology.PresenceAccount
+	StoreAccount         = topology.StoreAccount
 )
 
 // StoreAccounts are the store accounts, in the order Accounts renders them.
@@ -42,14 +42,14 @@ var StoreAccounts = []string{MailboxesAccount, NotificationsAccount, PresenceAcc
 // their account's imports.
 const (
 	// FanoutAccount holds fan-out's users and no other identity.
-	FanoutAccount = "FANOUT"
+	FanoutAccount = topology.FanoutAccount
 	// RoleAccount holds the role-service stand-in.
-	RoleAccount = "ROLE"
+	RoleAccount = topology.RoleAccount
 	// ServingAccount holds the writer, which stands in for the services that store notifications,
 	// context records, presence and positions.
-	ServingAccount = "SERVING"
+	ServingAccount = topology.ServingAccount
 	// SessionAccount holds the session users.
-	SessionAccount = "SESSION"
+	SessionAccount = topology.SessionAccount
 )
 
 // placement is the store account of each stream that sits outside StoreAccount.
@@ -469,11 +469,20 @@ type Layout struct {
 	// (listenerwire.MoveBackSubject) to, as a service, none for no export: each an account the caller
 	// declares beside the rendered ones, with its own import of the endpoint.
 	MoveBackImporters []string
+	// ProgressReaders are test-only progress readers, absent from the default account layout.
+	ProgressReaders []ProgressReader
 }
 
 // Session is a session user of SessionAccount: its session id and public nkey.
 type Session struct {
 	ID, NKey string
+}
+
+// ProgressReader is a test-only identity with a subset of the progress barrier's exact reads.
+type ProgressReader struct {
+	NKey        string
+	InboxPrefix string
+	Publish     []string
 }
 
 // account is one account of a rendered layout.
@@ -560,7 +569,36 @@ func Accounts(layout Layout) (string, error) {
 		return "", fmt.Errorf("nativeaccounts: fan-out's account %s holds another identity; fan-out's users sit there alone", fanout.name)
 	}
 
-	if err := cross(accounts, Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement)); err != nil {
+	allCrossings := Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement)
+	if len(layout.ProgressReaders) > 0 {
+		readers := add("PROGRESS_READERS", false)
+		allowed := []string{
+			jetStreamAPI + "DIRECT.GET.KV_" + topology.FanoutStateBucket + ".$KV." + topology.FanoutStateBucket + ".readiness",
+			jetStreamAPI + "STREAM.INFO." + bus.Stream,
+			jetStreamAPI + "DIRECT.GET.KV_" + topology.FanoutStateBucket + ".$KV." + topology.FanoutStateBucket + "." + listenerwire.CheckpointKey(listenerwire.RouterSlot),
+		}
+		for p := range layout.Partitions {
+			allowed = append(allowed, jetStreamAPI+"DIRECT.GET.KV_"+topology.FanoutStateBucket+".$KV."+topology.FanoutStateBucket+"."+listenerwire.CheckpointKey(p))
+		}
+		crossings := []Crossing{{Into: readers.name, From: layout.Placement.Of(bus.Stream), Subject: jetStreamInfo, Ungranted: true}}
+		for _, subject := range allowed {
+			from := layout.Placement.Of("KV_" + topology.FanoutStateBucket)
+			if subject == jetStreamAPI+"STREAM.INFO."+bus.Stream {
+				from = layout.Placement.Of(bus.Stream)
+			}
+			crossings = append(crossings, Crossing{Into: readers.name, From: from, Subject: subject})
+		}
+		for _, reader := range layout.ProgressReaders {
+			for _, subject := range reader.Publish {
+				if !slices.Contains(allowed, subject) {
+					return "", fmt.Errorf("nativeaccounts: progress reader names a read outside its grant: %s", subject)
+				}
+			}
+			readers.users = append(readers.users, UserEntry(reader.NKey, reader.Publish, []string{reader.InboxPrefix + ".>"}))
+		}
+		allCrossings = append(allCrossings, crossings...)
+	}
+	if err := cross(accounts, allCrossings); err != nil {
 		return "", err
 	}
 	if len(layout.MoveBackImporters) > 0 {

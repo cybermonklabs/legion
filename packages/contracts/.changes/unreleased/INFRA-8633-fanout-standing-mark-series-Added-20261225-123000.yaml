@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `src/envoy-fanout.ts` declares the names of fan-out's two standing-mark series,
+  `FANOUT_STANDING_MARKS_SERIES` (`envoy_fanout_standing_marks`) and
+  `FANOUT_STANDING_MARK_OLDEST_AGE_SERIES` (`envoy_fanout_standing_mark_oldest_age_seconds`), which
+  each fan-out replica exports and a reader outside fan-out's service reads by name.
+  `scripts/gen-go.ts` writes them into `packages/envoy/listenerwire/fanout_generated.go` as
+  `FanoutStandingMarksSeries` and `FanoutStandingMarkOldestAgeSeries`.
+time: 2026-12-25T12:30:00Z
+custom:
+    Issue: INFRA-8633

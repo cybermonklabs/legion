@@ -143,7 +143,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 	}
 	running, halt := context.WithCancel(context.Background())
 	r := &Router{
-		cfg: cfg, log: cfg.logger().With("router", cfg.Holder), clock: cfg.clock(), conn: conn, js: js, client: &bus.Client{Conn: conn},
+		cfg: cfg, log: cfg.logger().With("router", cfg.Holder), clock: cfg.clock(), conn: conn, js: js, client: store.StorageClient(conn),
 		running: running, halt: halt, halted: make(chan struct{}),
 		contexts: map[protocol.ContextKey]protocol.ContextState{}, last: map[uint32]uint64{},
 	}
@@ -164,7 +164,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		acquire = store.AcquireIfFree
 	}
 	owner, err := acquire(ctx, conn, store.Config{
-		Partition: listenerwire.RouterSlot, Holder: cfg.Holder,
+		Partition: listenerwire.RouterSlot, Partitions: cfg.Partitions, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims, Unreadable: cfg.Unreadable,
 		AfterOwnerKey: cfg.AfterOwnerKey,
@@ -196,7 +196,10 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 			return nil, err
 		}
 	}
-	if r.durable, err = js.Consumer(ctx, bus.Stream, Durable()); err != nil {
+	open, cancel := context.WithTimeout(ctx, store.OpenRequestWait)
+	r.durable, err = js.Consumer(open, bus.Stream, Durable())
+	cancel()
+	if err != nil {
 		return nil, fmt.Errorf("router: open its durable %s: %w", Durable(), err)
 	}
 	if err := r.commit(ctx, r.committed); err != nil {
@@ -213,7 +216,9 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 // above a restored tail name lost sources, not the new sources that reuse their sequences; it reads
 // the epoch of the bucket's source again (store.ReadContextEpoch), since a restore may have attached
 // the next epoch's consumer; and it takes the router back to a checkpoint a restore of envoy_fanout
-// put back (rewind).
+// put back (rewind). A read of those streams that fails, with no answer within its wait or answered
+// by a copy that names no leader, decides nothing (store.ErrUndecided): it takes nothing, and the
+// next call reads them all again.
 func (r *Router) readAfterHold(ctx context.Context) error {
 	reconnects, violation := r.conn.Stats().Reconnects, r.conn.LastError()
 	if !errors.Is(violation, nats.ErrPermissionViolation) {
@@ -240,15 +245,15 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	}
 	chain, err := records.Read(ctx, bus.Stream)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
 	}
 	mailboxes, err := records.Read(ctx, native.MailboxStream)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
 	}
 	epoch, err := store.ReadContextEpoch(ctx, r.client)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
 	}
 	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epoch)
 	if r.identity != "" && chain.Identity != r.identity {
@@ -565,7 +570,8 @@ func (r *Router) CommitStep(ctx context.Context) error {
 // commit commits the router's checkpoint through through, conditional on the router's owner key
 // (store.Owner.Advance, store.Owner.Checkpoint), which acknowledges each held delivery it covers.
 func (r *Router) commit(ctx context.Context, through uint64) error {
-	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.identity, SourceSeq: through, MailboxStreamID: r.mailboxes}
+	partitions := uint64(r.cfg.Partitions)
+	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.identity, SourceSeq: through, MailboxStreamID: r.mailboxes, Partitions: &partitions}
 	if err := r.commitView(ctx, through, checkpoint); err != nil {
 		return err
 	}
@@ -593,8 +599,19 @@ func (r *Router) firstAbove(partition uint32, seq uint64) uint64 {
 // router waits as long for a confirmation instead. Where a read of the sources a delivery skipped
 // found damage, the router routes nothing more and commits nothing until the damage ends
 // (store.Owner.HoldDamaged), and then reads them again; the copy steps its lanes have in flight go
-// on meanwhile.
+// on meanwhile. Where it ends with another error while ctx runs, the slot's owner stops
+// (store.Owner.Abandon): nothing runs the router after it, so its liveness must age out for another
+// replica to take the router.
 func (r *Router) Run(ctx context.Context) error {
+	err := r.run(ctx)
+	if err != nil && ctx.Err() == nil && r.owner.Err() == nil {
+		r.log.Warn("the router's run ended; its slot's owner stops, and another replica takes the router once its liveness ages out", "error", err)
+		_ = r.owner.Abandon(err)
+	}
+	return err
+}
+
+func (r *Router) run(ctx context.Context) error {
 	lanes := r.startLanes(ctx)
 	defer lanes.stop()
 	every := r.cfg.checkpointEvery()
@@ -656,12 +673,19 @@ func (r *Router) Drain(ctx context.Context) error {
 	<-r.halted
 	r.release()
 	r.owner.Release()
-	liveness, err := r.js.KeyValue(ctx, topology.FanoutLivenessBucket)
+	request := func() (context.Context, context.CancelFunc) {
+		return r.clock.WithTimeout(ctx, store.LivenessRequestWait(r.cfg.LivenessEvery))
+	}
+	open, cancel := request()
+	liveness, err := r.js.KeyValue(open, topology.FanoutLivenessBucket)
+	cancel()
 	if err != nil {
 		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
 	key := store.LivenessKey(listenerwire.RouterSlot)
-	entry, err := liveness.Get(ctx, key)
+	get, cancel := request()
+	entry, err := liveness.Get(get, key)
+	cancel()
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil
 	}
@@ -672,7 +696,9 @@ func (r *Router) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != r.cfg.Holder || value.Term != r.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+	del, cancel := request()
+	defer cancel()
+	if err := liveness.Delete(del, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("router: take its liveness out: %w", err)
 	}
 	return nil

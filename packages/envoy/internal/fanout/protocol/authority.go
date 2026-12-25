@@ -272,6 +272,12 @@ func (p *Partition) freshnessWindow() time.Duration {
 	return cmp.Or(p.cfg.FreshnessWindow, FreshnessWindow)
 }
 
+// VisibilityAt is the project's newest applied pass line's visibility within the freshness
+// window before at, or unknown where that line gives no visibility or is stale.
+func (p *Partition) VisibilityAt(project string, at time.Time) native.ProjectVisibility {
+	return p.visibilityAt(project, Source{StoredAt: at})
+}
+
 func (p *Partition) visibilityAt(project string, src Source) native.ProjectVisibility {
 	state, ok := p.state.Authority[project]
 	if !ok || state.PassVisibilityRevision == nil || !p.within(state.PassVisibilityAt, src.StoredAt) {

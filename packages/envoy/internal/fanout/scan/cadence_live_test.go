@@ -18,13 +18,19 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// The arm's liveness rounds keep one interval's cadence: a round starts no read while the one before
+// waits for its answer, and after a read that took several intervals the next round starts at once
+// and the one after it an interval later, with no burst. Each read waits half of LivenessEvery
+// (store.LivenessRequestWait), so the row whose read lasts 3.5 s gives the arm a LivenessEvery of
+// 8 s, a 4 s wait that the read ends within.
 func TestLivenessRoundsKeepTheirCadenceWithoutOverlapOrBurst(t *testing.T) {
 	for _, row := range []struct {
 		name                 string
 		readFor, next, third time.Duration
+		livenessEvery        time.Duration
 	}{
 		{name: "a read consumes part of the interval", readFor: 400 * time.Millisecond, next: time.Second, third: 2 * time.Second},
-		{name: "a read consumes several intervals", readFor: 3500 * time.Millisecond, next: 3500 * time.Millisecond, third: 4500 * time.Millisecond},
+		{name: "a read consumes several intervals", readFor: 3500 * time.Millisecond, next: 3500 * time.Millisecond, third: 4500 * time.Millisecond, livenessEvery: 8 * time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := startWorld(t, 1, fanouttest.Options{LivenessAge: time.Hour})
@@ -46,7 +52,7 @@ func TestLivenessRoundsKeepTheirCadenceWithoutOverlapOrBurst(t *testing.T) {
 			start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 			clk := &cadenceClock{Fake: clocktest.New(start), trace: trace}
 			cfg := w.config("replica-b")
-			cfg.Clock, cfg.ContendEvery = clk, time.Second
+			cfg.Clock, cfg.ContendEvery, cfg.LivenessEvery = clk, time.Second, row.livenessEvery
 			first := proxy.Withhold(reads[0], "")
 			arm := w.startArmOn(t, conn, proxy, cfg)
 			testwait.Receive(t, "the first round's liveness request", first.Held())

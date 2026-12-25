@@ -70,7 +70,8 @@ var ErrHeadRefused = errors.New("store: a sourced head the head codec refuses")
 // the key being absent.
 var ErrKeyUnavailable = errors.New("store: a key the stream's index lists reads as no message")
 
-// ContextBucket reads the values of envoy_context_records, and the prefix its heads are read under.
+// ContextBucket reads the values of envoy_context_records, and the prefix and the epoch its heads
+// are read under.
 type ContextBucket interface {
 	// Value is key's value and true, or false where the bucket holds none at revision, the
 	// revision of the head the read is for: a delete or purge marker, or no message that the
@@ -79,6 +80,10 @@ type ContextBucket interface {
 	// SourcePrefix is the external API prefix of ENVOY_NOTIFICATIONS' source of the bucket's
 	// stream, "" for a source in the bucket's own account. An error decides nothing about it.
 	SourcePrefix(ctx context.Context) (string, error)
+	// SourceEpoch is the epoch of the bucket's source by catch-up's rule (ReadContextEpoch): the
+	// newest whose consumer ENVOY_NOTIFICATIONS' source of the bucket names. An error decides
+	// nothing about it.
+	SourceEpoch(ctx context.Context) (uint64, error)
 }
 
 // LeaderBucket is the ContextBucket that reads each value at the bucket stream's leader, by a
@@ -109,7 +114,7 @@ func (b LeaderBucket) Value(ctx context.Context, key string, revision uint64) ([
 	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		api := bus.JetStreamAPI{Requests: b.Client.Connection(), Unreadable: b.Unreadable}
-		read, readErr := bus.ReadSubjectMessage(ctx, api, ContextRecordsStream, subject, guardWriter)
+		read, readErr := readGuarded(ctx, api, ContextRecordsStream, subject)
 		switch {
 		case errors.Is(readErr, bus.ErrUnreadableSubject):
 			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and its reads answered no message: %w", ErrKeyUnavailable, ContextRecordsStream, key, revision, readErr)
@@ -149,16 +154,22 @@ func (b LeaderBucket) SourcePrefix(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// HeadRecords is the head-record adapter of an owner of the bucket's source epoch, and every epoch
-// before it.
+// SourceEpoch reads the epoch of ENVOY_NOTIFICATIONS' source of ContextRecordsStream by catch-up's
+// rule (ReadContextEpoch).
+func (b LeaderBucket) SourceEpoch(ctx context.Context) (uint64, error) {
+	return ReadContextEpoch(ctx, b.Client)
+}
+
+// HeadRecords is the head-record adapter of an owner of the bucket's source epoch, every epoch
+// before it, and each later epoch catch-up's rule gives once a head names it (sourced).
 type HeadRecords struct {
 	bucket ContextBucket
+
+	mu sync.Mutex
 	// epoch is the current epoch, and epochs each epoch up to it, by the server's hash of its
 	// consumer's name.
 	epoch  uint64
 	epochs map[string]uint64
-
-	mu sync.Mutex
 	// prefix is the source's API prefix as last read (ContextBucket.SourcePrefix), and read whether
 	// it was read.
 	prefix   string
@@ -179,14 +190,20 @@ func NewHeadRecords(bucket ContextBucket, epoch uint64) *HeadRecords {
 }
 
 // Epoch is the current epoch of the bucket's source the adapter knows.
-func (h *HeadRecords) Epoch() uint64 { return h.epoch }
+func (h *HeadRecords) Epoch() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.epoch
+}
 
 // ReadContextEpoch is the epoch of the bucket's source an owner reads heads under: the newest whose
 // consumer ENVOY_NOTIFICATIONS's source of the bucket names, by catch-up's rule
 // (contextstate.HeadEpochOf), from the bucket's recovery records and ENVOY_NOTIFICATIONS' sources,
 // each read at its stream's leader, both reads sent together. An owner reads it at its activation
 // and at each recovery in place, since the restore it recovers from may have attached the next
-// epoch's consumer.
+// epoch's consumer, and its head-record adapter reads it again for a head whose source's consumer
+// names no epoch the adapter knows, since a restore may attach the next epoch's consumer after the
+// owner read it (HeadRecords).
 func ReadContextEpoch(ctx context.Context, client *bus.Client) (uint64, error) {
 	var bucket, notifications bus.StreamStatus
 	var bucketErr, notificationsErr error
@@ -242,17 +259,21 @@ type SourcedHead struct {
 	Epoch, Revision uint64
 }
 
-// errUnknownEpoch is wrapped by the error of a head whose source's consumer names no epoch the
-// adapter knows: one a restore started after the owner's activation, which the owner learns at
-// its next one, and until then holds the source.
-var errUnknownEpoch = errors.New("store: a head stored by a source of an epoch the owner does not know")
+// ErrUnknownEpoch is wrapped by the error of a head whose source's consumer names no epoch the
+// adapter knows, even after it read the epoch of the bucket's source again: the owner holds the
+// head's session from it and resolves it again each retry interval, and reads no value of it,
+// since that read needs the same epoch.
+var ErrUnknownEpoch = errors.New("store: a head stored by a source of an epoch the owner does not know")
 
 // sourced is what header says of a message on a head subject, and false where the message is no
 // record: its Nats-Stream-Source does not name the bucket's stream through an epoch's consumer
 // under the source's API prefix, or it is a delete or purge marker. A header that does not read
 // under the prefix the adapter holds is read once more under the prefix read again, since a source
 // a restore moved stores its heads under its new prefix's hash; a prefix the bucket does not answer
-// is an error.
+// is an error. A consumer that names no epoch the adapter knows is looked up once more after the
+// epoch of the bucket's source is read again (ContextBucket.SourceEpoch), since a restore may have
+// attached the next epoch's source after the adapter read its epoch; an epoch the bucket does not
+// answer is an error, and one that still names no epoch the adapter knows is ErrUnknownEpoch.
 func (h *HeadRecords) sourced(ctx context.Context, header map[string][]string) (SourcedHead, bool, error) {
 	hdr := nats.Header(header)
 	if hdr.Get(kvOperationHeader) != "" {
@@ -273,11 +294,34 @@ func (h *HeadRecords) sourced(ctx context.Context, header map[string][]string) (
 	if !ok || origin.ConsumerHash == "" {
 		return SourcedHead{}, false, nil
 	}
-	epoch, ok := h.epochs[origin.ConsumerHash]
-	if !ok {
-		return SourcedHead{}, false, fmt.Errorf("%w: consumer hash %s", errUnknownEpoch, origin.ConsumerHash)
+	epoch, err := h.epochOf(ctx, origin.ConsumerHash)
+	if err != nil {
+		return SourcedHead{}, false, err
 	}
 	return SourcedHead{Epoch: epoch, Revision: origin.Revision}, true, nil
+}
+
+func (h *HeadRecords) epochOf(ctx context.Context, consumerHash string) (uint64, error) {
+	h.mu.Lock()
+	epoch, ok := h.epochs[consumerHash]
+	h.mu.Unlock()
+	if ok {
+		return epoch, nil
+	}
+	last, err := h.bucket.SourceEpoch(ctx)
+	if err != nil {
+		return 0, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for n := h.epoch + 1; n <= last; n++ {
+		h.epochs[contextstate.SourceHash(ContextHeadsConsumer(n))] = n
+	}
+	h.epoch = max(h.epoch, last)
+	if epoch, ok := h.epochs[consumerHash]; ok {
+		return epoch, nil
+	}
+	return 0, fmt.Errorf("%w: consumer hash %s", ErrUnknownEpoch, consumerHash)
 }
 
 // Record is the record src, a message on a context's head subject, holds, for the core; nil where
@@ -1006,14 +1050,15 @@ func (l *HeadLanding) landed(ctx context.Context) (bool, error) {
 
 // sourced is the revision the newest message on subject of ENVOY_NOTIFICATIONS names, read at the
 // stream's leader, where that message is a record of the bucket's source through a counted epoch's
-// consumer; counted is false where the subject holds none or its newest message is no such record.
+// consumer; counted is false where the subject holds none, which a "no message" shows only where
+// the leader lists none there (newestOrNone), or its newest message is no such record.
 func (l *HeadLanding) sourced(ctx context.Context, subject string) (uint64, bool, error) {
-	msg, err := l.a.h.client.LastBySubject(ctx, bus.Stream, subject)
+	msg, found, err := newestOrNone(ctx, l.a.h.client, l.a.h.api.Unreadable, bus.Stream, subject)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return 0, false, nil
 	case err != nil:
 		return 0, false, fmt.Errorf("store: read the newest record of %s at its leader: %w", subject, err)
+	case !found:
+		return 0, false, nil
 	}
 	origin, ok := contextstate.ReadSourceOrigin(nats.Header(msg.Header).Get(streamSourceHeader), ContextRecordsStream, l.prefix)
 	if !ok || !l.counted[origin.ConsumerHash] {

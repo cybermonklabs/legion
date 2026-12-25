@@ -73,6 +73,8 @@ export const GAP_LOSS_HEADER = "Envoy-Gap-Loss";
 export const SESSION_CONTEXTS_HEADER = "Envoy-Session-Contexts";
 
 export const FANOUT_COPY_TTL = "72h";
+export const FANOUT_HOLD_SECONDS_SERIES = "envoy_fanout_hold_seconds";
+export const FANOUT_HOLD_OLDEST_AGE_SERIES = "envoy_fanout_hold_oldest_age_seconds";
 export const ROLE_COPY_TTL = "never";
 export const FANOUT_MSG_ID_PREFIX = "envoy-fanout:";
 export const ROLE_COPY_MSG_ID_PREFIX = "role-copy:";

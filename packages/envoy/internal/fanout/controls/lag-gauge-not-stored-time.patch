@@ -1,9 +1,11 @@
 Control lag-gauge-not-stored-time of fanout-v-ops-replay: the owed read keeps the time the owner
 read the source rather than the source's stored time, so the lag reads from the read.
 It must fail TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead at its owed source and
-TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval at its acquisition:
+TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval at its acquisition, and
+TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource from the acquisition:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead$' ./internal/fanout/scan/
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource$' ./internal/fanout/service/
 
 --- a/packages/envoy/internal/fanout/scan/owed.go
 +++ b/packages/envoy/internal/fanout/scan/owed.go

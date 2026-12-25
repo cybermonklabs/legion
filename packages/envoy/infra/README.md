@@ -25,6 +25,7 @@ Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infr
 
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="envoy-infra-topology"></a>[`envoy-infra topology`](docs/topology.md): list, check and apply declared JetStream stores and consumers.
+- [`envoy-infra fanout`](#envoy-infra-fanout): read committed copy or applied progress through a notification sequence.
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
 - [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
@@ -73,6 +74,37 @@ The component refuses any other provider version, so an update that moves the co
 Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
+
+## `envoy-infra fanout`
+
+```sh
+envoy-infra fanout copied-through <seq> --servers <urls> --token-file <path>
+envoy-infra fanout applied-through <seq> --servers <urls> --seed-file <path>
+```
+
+Choose exactly one credential: `--token-file` for the caller's service token or `--seed-file` for a static NKey user.
+The command uses its own inbox prefix, `_INBOX_envoy._fanout_progress`, and creates no identity, grant, store or consumer.
+The sequence is an integer from 0 through 9007199254740991.
+
+Both verbs print the same one-line JSON object: `copied`, `partitions`, `notifications_id`, `checkpoints`, `read_at`, and a `reason` when progress is not yet sufficient.
+Each checkpoint includes its `slot`, `source_seq`, `source_stream_id`, `partitions`, and any `lowest_held_stream_id` and `lowest_held_seq`.
+For `applied-through`, `copied` reports whether the applied barrier passed.
+Exit 0 means the read completed, including a `copied: false` answer.
+Exit 1 means a connection, read or output error, and exit 2 means invalid arguments.
+A refused read exits non-zero and names its subject.
+
+The caller needs only the subject-form direct get of `$KV.envoy_fanout.readiness`, each `$KV.envoy_fanout.checkpoint.<partition>` below readiness's count, and `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`.
+When readiness lists the router slot, the read also gets `$KV.envoy_fanout.checkpoint.router`.
+The publish subjects of those direct gets are `$JS.API.DIRECT.GET.KV_envoy_fanout.` followed by each literal key subject above.
+The subscribe grant is the caller's inbox prefix followed by `.>`.
+
+Missing, stale or malformed readiness, missing checkpoints, and mismatched stream identities or partition counts answer not yet.
+`copied-through` also answers not yet while a checkpoint holds a source at or below the requested sequence, or a held source under another identity.
+`applied-through` ignores those held copies.
+A checkpoint through C means each owed write through C committed, except held copies and markers.
+Under C7's mark rules, a mark through C was applied or answered refused, except one that missed the batch bound and settled without an answer.
+Only the owner's retry of the same N reveals that mark's outcome.
+In read-once layout, a quiet partition can wait for the router's next commit step before either barrier passes.
 
 ## `envoy-infra roles generation`
 

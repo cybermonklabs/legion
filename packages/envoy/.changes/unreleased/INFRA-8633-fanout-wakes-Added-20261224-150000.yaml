@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  envoy-fanout wakes a session that has had no presence for 60 seconds once its copy is stored:
+  one wake report of kind `followed_topic` or `agent_message`, service `envoy-fanout`, on the
+  own lane of the copy's project, or of each project of the context's scope for direct mail of no
+  project, built by `listenerwire.ProjectWakeSubject` and prefixed `private.<project>.` for a
+  private project, never on the shared lane. Each wake carries a 128-bit id, and a duplicate
+  answer counts only after a read finds that wake. A wake ENVOY_NOTIFICATIONS refuses is counted
+  in `envoy_fanout_wakes_refused_total` and kept in the session's key `wake.<partition>.<h>` of
+  `envoy_fanout`, written in the state batch that acknowledges its source; the owner, or the one
+  that takes the partition over, sends it again until it is stored, then removes its entry and
+  purges the key once it holds none.
+time: 2026-12-24T15:00:00Z
+custom:
+  Issue: INFRA-8633

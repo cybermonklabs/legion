@@ -162,20 +162,8 @@ func (h *hub) awaitPulling(t *testing.T) {
 	})
 }
 
-// Each malformed setting of the table stops the start of the built program before it listens or
-// dials, exiting 2 with an error line that names the setting: malformed durations, the HTTP port
-// and a NATS server's port at 0, 65536 and 99999, each required setting missing, a Batch of 0, a
-// partition count of 0 and one above listenerwire.FanoutMaxPartitions, a malformed agent-input
-// cut, ENVOY_FANOUT_MARKS maybe and on, since this release carries no mark work,
-// ENVOY_FANOUT_SOURCE_CHECK maybe, one project more than one session's wake key holds, and
-// listenerwire.CatchupAuthorityProjectsMax+1 projects, one more than the authority writer takes. Every
-// other setting of each row is valid for a hub, and the HTTP port is one the test holds bound, so a
-// start that took a malformed value would go on to its HTTP listen, which fails, exiting 1 and
-// naming the HTTP port. ENVOY_FANOUT_MARKS unset and off, ENVOY_FANOUT_SOURCE_CHECK unset, off and
-// on, and as many projects as a wake key holds each boot, and stop with exit 0 at a SIGTERM; and a
-// partition count of listenerwire.FanoutMaxPartitions passes the settings check with no refusal
-// logged, and the process goes on to connect: it reads the hub's stores up to partition 1's
-// durable, which the hub of one partition does not hold.
+// TestStartupRefusesEachMalformedSettingByName holds the HTTP port so a value that escapes
+// settings validation fails at listen with a different exit code and setting name.
 func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	h := startHub(t, 1)
@@ -204,6 +192,9 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	}
 	rows = append(rows,
 		set(service.BatchSetting, "0"),
+		set(service.ContextCapSetting, "1"),
+		set(service.ContextCapSetting, "65"),
+		set(service.ContextCapSetting, "x"),
 		set(service.PartitionsSetting, "0"),
 		set(service.PartitionsSetting, strconv.Itoa(listenerwire.FanoutMaxPartitions+1)),
 		set(service.AgentInputAfterSetting, "no-position"),

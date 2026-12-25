@@ -35,6 +35,7 @@ go_test(
         "catchup_live_test.go",
         "expects_reply_test.go",
         "fanout_live_test.go",
+        "fanout_wake_live_test.go",
         "fixtures_test.go",
         "health_live_test.go",
         "health_test.go",

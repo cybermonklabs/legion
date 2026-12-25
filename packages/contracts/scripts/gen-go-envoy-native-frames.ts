@@ -53,6 +53,8 @@ import {
   ENVOY_MAILBOXES_STREAM,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
+  FANOUT_HOLD_OLDEST_AGE_SERIES,
+  FANOUT_HOLD_SECONDS_SERIES,
   FANOUT_MSG_ID_PREFIX,
   FANOUT_REBUILD_RECOVERY_IDS_MAX,
   FRAME_HEADER,
@@ -249,6 +251,10 @@ ${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
   ["RoleCopyTTL", ROLE_COPY_TTL],
   ["FanoutMsgIDPrefix", FANOUT_MSG_ID_PREFIX],
   ["RoleCopyMsgIDPrefix", ROLE_COPY_MSG_ID_PREFIX],
+])}
+${constBlock("// The fan-out series that catch-up's alert rules read.", [
+  ["FanoutHoldSecondsSeries", FANOUT_HOLD_SECONDS_SERIES],
+  ["FanoutHoldOldestAgeSeries", FANOUT_HOLD_OLDEST_AGE_SERIES],
 ])}
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.

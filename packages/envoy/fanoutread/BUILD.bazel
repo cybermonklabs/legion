@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "fanoutread",
+    srcs = ["read.go"],
+    importpath = "github.com/sjawhar/envoy/fanoutread",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/readiness",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "fanoutread_test",
+    size = "small",  # keep
+    srcs = ["fanoutread_live_test.go"],
+    deadline = 60,  # keep
+    tagged = "natslive",  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        ":fanoutread",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/readiness",
+        "//packages/envoy/internal/fanout/router",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/nativeaccounts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

@@ -58,6 +58,44 @@ for (const type of FANOUT_WIRE_TYPES) {
   });
 }
 
+test("a FanoutWake refuses a session id that is not one", () => {
+  const wake = (session: string) => ({
+    session,
+    source_stream_id: "src-1",
+    wakes: [{ project: "INFRA", kind: "agent_message" as const, source_seq: 7 }],
+  });
+  const good = encodeFanout("FanoutWake", wake("ses_A-z/0=9"));
+  expect(decodeFanout("FanoutWake", good).session).toBe("ses_A-z/0=9");
+  for (const session of ["ses.a1", "ses a1", "ses*", "ses>", "séance", "ses\u0007", ""]) {
+    expect(() => encodeFanout("FanoutWake", wake(session)), session).toThrow();
+    const value = good.replace('"ses_A-z/0=9"', JSON.stringify(session));
+    expect(() => decodeFanout("FanoutWake", value), value).toThrow(/session/);
+  }
+});
+
+test("a checkpoint's declared partition count survives encoding only from 1 to 256", () => {
+  for (const partitions of [1, 256]) {
+    const checkpoint = {
+      source_stream_id: "src-1",
+      source_seq: 0,
+      mailbox_stream_id: "mbx-2026a",
+      partitions,
+    };
+    const encoded = encodeFanout("FanoutCheckpoint", checkpoint);
+    expect(decodeFanout("FanoutCheckpoint", encoded)).toEqual(checkpoint);
+  }
+  for (const partitions of [0, 257]) {
+    expect(() =>
+      encodeFanout("FanoutCheckpoint", {
+        source_stream_id: "src-1",
+        source_seq: 0,
+        mailbox_stream_id: "mbx-2026a",
+        partitions,
+      })
+    ).toThrow();
+  }
+});
+
 test("each object a field names is a shape, and each shape is reached from a record", () => {
   const shapes = FANOUT_SHAPES as Record<string, FanoutShape>;
   const reached = new Set<string>();

@@ -549,8 +549,6 @@ func ReadinessHealthMaxBytes(partitions int, router bool) int {
 	return size
 }
 
-const FanoutMaxPartitions = 256
-
 type DurableLag struct {
 	NumAckPending int    `json:"num_ack_pending"`
 	NumPending    uint64 `json:"num_pending"`

@@ -54,28 +54,30 @@ const fanoutLivenessAge = 7 * time.Second
 // state batch is, per-message TTLs, which the purge marker of each settled nonce key carries so
 // that it leaves the bucket rather than stay for good under no age limit, as each recovery point
 // carries its own, and a value limit of the largest record's encoded maximum, the authority
-// state's, plus the header block that
-// FanoutStateBatchHeader states with the commit, which a batch of authority states can end on,
-// since nats-server holds a message's header block and its value together to the stream's
-// max_msg_size. Every other write of the bucket, a witnessed checkpoint, a purge marker, an owner
-// key's compare-and-set or the batch that creates it, carries a value whose bytes and header block
-// together stay far below. It is not a row of Declared: its byte limit is capacity sized from the
-// reviewed partition count and the live and absent contexts at fan-out's encoded maxima, inputs not
-// yet measured, so production provisions none of it until the provisioning table's owner adds a row
-// derived from this value. Each call returns fresh values, which a caller may change.
+// state's, plus FanoutStateBatchHeader's block with the commit, the longest header block of any
+// state batch message, a witnessed checkpoint's, plus RequestInfoHeaderMaxBytes, the
+// Nats-Request-Info line that each write gains as it crosses the fan-out account's service import
+// into the store account: nats-server holds a message's header block and its value together to
+// the stream's max_msg_size, and checks an atomic batch's message before it removes that line.
+// The largest value and the longest header block never meet in one message, since an authority
+// state carries no witness lines, so the limit holds every write with room. It is not a row
+// of Declared: its byte limit is capacity sized from the reviewed partition count and the live and
+// absent contexts at fan-out's encoded maxima, inputs not yet measured, so production provisions
+// none of it until the provisioning table's owner adds a row derived from this value. Each call
+// returns fresh values, which a caller may change.
 func FanoutStateFixedSettings() Store {
 	return Store{
 		Bucket: &nats.KeyValueConfig{
 			Bucket:       FanoutStateBucket,
 			History:      1,
-			MaxValueSize: int32(fanoutStateMaxValueBytes + fanoutHeaderBytes(FanoutStateBatchHeader(FanoutStateBucket, true))),
+			MaxValueSize: int32(fanoutStateMaxValueBytes + fanoutHeaderBytes(FanoutStateBatchHeader(FanoutStateBucket, true)) + RequestInfoHeaderMaxBytes),
 			Storage:      nats.FileStorage,
 			Replicas:     3,
 		},
 		AllowAtomic: true,
 		AllowMsgTTL: true,
 		Owner:       "INFRA-8633",
-		Source:      "dispatch://INFRA-8633/spec#b-fanout-engine (R5: the owner revision and the state batches of envoy_fanout); dispatch://INFRA-8633/artifact/plan-md, Names (the keys of envoy_fanout) and task f-wire (one history, no age, allow_atomic, max_value_size from the encoded maxima); max_value_size adds the header block of a state batch's message, which nats-server v2.15.4 counts with the value; allow_msg_ttl for the expiring purge markers of settled nonce keys; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+		Source:      "dispatch://INFRA-8633/spec#b-fanout-engine (R5: the owner revision and the state batches of envoy_fanout); dispatch://INFRA-8633/artifact/plan-md, Names (the keys of envoy_fanout) and task f-wire (one history, no age, allow_atomic, max_value_size from the encoded maxima); max_value_size adds the longest header block of a state batch's message, a witnessed checkpoint's (FanoutStateBatchHeader, held to internal/fanout/store's stateBatchHeader by TestTheLongestStateBatchHeaderIsTopologys), which nats-server v2.15.4 counts with the value, and RequestInfoHeaderMaxBytes, the Nats-Request-Info line each write gains across the fan-out account's import into the store account, which nats-server v2.15.4 counts for an atomic batch's message before it removes it (server/stream.go, processJetStreamAtomicBatchMsg); allow_msg_ttl for the expiring purge markers of settled nonce keys; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
 
@@ -83,23 +85,25 @@ func FanoutStateFixedSettings() Store {
 // key on file storage at three replicas, each key gone fanoutLivenessAge after its last write, and
 // a value limit of listenerwire.FanoutLivenessMaxBytes plus the header block of the compare-and-set
 // by which an owner renews its key (jetstream.KeyValue.Update), NATS/1.0 and its expected last
-// subject sequence at a uint64's 20 digits, since nats-server holds a message's header block and its
-// value together to the stream's max_msg_size. It is not a row of Declared: its byte limit is
-// capacity sized from the reviewed partition count, an input not yet decided, so production
-// provisions none of it until the provisioning table's owner adds a row derived from this value.
-// Each call returns fresh values, which a caller may change.
+// subject sequence at a uint64's 20 digits, plus RequestInfoHeaderMaxBytes, the Nats-Request-Info
+// line that the renewal gains as it crosses the fan-out account's service import into the store
+// account: nats-server holds a message's header block and its value together to the stream's
+// max_msg_size, and on a stream of three replicas checks them before it removes that line. It is
+// not a row of Declared: its byte limit is capacity sized from the reviewed partition count, an
+// input not yet decided, so production provisions none of it until the provisioning table's owner
+// adds a row derived from this value. Each call returns fresh values, which a caller may change.
 func FanoutLivenessFixedSettings() Store {
 	return Store{
 		Bucket: &nats.KeyValueConfig{
 			Bucket:       FanoutLivenessBucket,
 			History:      1,
 			TTL:          fanoutLivenessAge,
-			MaxValueSize: int32(listenerwire.FanoutLivenessMaxBytes + fanoutLivenessHeaderBytes()),
+			MaxValueSize: int32(listenerwire.FanoutLivenessMaxBytes + fanoutLivenessHeaderBytes() + RequestInfoHeaderMaxBytes),
 			Storage:      nats.FileStorage,
 			Replicas:     3,
 		},
 		Owner:  "INFRA-8633",
-		Source: "dispatch://INFRA-8633/spec#b-fanout-ops-replay (R7: readiness while every partition has an active owner); dispatch://INFRA-8633/artifact/plan-md, Names (the two-second liveness renewal and seven-second age) and task f-wire; max_value_size adds the header block of the compare-and-set renewal, which nats-server v2.15.4 counts with the value; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+		Source: "dispatch://INFRA-8633/spec#b-fanout-ops-replay (R7: readiness while every partition has an active owner); dispatch://INFRA-8633/artifact/plan-md, Names (the two-second liveness renewal and seven-second age) and task f-wire; max_value_size adds the header block of the compare-and-set renewal, which nats-server v2.15.4 counts with the value, and RequestInfoHeaderMaxBytes, the Nats-Request-Info line the renewal gains across the fan-out account's import into the store account, which nats-server v2.15.4 counts on a stream of three replicas before it removes it (server/jetstream_cluster.go, processClusteredInboundMsg); capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
 
@@ -301,7 +305,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		},
 		{
 			Store: FanoutStateBucket, Form: "authority.<partition>.<project>", Count: FanoutPerProjectOnEachPartition, MaxBytes: listenerwire.FanoutAuthorityStateMaxBytes,
-			Source: "listenerwire.FanoutAuthorityState at FanoutAuthorityStateMaxBytes, which its encoder and decoder refuse past, measured by TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes; one for each project of the authority writer's list, as each partition applied it; envoy_fanout's largest value, which a batch of authority states can end on (store's storeFloors), so it is stored under FanoutStateBatchHeader's block with the commit, 284 bytes, and the bucket's value limit is the two together, measured by TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit",
+			Source: "listenerwire.FanoutAuthorityState at FanoutAuthorityStateMaxBytes, which its encoder and decoder refuse past, measured by TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes; one for each project of the authority writer's list, as each partition applied it; envoy_fanout's largest value, which a batch of authority states can end on (store's storeFloors), so it is stored under a state batch message's header block with the commit and no witness, Nats-TTL or purge line, at most 284 bytes (store's TestTheLongestStateBatchHeaderIsTopologys), and written across the fan-out account's import, which adds a Nats-Request-Info line of at most RequestInfoHeaderMaxBytes that the stream counts and does not store; the bucket's value limit is this value, FanoutStateBatchHeader's longer block and that line together, measured by TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit",
 		},
 		{
 			Store: FanoutStateBucket, Form: "nonce.<partition>.<copy id>", Count: FanoutPerDecidedCopy, MaxBytes: listenerwire.FanoutNonceMaxBytes,
@@ -326,7 +330,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		},
 		{
 			Store: FanoutLivenessBucket, Form: "<partition>", Count: FanoutPerPartition, MaxBytes: listenerwire.FanoutLivenessMaxBytes,
-			Source: "listenerwire.FanoutLiveness at FanoutLivenessMaxBytes, measured by TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes; one key for each partition owner, gone fanoutLivenessAge after its last renewal; each renewal is a compare-and-set whose header block takes at most 71 bytes, so the bucket's value limit is the two together, measured by TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit",
+			Source: "listenerwire.FanoutLiveness at FanoutLivenessMaxBytes, measured by TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes; one key for each partition owner, gone fanoutLivenessAge after its last renewal; each renewal is a compare-and-set whose header block takes at most 71 bytes, written across the fan-out account's import, which adds a Nats-Request-Info line of at most RequestInfoHeaderMaxBytes that the stream counts and does not store, so the bucket's value limit is the three together, measured by TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit",
 		},
 		{
 			Store: FanoutLivenessBucket, Form: "router", Count: FanoutOne, MaxBytes: listenerwire.FanoutLivenessMaxBytes,

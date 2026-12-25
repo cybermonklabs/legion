@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Fan-out's two buckets now take their largest write as fan-out sends it, across the fan-out
+  account's service import into the store account. The import adds a `Nats-Request-Info` line to
+  each message, and nats-server v2.15.4 counts that line against `max_msg_size` before it removes
+  it: on a stream of three replicas, and for an atomic batch's message on any stream. So at the
+  limits of 1,047,836 bytes for `envoy_fanout` and 361 bytes for `envoy_fanout_liveness`, the
+  stream refused a state batch that carried the largest authority state, and a renewal of the
+  largest liveness record, with err_code 10054. Both limits now also add
+  `topology.RequestInfoHeaderMaxBytes`, the longest `Nats-Request-Info` line the account layout
+  gives. `envoy_fanout`'s limit also counts the longest header a state batch message carries, a
+  checkpoint's witnessed rewrite with its `Envoy-Checkpoint-Stored-Seq` and
+  `Envoy-Checkpoint-Stream-Id` lines, in place of the 284 bytes of a plain state value's header.
+  One function in the store builds every state batch message's header, and a test holds
+  `topology.FanoutStateBatchHeader` to the longest it builds. Stored bytes do not change, since
+  JetStream does not store the `Nats-Request-Info` line.
+time: 2026-12-25T14:54:09Z
+custom:
+  Issue: INFRA-8633

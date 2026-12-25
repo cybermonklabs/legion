@@ -2,10 +2,10 @@ package scan
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 )
@@ -131,6 +131,7 @@ func (p *Partition) oldestOwed(ctx context.Context) (bus.StreamStatus, uint64, b
 	}
 	seq, owed, err := store.OldestOwedSeq(p.checkpoint, *status, func(seq uint64) store.SeqState {
 		msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
+		err = store.CountUnreadable(p.cfg.Unreadable, bus.Stream, err)
 		switch {
 		case err != nil:
 			return store.SeqUndecided
@@ -144,8 +145,9 @@ func (p *Partition) oldestOwed(ctx context.Context) (bus.StreamStatus, uint64, b
 
 // StoredTimeAt is the stored time of ENVOY_NOTIFICATIONS' source at seq, read at the stream's
 // leader, and the sequence it read: the stream's first retained source where retention has passed
-// seq, which the message above seq that the read answers proves. A load error, or a deposed
-// leader's short answer of no message, decides nothing (store.ErrUndecided).
+// seq, which the message above seq that the read answers proves. A read that returns no message
+// (store.ReadNoMessage), as a load error or a deposed leader's short answer does, decides nothing
+// (store.ErrUndecided).
 func (p *Partition) StoredTimeAt(ctx context.Context, seq uint64) (time.Time, uint64, error) {
 	if hook := p.cfg.MarksHooks.BeforeStoredTime; hook != nil {
 		if err := hook(ctx, p.partition, seq); err != nil {
@@ -153,8 +155,9 @@ func (p *Partition) StoredTimeAt(ctx context.Context, seq uint64) (time.Time, ui
 		}
 	}
 	msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
+	err = store.CountUnreadable(p.cfg.Unreadable, bus.Stream, err)
 	if err != nil {
-		if errors.Is(err, bus.ErrNoMessage) {
+		if store.ReadNoMessage(err) {
 			err = fmt.Errorf("%w: %w", store.ErrUndecided, err)
 		}
 		return time.Time{}, 0, fmt.Errorf("scan: read the stored time of %s at %d: %w", bus.Stream, seq, err)
@@ -179,4 +182,37 @@ func (p *Partition) lagReadEvery() time.Duration {
 		return p.cfg.LagReadEvery
 	}
 	return DefaultLagReadEvery
+}
+
+func (p *Partition) lagClock() clock.Clock {
+	if p.cfg.LagClock != nil {
+		return p.cfg.LagClock
+	}
+	return p.clock
+}
+
+// LastOwedRead is the owed read of partition by the arm's owner of it (Partition.LastOwedRead),
+// and false where the arm does not run the partition.
+func (a *Arm) LastOwedRead(partition uint32) (OwedRead, bool) {
+	a.mu.Lock()
+	p := a.owned[partition]
+	a.mu.Unlock()
+	if p == nil {
+		return OwedRead{}, false
+	}
+	return p.LastOwedRead()
+}
+
+// OwedReads is the published owed read of each partition the arm runs now that has read once, by
+// partition: a partition the arm no longer runs has none.
+func (a *Arm) OwedReads() map[uint32]OwedRead {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	reads := make(map[uint32]OwedRead, len(a.owned))
+	for partition, p := range a.owned {
+		if read := p.owedRead.Load(); read != nil {
+			reads[partition] = *read
+		}
+	}
+	return reads
 }

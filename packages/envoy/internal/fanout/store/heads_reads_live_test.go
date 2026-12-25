@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // recordsInfo is the subject of a read of envoy_context_records' stream's information, whose
@@ -728,5 +730,300 @@ func requireOwnersSync(t *testing.T, l *headLanding) {
 	}
 	if fanouttest.SourcedRevision(t, msg.Header) != entry.Revision() {
 		t.Fatalf("%s's newest record names the revision %d; want h.sync's %d", native.ContextSyncSubject, fanouttest.SourcedRevision(t, msg.Header), entry.Revision())
+	}
+}
+
+// A head of an epoch that catch-up's rule does not give, even read again, of a context the owner
+// holds no state of, holds its session alone: the partition copies another session's source
+// meanwhile, and the checkpoint that passes the held head carries the held context's value, which
+// holds the hold position alone. The owner of partition 1 holds context d of one session,
+// registered under epoch 1; the bucket's source moves to epoch 2, which lands context c's
+// registration, of another session of the partition, and back to epoch 1, so the rule gives epoch 1
+// again. The owner is handed c's first head, then a source of d's topic: d's mailbox holds that
+// source's copy, and once the owner commits, the checkpoint passes it and c's value holds only the
+// hold position at c's first head, within the value's stated bound.
+func TestAHeadOfAnEpochTheRuleDoesNotGiveHoldsItsSessionAlone(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	heads := fanouttest.ContextHeads(t, w.ops)
+	conn, proxy := w.rig.ConnectFanout(t, 0)
+	owner, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
+	if err != nil {
+		t.Fatalf("activate the owner of partition 1: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	var sessions []string
+	for n := uint32(0); len(sessions) < 2; n++ {
+		if candidate := sid(n); native.FanoutPartition(candidate, 2) == 1 {
+			sessions = append(sessions, candidate)
+		}
+	}
+	hand := func(seq uint64) {
+		t.Helper()
+		if err := owner.Offer(w.storedSource(t, seq)); err != nil {
+			t.Fatalf("hand the owner the source at %d: %v", seq, err)
+		}
+		if err := owner.Turn(ctx); err != nil {
+			t.Fatalf("a turn of the owner at %d: %v", seq, err)
+		}
+	}
+	headsOf := func(c *fanouttest.HeadContext) []bus.SubjectMessage {
+		t.Helper()
+		subject, err := native.ContextSubject(c.SID, c.Ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.messagesOn(t, bus.Stream, subject)
+	}
+	d := heads.Context(sessions[0], testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+	d.Register(backfillTopic)
+	for _, msg := range headsOf(d) {
+		hand(msg.Sequence)
+	}
+	heads.DetachEpoch()
+	heads.AttachNextEpochAfterBucket()
+	c := heads.Context(sessions[1], testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+	c.Register(backfillTopic)
+	heads.DetachEpoch()
+	fanouttest.ContextHeads(t, w.ops)
+	held := headsOf(c)[0].Sequence
+	hand(held)
+	s := w.publish(t, backfillTopic, bus.Stream)
+	hand(s)
+	copied := false
+	for _, msg := range w.mailboxItems(t, mailboxOf(t, d.SID, d.Ctx)) {
+		header := natsgo.Header(msg.Header)
+		copied = copied || header.Get(native.HeaderMarker) == "" && header.Get(native.HeaderSourceSeq) == fmt.Sprint(s)
+	}
+	if !copied {
+		t.Fatalf("d's mailbox holds no copy of the source at %d: c's held head at %d stopped the partition", s, held)
+	}
+	if err := owner.CommitStep(ctx); err != nil {
+		t.Fatalf("commit past c's held head: %v", err)
+	}
+	if checkpoint, ok := w.checkpoint(t, 1); !ok || checkpoint.SourceSeq < s {
+		t.Fatalf("the checkpoint is %+v, want one through the source at %d", checkpoint, s)
+	}
+	raw, _, ok := w.stateAt(t, store.ContextPrefix(1)+c.SID+"."+c.Ctx)
+	if !ok {
+		t.Fatalf("envoy_fanout holds no value of c, whose head at %d is held", held)
+	}
+	if len(raw) > listenerwire.FanoutContextStateMaxBytes {
+		t.Fatalf("c's held value is %d bytes, past %d", len(raw), listenerwire.FanoutContextStateMaxBytes)
+	}
+	value, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](raw)
+	if err != nil {
+		t.Fatalf("decode c's held value %s: %v", raw, err)
+	}
+	notifications := w.streamID(t, bus.Stream)
+	if value.HoldSeq == nil || *value.HoldSeq != held || value.HoldStreamID != notifications || value.HoldAt.IsZero() ||
+		value.Status != "" || value.Change != "" || value.Cut != nil || value.Revision != nil || value.Epoch != nil || value.Parts != nil {
+		t.Fatalf("c's held value is %s, want the hold position %s:%d alone", raw, notifications, held)
+	}
+}
+
+// A held, unread value leaves no hold behind once its head resolves: the next activation restores
+// no hold and drains nothing again. Partition 1's owner holds context k of a session, registered
+// under epoch 1; the bucket's source moves to epoch 2, which lands context c of the same session,
+// and back to epoch 1. The owner is handed c's heads, which hold the session, and a source s of
+// k's topic, whose copy the hold keeps back, and commits. The source moves to epoch 2 again, so c's
+// first head resolves: the hold ends, its drain stores k's copy of s, and the owner commits past the
+// drain. Where c's head key holds a creation record alone, envoy_fanout then holds no value of c;
+// where it holds c's registration, it holds c's registered value, and no write since the commit
+// past s purged or deleted c's key. The owner restarts: it holds no hold of the session, stores no
+// copy into k's mailbox in its first turns, and k's mailbox holds each copy as often as before.
+// The hold gauges' reading of 0 for the session waits for the gauges.
+func TestAHeldUnreadValueLeavesNoHoldOnceItsHeadResolves(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		registered bool
+	}{
+		{"its head key holds a creation record alone", false},
+		{"its head key holds a registration", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorld(t)
+			ctx := testnats.Context(t)
+			heads := fanouttest.ContextHeads(t, w.ops)
+			activate := func(opts ...natsgo.Option) *scan.Partition {
+				t.Helper()
+				conn, proxy := w.rig.ConnectFanout(t, 0, opts...)
+				owner, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
+				if err != nil {
+					t.Fatalf("activate the owner of partition 1: %v", err)
+				}
+				t.Cleanup(owner.Close)
+				return owner
+			}
+			owner := activate()
+			session := ""
+			for n := uint32(0); session == ""; n++ {
+				if candidate := sid(n); native.FanoutPartition(candidate, 2) == 1 {
+					session = candidate
+				}
+			}
+			hand := func(seq uint64) {
+				t.Helper()
+				if err := owner.Offer(w.storedSource(t, seq)); err != nil {
+					t.Fatalf("hand the owner the source at %d: %v", seq, err)
+				}
+				if err := owner.Turn(ctx); err != nil {
+					t.Fatalf("a turn of the owner at %d: %v", seq, err)
+				}
+			}
+			headsOf := func(c *fanouttest.HeadContext) []bus.SubjectMessage {
+				t.Helper()
+				subject, err := native.ContextSubject(c.SID, c.Ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return w.messagesOn(t, bus.Stream, subject)
+			}
+			k := heads.Context(session, testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+			k.Register(backfillTopic)
+			for _, msg := range headsOf(k) {
+				hand(msg.Sequence)
+			}
+			heads.DetachEpoch()
+			heads.AttachNextEpochAfterBucket()
+			c := heads.Context(session, testScope.Scope, testScope.ReadOnly, project, "OTHER")
+			if row.registered {
+				c.Register(backfillTopic)
+			} else {
+				key, err := native.ContextHeadKey(c.SID, c.Ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				creation, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := w.bucket(t, native.ContextRecordsBucket).Create(ctx, key, creation); err != nil {
+					t.Fatalf("store c's creation record: %v", err)
+				}
+				testwait.Until(t, "c's creation record to land", func() (int, bool) {
+					landed := len(headsOf(c))
+					return landed, landed > 0
+				})
+			}
+			heads.DetachEpoch()
+			back := fanouttest.ContextHeads(t, w.ops)
+			for _, msg := range headsOf(c) {
+				hand(msg.Sequence)
+			}
+			if _, held := owner.HoldPosition(session); !held {
+				t.Fatal("c's heads, of an epoch the rule does not give, hold no hold of the session")
+			}
+			s := w.publish(t, backfillTopic, bus.Stream)
+			hand(s)
+			if err := owner.CommitStep(ctx); err != nil {
+				t.Fatalf("commit past s at %d: %v", s, err)
+			}
+			cKey := store.ContextPrefix(1) + c.SID + "." + c.Ctx
+			var watch jetstream.KeyWatcher
+			if row.registered {
+				var err error
+				if watch, err = w.bucket(t, topology.FanoutStateBucket).Watch(ctx, cKey, jetstream.UpdatesOnly()); err != nil {
+					t.Fatalf("watch c's key: %v", err)
+				}
+				t.Cleanup(func() { _ = watch.Stop() })
+			}
+			back.DetachEpoch()
+			back.AttachNextEpochAfterBucket()
+			mailbox := mailboxOf(t, k.SID, k.Ctx)
+			copiesByID := func() map[string]int {
+				t.Helper()
+				out := map[string]int{}
+				for _, msg := range w.mailboxItems(t, mailbox) {
+					header := natsgo.Header(msg.Header)
+					if header.Get(native.HeaderMarker) == "" {
+						out[header.Get(natsgo.MsgIdHdr)]++
+					}
+				}
+				return out
+			}
+			testwait.Until(t, "the hold to end and its drain to store k's copy of s", func() (map[string]int, bool) {
+				if err := owner.Turn(ctx); err != nil {
+					t.Fatalf("a turn of the owner: %v", err)
+				}
+				if err := owner.CommitStep(ctx); err != nil {
+					t.Fatalf("a commit of the owner: %v", err)
+				}
+				_, held := owner.HoldPosition(session)
+				copies := copiesByID()
+				return copies, !held && len(copies) > 0
+			})
+			before := copiesByID()
+			if err := owner.CommitStep(ctx); err != nil {
+				t.Fatalf("commit past the drain: %v", err)
+			}
+			if row.registered {
+				// A purge followed by a later batch's rewrite leaves the same last value, so the
+				// watch, not the read, shows whether the key was ever purged.
+				last, err := w.ops.Leader(stateStream).LastBySubject(ctx, stateStream, stateSubject(cKey))
+				if err != nil {
+					t.Fatalf("read c's value: %v", err)
+				}
+				var ops []jetstream.KeyValueOp
+				testwait.Until(t, "the watch of c's key to reach its last revision", func() ([]jetstream.KeyValueOp, bool) {
+					for {
+						select {
+						case entry := <-watch.Updates():
+							if entry == nil {
+								continue
+							}
+							ops = append(ops, entry.Operation())
+							if entry.Revision() >= last.Sequence {
+								return ops, true
+							}
+						default:
+							return ops, false
+						}
+					}
+				})
+				if slices.Contains(ops, jetstream.KeyValuePurge) || slices.Contains(ops, jetstream.KeyValueDelete) {
+					t.Fatalf("the owner purged or deleted c's key, which holds its registered value: %v", ops)
+				}
+			}
+			owner.Close()
+			trace := &fanouttest.SocketTrace{}
+			next := activate(trace.Dialer())
+			if position, held := next.HoldPosition(session); held {
+				t.Fatalf("the restarted owner holds the session from %+v again", position)
+			}
+			mark := trace.Mark()
+			for range 5 {
+				if err := next.Turn(ctx); err != nil {
+					t.Fatalf("a turn of the restarted owner: %v", err)
+				}
+			}
+			for _, sent := range fanouttest.Since(trace.Exchanges(), mark) {
+				if sent.Subject == mailbox {
+					t.Fatalf("the restarted owner stored a copy into k's mailbox again: %s", sent.Header)
+				}
+			}
+			if after := copiesByID(); !maps.Equal(after, before) {
+				t.Fatalf("k's mailbox holds its copies %v times by id after the restart, want %v", after, before)
+			}
+			st, ok := next.State().Contexts[protocol.ContextKey{Session: c.SID, Context: c.Ctx}]
+			if registered := ok && st.Status == listenerwire.FanoutContextStatusRegistered; registered != row.registered {
+				t.Fatalf("the restarted owner holds c's state %+v, %v; want it registered: %v", st, ok, row.registered)
+			}
+			stored, err := w.ops.Leader(stateStream).LastBySubject(ctx, stateStream, stateSubject(cKey))
+			switch {
+			case row.registered:
+				if err != nil {
+					t.Fatalf("read c's value: %v", err)
+				}
+				value, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](stored.Data)
+				if err != nil || value.Status != listenerwire.FanoutContextStatusRegistered || value.Cut == nil || value.HoldSeq != nil {
+					t.Fatalf("c's value is %s, %v; want its registered value with no hold position", stored.Data, err)
+				}
+			case err == nil && natsgo.Header(stored.Header).Get("KV-Operation") == "":
+				t.Fatalf("envoy_fanout holds c's value %s, whose head key holds a creation record alone", stored.Data)
+			case err != nil && !errors.Is(err, bus.ErrNoMessage):
+				t.Fatalf("read c's value: %v", err)
+			}
+		})
 	}
 }

@@ -1,0 +1,40 @@
+Control renew-after-copy-fence-loss of fanout-v-engine: the production owner keeps renewing its
+liveness after a control record's refusal stops it, so a contender cannot take its partition.
+It must fail TestAnOwnerWhoseCopyFenceAgesOutWhileItsStreamIsFullStops:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAnOwnerWhoseCopyFenceAgesOutWhileItsStreamIsFullStops$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -899,7 +899,7 @@
+ func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, error) {
+-	if err := o.Err(); err != nil {
++	if err := o.Err(); err != nil && !errors.Is(err, ErrFenceRefused) {
+ 		return revision, err
+ 	}
+ 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: o.cfg.Holder, Term: o.term})
+ 	if err != nil {
+ 		return revision, err
+@@ -1362,13 +1362,8 @@
+ 	refreshCtx, cancelRefresh := context.WithCancel(ctx)
+ 	defer cancelRefresh()
+ 	defer context.AfterFunc(o.ctx, cancelRefresh)()
+-	renewCtx, cancelRenewals := context.WithCancel(ctx)
+-	defer context.AfterFunc(o.ctx, cancelRenewals)()
+ 	renewed := make(chan error, 1)
+-	var renewals sync.WaitGroup
+-	renewals.Go(func() { renewed <- o.renew(renewCtx) })
+-	defer renewals.Wait()
+-	defer cancelRenewals()
++	go func() { renewed <- o.renew(context.WithoutCancel(ctx)) }()
+ 	// refreshed answers the refresh under way, nil while none runs; ticked is whether a refresh tick
+ 	// began it, whose ticker is armed again once it ends; owed is whether the clock skew held the
+ 	// last one.
+@@ -1450,7 +1445,7 @@
+ 					renewed, err = o.renewLiveness(ctx, renewed)
+ 				}
+ 			}
+-			if stop := o.Err(); stop != nil {
++			if stop := o.Err(); stop != nil && !errors.Is(stop, ErrFenceRefused) {
+ 				return stop
+ 			}
+ 			if err != nil {

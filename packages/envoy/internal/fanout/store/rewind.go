@@ -17,8 +17,11 @@ func (o *Owner) HoldsOwnerKey(ctx context.Context) error { return o.checkOwnerKe
 // under the same identity of ENVOY_NOTIFICATIONS, and drops the progress no batch has committed:
 // the sources after checkpoint are processed again, so each later checkpoint starts from it and
 // carries the fields of checkpoint this release does not know. The owner key is not read here: a
-// restore that took it back fails the next batch's compare-and-set.
+// restore that took it back fails the next batch's compare-and-set. It waits for a commit under
+// way, so no batch the owner sent before lands after it.
 func (o *Owner) Rewind(checkpoint listenerwire.FanoutCheckpoint) error {
+	o.writes.Lock()
+	defer o.writes.Unlock()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if stop := o.stopped.Load(); stop != nil {

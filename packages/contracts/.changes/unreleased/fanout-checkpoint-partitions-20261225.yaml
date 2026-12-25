@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Fan-out checkpoints carry the writer's optional partition count, bounded from 1 to 256.
+  Progress readers can reject checkpoints that disagree with readiness's count.
+  The contracts declaration generates `FanoutMaxPartitions` and checkpoint codec version 3.
+  The largest checkpoint encodes to 4,400 bytes.
+time: 2026-12-25T00:00:00Z
+custom:
+  Issue: INFRA-8633

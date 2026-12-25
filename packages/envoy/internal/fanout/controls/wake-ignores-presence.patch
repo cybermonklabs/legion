@@ -1,0 +1,18 @@
+Control wake-ignores-presence of fanout-v-ops-replay: every session reads as absent whatever its
+presence, so a copy to a session present within 60 seconds wakes it.
+It must fail TestACopyToASessionPresentWithin60SecondsWakesNothing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestACopyToASessionPresentWithin60SecondsWakesNothing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -328,8 +328,8 @@ func (p *Partition) copies(src Source, recipients []recipient, markers []Write)
+ 
+ // absent reports whether session sid has had no presence for WakeAfter at src's stored time.
+ func (p *Partition) absent(sid string, src Source) bool {
+-	at, ok := p.state.Presence[sid]
+-	return !ok || src.StoredAt.Sub(at) >= WakeAfter
++	// Control wake-ignores-presence: every session reads as absent, whatever its presence.
++	return true
+ }
+ 
+ // reorder rebuilds the ascending order of the partition's context keys.

@@ -1,0 +1,15 @@
+Control guard-read-without-bound of fanout-v-engine: each read of the expect-empty guard waits as
+bus.ReadSubjectMessage bounds a context that names no deadline, bus.RequestTimeout, 10 s, so a
+guard read that a stream with no leader leaves unanswered holds the takeover's attempt 10 s.
+It must fail TestATakeoverReadThatMeetsAStreamWithNoLeaderEndsItsAttemptWithinTheRequestWait:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestATakeoverReadThatMeetsAStreamWithNoLeaderEndsItsAttemptWithinTheRequestWait$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/request_wait.go
++++ b/packages/envoy/internal/fanout/store/request_wait.go
+@@ -44,6 +44,4 @@
+ 
+ func readGuarded(ctx context.Context, api bus.JetStreamAPI, stream, subject string) (bus.SubjectMessageRead, error) {
+-	ctx, cancel := context.WithTimeout(ctx, StorageRequestWait)
+-	defer cancel()
+ 	return bus.ReadSubjectMessage(ctx, api, stream, subject, guardWriter)
+ }

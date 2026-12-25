@@ -201,8 +201,9 @@ func TestALowerLastSequenceUnderTheReadersIdentityResetsTheReader(t *testing.T) 
 // key of its own after the restore. A reader that starts from a checkpoint position under the old
 // identity does the same; one whose checkpoint names an identity the recovery record does not name
 // as its predecessor starts past the last sequence.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAPositionsReaderResumesPastRestoredThroughUnderARestoredIdentity(t *testing.T) {
-	w := startWorld(t)
+	w := startWorldOf(t, snapshotWorld)
 	const partitions = readerPartitions
 	sid := sessionOf(t, "ses_positions", 0, partitions)
 	notifications := w.streamID(t, bus.Stream)
@@ -283,8 +284,9 @@ func TestAPositionsReaderResumesPastRestoredThroughUnderARestoredIdentity(t *tes
 // that session's newest presence, stored after the snapshot. The reader reads the restored older
 // presence, and the core keeps the newest one: no session's presence time, which its contexts'
 // absence clocks count from, goes back to a restored bucket's older one.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestNoPresenceTimeGoesBackToARestoredBucketsOlderPresence(t *testing.T) {
-	w := startWorld(t)
+	w := startWorldOf(t, snapshotWorld)
 	const partitions = readerPartitions
 	sid := sessionOf(t, "ses_restored", 0, partitions)
 	w.putPresence(t, sid, "instance-a")

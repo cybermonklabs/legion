@@ -830,8 +830,9 @@ func (w *world) requireOwnerKeyBesideCheckpoint(t *testing.T, partition uint32, 
 // drains, and envoy_fanout is restored from the snapshot. Replica B acquires the partition at term
 // 2, above A's fences, with a checkpoint beside its owner key, and copies a second direct message,
 // within 120 s of the restore.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFence(t *testing.T) {
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, snapshotWorld)
 	sid := w.sessionIn(t, "ses_restore", 0)
 	w.register(t, sid, ctxN(1), alpha)
 	snap, err := testnats.SnapshotStream(testnats.Context(t), w.ops.Conn(fanouttest.StateStream), fanouttest.StateStream)

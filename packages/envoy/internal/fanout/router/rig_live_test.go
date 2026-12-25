@@ -89,10 +89,14 @@ func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *wo
 	return startWorldOf(t, partitions, options, nil)
 }
 
+// snapshotWorld is the options of a world whose case's claim rests on a snapshot and restore,
+// which keeps its stores on disk (fanouttest.FileStoreSnapshot); every other world runs on memory.
+var snapshotWorld = fanouttest.Options{FileStore: fanouttest.FileStoreSnapshot}
+
 // startWorldOf is startWorld from placement, a case's starting state of the stores.
 func startWorldOf(t *testing.T, partitions uint32, options fanouttest.Options, placement nativeaccounts.Placement) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{router.Durable()}, Partitions: partitions, Placement: placement, StoreRoom: options.StoreRoom})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{router.Durable()}, Partitions: partitions, Placement: placement, StoreRoom: options.RigStoreRoom()})
 	ops := rig.ConnectOperators(t, 0)
 	options.Partitions = partitions
 	fanouttest.Stores(t, ops, options)

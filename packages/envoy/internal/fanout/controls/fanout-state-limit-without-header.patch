@@ -7,11 +7,11 @@ It must fail the envoy_fanout case of TestEachFanoutBucketStoresItsLargestValueU
 
 --- a/packages/envoy/topology/fixed_infra-8633.go
 +++ b/packages/envoy/topology/fixed_infra-8633.go
-@@ -67,7 +67,7 @@
+@@ -70,7 +70,7 @@
  		Bucket: &nats.KeyValueConfig{
  			Bucket:       FanoutStateBucket,
  			History:      1,
--			MaxValueSize: int32(fanoutStateMaxValueBytes + fanoutHeaderBytes(FanoutStateBatchHeader(FanoutStateBucket, true))),
+-			MaxValueSize: int32(fanoutStateMaxValueBytes + fanoutHeaderBytes(FanoutStateBatchHeader(FanoutStateBucket, true)) + RequestInfoHeaderMaxBytes),
 +			MaxValueSize: fanoutStateMaxValueBytes, // Control fanout-state-limit-without-header: the largest value alone.
  			Storage:      nats.FileStorage,
  			Replicas:     3,

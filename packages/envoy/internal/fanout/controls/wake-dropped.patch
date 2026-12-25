@@ -1,0 +1,16 @@
+Control wake-dropped of fanout-v-ops-replay: the owner builds no wake the core decided, so a copy
+to a session absent 60 seconds wakes nothing.
+It must fail TestACopyToASessionAbsent60SecondsWakesItOnce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestACopyToASessionAbsent60SecondsWakesItOnce$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1869,7 +1869,7 @@
+ 			}
+ 			o.writes = append(o.writes, w)
+ 		case protocol.WriteWake:
+-			o.wakes = append(o.wakes, w)
++			// Control wake-dropped: the owner builds no wake the core decided, as before wakes were sent.
+ 		}
+ 	}
+ 	return o

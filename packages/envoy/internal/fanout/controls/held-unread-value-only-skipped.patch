@@ -1,0 +1,19 @@
+Control held-unread-value-only-skipped of PreFail: a held, unread value whose hold ended is only
+left unwritten, so envoy_fanout keeps it with its hold position, and the next activation restores
+the hold and drains it again. It must fail the creation-record row of TestAHeldUnreadValueLeavesNoHoldOnceItsHeadResolves:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAHeldUnreadValueLeavesNoHoldOnceItsHeadResolves$/^its_head_key_holds_a_creation_record_alone$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -135,10 +135,7 @@
+ 	write := func(key protocol.ContextKey, value listenerwire.FanoutContextState) error {
+ 		p.markValue(&value, key, through)
+ 		if value.Status == "" && value.HoldSeq == nil {
+-			if before, ok := next.contexts[key]; ok && heldUnread(before) {
+-				changed[contextKey(p.partition, key)] = nil
+-				delete(next.contexts, key)
+-			}
++			// Control held-unread-value-only-skipped: the held, unread value is only left unwritten, its key kept.
+ 			return nil
+ 		}
+ 		if before, ok := next.contexts[key]; ok {

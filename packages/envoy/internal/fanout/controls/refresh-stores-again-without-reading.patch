@@ -1,0 +1,18 @@
+Control refresh-stores-again-without-reading of fanout-v-engine: after a fence store whose outcome
+is unknown, the refresh waits and installs again whatever the fence holds, never weighing the read
+that would show its store landed, so a landed store with a lost answer is followed by a second
+version.
+It must fail TestARefreshWhoseStoreLandedWithNoAnswerReadsItsOwnVersionAndGoesOn:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARefreshWhoseStoreLandedWithNoAnswerReadsItsOwnVersionAndGoesOn$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -723,7 +723,7 @@
+ 			switch {
+ 			case err != nil:
+ 				return 0, 0, err
+-			case current == nil || current.seq == f.Seq:
++			case true:
+ 				continue
+ 			case current.fence.Term == version.Term && current.fence.Holder == version.Holder:
+ 				if f.Stream == native.MailboxStream {

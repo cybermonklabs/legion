@@ -1,0 +1,52 @@
+Control arm-opens-liveness-once of fanout-v-engine: each arm opens the liveness bucket once, on its
+run's context, and ends its run where that open fails, so an arm whose first open a stream with no
+leader leaves unanswered runs nothing.
+It must fail TestAnArmWhoseLivenessBucketOpenGetsNoAnswerOpensItAgain and
+TestARouterArmWhoseLivenessBucketOpenGetsNoAnswerOpensItAgain:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnArmWhoseLivenessBucketOpenGetsNoAnswerOpensItAgain$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARouterArmWhoseLivenessBucketOpenGetsNoAnswerOpensItAgain$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -553,14 +553,12 @@
+ 	clk := a.cfg.clock()
+ 	next := clk.NewTimer(every)
+ 	defer next.Stop()
+-	var liveness jetstream.KeyValue
++	liveness, err := js.KeyValue(ctx, topology.FanoutLivenessBucket)
++	if err != nil {
++		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
++	}
+ 	for {
+-		if liveness == nil {
+-			liveness = a.openLiveness(ctx, js)
+-		}
+-		if liveness != nil {
+-			a.contend(ctx, liveness)
+-		}
++		a.contend(ctx, liveness)
+ 		select {
+ 		case <-ctx.Done():
+ 			a.runs.Wait()
+--- a/packages/envoy/internal/fanout/router/arm.go
++++ b/packages/envoy/internal/fanout/router/arm.go
+@@ -133,14 +133,12 @@
+ 	clk := a.cfg.clock()
+ 	next := clk.NewTimer(every)
+ 	defer next.Stop()
+-	var liveness jetstream.KeyValue
++	liveness, err := js.KeyValue(ctx, topology.FanoutLivenessBucket)
++	if err != nil {
++		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
++	}
+ 	for {
+-		if liveness == nil {
+-			liveness = a.openLiveness(ctx, js)
+-		}
+-		if liveness != nil {
+-			a.contend(ctx, liveness)
+-		}
++		a.contend(ctx, liveness)
+ 		select {
+ 		case <-ctx.Done():
+ 			a.runs.Wait()

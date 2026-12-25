@@ -8,6 +8,7 @@
 package service_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -45,28 +46,34 @@ type world struct {
 	// cipherURL is the stand-in's base URL, which answers each project of Cipher's
 	// GET /v1/project-repositories with no repository and every other path 404, Dispatch's
 	// membership answer among them, so a pass names no project's visibility.
-	cipherURL string
+	cipherURL   string
+	dispatchURL string
 	// tokenFile is a file holding a projected token, which the stand-in takes for Cipher and
 	// Dispatch alike.
 	tokenFile string
 }
 
 // startWorld starts a rig of options whose fan-out user reads through the durables of partitions
-// partitions, on ENVOY_NOTIFICATIONS and on both reader buckets, makes fan-out's stores,
-// envoy_context_records and its source, and each durable as provisioning does
-// (scan.ConsumerConfig, scan.ReaderConsumerConfig), and starts the stand-in of Cipher.
+// partitions, on ENVOY_NOTIFICATIONS and on both reader buckets, each member keeping its store in
+// memory under /dev/shm (fanouttest.RequireStoresInMemory), since no test of the package rests on a
+// store that outlives its server; makes fan-out's stores, envoy_context_records and its source, and
+// each durable as provisioning does (scan.ConsumerConfig, scan.ReaderConsumerConfig), and starts the
+// stand-in of Cipher.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
 	return startWorldOf(t, fanouttest.RigConfig{}, partitions, options)
 }
+
+const storeRoom = 16 << 20
 
 func startWorldOf(t *testing.T, config fanouttest.RigConfig, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
 	for p := range partitions {
 		config.Durables = append(config.Durables, scan.Durable(p))
 	}
-	config.Partitions, config.StoreRoom = partitions, options.StoreRoom
+	config.Partitions, config.StoreRoom = partitions, cmp.Or(options.StoreRoom, storeRoom)
 	rig := fanouttest.StartRig(t, config)
+	fanouttest.RequireStoresInMemory(t, rig)
 	ops := rig.ConnectOperators(t, 0)
 	options.Partitions = partitions
 	fanouttest.Stores(t, ops, options)
@@ -111,7 +118,7 @@ func (w *world) options(holder string) service.Options {
 			Projects:          []string{project},
 			CipherURL:         w.cipherURL,
 			CipherTokenFile:   w.tokenFile,
-			DispatchURL:       w.cipherURL,
+			DispatchURL:       cmp.Or(w.dispatchURL, w.cipherURL),
 			DispatchTokenFile: w.tokenFile,
 			DrainLimit:        30 * time.Second,
 		},
@@ -141,7 +148,15 @@ type replica struct {
 // connections.
 func (w *world) start(t *testing.T, member int, opts service.Options) *replica {
 	t.Helper()
+	return w.startWith(t, member, opts, nil)
+}
+
+func (w *world) startWith(t *testing.T, member int, opts service.Options, before func(*testnats.Proxy)) *replica {
+	t.Helper()
 	conn, proxy := w.rig.DialStorage(t, member)
+	if before != nil {
+		before(proxy)
+	}
 	opts.Pinned = w.rig.KeepPinned(t, proxy.URL())
 	s, err := service.Run(conn, opts)
 	if err != nil {
@@ -183,6 +198,20 @@ func (r *replica) read(t *testing.T, path string) (int, listenerwire.Health) {
 type answer struct {
 	Healthz, Readyz int
 	Health          listenerwire.Health
+}
+
+func (r *replica) metrics(t *testing.T) string {
+	t.Helper()
+	resp, err := http.Get(r.health.URL + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics of %s: %v", r.holder, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics of %s answered %d: %v", r.holder, resp.StatusCode, err)
+	}
+	return string(body)
 }
 
 // both reads /healthz, then /readyz, and answers both codes with /readyz's body.

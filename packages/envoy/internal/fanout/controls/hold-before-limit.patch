@@ -1,0 +1,20 @@
+Control hold-before-limit of fanout-v-soft-limit: the production copy writer holds a copy back
+once ENVOY_MAILBOXES exceeds nine tenths of its byte limit, although the copy fits.
+It must fail TestANearlyFullMailboxStreamStoresEachCopyThatFitsAtOnce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 90s -run '^TestANearlyFullMailboxStreamStoresEachCopyThatFitsAtOnce$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -506,6 +506,12 @@
+ 	if err := namePredecessor(h, tip); err != nil {
+ 		return 0, err
+ 	}
++	if reply, err := w.conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+native.MailboxStream, nil); err == nil {
++		var info jetstream.StreamInfo
++		if json.Unmarshal(reply.Data, &info) == nil && info.Config.MaxBytes > 0 && info.State.Bytes > uint64(info.Config.MaxBytes)/10*9 {
++			return 0, fmt.Errorf("store: %s on %s held back past nine tenths of %s's byte limit", mw.id, mw.mailbox, native.MailboxStream)
++		}
++	}
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
+ 	published := w.owner.clock.Now()
+ 	ack, err := w.publish(ctx, pub)

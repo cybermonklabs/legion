@@ -68,13 +68,17 @@ func startWorld(t *testing.T, durables ...string) *world {
 	return startWorldOf(t, fanouttest.Options{}, durables...)
 }
 
+// snapshotWorld is the options of a world whose case's claim rests on a snapshot and restore,
+// which keeps its stores on disk (fanouttest.FileStoreSnapshot); every other world runs on memory.
+var snapshotWorld = fanouttest.Options{FileStore: fanouttest.FileStoreSnapshot}
+
 // startWorldOf is startWorld with fan-out's streams shortened or opened as options ask; their
 // reader durables are readerPartitions'. The lead checker watches both pass subjects from the start
 // (fanouttest.WatchLead).
 func startWorldOf(t *testing.T, options fanouttest.Options, durables ...string) *world {
 	t.Helper()
 	options.Partitions = readerPartitions
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: readerPartitions})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: readerPartitions, StoreRoom: options.RigStoreRoom()})
 	ops := rig.ConnectOperators(t, 0)
 	stores := fanouttest.Stores(t, ops, options)
 	fanouttest.WatchLead(t, ops)

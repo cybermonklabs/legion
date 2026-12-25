@@ -59,9 +59,11 @@ type restoreRig struct {
 	cut     *protocol.Position
 }
 
+// startRestoreRig starts a world on disk, since each case that restores a store rests its claim on
+// a snapshot and restore (fanouttest.FileStoreSnapshot).
 func startRestoreRig(t *testing.T) *restoreRig {
 	t.Helper()
-	return &restoreRig{world: startWorld(t), records: map[uint64]protocol.ContextRecord{}}
+	return &restoreRig{world: startWorldOf(t, snapshotWorld), records: map[uint64]protocol.ContextRecord{}}
 }
 
 // partitionArm is a partition owner's arm as these tests play it, and the store.RebuildArm a
@@ -368,6 +370,7 @@ func (r *restoreRig) requireMarkerID(t *testing.T, mailbox string, m native.Fano
 // its registration marker and the copy of s1 the restore kept, then a stream_replaced marker naming
 // the new identity, then the copies of s2 and s3, each once and with the copy id and digest it had
 // before the restore, and then rebuild_complete naming the restore's recovery.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -428,6 +431,7 @@ func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuil
 // the first sequence the restore lost, the copies of s2, s3 and n1, and then rebuild_complete. The
 // copies of s2 and s3, which the old identity stored first, carry the digests of positions under
 // that identity; n1's, of its position under the new one, so it is not taken for s4's.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestASourceStreamRestoreRebuildsFromTheMappedPosition(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -479,6 +483,7 @@ func TestASourceStreamRestoreRebuildsFromTheMappedPosition(t *testing.T) {
 // checkpoint to the stream's tail and decides s2 and s3 again, whose copies ENVOY_MAILBOXES still
 // holds, so each mailbox holds each copy once, then rebuild_complete naming the restore's recovery,
 // then the copy of a later source.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAnEnvoyFanoutRestoreRebuildsFromTheRestoredCheckpoint(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -535,6 +540,7 @@ const holderD = "replica-d"
 // revision the restore made current again, is refused once D holds the key; D's copy, control
 // record and state batch are stored. The writer hold of the restore stops a former owner whose
 // revision the restored stream's reused sequences may reach, so B and C write no state batch here.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing.T) {
 	r := startRestoreRig(t)
 	const p = 0
@@ -594,6 +600,7 @@ func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing
 // which lacks the copy, each under a new identity. Owner B recovers: the copy it rebuilds carries
 // the digest and the copy id of the copy written before the restore, those of the source's
 // position under the identity that first stored it, not under the restored stream's identity.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -650,6 +657,7 @@ func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *te
 // its own sequence. The other message takes that sequence, so the repeat lands at another, and a
 // digest made from the stream position in place of the id (controls/lane-digest-from-position.patch)
 // would differ between the two deliveries.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestALaneMessageDeliveredTwiceCarriesOneDigest(t *testing.T) {
 	const wakeBody = `{"source":"envoy","payload":""}`
 	r := startRestoreRig(t)
@@ -727,6 +735,7 @@ func TestALaneMessageDeliveredTwiceCarriesOneDigest(t *testing.T) {
 // tail, so s2 is copied before rebuild_complete, and s3 is copied after it as any source is. In
 // each mailbox the first message above the restored stream's tail is the stream_replaced marker
 // naming the new identity.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestALiveOwnerRebuildsInPlaceThroughTheStreamsTailAfterARestore(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aConn, aProxy := r.acquireReconnecting(t, 0, config(0, holderA))
@@ -810,6 +819,7 @@ func TestALiveOwnerRebuildsInPlaceThroughTheStreamsTailAfterARestore(t *testing.
 // which each reconnected, and A's next copy is refused until it recovers in place
 // (store.ErrRecoverInPlace), so no copy of s2 lands in the restored stream. The test's log names
 // the hold it ran.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestTheWriterHoldEndsEveryConnectionFanoutHolds(t *testing.T) {
 	r := startRestoreRig(t)
 	t.Log("writer hold: fanouttest.Rig.HoldWriters, the stand-in that ends every connection of every declared account but the operators'; the writer hold's own operation needs the auth callout, which the rig does not run")
@@ -865,6 +875,7 @@ func TestTheWriterHoldEndsEveryConnectionFanoutHolds(t *testing.T) {
 // its fence holds A's version again and would take A's writes. A, held meanwhile, reads the
 // restore: its recovery in place reads the copy fence, which holds B's version, and stops A. The
 // mailbox holds nothing of A's above the restored tail.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aConn, aProxy := r.acquireReconnecting(t, 0, config(0, holderA))
@@ -908,6 +919,7 @@ func TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack(t *testin
 // place stops B (store.ErrRestored) before any rebuild marker or copy, and the mailbox holds
 // nothing above s2's copy. Contender C then acquires at term 3, above the term 2 that both fences'
 // versions name.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 	r := startRestoreRig(t)
 	a, _, _ := r.acquire(t, 0, config(0, holderA))
@@ -966,6 +978,7 @@ func TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 // which store s2 as the open rebuild's progress under the checkpoint at s3, and it stops there: the
 // owner that takes the partition over resumes after s2, not after s3, and rebuilds s3's copy. Each
 // mailbox ends holding every copy once.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1064,6 +1077,7 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 // copies s3, which no checkpoint covers. ENVOY_MAILBOXES is restored from the snapshot, which lacks
 // the copies of s2 and s3. Owner B recovers: its rebuild runs past s2, the checkpoint, through the
 // stream's tail, so rebuild_complete follows the copies of s2 and s3.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARestartedOwnerRebuildsThroughTheStreamsTailBeforeRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -1097,6 +1111,7 @@ func TestARestartedOwnerRebuildsThroughTheStreamsTailBeforeRebuildComplete(t *te
 // sources n1 and n2 take their sequences. Owner B recovers: its rebuild starts at s1,
 // restored_through, not at the old checkpoint's sequence, and decides n1 and n2 before
 // rebuild_complete.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestANotificationsRestoreRebuildsTheNewSourcesBeforeRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -1138,6 +1153,7 @@ func TestANotificationsRestoreRebuildsTheNewSourcesBeforeRebuildComplete(t *test
 // never after the old checkpoint's sequence, and decides n1 before rebuild_complete, with a digest
 // of its own beside s2's copy; each mailbox holds a stream_replaced marker naming the new identity
 // at the first sequence past both the checkpoint and the restored tail, before n1's copy.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -1187,7 +1203,7 @@ func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 // Owner B recovers: no restore is owed and nothing is rebuilt, and each mailbox holds a retention
 // marker at the first source after the checkpoint, before the copy of a later source.
 func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *testing.T) {
-	r := startRestoreRig(t)
+	r := &restoreRig{world: startWorld(t), records: map[uint64]protocol.ContextRecord{}}
 	a, aw := r.owner(t, 0, holderA)
 	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2 := ctxN(1), ctxN(2)
@@ -1225,7 +1241,7 @@ func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *test
 // after B's checkpoint: owner C's recovery owes a retention marker there, which each mailbox holds
 // before the copy of a later source.
 func TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead(t *testing.T) {
-	r := startRestoreRig(t)
+	r := &restoreRig{world: startWorld(t), records: map[uint64]protocol.ContextRecord{}}
 	a, aw := r.owner(t, 0, holderA)
 	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1 := ctxN(1)
@@ -1287,6 +1303,7 @@ func familySubject(t *testing.T) string {
 // identities, and a new family source f2 is stored. Owner B recovers with the cut mapped through
 // the chain: c1's mailbox holds f1's rebuilt copy, then f2's copy, which the rebuild decides too,
 // then rebuild_complete, and no copy of f0, at the cut.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestALinkedRestoreRebuildsARetainedFamilySourceAboveTheCut(t *testing.T) {
 	r := startRestoreRig(t)
 	family := familySubject(t)
@@ -1325,6 +1342,7 @@ func TestALinkedRestoreRebuildsARetainedFamilySourceAboveTheCut(t *testing.T) {
 // family source n1 takes f2's sequence. Owner B recovers with the cut mapped through the chain to
 // restored_through and decides f1 and n1 in its rebuild: c1's mailbox holds n1's copy and no copy
 // of f1, then rebuild_complete.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARestoredThroughBelowTheCutRoutesOnlyNewFamilySources(t *testing.T) {
 	r := startRestoreRig(t)
 	family := familySubject(t)
@@ -1372,6 +1390,7 @@ func TestARestoredThroughBelowTheCutRoutesOnlyNewFamilySources(t *testing.T) {
 // unacknowledged. A holds the deliveries of n1 and n2 unacknowledged, recovers in place, rebuilds
 // through the stream's tail, deciding n1 and n2, commits s1 under the new identity, and then
 // commits n1 and n2, acknowledging each only then.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSequences(t *testing.T) {
 	r := startRestoreRig(t)
 	a, conn, proxy := r.acquireReconnecting(t, 0, config(0, holderA))
@@ -1475,9 +1494,10 @@ func TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSe
 // s2's and s3's sequences. The owner recovers in place, copies and commits n1 and then n2, and
 // the recreated durable's acknowledgement floor reaches each in order, while no acknowledgement
 // or negative acknowledgement names s4.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *testing.T) {
 	const partition, partitions = uint32(1), uint32(2)
-	r := &restoreRig{world: startWorld(t, scan.Durable(partition)), records: map[uint64]protocol.ContextRecord{}}
+	r := &restoreRig{world: startWorldOf(t, snapshotWorld, scan.Durable(partition)), records: map[uint64]protocol.ContextRecord{}}
 	ctx := testnats.Context(t)
 	makeDurable := func() {
 		t.Helper()
@@ -1604,6 +1624,7 @@ func acknowledgedSource(subject, consumer string) (uint64, bool) {
 // then recopies N's registration and the retained eligible source before rebuild_complete. N
 // activates at that registration marker, not at a marker manufactured from state the checkpoint
 // never held.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint(t *testing.T) {
 	r := startRestoreRig(t)
 	o := confirmingOwnerIn(t, r.world, reconnecting()...)

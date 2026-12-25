@@ -26,6 +26,9 @@ type Config struct {
 	// name, which every record of its term names.
 	Partition uint32
 	Holder    string
+	// Partitions is the replica's configured partition count written into newly created floor
+	// checkpoints; 0 omits the field for callers that do not set it.
+	Partitions uint32
 	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are the owner's intervals (Run), each 0
 	// for the constant of the same name or a duration above 0.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
@@ -114,6 +117,8 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew, unreadable *met
 	var state, liveness jetstream.KeyValue
 	var stateErr, livenessErr error
 	var opens sync.WaitGroup
+	ctx, cancel := context.WithTimeout(ctx, OpenRequestWait)
+	defer cancel()
 	opens.Go(func() { state, stateErr = js.KeyValue(ctx, topology.FanoutStateBucket) })
 	opens.Go(func() { liveness, livenessErr = js.KeyValue(ctx, topology.FanoutLivenessBucket) })
 	opens.Wait()
@@ -125,7 +130,7 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew, unreadable *met
 	}
 	RegisterUnreadableSeries(unreadable)
 	api := bus.JetStreamAPI{Requests: conn, Unreadable: unreadable}
-	return handles{js: js, client: &bus.Client{Conn: conn}, api: api, state: state, liveness: liveness, skew: skew}, nil
+	return handles{js: js, client: StorageClient(conn), api: api, state: state, liveness: liveness, skew: skew}, nil
 }
 
 // status is stream's state at its leader under filter (bus.Client.StreamStatus), a reading of the
@@ -285,10 +290,16 @@ func (c *Contender) failed(err error) error {
 // other streams, keep: a term above the key's alone would be refused at both installs, and the
 // partition would stay unowned. Another contender may write the key between the read and the
 // write, which refuses the write, and TakeOwnerKey reads and writes again, maxAttempts times in
-// all, each time at a term it reads again. A record of the key that envoy_fanout's leader lists and
-// cannot read, at that read or at the create's, writes nothing and answers ErrKeyUnavailable,
-// which leaves the partition to a later attempt and loses nothing. A key in the phase damaged it
-// writes in that phase, with the damage the key records, in place of acquiring.
+// all, each time at a term it reads again. Each write waits takeoverRequestWait for its answer; an
+// attempt with none, which may have stored, is attempted again the same way. A refusal while
+// another write of the key is still being applied, a stopped owner's last write still in Raft,
+// proves no other value (writeInProcess): within the same attempt the contender waits retryEvery
+// and reads and writes again, for at most takeoverRequestWait. Past maxAttempts it answers
+// ErrSuperseded where the last attempt was refused for a moved key, and ErrWriteUnavailable where
+// it ended with no answer or a write still in process. A record of the key that envoy_fanout's
+// leader lists and cannot read, at that read or at the create's, writes nothing and answers
+// ErrKeyUnavailable, which leaves the partition to a later attempt and loses nothing. A key in the
+// phase damaged it writes in that phase, with the damage the key records, in place of acquiring.
 func (c *Contender) TakeOwnerKey(ctx context.Context) error { return c.takeOwnerKey(ctx, false) }
 
 // TakeOwnerKeyIfFree is TakeOwnerKey for a replica that read the partition's liveness key with no
@@ -307,8 +318,9 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 		free = make(chan error, 1)
 		go func() { free <- c.livenessFree(ctx) }()
 	}
-	var moved error
-	for range maxAttempts {
+	var moved, unanswered error
+	attemptAt := c.clock().Now()
+	for attempt := 0; attempt < maxAttempts; {
 		var current listenerwire.FanoutOwner
 		var revision uint64
 		var ownerRead bus.SubjectMessageRead
@@ -319,10 +331,10 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 		var stateStatus bus.StreamStatus
 		var reads sync.WaitGroup
 		reads.Go(func() {
-			ownerRead, ownerErr = bus.ReadSubjectMessage(ctx, c.h.api, stateStream, stateSubject(key), guardWriter)
+			ownerRead, ownerErr = readGuarded(ctx, c.h.api, stateStream, stateSubject(key))
 		})
 		for i, f := range fences {
-			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h.client, f) })
+			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h, logger(c.cfg), f) })
 		}
 		base := len(fences)
 		reads.Go(func() {
@@ -374,35 +386,50 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 			return err
 		}
 		var written uint64
+		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
 		if revision == 0 {
-			written, err = c.createKey(ctx, key, value)
+			written, err = c.createKey(write, key, value)
 		} else {
-			written, err = c.h.state.Update(ctx, key, value, revision)
+			written, err = c.h.state.Update(write, key, value, revision)
 		}
+		cancel()
 		var refused *jetstream.APIError
 		switch {
+		case err == nil:
+			c.record, c.revision = record, written
+			if hook := c.cfg.AfterOwnerKey; hook != nil {
+				if err := hook(ctx, c.cfg.Partition); err != nil {
+					return err
+				}
+			}
+			// A created owner key rewrote the checkpoint it read; only an update keeps that read current.
+			var opening *storedCheckpoint
+			if revision != 0 {
+				opening = &c.openingCheckpoint
+			}
+			c.startStateRead(ctx, opening)
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case errors.Is(err, bus.ErrUnreadableSubject):
 			return keyUnavailable(logger(c.cfg), stateStream, key, err)
-		case errors.Is(err, jetstream.ErrKeyRevisionMismatch), revision == 0 && (errors.Is(err, bus.ErrSubjectExists) || errors.As(err, &refused)):
-			moved = err
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("store: write partition %d's owner key at term %d: %w", c.cfg.Partition, record.Term, err)
-		}
-		c.record, c.revision = record, written
-		if hook := c.cfg.AfterOwnerKey; hook != nil {
-			if err := hook(ctx, c.cfg.Partition); err != nil {
+		case writeInProcess(err) && c.clock().Now().Sub(attemptAt) < takeoverRequestWait:
+			if err := c.sleep(ctx); err != nil {
 				return err
 			}
+			continue
+		case writeInProcess(err), timedOut(err):
+			moved, unanswered = nil, err
+		case errors.Is(err, jetstream.ErrKeyRevisionMismatch), revision == 0 && (errors.Is(err, bus.ErrSubjectExists) || errors.As(err, &refused)):
+			moved, unanswered = err, nil
+		default:
+			return fmt.Errorf("store: write partition %d's owner key at term %d: %w", c.cfg.Partition, record.Term, err)
 		}
-		// A created owner key rewrote the checkpoint it read; only an update keeps that read current.
-		var opening *storedCheckpoint
-		if revision != 0 {
-			opening = &c.openingCheckpoint
-		}
-		c.startStateRead(ctx, opening)
-		return nil
+		attempt++
+		attemptAt = c.clock().Now()
+	}
+	if unanswered != nil {
+		return fmt.Errorf("store: partition %d's owner key was not written in %d attempts: %w: %w", c.cfg.Partition, maxAttempts, ErrWriteUnavailable, unanswered)
 	}
 	return fmt.Errorf("store: partition %d's owner key moved before each of %d writes: %w: %w", c.cfg.Partition, maxAttempts, ErrSuperseded, moved)
 }
@@ -429,9 +456,14 @@ func (c *Contender) createKey(ctx context.Context, key string, value []byte) (ui
 		if floor > 0 {
 			floor--
 		}
-		if read.data, err = listenerwire.EncodeFanout(listenerwire.FanoutCheckpoint{
+		checkpoint := listenerwire.FanoutCheckpoint{
 			SourceStreamID: notifications.ID, SourceSeq: floor, MailboxStreamID: mailboxes.ID,
-		}); err != nil {
+		}
+		if c.cfg.Partitions > 0 {
+			partitions := uint64(c.cfg.Partitions)
+			checkpoint.Partitions = &partitions
+		}
+		if read.data, err = listenerwire.EncodeFanout(checkpoint); err != nil {
 			return 0, err
 		}
 	}
@@ -498,7 +530,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: c.record.Phase}
 	for refused := false; ; refused = true {
-		seq, replaced, err := install(ctx, c.h, logger(c.cfg), f, c.openingMailboxes.ID, version, &c.deletes)
+		seq, replaced, err := install(ctx, c.h, logger(c.cfg), c.clock(), f, c.openingMailboxes.ID, version, &c.deletes)
 		if refusedForRoom(err) {
 			if !refused {
 				logger(c.cfg).Warn("a fence install was refused for room; the contender stores it again each retry interval and activates once every fence is installed",
@@ -556,10 +588,7 @@ func (c *Contender) Activate(ctx context.Context) (_ *Owner, err error) {
 	if err != nil {
 		return refused(err)
 	}
-	revision, err := c.h.state.Update(ctx, OwnerKey(c.cfg.Partition), value, c.revision)
-	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
-		return refused(fmt.Errorf("the owner key moved past revision %d: %w: %w", c.revision, ErrSuperseded, err))
-	}
+	revision, err := writeOwnerRecord(ctx, c.h, logger(c.cfg), c.clock(), c.cfg.Partition, value, c.revision)
 	if err != nil {
 		return refused(fmt.Errorf("write the owner key %s at revision %d: %w", record.Phase, c.revision, err))
 	}

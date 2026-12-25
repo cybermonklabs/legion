@@ -733,7 +733,9 @@ func passLinks(t *testing.T, w *world, stream, subject string) []fanouttest.Pass
 // identity. Aged out: pass k waits at a full ENVOY_NOTIFICATIONS and lands, copy k+1 lands, the
 // owner stops, and copy k leaves ENVOY_CONTROL by its shortened age, so C's predecessor_seq is
 // below the stream's first sequence; the fill is shorter than that age, so the control fence's
-// version stands until copy k+1. Each next owner repairs the lead and does not stop.
+// version stands until copy k+1. Each next owner repairs the lead and does not stop. The restored
+// row keeps its stores on disk, since its claim rests on a snapshot and restore; the others run on
+// memory.
 func TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired(t *testing.T) {
 	const controlAge = 10 * time.Second
 	for _, row := range []struct {
@@ -752,7 +754,7 @@ func TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired(t *testing.T) {
 			return cutSchedule{passes: 1, loseCopyAnswer: true, wantStop: store.ErrUnanswered}
 		}},
 		{"empty", fanouttest.Options{}, func(*testing.T, *world) cutSchedule { return cutSchedule{} }},
-		{"restored", fanouttest.Options{}, func(t *testing.T, w *world) cutSchedule {
+		{"restored", fanouttest.Options{FileStore: fanouttest.FileStoreSnapshot}, func(t *testing.T, w *world) cutSchedule {
 			r := &restoreRig{world: w}
 			var snap testnats.StreamSnapshot
 			return cutSchedule{passes: 2, pass: func(n int, a *store.AuthorityWriter, _ *testnats.Proxy) {
@@ -1383,11 +1385,12 @@ func errorMessages(records []slog.Record) []string {
 // under the new identity, with both stores at the same newest pass, every pass naming the
 // identities it was computed under, every record on each pass subject decoding, and a stand-in of
 // catch-up's rule finding no deciding pass from the restore until that first new pass, and that one
-// deciding (requireFirstNewPassDecides).
+// deciding (requireFirstNewPassDecides). Each row keeps its stores on disk, since its claim rests
+// on a snapshot and restore.
 func TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy(t *testing.T) {
 	const restored = "control-restored"
 	t.Run("the control fence's version gone", func(t *testing.T) {
-		w := startWorld(t)
+		w := startWorldOf(t, snapshotWorld)
 		cipher := startCipher(t, "P01")
 		cipher.dispatch.answer("P01", "acme/pub")
 		first, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -1407,7 +1410,7 @@ func TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy(t *testing.T) {
 		requireRestoreRowEnd(t, w, boundary, original, restored)
 	})
 	t.Run("the control fence's version gone, a refresh due first", func(t *testing.T) {
-		w := startWorld(t)
+		w := startWorldOf(t, snapshotWorld)
 		cipher := startCipher(t, "P01")
 		cipher.dispatch.answer("P01", "acme/pub")
 		first, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -1431,7 +1434,7 @@ func TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy(t *testing.T) {
 		requireRestoreRowEnd(t, w, boundary, original, restored)
 	})
 	t.Run("a writer's tip above the restored stream", func(t *testing.T) {
-		w := startWorld(t)
+		w := startWorldOf(t, snapshotWorld)
 		r := &restoreRig{world: w}
 		cipher := startCipher(t, "P01")
 		cipher.dispatch.answer("P01", "acme/pub")
@@ -1449,7 +1452,7 @@ func TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy(t *testing.T) {
 		requireRestoreRowEnd(t, w, boundary, original, restored)
 	})
 	t.Run("a leading copy the restore took away", func(t *testing.T) {
-		w := startWorld(t)
+		w := startWorldOf(t, snapshotWorld)
 		r := &restoreRig{world: w}
 		cipher := startCipher(t, "P01")
 		cipher.dispatch.answer("P01", "acme/pub")
@@ -1490,7 +1493,7 @@ func TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy(t *testing.T) {
 		}
 	})
 	t.Run("a restore under the writer hold during the pass", func(t *testing.T) {
-		w := startWorld(t)
+		w := startWorldOf(t, snapshotWorld)
 		r := &restoreRig{world: w}
 		cipher := startCipher(t, "P01")
 		cipher.dispatch.answer("P01", "acme/pub")
@@ -1723,7 +1726,7 @@ func TestAControlStoreMoreThanOnePassAheadStopsTheOwnerWithTheDamageAlert(t *tes
 		}
 		conn, _, _ := w.fanout(t, 2)
 		for range 2 {
-			if cleared, err := store.DamageCleared(testnats.Context(t), conn, damaged); err != nil || cleared {
+			if cleared, err := store.DamageCleared(testnats.Context(t), conn, nil, damaged); err != nil || cleared {
 				t.Fatalf("DamageCleared while two planted copies lead = %t, %v; want not cleared", cleared, err)
 			}
 		}
@@ -1802,7 +1805,8 @@ func TestAControlStoreMoreThanOnePassAheadStopsTheOwnerWithTheDamageAlert(t *tes
 // next owner writes no repair copy and takes no damage stop either. Fifth, the same with the first
 // new owner stopped after storing its first copy in ENVOY_CONTROL, under the new identity, so
 // ENVOY_CONTROL's newest copy names that identity while its oldest names the earlier one, by which
-// the restore is judged.
+// the restore is judged. Each row keeps its stores on disk, since its claim rests on a snapshot and
+// restore.
 func TestARestoreOfNotificationsWaitsForTheFirstNewPass(t *testing.T) {
 	const restored = "notifications-restored"
 	for _, row := range []struct {
@@ -1825,7 +1829,7 @@ func TestARestoreOfNotificationsWaitsForTheFirstNewPass(t *testing.T) {
 		{name: "a second takeover after the emptied pass subject, the first stopped after its copy", after: 2, early: true, stoppedFirst: true, afterCopy: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			w := startWorld(t)
+			w := startWorldOf(t, snapshotWorld)
 			r := &restoreRig{world: w}
 			cipher := startCipher(t, "P01")
 			cipher.dispatch.answer("P01", "acme/pub")
@@ -2144,10 +2148,11 @@ func (f *freshness) requireCopied(t *testing.T, what string, result protocol.Res
 // pass has its reads of Cipher held: a GitHub event stored meanwhile sits in the window before that
 // pass. The old pass, under the earlier identity, is fresh by its covered time, which the row reads,
 // so only its identity keeps it from deciding: the event is held, and once the new pass lands the
-// read of it decides the event, which is copied.
+// read of it decides the event, which is copied. It keeps its stores on disk, since its claim
+// rests on a snapshot and restore.
 func TestASourceAfterANotificationsRestoreWaitsForTheFirstNewPass(t *testing.T) {
 	const restored = "notifications-restored"
-	w := startWorld(t)
+	w := startWorldOf(t, snapshotWorld)
 	r := &restoreRig{world: w}
 	cipher := startCipher(t, "P01")
 	cipher.dispatch.answer("P01", "acme/pub")

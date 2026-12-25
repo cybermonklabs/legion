@@ -29,7 +29,8 @@ type batchEntry struct {
 	key      string
 	value    []byte
 	purgeTTL time.Duration
-	header   map[string][]string
+	ttl      time.Duration
+	witness  *checkpointWitness
 	last     *uint64
 }
 
@@ -53,49 +54,31 @@ const (
 // The first message and the commit are requests, so a stream that refuses the batch at once (one
 // that allows no atomic batch, say) answers at its first message, and the commit answers the
 // batch's outcome; the messages between are publishes the stream does not answer, and one lost on
-// its way leaves the batch incomplete, which the commit's answer reports. ctx bounds each request;
-// one carrying no deadline is bounded by js's DefaultTimeout.
+// its way leaves the batch incomplete, which the commit's answer reports. Each request waits
+// stateBatchRequestWait, or less where ctx ends first.
 func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) error {
 	_, err := commitBatchSequence(ctx, js, ownerSubject, ownerRevision, entries)
 	return err
 }
 
 func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) (uint64, error) {
-	ctx, cancel := bounded(ctx, js)
-	defer cancel()
 	batch := id.New()
 	conn := js.Conn()
+	request := func(msg *nats.Msg) (*nats.Msg, error) {
+		ctx, cancel := context.WithTimeout(ctx, stateBatchRequestWait)
+		defer cancel()
+		return conn.RequestMsgWithContext(ctx, msg)
+	}
 	for i, entry := range entries {
-		header := nats.Header{}
-		for key, values := range entry.header {
-			header[key] = values
-		}
-		header.Set(batchIDHeader, batch)
-		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
-		header.Set(jetstream.ExpectedStreamHeader, stateStream)
-		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
-		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
-		if entry.last != nil {
-			header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(*entry.last, 10))
-			header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
-		}
 		commit := i == len(entries)-1
-		if entry.purgeTTL != 0 {
-			header.Set(kvOperationHeader, kvOperationPurge)
-			header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
-			header.Set(jetstream.MsgTTLHeader, entry.purgeTTL.String())
-		}
-		if commit {
-			header.Set(batchCommitHeader, "1")
-		}
-		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value}
+		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: stateBatchHeader(batch, i+1, ownerSubject, ownerRevision, entry, commit), Data: entry.value}
 		if !commit && i > 0 {
 			if err := conn.PublishMsg(msg); err != nil {
 				return 0, fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
 			}
 			continue
 		}
-		reply, err := conn.RequestMsgWithContext(ctx, msg)
+		reply, err := request(msg)
 		if err != nil {
 			return 0, fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
 		}
@@ -115,6 +98,35 @@ func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubje
 		return sequence, nil
 	}
 	return 0, errors.New("empty state batch")
+}
+
+func stateBatchHeader(batch string, sequence int, ownerSubject string, ownerRevision uint64, entry batchEntry, commit bool) nats.Header {
+	header := nats.Header{}
+	header.Set(batchIDHeader, batch)
+	header.Set(batchSequenceHeader, strconv.Itoa(sequence))
+	header.Set(jetstream.ExpectedStreamHeader, stateStream)
+	header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
+	header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
+	if entry.last != nil {
+		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(*entry.last, 10))
+		header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
+	}
+	if entry.purgeTTL != 0 {
+		header.Set(kvOperationHeader, kvOperationPurge)
+		header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
+		header.Set(jetstream.MsgTTLHeader, entry.purgeTTL.String())
+	}
+	if entry.ttl != 0 {
+		header.Set(jetstream.MsgTTLHeader, entry.ttl.String())
+	}
+	if entry.witness != nil {
+		header.Set(witnessedSeqHeader, strconv.FormatUint(entry.witness.stored, 10))
+		header.Set(witnessedIdentityHeader, entry.witness.identity)
+	}
+	if commit {
+		header.Set(batchCommitHeader, "1")
+	}
+	return header
 }
 
 // createOwnerKey writes owner, a new owner key's value, to key's subject in envoy_fanout's stream,
@@ -138,15 +150,8 @@ func createOwnerKey(ctx context.Context, js jetstream.JetStream, key string, own
 		last  uint64
 	}{{checkpointKey, checkpoint, checkpointLast}, {key, owner, ownerLast}}
 	for i, entry := range entries {
-		header := nats.Header{}
-		header.Set(batchIDHeader, batch)
-		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
-		header.Set(jetstream.ExpectedStreamHeader, stateStream)
-		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(entry.last, 10))
 		commit := i == len(entries)-1
-		if commit {
-			header.Set(batchCommitHeader, "1")
-		}
+		header := stateBatchHeader(batch, i+1, "", 0, batchEntry{last: &entry.last}, commit)
 		reply, err := conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value})
 		if err != nil {
 			return 0, fmt.Errorf("send message %d of the batch %s that creates %s: %w", i+1, batch, key, bus.Reconnecting(err))

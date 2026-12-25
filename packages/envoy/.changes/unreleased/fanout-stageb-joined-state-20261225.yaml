@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Fan-out's wake lane uses the same applied pass-line visibility rule as its copy decisions,
+  with unknown or stale visibility routed privately. Queued checkpoint batches retain their
+  recovery-point heads and atomic context or wake purges without holding the progress lock
+  across a storage request. Ending an unread hold preserves any registration, writer or owed
+  rebuild-end metadata in the stored context value.
+time: 2026-12-25T00:00:00Z
+custom:
+  Issue: INFRA-8633

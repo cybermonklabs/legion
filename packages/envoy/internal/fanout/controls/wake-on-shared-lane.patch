@@ -1,0 +1,17 @@
+Control wake-on-shared-lane of fanout-v-ops-replay: every wake goes on the shared lane,
+notifications.legion.wake, which fan-out's grant refuses, so no project's lane holds it.
+It must fail TestNoWakeUsesTheSharedLane:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestNoWakeUsesTheSharedLane$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/wake.go
++++ b/packages/envoy/internal/fanout/scan/wake.go
+@@ -130,6 +130,8 @@
+ func (p *Partition) sendWake(ctx context.Context, session, project string, kind listenerwire.FanoutWakeKind, topic string, source protocol.Position) error {
+ 	visibility := p.core.VisibilityAt(project, p.clock.Now())
+-	subject, err := listenerwire.ProjectWakeSubject(project, visibility != native.ProjectVisibilityPublic)
++	// Control wake-on-shared-lane: every wake goes on the shared lane, notifications.legion.wake.
++	_ = visibility != native.ProjectVisibilityPublic
++	subject, err := bus.LegionWakeTopic, error(nil)
+ 	if err != nil {
+ 		return err
+ 	}

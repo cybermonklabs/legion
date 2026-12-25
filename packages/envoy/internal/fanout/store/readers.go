@@ -100,6 +100,7 @@ type reader struct {
 	// identity is the bucket stream's identity and from the sequence the last reset named.
 	identity string
 	from     uint64
+	maxAge   time.Duration
 	// at is the last stream sequence the reader took, from-1 before any, and delivered the consumer
 	// sequence of the last delivery it took since its last reset; again is whether the durable is
 	// to be reset before the next pull, checkAt when the stream is read again at the latest, and
@@ -120,11 +121,12 @@ type reader struct {
 }
 
 // readMessage is one value a reader took: its key, its body, whether it deletes or purges its key,
-// and its stream sequence and stored time.
+// whether it is a subject-delete marker the stream wrote, and its stream sequence and stored time.
 type readMessage struct {
 	key      string
 	data     []byte
 	removes  bool
+	marker   bool
 	seq      uint64
 	storedAt time.Time
 }
@@ -144,8 +146,10 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 	var consumer jetstream.Consumer
 	var statusErr, consumerErr error
 	var reads sync.WaitGroup
-	reads.Go(func() { status, statusErr = o.h.status(ctx, stream, "") })
-	reads.Go(func() { consumer, consumerErr = o.h.js.Consumer(ctx, stream, durable) })
+	opens, cancel := context.WithTimeout(ctx, OpenRequestWait)
+	defer cancel()
+	reads.Go(func() { status, statusErr = o.h.status(opens, stream, "") })
+	reads.Go(func() { consumer, consumerErr = o.h.js.Consumer(opens, stream, durable) })
 	reads.Wait()
 	if statusErr != nil {
 		return nil, fmt.Errorf("store: read %s's identity and last sequence: %w", bucket, statusErr)
@@ -165,7 +169,7 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 	}
 	r := &reader{
 		owner: o, bucket: bucket, stream: stream, durable: durable, consumer: consumer, take: take,
-		start: start, restarted: restarted, identity: status.ID, from: from, at: from - 1,
+		start: start, restarted: restarted, identity: status.ID, from: from, at: from - 1, maxAge: status.MaxAge,
 		checkAt: o.clock.Now().Add(bucketCheckEvery), stop: make(chan struct{}),
 	}
 	if err := r.reset(ctx, from); err != nil {
@@ -176,7 +180,7 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 
 // reset resets the durable to deliver from from on, its next delivery's consumer sequence 1.
 func (r *reader) reset(ctx context.Context, from uint64) error {
-	ctx, cancel := bounded(ctx, r.owner.h.js)
+	ctx, cancel := context.WithTimeout(ctx, OpenRequestWait)
 	defer cancel()
 	if _, err := r.owner.h.js.ResetConsumerToSequence(ctx, r.stream, r.durable, from); err != nil {
 		return fmt.Errorf("store: reset %s's reader durable %s to %d: %w", r.bucket, r.durable, from, err)
@@ -352,6 +356,7 @@ func (r *reader) deliver(msg jetstream.Msg) bool {
 		key:      strings.TrimPrefix(msg.Subject(), "$KV."+r.bucket+"."),
 		data:     msg.Data(),
 		removes:  msg.Headers().Get(kvOperationHeader) != "",
+		marker:   msg.Headers().Get(jetstream.MarkerReasonHeader) != "",
 		seq:      meta.Sequence.Stream,
 		storedAt: meta.Timestamp,
 	})
@@ -380,17 +385,28 @@ type Presence struct {
 // durable past the last presence it took after each pull of one delivery that ends with none
 // (reader.run), so a delivery lost on its way, which the durable never sends again, holds the check
 // up only until the pull after that reset.
+//
+// The reader also keeps, for each session of the partition, the stored time of the last write of
+// each of its presence keys whose last entry it took is a write, which Present weighs: a delete,
+// a purge or a subject-delete marker ends that key's presence. It keeps only what its own
+// deliveries showed, so an owner that has not yet taken a session's write counts the session as
+// having no presence, and a restore of the bucket, which reads every entry again from the first,
+// forgets each.
 type PresenceReader struct {
 	r          *reader
 	partitions uint32
+	maxAge     time.Duration
 
 	mu   sync.Mutex
 	read []Presence
 	// identity is the bucket stream's identity the reader reads and at the last stream sequence it
 	// took there, whatever its key; wait is the check under way's wait, nil while none waits.
-	identity string
-	at       uint64
-	wait     *tailWait
+	identity  string
+	at        uint64
+	wait      *tailWait
+	written   map[string]map[string]time.Time
+	keys      int
+	pruneFrom int
 
 	// applied is the reader's position as of the last Apply, and appliedTail whether CheckAbsence
 	// has applied the tail to its core; the arm's one goroutine alone reads and writes them.
@@ -440,13 +456,13 @@ func (o *Owner) ReadPresence(ctx context.Context, partitions uint32, durable str
 	if partitions == 0 || o.cfg.Partition >= partitions {
 		return nil, fmt.Errorf("store: partition %d is no partition of %d", o.cfg.Partition, partitions)
 	}
-	p := &PresenceReader{partitions: partitions}
+	p := &PresenceReader{partitions: partitions, written: map[string]map[string]time.Time{}, pruneFrom: presencePruneFrom}
 	whole := func(bus.StreamStatus, ReaderPosition) (uint64, error) { return 1, nil }
 	r, err := o.openReader(ctx, native.PresenceBucket, durable, recorded, whole, p.restart, p.take)
 	if err != nil {
 		return nil, err
 	}
-	p.r, p.identity, p.at = r, r.identity, r.from-1
+	p.r, p.identity, p.at, p.maxAge = r, r.identity, r.from-1, r.maxAge
 	p.applied = ReaderPosition{StreamID: r.identity, Seq: r.from - 1}
 	r.checkWaits = p.checkWaits
 	go r.run()
@@ -463,12 +479,15 @@ func (p *PresenceReader) checkWaits() bool {
 
 // restart takes the reader's reset to from under identity, after a restore seen while the owner
 // runs: a check of absence waiting for a sequence of the stream before it ends without weighing
-// anything. The presences read before it stay to be applied: the core keeps each session's later
-// time (protocol.Partition.Presence).
+// anything, and the writes the reader kept for Present are forgotten, since it reads the bucket
+// again from its first entry. The presences read before it stay to be applied: the core keeps
+// each session's later time (protocol.Partition.Presence).
 func (p *PresenceReader) restart(identity string, from uint64, _ bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.identity, p.at = identity, from-1
+	clear(p.written)
+	p.keys = 0
 	if w := p.wait; w != nil {
 		w.restarted = true
 		close(w.reached)
@@ -476,12 +495,14 @@ func (p *PresenceReader) restart(identity string, from uint64, _ bool) {
 	}
 }
 
-// take keeps m where it is a presence of a session of the reader's partition, and ends the wait
-// of a check whose last sequence m reaches.
+// take keeps m where it is a presence of a session of the reader's partition, keeps or forgets
+// its key's write for Present, and ends the wait of a check whose last sequence m reaches.
 func (p *PresenceReader) take(m readMessage) {
 	owner := p.r.owner
 	var presence *Presence
-	if sid, _, ok := strings.Cut(m.key, "."); ok && !m.removes && native.FanoutPartition(sid, p.partitions) == owner.cfg.Partition {
+	sid, _, ok := strings.Cut(m.key, ".")
+	mine := ok && native.FanoutPartition(sid, p.partitions) == owner.cfg.Partition
+	if mine && !m.removes && !m.marker {
 		decoded, err := native.DecodePresence(m.data)
 		switch {
 		case err != nil:
@@ -496,12 +517,70 @@ func (p *PresenceReader) take(m readMessage) {
 	if presence != nil {
 		p.read = append(p.read, *presence)
 	}
+	if mine {
+		p.keep(sid, m.key, presence != nil, m.storedAt)
+	}
 	p.at = m.seq
 	if w := p.wait; w != nil && p.at >= w.until {
 		close(w.reached)
 		p.wait = nil
 	}
 	p.mu.Unlock()
+}
+
+const presencePruneFrom = 1024
+
+func (p *PresenceReader) keep(sid, key string, write bool, at time.Time) {
+	keys := p.written[sid]
+	if !write {
+		if _, ok := keys[key]; ok {
+			delete(keys, key)
+			p.keys--
+			if len(keys) == 0 {
+				delete(p.written, sid)
+			}
+		}
+		return
+	}
+	if keys == nil {
+		keys = map[string]time.Time{}
+		p.written[sid] = keys
+	}
+	if _, ok := keys[key]; !ok {
+		p.keys++
+	}
+	keys[key] = at
+	if p.maxAge <= 0 || p.keys < p.pruneFrom {
+		return
+	}
+	for s, kept := range p.written {
+		for k, written := range kept {
+			if at.Sub(written) >= p.maxAge {
+				delete(kept, k)
+				p.keys--
+			}
+		}
+		if len(kept) == 0 {
+			delete(p.written, s)
+		}
+	}
+	p.pruneFrom = max(2*p.keys, presencePruneFrom)
+}
+
+// Present reports whether session sid has presence at now, by the rule fan-out's hold gauges
+// apply: the last entry the reader took of one of the session's presence keys is a write, not a
+// delete, a purge or a subject-delete marker, and less than envoy_presence's age limit, as the
+// owner read it at its activation, has passed between that write's stored time and now; a bucket
+// with no age limit keeps a write until its key's next entry. It is safe from any goroutine.
+func (p *PresenceReader) Present(sid string, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, at := range p.written[sid] {
+		if p.maxAge <= 0 || now.Sub(at) < p.maxAge {
+			return true
+		}
+	}
+	return false
 }
 
 // Stop stops the reader; the owner's stop stops it too.

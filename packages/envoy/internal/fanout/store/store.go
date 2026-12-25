@@ -113,8 +113,9 @@
 // A message on a head subject is a record only when its Nats-Stream-Source names the bucket's
 // stream through an epoch's consumer and the head key it came from; a delete or purge marker is
 // none. The epoch a head belongs to is the one whose consumer its header names, and the owner
-// knows each epoch up to the one its configuration gives it, 0 read as the first: a head of an
-// epoch it does not know holds its source. A context's scope, read_only and projects come from
+// knows each epoch up to the one catch-up's rule gives it at its activation (ReadContextEpoch), 0
+// read as the first; an unknown epoch makes the adapter reread the rule and holds only the head's
+// session until the epoch is known. A context's scope, read_only and projects come from
 // its authority parts, which carry no approve-only flag, since the context id hashes none, so a
 // context's scope is never approve-only. The state the owner keeps of a context in envoy_fanout
 // (ContextStateValue) holds its topics by digest and its authority by the count of its parts,
@@ -154,15 +155,45 @@
 // fails for any cause, its answer lost to a writer hold among them, and a control record the stream
 // answers as a wrong last sequence stop the owner only once a read of its condition, the owner key
 // or the copy fence, at its stream's leader finds another writer's record there
-// (ErrWriteUnavailable).
+// (ErrWriteUnavailable). A fence refresh's store or read whose outcome is unknown, with no answer,
+// lost with its connection or answered by no stream, is no refusal (R8) and stops nothing: the
+// refresh reads the fence again after a retry interval with its locks let go
+// (Owner.RefreshFences).
 //
 // # The expect-empty guard
 //
 // Each write that expects its subject to hold nothing, the owner key's create, a nonce key's
 // create and each fence's first install, goes through bus.CreateIfAbsent, and each leader read
 // whose "no message" answer starts such a write, the term marker's and the validation record's tip
-// reads, goes on to the guard's reads (readLast): a record the stream's leader lists and cannot
-// read writes nothing, answers ErrKeyUnavailable, and is counted on Config.Unreadable.
+// reads, goes on to the guard's reads (readLast). A fence-version read makes the same absence check
+// (currentVersion). A record the stream's leader lists and cannot read writes nothing, answers
+// ErrKeyUnavailable, and is counted on Config.Unreadable.
+//
+// # Request waits
+//
+// Each request a replica's contenders, owners, arms and router send on its storage connection
+// waits for its answer a bound of its class, never a library default: a request the stream's
+// leader drops, as an old leader does at a leader change and a stream with no leader does, then
+// costs that bound, and the retry its caller makes lands within R5's 15 s resume. A takeover's
+// writes, each attempt of the owner-key write, the activation's and every owner-key write after it,
+// each fence install and each validation record, wait 1 s each, attempted again within the
+// takeover's attempts; an owner-key write with no answer, which may have stored, is decided by a
+// read of the key at envoy_fanout's leader. A refusal while another write of the subject is still
+// being applied (JetStream 10164, server/jetstream_batching.go in nats-server v2.15.4) proves no
+// other value, unlike a moved subject's 10071, so the writer waits a retry interval and reads and
+// writes again within that second. The requests that open an activation's handles wait
+// OpenRequestWait, and each arm opens the liveness bucket so at each round until one open succeeds.
+// A copy or term marker waits 2 s, at least ten times the copy write's acknowledgement p99.9 that
+// the deciding run measures at ten times the load, which must stay at or under 200 ms for that wait
+// to stand: the partition's loop holds every later copy behind it, and a refused copy is stored
+// again at the retry interval under the same copy id. A nonce key's create waits 2 s, and only the
+// copy that needs the key waits on it. Each request of a state batch, its first message and its
+// commit, waits 2 s: Owner.Run's commit, a drain's commit step and the fence refreshes wait on it,
+// and maxAttempts batches with no answer take 10 s before the commit answers ErrWriteUnavailable.
+// Each read of a stream's deleted list waits 2 s, every other request of the replica's storage
+// client (StorageClient) and pinned client and each read of the expect-empty guard waits
+// StorageRequestWait, and each request on a liveness key, both drains' among them, waits
+// LivenessRequestWait.
 package store
 
 import (
@@ -173,6 +204,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -278,15 +310,27 @@ var (
 	// a read of the key at its stream's leader finds another owner's renewal there, or none, the key
 	// having aged out: another replica may be taking the partition over.
 	ErrLivenessLost = errors.New("store: the liveness key no longer holds the owner's renewal")
+	// ErrAbandoned is the stop of an owner whose arm's loop ended with an error that stopped
+	// nothing (Owner.Abandon): nothing runs the partition after it, so the owner renews its liveness
+	// no more, and another replica takes the partition once the key ages out.
+	ErrAbandoned = errors.New("store: the owner's loop ended")
 )
 
 // ErrUndecided is wrapped by the error of a read whose answer decides nothing, so the caller reads
-// again: a "no message" answer where a bound the owner holds proves a message there, and a read
-// that a conditional write refused or could not witness. At nats-server v2.15.4 a deposed stream
-// leader answers leader reads with its older committed prefix for 10 to 20 seconds after it loses
-// quorum, and the server answers "no message" for any error loading a message, not only for an
-// absent one (jsMsgGetRequest, server/jetstream_api.go; getDirectRequest, server/stream.go).
+// again: a next read that returned no message (ReadNoMessage) where a bound the owner holds proves
+// a message there, and a read that a conditional write refused or could not witness. At
+// nats-server v2.15.4 a deposed stream leader answers leader reads with its older committed prefix
+// for 10 to 20 seconds after it loses quorum, and the server answers "no message" for any error
+// loading a message, not only for an absent one (jsMsgGetRequest, server/jetstream_api.go;
+// getDirectRequest, server/stream.go).
 var ErrUndecided = errors.New("store: the read decides nothing yet")
+
+// ReadNoMessage reports whether err is that of a next read (bus.Client.NextBySubject) that returned
+// no message: the leader's "no message", or a message the leader shows on the filter and cannot read
+// (bus.ErrUnreadableSubject).
+func ReadNoMessage(err error) bool {
+	return errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject)
+}
 
 // DamagedError names damage the owner stopped at, by its Kind. DamageRecord is a record that the
 // stream stores and no read returns: a delivery past it proves it committed, and two reads of it by
@@ -329,8 +373,8 @@ var ErrWriteUnavailable = errors.New("store: a conditional write failed while it
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
 // ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused, ErrRestored,
-// ErrDamaged, ErrLeftByAge, ErrUnanswered or ErrLivenessLost, and Err what failed; errors.Is
-// matches either.
+// ErrDamaged, ErrLeftByAge, ErrUnanswered, ErrLivenessLost or ErrAbandoned, and Err what failed;
+// errors.Is matches either.
 type StopError struct {
 	Partition uint32
 	Term      uint64
@@ -356,8 +400,16 @@ func LivenessKey(partition uint32) string { return listenerwire.PartitionToken(p
 // so the key's length does not grow with the session id's.
 func WakeKey(partition uint32, sid string) string {
 	sum := sha256.Sum256([]byte(sid))
-	return "wake." + listenerwire.PartitionToken(partition) + "." + hex.EncodeToString(sum[:])
+	return WakePrefix(partition) + hex.EncodeToString(sum[:])
 }
+
+// WakePrefix is the start of each of partition's wake keys (WakeKey), which an owner's takeover
+// reads with the partition's other state keys.
+func WakePrefix(partition uint32) string {
+	return "wake." + listenerwire.PartitionToken(partition) + "."
+}
+
+const wakeMarkerTTL = time.Second
 
 // slotName is partition as a message names it.
 func slotName(partition uint32) string {

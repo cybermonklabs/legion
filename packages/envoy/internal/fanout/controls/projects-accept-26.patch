@@ -1,0 +1,16 @@
+Control projects-accept-26 of fanout-v-common: startup accepts more projects than one session's
+wake key holds, although its authority writer can represent them.
+It must fail the 26-project row of TestStartupRefusesEachMalformedSettingByName:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestStartupRefusesEachMalformedSettingByName$/^ENVOY_FANOUT_PROJECTS=P1,P2,P3,P4,P5,P6,P7,P8,P9,P10,P11,P12,P13,P14,P15,P16,P17,P18,P19,P20,P21,P22,P23,P24,P25,P26$' ./cmd/fanout/
+
+--- a/packages/envoy/internal/fanout/service/settings.go
++++ b/packages/envoy/internal/fanout/service/settings.go
+@@ -332,7 +332,7 @@ func readProjects(set map[string]string) ([]string, error) {
+ 	if err := store.CheckAuthorityProjects(projects); err != nil {
+ 		return nil, fmt.Errorf("invalid %s: %w", ProjectsSetting, err)
+ 	}
+-	if len(projects) > listenerwire.FanoutWakeProjectsMax {
++	if len(projects) > listenerwire.CatchupAuthorityProjectsMax {
+ 		return nil, fmt.Errorf("invalid %s: it names %d projects, above the %d one session's wake key holds; the wake key's row of envoy_fanout's storage must grow first",
+ 			ProjectsSetting, len(projects), listenerwire.FanoutWakeProjectsMax)
+ 	}

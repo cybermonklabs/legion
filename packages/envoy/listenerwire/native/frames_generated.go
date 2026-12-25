@@ -98,6 +98,12 @@ const (
 	RoleCopyMsgIDPrefix = "role-copy:"
 )
 
+// The fan-out series that catch-up's alert rules read.
+const (
+	FanoutHoldSecondsSeries   = "envoy_fanout_hold_seconds"
+	FanoutHoldOldestAgeSeries = "envoy_fanout_hold_oldest_age_seconds"
+)
+
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
 const SessionContextsSeparator = ","

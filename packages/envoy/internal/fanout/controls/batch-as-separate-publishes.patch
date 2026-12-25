@@ -6,22 +6,13 @@ It must fail TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt:
 
 --- a/packages/envoy/internal/fanout/store/batch.go
 +++ b/packages/envoy/internal/fanout/store/batch.go
-@@ -70,8 +70,6 @@
- 		for key, values := range entry.header {
- 			header[key] = values
- 		}
--		header.Set(batchIDHeader, batch)
--		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
- 		header.Set(jetstream.ExpectedStreamHeader, stateStream)
- 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
- 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
-@@ -85,9 +83,6 @@
- 			header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
- 			header.Set(jetstream.MsgTTLHeader, entry.purgeTTL.String())
- 		}
--		if commit {
--			header.Set(batchCommitHeader, "1")
--		}
- 		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value}
+@@ -69,6 +69,9 @@
+ 	for i, entry := range entries {
+ 		commit := i == len(entries)-1
+ 		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: stateBatchHeader(batch, i+1, ownerSubject, ownerRevision, entry, commit), Data: entry.value}
++		msg.Header.Del(batchIDHeader) // Control batch-as-separate-publishes: each message is a publish of its own, with no batch headers.
++		msg.Header.Del(batchSequenceHeader)
++		msg.Header.Del(batchCommitHeader)
  		if !commit && i > 0 {
  			if err := conn.PublishMsg(msg); err != nil {
+ 				return 0, fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))

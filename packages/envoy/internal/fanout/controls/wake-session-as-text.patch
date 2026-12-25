@@ -1,0 +1,30 @@
+Control wake-session-as-text of fanout-v-ops-replay: both codecs take a wake key's session as any
+non-empty text with no control character, not a session id of the native path.
+It must fail TestAFanoutWakeRefusesASessionIDThatIsNotOne and its case in envoy-fanout.test.ts:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 60s -run '^TestAFanoutWakeRefusesASessionIDThatIsNotOne$' ./listenerwire/
+  bun --cwd packages/contracts test src/envoy-fanout.test.ts -t "a FanoutWake refuses a session id that is not one"
+
+--- a/packages/contracts/src/envoy-fanout.ts
++++ b/packages/contracts/src/envoy-fanout.ts
+@@ -1112,7 +1112,8 @@ function decodeValue(what: string, type: FanoutFieldType, raw: string): unknown
+     case "stream_id":
+       return text(isStreamId, "a stream identity");
+     case "session":
+-      return text(isNativeSessionId, "a session id of the native path");
++      // Control wake-session-as-text: a session is any non-empty text with no control character.
++      return text((t) => t !== "" && !hasControlCharacter(t), "a session id of the native path");
+     case "text":
+       return text(
+         (t) =>
+--- a/packages/envoy/listenerwire/fanout.go
++++ b/packages/envoy/listenerwire/fanout.go
+@@ -237,7 +237,8 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
+ 	case fanoutStreamID:
+ 		return "a stream identity", native.ValidStreamID(text)
+ 	case fanoutSession:
+-		return "a session id of the native path", native.ValidNativeSessionID(text)
++		// Control wake-session-as-text: a session is any non-empty text with no control character.
++		return "a session id of the native path", text != "" && len(text) <= native.NativeSessionIDMaxBytes && !strings.ContainsFunc(text, unicode.IsControl)
+ 	case fanoutText:
+ 		return fmt.Sprintf("non-empty text of at most %d bytes with no control character", field.maxBytes),
+ 			text != "" && len(text) <= field.maxBytes && !strings.ContainsFunc(text, unicode.IsControl)

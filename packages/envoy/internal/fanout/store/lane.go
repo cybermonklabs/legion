@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 )
@@ -24,15 +26,21 @@ func (l LaneBlocks) ReadLaneBlock(ctx context.Context, seq uint64) ([]byte, erro
 
 // withBlock is src, a source stored under a writer's lane subject (protocol.OnWriterLane), with the
 // header block l reads again by its sequence (Source.HeaderBlock), which the core judges it on,
-// never on nats.go's decoded Header alone. Where the stream answers that it holds no message there,
-// src has no block, so the core copies it nowhere, as a source retention removed. Any other failed
-// or refused read is its error.
+// never on nats.go's decoded Header alone. Where the stream no longer holds a message there, which
+// a "no message" shows only where the source's sequence is below the stream's first one or on its
+// deleted list (seqGone), src has no block, so the core copies it nowhere, as a source retention
+// removed; a "no message" at any other sequence decides nothing (ErrUndecided). Any other failed or
+// refused read is its error.
 func (l LaneBlocks) withBlock(ctx context.Context, src protocol.Source) (protocol.Source, error) {
 	block, err := l.ReadLaneBlock(ctx, src.Seq)
-	switch {
-	case errors.Is(err, bus.ErrNoMessage):
+	if errors.Is(err, bus.ErrNoMessage) {
+		var js jetstream.JetStream
+		if js, err = jetstream.New(l.Client.Connection()); err == nil {
+			err = seqGone(ctx, js, bus.Stream, src.Seq)
+		}
 		block = nil
-	case err != nil:
+	}
+	if err != nil {
 		return protocol.Source{}, err
 	}
 	src.HeaderBlock = block

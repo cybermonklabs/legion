@@ -6,7 +6,7 @@ It must fail TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness i
 
 --- a/packages/envoy/internal/fanout/scan/state.go
 +++ b/packages/envoy/internal/fanout/scan/state.go
-@@ -113,7 +113,8 @@
+@@ -118,7 +118,8 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
  		if err != nil {
  			return protocol.State{}, saved{}, err
  		}
@@ -15,4 +15,4 @@ It must fail TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness i
 +		_ = value
  		kept.authority[project] = encoded
  	}
- 	return state, kept, nil
+ 	owed := make(map[string]listenerwire.FanoutWake, len(wakeKeys))

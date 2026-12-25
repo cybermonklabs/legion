@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Each fan-out read of the next message whose stream's leader lists a message it cannot load is now
+  counted on envoy_unreadable_subject_total{stream, writer="fanout"}: the backfill's, the takeover's
+  and the fence cleanup's reads, the lead's oldest copy, the rebuild's step, the recovery's
+  newest-copy walk, the retirement read back, the scan's hold-drain, owed and stored-time reads and
+  the routed owner's read. Each still reads again at its own interval.
+time: 2026-12-25T15:31:00Z
+custom:
+  Issue: INFRA-8633

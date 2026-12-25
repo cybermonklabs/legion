@@ -1,0 +1,14 @@
+Control copied-through-listed-count: the barrier counts only checkpoints that direct gets return,
+so an absent partition checkpoint does not prevent a yes answer.
+It must fail TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored$' ./fanoutread/
+
+--- a/packages/envoy/fanoutread/read.go
++++ b/packages/envoy/fanoutread/read.go
+@@ -130,6 +130,5 @@
+ 		entry := Checkpoint{Slot: listenerwire.PartitionToken(slot)}
+ 		if !checkpointMessage(msg, subject) {
+-			notYet("checkpoint " + subject + " is absent or unreadable")
+ 			answer.Checkpoints = append(answer.Checkpoints, entry)
+ 			continue
+ 		}

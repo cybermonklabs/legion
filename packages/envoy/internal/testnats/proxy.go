@@ -347,7 +347,7 @@ func (p *Proxy) answers(subject, contains string, l *LostAnswers) *LostAnswers {
 	if l.n == 0 {
 		close(l.lost)
 	}
-	p.matchAnswers(subject, contains, l)
+	l.matcher = p.matchAnswers(subject, contains, l)
 	return l
 }
 
@@ -370,17 +370,22 @@ func (p *Proxy) awaitAnswer(answer *Withheld) {
 }
 
 type LostAnswers struct {
-	proxy *Proxy
-	lost  chan struct{}
-	n     int
-	late  time.Duration
-	slow  bool
+	proxy   *Proxy
+	matcher *Withheld
+	lost    chan struct{}
+	n       int
+	late    time.Duration
+	slow    bool
 
 	mu                      sync.Mutex
 	left, dropped, requests int
 }
 
 func (l *LostAnswers) Lost() <-chan struct{} { return l.lost }
+
+// Stop takes no request after it: each request taken before it keeps its answer's fate, and each
+// one sent after it is answered.
+func (l *LostAnswers) Stop() { l.proxy.stopWithholding(l.matcher) }
 
 func (l *LostAnswers) Requests() int {
 	l.mu.Lock()

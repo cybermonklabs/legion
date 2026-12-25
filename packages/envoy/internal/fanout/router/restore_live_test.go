@@ -48,8 +48,9 @@ func reconnect(t *testing.T, ops fanouttest.Operators, conn *natsgo.Conn, proxy 
 // the delivery of s4, which it routed and had not committed before the restore: held as the
 // replaced stream's it would keep every later delivery unacknowledged, so the recreated durable's
 // acknowledgement floor reaches the restored stream's last source once the router commits it.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
-	w := startWorld(t, 2, fanouttest.Options{})
+	w := startWorld(t, 2, snapshotWorld)
 	ctx, cancel := context.WithTimeout(testnats.Context(t), 45*time.Second)
 	defer cancel()
 	cfg := w.config("replica-a")
@@ -169,8 +170,9 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 // A restore of envoy_fanout to a snapshot from before the router's activation takes the router's
 // owner key back, so the router stops at its next step after its writer hold, routing nothing
 // more, as a partition's owner stops at such a restore (store.Owner.HoldsOwnerKey).
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, snapshotWorld)
 	ctx, cancel := context.WithTimeout(testnats.Context(t), 45*time.Second)
 	defer cancel()
 	cfg := w.config("replica-a")

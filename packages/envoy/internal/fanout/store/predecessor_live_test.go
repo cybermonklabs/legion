@@ -335,6 +335,8 @@ func TestAnExpiredUnconfirmedDuplicateIsRepublishedBeforeSettlement(t *testing.T
 	}
 }
 
+// A mailbox restored from a snapshot starts below the tip its restore discarded. It keeps its
+// stores on disk: its claim rests on a snapshot and restore.
 func TestARestoredMailboxStartsBelowItsDiscardedTip(t *testing.T) {
 	r := startRestoreRig(t)
 	a, conn, proxy := r.acquireReconnecting(t, 0, config(0, holderA))
@@ -571,6 +573,7 @@ func TestATermMarkerWhoseAnswerIsLostIsReadBackNotStoredAgain(t *testing.T) {
 // ENVOY_MAILBOXES is restored from a snapshot that holds it, under another identity, and A recovers
 // in place. A's write then comes after a second term marker, under the new identity, that expects
 // the first and names it.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAnUnansweredTermMarkerIsNoTipUnderARestoredMailboxIdentity(t *testing.T) {
 	r := startRestoreRig(t)
 	a, conn, proxy := r.acquireReconnecting(t, 0, config(0, holderA))

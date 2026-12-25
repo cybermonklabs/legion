@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -39,6 +41,20 @@ const (
 type VisibilityReader interface {
 	Visibility(ctx context.Context, project string) (protocol.ProjectVisibility, error)
 }
+
+const (
+	visibilityNotReadyCode = "VISIBILITY_NOT_READY"
+	visibilityNotReadyWait = 2 * time.Second
+)
+
+type visibilityNotReady struct {
+	wait time.Duration
+	err  error
+}
+
+func (e *visibilityNotReady) Error() string { return e.err.Error() }
+
+func (e *visibilityNotReady) Unwrap() error { return e.err }
 
 // DispatchVisibility reads each project's visibility from Dispatch's project record
 // (VisibilityReader): Dispatch's membership answer, GET /api/v1/projects/{key}/membership
@@ -74,7 +90,10 @@ type membershipAnswer struct {
 // body is at most dispatchAnswerMaxBytes and decodes as a membership answer for that project that
 // names a visibility. public is public unless its switch to private is closing; a closing project,
 // private and any other word are private, since a reader that does not know a visibility takes it
-// as private. Every other outcome is its error.
+// as private. A 503 VISIBILITY_NOT_READY with a Retry-After, which a starting Dispatch answers
+// while it has not raised every project's visibility revision, states no visibility: it is an error
+// that carries that wait, after which partition 0's authority pass reads the project again within
+// its own time (AuthorityWriter). Every other outcome is its error.
 func (d *DispatchVisibility) Visibility(ctx context.Context, project string) (protocol.ProjectVisibility, error) {
 	bearer, err := d.account.Read()
 	if err != nil {
@@ -99,7 +118,16 @@ func (d *DispatchVisibility) Visibility(ctx context.Context, project string) (pr
 		if len(excerpt) > dispatchErrorExcerpt {
 			excerpt = excerpt[:dispatchErrorExcerpt]
 		}
-		return protocol.ProjectVisibility{}, fmt.Errorf("Dispatch answered %d: %s", response.StatusCode, excerpt)
+		refused := fmt.Errorf("Dispatch answered %d: %s", response.StatusCode, excerpt)
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if response.StatusCode == http.StatusServiceUnavailable && json.Unmarshal(body, &refusal) == nil && refusal.Code == visibilityNotReadyCode {
+			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
+				return protocol.ProjectVisibility{}, &visibilityNotReady{wait: wait, err: refused}
+			}
+		}
+		return protocol.ProjectVisibility{}, refused
 	}
 	if len(body) > dispatchAnswerMaxBytes {
 		return protocol.ProjectVisibility{}, fmt.Errorf("Dispatch's answer is longer than %d bytes", dispatchAnswerMaxBytes)
@@ -239,12 +267,12 @@ func (a *AuthorityWriter) readLines(ctx context.Context, c *chainReader) error {
 	if len(wanted) == 0 {
 		return nil
 	}
-	last, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
+	last, found, err := newestOrNone(ctx, a.owner.h.client, a.owner.h.api.Unreadable, bus.Stream, native.AuthorityPassSubject)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return nil
 	case err != nil:
 		return fmt.Errorf("read the last message on %s: %w", native.AuthorityPassSubject, err)
+	case !found:
+		return nil
 	}
 	newest, err := newestPassFrom(ctx, c, last)
 	if err != nil || newest == nil {
@@ -325,8 +353,8 @@ func AuthorityKey(partition uint32, project string) string {
 }
 
 func (o *Owner) storeFloors(ctx context.Context, floors map[string]floor) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.writes.Lock()
+	defer o.writes.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
 		return stop
 	}
@@ -337,11 +365,11 @@ func (o *Owner) storeFloors(ctx context.Context, floors map[string]floor) error 
 	for _, project := range slices.Sorted(maps.Keys(floors)) {
 		key := AuthorityKey(o.cfg.Partition, project)
 		state := listenerwire.FanoutAuthorityState{Project: project, Keys: []string{}}
-		msg, err := o.h.client.LastBySubject(ctx, stateStream, stateSubject(key))
+		msg, found, err := newestOrNone(ctx, o.h.client, o.h.api.Unreadable, stateStream, stateSubject(key))
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
 		case err != nil:
 			return fmt.Errorf("read %s: %w", key, err)
+		case !found:
 		case nats.Header(msg.Header).Get(kvOperationHeader) == "":
 			if state, err = listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState](msg.Data); err != nil {
 				return fmt.Errorf("%s at %d: %w", key, msg.Sequence, err)
@@ -357,6 +385,8 @@ func (o *Owner) storeFloors(ctx context.Context, floors map[string]floor) error 
 	if err := o.commitOwnedLocked(ctx, "store partition 0's visibility floors", entries); err != nil {
 		return err
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if o.floors == nil {
 		o.floors = map[string]floor{}
 	}

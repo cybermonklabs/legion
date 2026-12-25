@@ -355,17 +355,18 @@ func readFrom(seq uint64, filter string) string {
 	return fmt.Sprintf(`{"seq":%d,"next_by_subj":"%s`, seq, filter)
 }
 
-// requireUnanswered fails the test unless each of two resumptions of b is its error, each after a
-// read that noMessage answered, and mailbox holds nothing.
-func (w *world) requireUnanswered(t *testing.T, b *store.Backfill, noMessage *testnats.ReplacedAnswers, what, mailbox string) {
+// requireUnanswered fails the test unless each of two resumptions of b is its error, each after
+// sends reads that noMessage answered, and mailbox holds nothing. A next read
+// (bus.Client.NextBySubject) the leader shows a message for is sent twice, a get by sequence once.
+func (w *world) requireUnanswered(t *testing.T, b *store.Backfill, noMessage *testnats.ReplacedAnswers, sends int, what, mailbox string) {
 	t.Helper()
 	for range 2 {
 		if result, err := b.Resume(testnats.Context(t)); err == nil {
 			t.Fatalf("%s: the backfill's resumption answered %+v, want its error, its step to be taken again", what, result)
 		}
 	}
-	if n := noMessage.Requests(); n != 2 {
-		t.Fatalf("%s: the no-message answers met %d reads, want one for each resumption", what, n)
+	if n := noMessage.Requests(); n != 2*sends {
+		t.Fatalf("%s: the no-message answers met %d reads, want %d for each resumption", what, n, sends)
 	}
 	w.requireBackfillLog(t, mailbox)
 }
@@ -396,7 +397,7 @@ func TestNoMessageForTheFirstMessageIsTheBackfillsErrorAndItsStepIsTakenAgain(t 
 	mailbox := mailboxOf(t, sid(0), ctx)
 
 	noMessage := proxy.NoMessageAnswers(t, notificationsGet, readFrom(first, `\u003e"`), testnats.UntilReleased)
-	w.requireUnanswered(t, b, noMessage, "with the read of the first message answering no message", mailbox)
+	w.requireUnanswered(t, b, noMessage, 2, "with the read of the first message answering no message", mailbox)
 	noMessage.Release()
 	result, err := b.Resume(testnats.Context(t))
 	if err != nil || result.Pending != nil {
@@ -439,10 +440,10 @@ func TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut(t *tes
 	mailbox := mailboxOf(t, sid(0), ctx)
 
 	sources := proxy.NoMessageAnswers(t, notificationsGet, readFrom(s2+1, ""), testnats.UntilReleased)
-	w.requireUnanswered(t, b, sources, "with the read of the message after s2 answering no message", mailbox)
+	w.requireUnanswered(t, b, sources, 2, "with the read of the message after s2 answering no message", mailbox)
 	sources.Release()
 	authority := proxy.NoMessageAnswers(t, notificationsGet, fmt.Sprintf(`{"seq":%d}`, named), testnats.UntilReleased)
-	w.requireUnanswered(t, b, authority, "with the get of the record the index names answering no message", mailbox)
+	w.requireUnanswered(t, b, authority, 1, "with the get of the record the index names answering no message", mailbox)
 	authority.Release()
 	if result, err := b.Resume(testnats.Context(t)); err != nil || result.Pending != nil {
 		t.Fatalf("the backfill's resumption once every read is answered = %+v, %v; want the writes it owes", result, err)
@@ -525,7 +526,7 @@ func TestABackfillsNamedRecordIsAgedOutOnlyPastTheAgeAndTheSkewBound(t *testing.
 	defer unanswered.Release()
 
 	fake.Set(index.StoredAt.Add(protocol.RetentionAge + contracts.ClockSkewBound - time.Minute))
-	w.requireUnanswered(t, b, unanswered, "a minute inside the bound after the index", mailbox)
+	w.requireUnanswered(t, b, unanswered, 1, "a minute inside the bound after the index", mailbox)
 	fake.Set(index.StoredAt.Add(protocol.RetentionAge + contracts.ClockSkewBound + time.Minute))
 	result, err := b.Resume(testnats.Context(t))
 	if err != nil || result.Pending != nil {

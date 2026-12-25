@@ -59,8 +59,10 @@ func restoreSenderNoticeMailboxes(t *testing.T, w *world, snap testnats.StreamSn
 	}
 }
 
+// A scan arm refuses malformed sender notices and passes their sources, across a restore of
+// ENVOY_MAILBOXES. It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources(t *testing.T) {
-	w := startWorld(t, 2, fanouttest.Options{})
+	w := startWorld(t, 2, snapshotWorld)
 	sender := w.sessionIn(t, "ses_notice", 1)
 	other := w.sessionIn(t, "ses_other", 0)
 	longest := strings.Repeat("s", native.NativeSessionIDMaxBytes)

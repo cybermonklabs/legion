@@ -9,9 +9,12 @@ import {
   FANOUT_LIMITS,
   FANOUT_LIVENESS_MAX_BYTES,
   FANOUT_MARKER_KINDS,
+  FANOUT_MAX_PARTITIONS,
   FANOUT_NONCE_MAX_BYTES,
   FANOUT_OWNER_MAX_BYTES,
   FANOUT_SHAPES,
+  FANOUT_STANDING_MARK_OLDEST_AGE_SERIES,
+  FANOUT_STANDING_MARKS_SERIES,
   FANOUT_WAKE_MAX_BYTES,
   FANOUT_WIRE_TYPES,
   type FanoutClosedListName,
@@ -177,6 +180,7 @@ function renderFieldType(type: FanoutFieldType): string {
   switch (type.of) {
     case "seq":
       parts.push(`min: ${type.min}`);
+      if (type.max !== undefined) parts.push(`max: ${type.max}`);
       break;
     case "text":
       parts.push(`maxBytes: ${type.maxBytes}`);
@@ -324,6 +328,10 @@ ${Object.entries(LIMIT_NAMES)
   .join("\n")}
 )
 
+// FanoutMaxPartitions is the largest partition count fan-out runs and its readiness and checkpoints
+// name. Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = ${FANOUT_MAX_PARTITIONS}
+
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
 // it, whose comments give each derivation; fanout_live_test.go measures each. Each counts the
 // record's own fields. FanoutContextStateMaxBytes holds topic digests, never a topic's text, and
@@ -345,6 +353,14 @@ const (
 // fanoutread.CopiedThrough reads beside fan-out: 1, the first that ships, and each later change of
 // the codec raises it by one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
 const FanoutCheckpointCodecVersion = ${FANOUT_CHECKPOINT_CODEC_VERSION}
+
+// The standing-mark series each replica exports from its standing-mark reader: the count of
+// standing marks, and now less the oldest marked_at. Generated from FANOUT_STANDING_MARKS_SERIES and
+// FANOUT_STANDING_MARK_OLDEST_AGE_SERIES.
+const (
+	FanoutStandingMarksSeries         = ${JSON.stringify(FANOUT_STANDING_MARKS_SERIES)}
+	FanoutStandingMarkOldestAgeSeries = ${JSON.stringify(FANOUT_STANDING_MARK_OLDEST_AGE_SERIES)}
+)
 
 ${renderWakeReport()}
 

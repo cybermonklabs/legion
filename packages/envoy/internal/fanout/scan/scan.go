@@ -71,10 +71,14 @@
 // digest, and reads its scope and texts again from the bucket. The epoch of the bucket's source the
 // adapter knows is the one ENVOY_NOTIFICATIONS' source names, by catch-up's rule
 // (store.ReadContextEpoch), which the owner reads at its activation and again at each recovery in
-// place. A registration the core would apply with no position is confirmed first; a confirmation
-// the head key does not settle yet holds its source, and the partition with it, until it is
-// stored, since it is no head the resolver cannot resolve. A head of a session of the partition
-// whose reads the bucket does not answer yet holds its session (below), not the partition.
+// place, and its adapter again for a head of an epoch it does not know. A registration the core
+// would apply with no position is confirmed first; a confirmation the head key does not settle yet
+// holds its source, and the partition with it, until it is stored, since it is no head the
+// resolver cannot resolve. A head of a session of the partition whose reads the bucket does not
+// answer yet holds its session (below), not the partition. Where the core holds no state of its
+// context and the owner cannot read the head's value either, as for a head of an epoch catch-up's
+// rule does not give even when read again, the context's value is held, unread: it holds the hold
+// position alone (listenerwire.FanoutContextState), and is written only while it carries one.
 //
 // # Session holds
 //
@@ -115,6 +119,11 @@
 // window holds Config.Batch sources above the checkpoint, where it passes it, calls
 // Config.BatchBoundReached with the session, and the session stays pending; a mark's source the
 // checkpoint has passed already holds nothing. The view is not stored.
+//
+// Each turn of an owner ends by publishing the sessions it holds, each hold's start, position and
+// that position's stored time (Partition.HeldSessions), which it reads from ENVOY_NOTIFICATIONS
+// each time the position moves; the replica's hold gauges read that publication and the presence
+// readers' (Arm.HeldSessions), from the scrape's goroutine, and never the owner's own state.
 //
 // # The retire route
 //
@@ -279,6 +288,10 @@ type Config struct {
 	// owner's rebuild has waited for its restore boundary, on the owner's clock, 0 once it is read
 	// (Partition.BoundaryWait). nil exports nothing.
 	BoundaryWait *metrics.FixedGauge
+	// WakesRefused is the replica's envoy_fanout_wakes_refused_total, which counts each wake
+	// ENVOY_NOTIFICATIONS refuses: for room, for no stream capturing its lane, or for any other
+	// cause; nil counts nothing.
+	WakesRefused *metrics.Counter
 	// BeforePull, which only a test sets, runs before each pull of an owner's durable, which goes
 	// out once it answers nil: a test holds the owner's pulls back with it.
 	BeforePull func(ctx context.Context) error
@@ -299,8 +312,11 @@ type Config struct {
 	// checkpoint pass before EndPending, once for each pending view; nil does nothing.
 	BatchBoundReached func(sid string)
 	// LagReadEvery is how often each owner reads its partition's oldest owed source again after its
-	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery.
+	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery, on LagClock.
 	LagReadEvery time.Duration
+	// LagClock is the clock the timer of each owner's lag read runs on, which a test moves by hand;
+	// nil is Clock.
+	LagClock clock.Clock
 	// OnDecided, which only the benchmark's program and tests set, takes each source an owner's
 	// core decides, on the owner's goroutine, so it returns at once; nil takes none.
 	OnDecided func(Decision)
@@ -535,6 +551,24 @@ func (a *Arm) TakeWindowMaxAboveCheckpoint() map[uint32]int {
 	return taken
 }
 
+// HeldSessions are the sessions held by each partition the arm runs now, as each owner published
+// them (Partition.HeldSessions), each with whether it has presence at now by the owner's presence
+// reader (store.PresenceReader.Present). A partition the arm no longer runs, lost or released,
+// gives none. It reads nothing of an owner but what the owner published, so it is safe from any
+// goroutine.
+func (a *Arm) HeldSessions(now time.Time) []HeldSession {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []HeldSession
+	for _, p := range a.owned {
+		for _, h := range p.HeldSessions() {
+			h.Present = p.presence.Present(h.SID, now)
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // Run starts an acquisition of each eligible partition with none under way each round,
 // concurrently and without an initial delay. A round waits for no acquisition, so the next one
 // reads the liveness keys one read interval after it, and a partition whose key ages out a read
@@ -552,16 +586,18 @@ func (a *Arm) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("scan: open JetStream: %w", err)
 	}
-	liveness, err := js.KeyValue(ctx, topology.FanoutLivenessBucket)
-	if err != nil {
-		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
-	}
 	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
 	next := clk.NewTimer(every)
 	defer next.Stop()
+	var liveness jetstream.KeyValue
 	for {
-		a.contend(ctx, liveness)
+		if liveness == nil {
+			liveness = a.openLiveness(ctx, js)
+		}
+		if liveness != nil {
+			a.contend(ctx, liveness)
+		}
 		select {
 		case <-ctx.Done():
 			a.runs.Wait()
@@ -570,6 +606,20 @@ func (a *Arm) Run(ctx context.Context) error {
 		}
 		next.Reset(every)
 	}
+}
+
+func (a *Arm) openLiveness(ctx context.Context, js jetstream.JetStream) jetstream.KeyValue {
+	open, cancel := context.WithTimeout(ctx, store.OpenRequestWait)
+	defer cancel()
+	liveness, err := js.KeyValue(open, topology.FanoutLivenessBucket)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Warn("the scan arm could not open the liveness bucket; it opens it again next round",
+				"bucket", topology.FanoutLivenessBucket, "holder", a.cfg.Holder, "error", err)
+		}
+		return nil
+	}
+	return liveness
 }
 
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
@@ -638,7 +688,7 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 			// The arm is stopping: the partition stays owned, for Drain.
 			return
 		}
-		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
+		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now(), a.cfg.Unreadable)
 		if damaged {
 			a.log.Warn("a partition's owner stopped at a broken lead; the replica contends for the partition again only once a read of the lead finds it ended",
 				"partition", partition, "holder", a.cfg.Holder, "error", err)
@@ -710,7 +760,9 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
-			entry, err := liveness.Get(ctx, store.LivenessKey(p))
+			get, cancel := a.cfg.clock().WithTimeout(ctx, store.LivenessRequestWait(a.cfg.LivenessEvery))
+			defer cancel()
+			entry, err := liveness.Get(get, store.LivenessKey(p))
 			switch {
 			case errors.Is(err, jetstream.ErrKeyNotFound):
 				reads[p].ok = true

@@ -21,6 +21,21 @@
 // nats.go keeps no raw block on a core subscription; it answers any other request empty, with
 // nothing done, since a CLIENTS client's answer aimed at the subject also reaches it as a request.
 // A handler that fails, and a request handled once the run has ended, get no answer.
+//
+// The hold gauges are computed at each scrape, on the scrape's goroutine, from what each owner of
+// the replica's partitions published (scan.Arm.HeldSessions), over its held sessions that have
+// presence by the owner's presence reader (store.PresenceReader.Present) or whose mark.<sid> the
+// registered standing-mark reader lists: native.FanoutHoldSecondsSeries is the longest such hold,
+// now less its hold_at, and native.FanoutHoldOldestAgeSeries the largest age of the source such a
+// hold position names, now less its stored time; each is 0 with none, carries no label beyond the
+// scrape's and is exported from the service's start. A partition the replica no longer runs counts
+// nothing. A standing-mark reader that answers an error counts every held session as standing, so
+// the gauges can only read high while that read fails. The standing-mark series
+// (listenerwire.FanoutStandingMarksSeries, FanoutStandingMarkOldestAgeSeries) are the count of the
+// marks that reader lists and now less the oldest marked_at, 0 with none; they read the same on
+// every replica, since the reader lists every standing mark whatever partition owns its session, so
+// a reader of them takes their max across replicas, never their sum, and a scrape whose reader
+// answers an error exports neither, so an absent series reads as unknown, not as no marks.
 package service
 
 import (
@@ -75,12 +90,18 @@ type Options struct {
 	// AuthorityRewriteEvery the longest a key's sets in force go without a record,
 	// protocol.AuthorityRewriteInterval, 24 hours.
 	AuthorityPassEvery, AuthorityRewriteEvery time.Duration
-	// Clock, which only a test sets, is the clock every owner's intervals run on; nil is the wall
-	// clock.
+	// Clock, which only a test sets, is the clock every owner's intervals run on and the hold
+	// gauges' now; nil is the wall clock.
 	Clock clock.Clock
 	// HoldHooks, which only a test sets, are each owner's test seams of its session holds
 	// (scan.HoldHooks).
 	HoldHooks scan.HoldHooks
+	// LagReadEvery is how often each owner reads its partition's oldest owed source again after
+	// its acquisition, which the partition lag gauge exports; 0 for scan.DefaultLagReadEvery, one
+	// minute. LagClock, which only a test sets, is the clock that read's timer runs on; nil is the
+	// clock of the owners' other intervals.
+	LagReadEvery time.Duration
+	LagClock     clock.Clock
 }
 
 // check refuses options the service cannot run with, naming what is wrong: settings outside their
@@ -130,8 +151,9 @@ var omit func(subject string, seq uint64) bool
 // projects from Cipher and each project's visibility from Dispatch's membership answer, as the
 // projected token each token file holds; o's times; the pinned connection; the guard's unreadable
 // subjects counted on unreadable; each owner's wait for its restore boundary set on boundaryWait;
-// the omitted-source fault's hook, omit; and the replica's hooks, h.
-func (o Options) armConfig(logger *slog.Logger, unreadable *metrics.Counter, boundaryWait *metrics.FixedGauge, h *hooks) scan.Config {
+// each refused wake counted on wakesRefused; the omitted-source fault's hook, omit; and the
+// replica's hooks, h.
+func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metrics.Counter, boundaryWait *metrics.FixedGauge, h *hooks) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -160,6 +182,9 @@ func (o Options) armConfig(logger *slog.Logger, unreadable *metrics.Counter, bou
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
 		BoundaryWait:      boundaryWait,
+		WakesRefused:      wakesRefused,
+		LagReadEvery:      o.LagReadEvery,
+		LagClock:          o.LagClock,
 		Omit:              omit,
 		HoldHooks:         o.HoldHooks,
 		RetireEnd:         h.retire,
@@ -182,6 +207,15 @@ func boundaryWaitGauge(registry *metrics.Registry, partitions uint32) *metrics.F
 		metrics.Label{Name: "partition", Values: values})
 }
 
+// PartitionLagSeries is the partition lag gauge: for each partition the replica owns, labelled
+// partition with listenerwire.PartitionToken, now less the stored time of the partition's oldest
+// owed source (scan.OwedRead.Lag).
+const PartitionLagSeries = "envoy_fanout_partition_lag_seconds"
+
+// WakesRefusedSeries counts each wake ENVOY_NOTIFICATIONS refuses, which the owner keeps in the
+// session's wake key and sends again (scan.Config.WakesRefused).
+const WakesRefusedSeries = "envoy_fanout_wakes_refused_total"
+
 // storeReadEvery is how long the service waits after a read of a store that failed before it
 // reads the store again, and storeReadTimeout bounds each read.
 const (
@@ -196,6 +230,7 @@ type Service struct {
 	pinned   *store.PinnedClient
 	settings Values
 	log      *slog.Logger
+	clock    clock.Clock
 	arm      *scan.Arm
 	// registry is the service's metrics, which /metrics serves.
 	registry *metrics.Registry
@@ -219,8 +254,9 @@ type Service struct {
 // it reads each store fan-out uses (stores), each again every storeReadEvery until it reads, then
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
-// (store.RegisterUnreadableSeries) from its start, and envoy_fanout_boundary_wait_seconds at 0 for
-// each partition of the settings (boundaryWaitGauge). Its hooks (RegisterStandingMark,
+// (store.RegisterUnreadableSeries) from its start, envoy_fanout_boundary_wait_seconds at 0 for
+// each partition of the settings (boundaryWaitGauge), and the hold gauges and the standing-mark
+// series, each computed at the scrape (holdGauges). Its hooks (RegisterStandingMark,
 // RegisterMoveBack, RegisterRetireEnd, RegisterBatchBoundReached) register between Run's return and
 // the arm's run: a registration that fails stops the service, which Err then names.
 func Run(conn *nats.Conn, opts Options) (*Service, error) {
@@ -231,15 +267,29 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	registry := metrics.New()
 	unreadable := bus.RegisterUnreadableSubjects(registry)
 	store.RegisterUnreadableSeries(unreadable)
+	wakesRefused := registry.NewCounter(WakesRefusedSeries, "Wakes ENVOY_NOTIFICATIONS refused, for room, for no stream capturing the wake's lane, or for any other cause; the owner keeps each in the session's wake key and sends it again.")
+	wakesRefused.Declare()
 	s := &Service{
-		conn: conn, client: &bus.Client{Conn: conn}, pinned: opts.Pinned, settings: opts.Settings, log: logger,
+		conn: conn, client: store.StorageClient(conn), pinned: opts.Pinned, settings: opts.Settings, log: logger,
+		clock:    cmp.Or[clock.Clock](opts.Clock, clock.Real()),
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
 	var err error
-	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
+	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, wakesRefused, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
 		return nil, err
 	}
+	s.registerHoldGauges()
+	registry.NewGaugeSetFunc(PartitionLagSeries, "Seconds from the stored time of the partition's oldest owed source of ENVOY_NOTIFICATIONS to now, one series for each partition the replica owns: 0 where nothing is owed, and no series until the owner's read of it answers.", func() []metrics.GaugeSample {
+		now := time.Now()
+		var samples []metrics.GaugeSample
+		for partition, read := range s.arm.OwedReads() {
+			if lag, ok := read.Lag(now); ok {
+				samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"partition", listenerwire.PartitionToken(partition)}}, FloatValue: lag.Seconds()})
+			}
+		}
+		return samples
+	})
 	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)
 	ctx, failRun := context.WithCancelCause(stopped)
 	s.failRun = failRun
@@ -469,3 +519,10 @@ func (s *Service) Owned() []uint32 { return s.arm.Owned() }
 // Counts are what the replica's owners counted since it started (scan.Arm.Counts), among them each
 // partition's most decided sources above its committed checkpoint at once, which Batch bounds.
 func (s *Service) Counts() scan.Counts { return s.arm.Counts() }
+
+// LastOwedRead is the last read of partition's oldest owed source by the replica's owner of it
+// (scan.Partition.LastOwedRead), and false where the replica does not run the partition or before
+// its owner's first answered read.
+func (s *Service) LastOwedRead(partition uint32) (scan.OwedRead, bool) {
+	return s.arm.LastOwedRead(partition)
+}

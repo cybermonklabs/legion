@@ -31,9 +31,10 @@ import (
 // 1, each head of epoch 2 as a record of epoch 2, and a head whose first field carries another
 // prefix's hash as no record. The arm's owner reads epoch 2 from ENVOY_NOTIFICATIONS's source at
 // its activation, and copies each followed source to its context.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch(t *testing.T) {
 	const alpha, bravo, charlie = "notifications.team.alpha", "notifications.team.bravo", "notifications.team.charlie"
-	w := startWorldOf(t, 1, fanouttest.Options{}, nativeaccounts.Placement{store.ContextRecordsStream: nativeaccounts.StoreAccount},
+	w := startWorldOf(t, 1, snapshotWorld, nativeaccounts.Placement{store.ContextRecordsStream: nativeaccounts.StoreAccount},
 		func(t testing.TB, ops fanouttest.Operators) *fanouttest.Heads {
 			return fanouttest.ContextHeadsOf(t, ops, 1, nativeaccounts.NotificationsAccount)
 		})

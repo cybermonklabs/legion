@@ -1,0 +1,23 @@
+Control lag-gauge-keeps-released-series of fanout-v-ops-replay: the collector keeps exporting the
+last series of a partition the replica no longer owns.
+It must fail TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/service.go
++++ b/packages/envoy/internal/fanout/service/service.go
+@@ -280,10 +280,15 @@
+ 		return nil, err
+ 	}
+ 	s.registerHoldGauges()
++	kept := map[uint32]scan.OwedRead{}
+ 	registry.NewGaugeSetFunc(PartitionLagSeries, "Seconds from the stored time of the partition's oldest owed source of ENVOY_NOTIFICATIONS to now, one series for each partition the replica owns: 0 where nothing is owed, and no series until the owner's read of it answers.", func() []metrics.GaugeSample {
+ 		now := time.Now()
+ 		var samples []metrics.GaugeSample
++		// Control lag-gauge-keeps-released-series: a partition the replica released keeps its last series.
+ 		for partition, read := range s.arm.OwedReads() {
++			kept[partition] = read
++		}
++		for partition, read := range kept {
+ 			if lag, ok := read.Lag(now); ok {
+ 				samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"partition", listenerwire.PartitionToken(partition)}}, FloatValue: lag.Seconds()})
+ 			}

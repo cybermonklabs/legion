@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -88,9 +86,9 @@ func (o *Owner) pointLocked(head *pointHead, now time.Time) (batchEntry, bool) {
 		ttl = hourlyPointTTL
 	}
 	return batchEntry{
-		key:    PointKey(o.cfg.Partition, head.mailboxes, head.source, head.covered, minute),
-		value:  encodePoint(head.value),
-		header: map[string][]string{jetstream.MsgTTLHeader: {ttl.String()}},
+		key:   PointKey(o.cfg.Partition, head.mailboxes, head.source, head.covered, minute),
+		value: encodePoint(head.value),
+		ttl:   ttl,
 	}, true
 }
 
@@ -99,8 +97,10 @@ func (o *Owner) notePointLocked(now time.Time) {
 }
 
 func (o *Owner) storePointLocked(ctx context.Context) error {
+	o.mu.Lock()
 	now := o.clock.Now()
 	entry, due := o.pointLocked(o.head, now)
+	o.mu.Unlock()
 	if !due {
 		return nil
 	}
@@ -110,6 +110,8 @@ func (o *Owner) storePointLocked(ctx context.Context) error {
 	if err := o.commitOwnedLocked(ctx, "store the recovery point", []batchEntry{entry}); err != nil {
 		return err
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.notePointLocked(now)
 	return nil
 }

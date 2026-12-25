@@ -43,6 +43,13 @@ The five share one module, which pins their dependency versions, and one image; 
   The benchmark program opens only provisioned stores and durables; the load harness provisions its isolated stores before it starts either layout.
   The authority reader retries a broker 503 with a positive `Retry-After` within the project's existing read deadline, then keeps the last successful authority if the read still fails.
 
+- `fanoutread`: public progress barriers for callers outside this module.
+  It reads only readiness and each checkpoint by exact direct gets, plus `ENVOY_NOTIFICATIONS`' current identity through `STREAM.INFO`.
+  It imports no fan-out engine package.
+  Its readiness decoder shares the stored-time freshness rule with catch-up's ownership reader, but only the ownership reader judges owner phases.
+  Every newly constructed checkpoint names its writer's configured partition count, and a progress read refuses to answer yes when a checkpoint disagrees with readiness.
+  `CopiedThrough` also checks held copies; `AppliedThrough` omits that check and keeps the mark retry caveat documented by the package.
+
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
   It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
   The resolver reads the head subject through its caller's reader and only as far as the rows it reaches need, so a confirmed registration resolves with no read of it and a context's churn does not raise the cost of the next change.
@@ -136,6 +143,10 @@ The five share one module, which pins their dependency versions, and one image; 
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
+
+- `infra/fanoutcmd` exposes the public reader through `envoy-infra fanout copied-through` and `applied-through`.
+  It uses the caller's credential and an inbox prefix of its own, creates no grant or identity, and prints one JSON line.
+  It links no partition engine.
 
 - `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.

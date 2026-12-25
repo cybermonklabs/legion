@@ -33,8 +33,10 @@ import (
 // s1, checkpoints it and stops; the bucket's source is stalled and c1 follows another topic, whose
 // value waits in the bucket; ENVOY_MAILBOXES is restored under a new identity. Owner A activates on
 // a fake clock: for each of four seconds a source of c1's topic is stored and the clock moves one
-// second, and each second the checkpoint names that second's source. Once the source lands the
-// follow again, the activation ends with c1's mailbox holding every copy before rebuild_complete.
+// second, one retry interval at a time and each move once A's rebuild waits on the clock, and each
+// second the checkpoint names that second's source. Once the next epoch's source, attached after A
+// activated, lands the follow, the activation ends with c1's mailbox holding every copy before
+// rebuild_complete.
 func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -98,7 +100,10 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 			for second := range 4 {
 				src := r.publish(t, restoreTopic, bus.Stream)
 				sources = append(sources, src)
-				fake.Advance(time.Second)
+				for range time.Second / scan.DefaultRetryEvery {
+					fake.AwaitArmedAt(t, "A's rebuild to wait on its clock", fake.Now().Add(scan.DefaultRetryEvery))
+					fake.Advance(scan.DefaultRetryEvery)
+				}
 				testwait.Until(t, fmt.Sprintf("a commit in second %d through the source at %d", second+1, src), func() (uint64, bool) {
 					checkpoint, ok := r.checkpoint(t, 1)
 					return checkpoint.SourceSeq, ok && checkpoint.SourceStreamID == notifications && checkpoint.SourceSeq >= src
@@ -131,10 +136,13 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 // A registration record that a restore of ENVOY_NOTIFICATIONS lost and that lands again gets its
 // registration marker at its new position, before rebuild_complete. Partition 1's owner holds
 // context c1, copies s1 and checkpoints it; ENVOY_NOTIFICATIONS is snapshotted; context c2 of the
-// same session registers and the owner stores its marker; the bucket's source is stalled and the
-// stream is restored from the snapshot, which lacks c2's records, and the next epoch's source lands
-// them again. Owner A activates: c2's mailbox holds its first marker, the stream_replaced marker,
-// the marker at the position the record landed again at, and then rebuild_complete.
+// same session commits its registration, and the owner confirms it, writing its witness as every
+// reader's confirmation does, and stores its marker; the bucket's source is stalled and the stream
+// is restored from the snapshot, which lacks c2's records, and the next epoch's source lands the
+// confirmation again. Owner A activates: the resolver gives c2's registration the position its
+// record landed again at, by the witness's row, so c2's mailbox holds its first marker, the marker
+// at that position, the stream_replaced marker right after it, as for any context the partition
+// applies only in the rebuild, and then rebuild_complete.
 func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
 	o := confirmingOwnerIn(t, r.world)
@@ -147,12 +155,22 @@ func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *te
 	}
 	snap := r.snapshot(t, bus.Stream)
 	c2 := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
-	o.decideThrough(t, c2.Register(restoreTopic))
+	c2Subject, err := native.ContextSubject(c2.SID, c2.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.decideOnThrough(t, c2Subject, c2.CommitRegistration(restoreTopic))
 	o.owner.Close()
 	o.heads.DetachEpoch()
 	r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications-1")
 	o.heads.AttachNextEpoch()
-	again := c2.Landed()
+	again := testwait.Until(t, "c2's confirmed registration to land again", func() (uint64, bool) {
+		held := r.messagesOn(t, bus.Stream, c2Subject)
+		if len(held) == 0 {
+			return 0, false
+		}
+		return held[len(held)-1].Sequence, true
+	})
 
 	conn, proxy := r.rig.ConnectFanout(t, 0)
 	p, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), 1)
@@ -164,8 +182,8 @@ func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *te
 		t.Fatalf("the rebuild took the sources through %d, below c2's record landed again at %d", p.Seen(), again)
 	}
 	r.requireLog(t, mailboxOf(t, c2.SID, c2.Ctx),
-		native.MarkerRegistration, "gap "+native.GapKindStreamReplaced,
-		native.MarkerRegistration, native.MarkerRegistration, native.MarkerRebuildComplete)
+		native.MarkerRegistration, native.MarkerRegistration,
+		"gap "+native.GapKindStreamReplaced, native.MarkerRegistration, native.MarkerRebuildComplete)
 }
 
 // The next owner of a partition whose rebuild has not passed its boundary keeps the boundary and
@@ -268,19 +286,24 @@ func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 
 // The restore boundary waits until every value envoy_context_records held at the rebuild's start
 // has landed in ENVOY_NOTIFICATIONS, and the wait holds no copy and no gap marker. Partition 1's
-// owner holds contexts c1 and c2 of one session, registered, copies s1 and checkpoints it, and
-// stops. The bucket's source is stalled, and c2 registers again: its commit waits in the bucket.
-// ENVOY_MAILBOXES is snapshotted, s2 is stored, and the stream is restored from the snapshot. Owner
-// A activates and rebuilds: while the source is stalled it stores the stream_replaced marker and
-// copies s2, and passes no boundary. Once the source lands the commit again, A reads its boundary
-// and decides c2's new registration before rebuild_complete.
+// owner holds contexts c1 and c2 of one session, registered, copies s1 to both and checkpoints it,
+// and stops. The bucket's source is stalled, and c2 registers again: its commit waits in the
+// bucket. ENVOY_MAILBOXES is snapshotted, s2 is stored, and the stream is restored from the
+// snapshot. Owner A activates and rebuilds: while the source is stalled it stores the
+// stream_replaced marker and copies s2 to both, and passes no boundary. Once the next epoch's
+// source, attached after A activated, lands the commit, A reads its boundary and decides c2's new
+// registration before rebuild_complete.
 func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *testing.T) {
 	r := startRestoreRig(t)
 	o := confirmingOwnerIn(t, r.world)
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register(restoreTopic))
 	c2 := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
-	o.decideThrough(t, c2.Register(restoreTopic))
+	c2Subject, err := native.ContextSubject(c2.SID, c2.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.decideOnThrough(t, c2Subject, c2.Register(restoreTopic))
 	s1 := r.publish(t, restoreTopic, bus.Stream)
 	o.decide(t, s1)
 	if err := o.owner.CommitStep(ctx); err != nil {
@@ -329,7 +352,8 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2), native.MarkerRegistration, native.MarkerRebuildComplete)
 	r.requireLog(t, c2Mailbox,
-		native.MarkerRegistration, "gap "+native.GapKindStreamReplaced,
+		native.MarkerRegistration, copyAt(notifications, s1),
+		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2),
 		native.MarkerRegistration, native.MarkerRegistration, native.MarkerRebuildComplete)
 }
 

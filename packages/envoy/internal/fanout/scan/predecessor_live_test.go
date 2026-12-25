@@ -73,8 +73,10 @@ func copyMailboxThrough(t *testing.T, owner *scan.Partition, source uint64) {
 	}
 }
 
+// A scan owner's mailbox chain survives a takeover and a restore of ENVOY_MAILBOXES in place. It
+// keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestTheScanMailboxChainSurvivesTakeoverAndInPlaceRestore(t *testing.T) {
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, snapshotWorld)
 	sid := w.sessionIn(t, "ses_predecessor", 0)
 	a, aConn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil)
 	copyMailboxThrough(t, a, w.register(t, sid, ctxN(1), alpha))
