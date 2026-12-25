@@ -1043,7 +1043,7 @@ test("the filter opens on All, and Open and Closed partition the list", async ()
   try {
     await screen.findByText("An open thread");
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Ship it?")).toBeTruthy();
+    expect(await screen.findByText("Ship it?")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Open" }));
     expect(screen.queryByText("Ship it?")).not.toBeInTheDocument();
@@ -1058,7 +1058,7 @@ test("the filter opens on All, and Open and Closed partition the list", async ()
     try {
       await screen.findByText("An open thread");
       expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByText("Ship it?")).toBeTruthy();
+      expect(await screen.findByText("Ship it?")).toBeTruthy();
     } finally {
       revisit.unmount();
     }
@@ -3585,9 +3585,11 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     route_status: null,
     route_status_reason: null,
   });
-  const stub = stubLists({
-    messages: [thread(message("message-1", { body: "See #q2 for the rollout." }))],
-  });
+  const root = {
+    ...message("message-1", { body: "See #q2 for the rollout." }),
+    question_document: "spec-1",
+  };
+  const stub = stubLists({ messages: [thread(root)] });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
@@ -3603,7 +3605,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     });
     expect(link.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-1/ask/ask-2");
     expect(link.getAttribute("href")).toBe("/issues/CORE-1/asks/ask-2");
-    expect(getReferenceQuestions).toHaveBeenCalledWith("message", "message-1");
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "spec-1"]]);
   } finally {
     view.unmount();
     stub.restore();

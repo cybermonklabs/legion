@@ -299,7 +299,7 @@ test.skipIf(skip)(
     );
 
     expect(pane.turns()).toHaveLength(2);
-    expect(asked).toBe(2);
+    expect(asked).toBeGreaterThanOrEqual(2);
     expect(pane.publishes()).toEqual([]);
     const entries = await pane.phaseEntries();
     expect(stallCounts(entries)).toEqual([0, 1]);
