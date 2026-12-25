@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `natstail` reads its NATS servers itself: `envoy.natsUrls` of the user's envoy.json, or
+  `NATS_URLS`, found and refused as Dispatch's loader finds and refuses that key, in the same
+  words. It no longer reads the dispatch section or a checkout's envoy.json, which it never used,
+  so neither stops it nor prints a notice.
+time: 2026-12-19T22:09:49Z
+custom:
+  Issue: pr10976
