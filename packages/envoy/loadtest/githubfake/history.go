@@ -4,12 +4,14 @@ import "time"
 
 // HistoryPath takes a History (POST): each repository it names is answered from that history from
 // then on, in place of what the fake held for it. MovesPath takes a Move (POST), RulesPath a Rule
-// (POST), and CIMadePath answers, to a GET, when every head's CI was last made. GitHub has none of
-// these paths, so no request of the server's reaches them, and the fake counts no request to them.
+// (POST), MergeGroupsPath a MergeGroup (POST), and CIMadePath answers, to a GET, when every head's
+// CI was last made. GitHub has none of these paths, so no request of the server's reaches them,
+// and the fake counts no request to them.
 const (
-	HistoryPath = "/_githubfake/history"
-	MovesPath   = "/_githubfake/moves"
-	RulesPath   = "/_githubfake/rules"
+	HistoryPath     = "/_githubfake/history"
+	MovesPath       = "/_githubfake/moves"
+	RulesPath       = "/_githubfake/rules"
+	MergeGroupsPath = "/_githubfake/merge-groups"
 )
 
 // History is one modelled history of some repositories: the commits, branches and pull requests
@@ -82,6 +84,28 @@ type MoveRecord struct {
 	At         time.Time `json:"at"`
 }
 
+// MergeGroup asks for the commit GitHub's merge queue makes to test pull request Number of
+// Repository, a repository the fake holds a history of, on Base, the branch that pull request
+// merges into. The fake makes a commit whose first parent is Base's tip and whose second is the
+// pull request's head, holds it as the branch gh-readonly-queue/<Base>/pr-<Number>-<Base's tip>,
+// moves no other branch, and answers the MergeGroupCommit (200); the same pull request on the same
+// tip is the same commit. It refuses (400) a repository it holds no history of, a pull request
+// that history does not hold, whatever its state, and a Base that is not that pull request's base.
+type MergeGroup struct {
+	Repository string `json:"repo"`
+	Base       string `json:"base"`
+	Number     int    `json:"number"`
+}
+
+// MergeGroupCommit is the commit a MergeGroup made, in the names of a merge_group delivery's
+// merge_group: its sha and full ref, and the base's tip it was made on and the base's full ref.
+type MergeGroupCommit struct {
+	HeadSHA string `json:"head_sha"`
+	HeadRef string `json:"head_ref"`
+	BaseSHA string `json:"base_sha"`
+	BaseRef string `json:"base_ref"`
+}
+
 // Rule counts the requests of one route class (as Counts.Requests names classes) to one
 // repository whose path after the repository names each of Names (Match "all", the default) or
 // one of them (Match "any"), and answers the first Times of them Status in place of the read.
@@ -111,14 +135,16 @@ type RuleCounts struct {
 }
 
 // The dependencies of a results answer each request is counted under (Counts.Dependencies): a
-// head's CI (check runs, check suites, workflow runs and jobs, commit statuses), a commit's pull
-// requests, a repository's default branch (GET /repos/{owner}/{repo}), a pull request's merge
-// state (GET .../pulls/{number}), commit messages (a pull request's commits, a commit, and a
-// comparison of 100 or more commits a page), whether a commit is on a branch (a comparison of
-// fewer a page with a branch on one side, and a branch's ref), a comparison of two fixed commits
-// in the one shape a results read may send (per_page=1&page=2 and nothing else), a comparison of
-// two fixed commits of fewer than 100 a page in any other shape, the App's token path
-// (installations and token mints), and every other request.
+// head's CI (check runs, check suites, workflow runs and jobs, commit statuses, and a GraphQL
+// query of a rollup, check suites, check runs or a status), a commit's pull requests, a
+// repository's default branch (GET /repos/{owner}/{repo}), a pull request's merge state (GET
+// .../pulls/{number}, and a GraphQL query of its mergeability), commit messages (a pull request's
+// commits, a commit, a comparison of 100 or more commits a page, and a GraphQL query of a commit's
+// message), whether a commit is on a branch (a comparison of fewer a page with a branch on one
+// side, a branch's ref, and a GraphQL query of a ref), a comparison of two fixed commits in the one
+// shape a results read may send (per_page=1&page=2 and nothing else), a comparison of two fixed
+// commits of fewer than 100 a page in any other shape, the App's token path (installations and
+// token mints), and every other request.
 const (
 	DependencyCI                  = "ci"
 	DependencyCommitPulls         = "commit_pulls"

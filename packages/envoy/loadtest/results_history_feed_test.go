@@ -109,7 +109,7 @@ func historyFakeTip(fake, repo, branch string) string {
 	return ref.Object.SHA
 }
 
-type historyWritten struct {
+type historyWrittenPost struct {
 	issue string
 	body  map[string]any
 	at    time.Time
@@ -118,7 +118,7 @@ type historyWritten struct {
 type historyDispatchSpy struct {
 	mu        sync.Mutex
 	documents map[string]string
-	results   []historyWritten
+	results   []historyWrittenPost
 	agents    []string
 	refuse    func(issue string, body map[string]any) (status int, code, retryAfter string)
 	onRead    func(r *http.Request)
@@ -147,7 +147,7 @@ func newHistoryDispatchSpy(t *testing.T) (*historyDispatchSpy, *httptest.Server)
 			return
 		}
 		spy.mu.Lock()
-		spy.results = append(spy.results, historyWritten{issue: r.PathValue("key"), body: body, at: time.Now()})
+		spy.results = append(spy.results, historyWrittenPost{issue: r.PathValue("key"), body: body, at: time.Now()})
 		status, code, retryAfter := 0, "", ""
 		if spy.refuse != nil {
 			status, code, retryAfter = spy.refuse(r.PathValue("key"), body)
@@ -183,7 +183,7 @@ func newHistoryDispatchSpy(t *testing.T) (*historyDispatchSpy, *httptest.Server)
 	return spy, srv
 }
 
-func (s *historyDispatchSpy) taken() (map[string]string, []historyWritten, []string) {
+func (s *historyDispatchSpy) taken() (map[string]string, []historyWrittenPost, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	documents := make(map[string]string, len(s.documents))
@@ -380,6 +380,30 @@ func TestTheFeedsResultsRetryARefusalAfterItsRetryAfter(t *testing.T) {
 		if planned == nil || written.body["check"] != planned.Check || written.body["verdict"] != planned.Verdict ||
 			(planned.Check == plan.Checks.BeforeMerge) != (written.body["negative_control"] != nil) {
 			t.Errorf("Dispatch got the result %v on %s; want a planned result, with a negative control for a before_merge one", written.body, written.issue)
+		}
+	}
+}
+
+// The feed's record keeps the key of the issue the harness wrote for the run, which the window,
+// the capture and the judge read from there; where the plan holds none, it keeps why, so the
+// judge can fail the withheld line naming it.
+func TestTheFeedRecordKeepsTheWrittenIssuesKeyOrWhyItHoldsNone(t *testing.T) {
+	t.Parallel()
+	seeded := historyFixtureSeeded(300)
+	written := historyFixtureWritten(seeded)
+	for _, held := range []bool{true, false} {
+		record := written
+		if !held {
+			record = historyWrittenRecord{Schema: resultsHistorySchema, Error: "the copy already names the written head"}
+		}
+		plan := mustPlanWritten(t, seeded, record, 1, 40, 10)
+		f := &historyFeed{plan: plan, lg: log.New(io.Discard, "", 0)}
+		keys, why := f.written()
+		switch {
+		case held && (!slices.Equal(keys, []string{written.Key}) || why != ""):
+			t.Errorf("the feed records the written issues %v (%q); want %s alone", keys, why, written.Key)
+		case !held && (len(keys) != 0 || why == ""):
+			t.Errorf("the feed records the written issues %v (%q); want none, and why", keys, why)
 		}
 	}
 }

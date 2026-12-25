@@ -4,6 +4,9 @@ RESULTS_HISTORY_PLAN_FILE=results-history-plan.json
 RESULTS_HISTORY_FEED_FILE=results-history-feed.json
 RESULTS_HISTORY_FILL_FILE=results-history-fill.json
 RESULTS_HISTORY_WINDOW_FILE=results-history-window.json
+RESULTS_HISTORY_WRITTEN_FILE=results-history-written.json
+RESULTS_HISTORY_LISTENER_FILE=results-history-listener.json
+RESULTS_HISTORY_BODIES=ENVOY_GITHUB_BODIES
 RESULTS_HISTORY_ANSWERS_PREFIX=results-history-answers-
 RESULTS_HISTORY_JOB_SECONDS=7200
 RESULTS_HISTORY_WARMUP_SECONDS=30
@@ -17,6 +20,7 @@ RESULTS_FILL_READ_TRIES=10
 RESULTS_FILL_PLACEMENT=off RESULTS_FILL_AT="" RESULTS_FILL_RECORD="" RESULTS_HISTORY_MAIN_IMAGE=""
 RESULTS_FILL_POD="" RESULTS_FILL_BASE="" RESULTS_FILL_STARTED="" RESULTS_FILL_FROM=0 RESULTS_FILL_STOP=""
 RESULTS_FILL_EXIT="" RESULTS_FILL_ENDED="" RESULTS_FILL_ABSENT=""
+RESULTS_HISTORY_BODIES_BEFORE="" RESULTS_HISTORY_LISTENER_STEP="" RESULTS_HISTORY_LISTENER_DIR=""
 
 results_history_check_opts() {
   local cmd=$1 fill=${OPT[results-fill]:-} main=${OPT[results-history-main-commit]:-} m f
@@ -100,7 +104,6 @@ results_history_prewindow() {
     return 0
   fi
   note "replay-mix $name: the results history: one history that the fed events and the GitHub fake both describe, fed before the window and moved in it (results_history.sh)"
-  results_history_listener "$name"
   results_history_plan "$name"
   results_history_feed "$name"
   results_fill_prewindow "$name" "$dir"
@@ -110,20 +113,74 @@ results_history_prewindow() {
 }
 
 results_history_listener() {
-  local name=$1
+  local name=$1 dir=$2 env at
+  [ -n "${OPT[results-history]:-}" ] || return 0
   copy_is_ours "deployment listener" ||
-    die "replay-mix $name: the results history stopped the run before load: the lock does not give this run deployment listener to set ENVOY_GITHUB_BODIES=on on"
-  kube set env deployment/listener ENVOY_GITHUB_BODIES=on >/dev/null ||
-    die "replay-mix $name: the results history stopped the run before load: kubectl could not set ENVOY_GITHUB_BODIES=on on deployment listener"
+    die "replay-mix $name: the results history stopped the run before load: the lock does not give this run deployment listener to set $RESULTS_HISTORY_BODIES=on on"
+  env=$(kube_read get deployment listener -o 'jsonpath={.spec.template.spec.containers[?(@.name=="envoy-listener")].env}') ||
+    die "replay-mix $name: the results history stopped the run before load: reading deployment listener's $RESULTS_HISTORY_BODIES before setting it failed"
+  # shellcheck disable=SC2016 # $n is jq's variable
+  RESULTS_HISTORY_BODIES_BEFORE=$(jq -r --arg n "$RESULTS_HISTORY_BODIES" '([(. // [])[] | select(.name == $n)][0]) as $v
+    | if $v == null then "\($n)-" else "\($n)=\($v.value // "")" end' <<<"${env:-null}" 2>/dev/null) ||
+    die "replay-mix $name: the results history stopped the run before load: deployment listener's settings '$env' are not the list kubectl gives"
+  RESULTS_HISTORY_LISTENER_STEP=$name RESULTS_HISTORY_LISTENER_DIR=$dir
+  at=$(utc_now)
+  # shellcheck disable=SC2016 # $n, $b, $s and $a are jq's variables
+  jq -n --arg n "$RESULTS_HISTORY_BODIES" --arg b "$RESULTS_HISTORY_BODIES_BEFORE" --arg a "$at" \
+    '{setting: $n, before: (if $b == "\($n)-" then null else ($b | ltrimstr("\($n)=")) end), set: "on", set_at: $a}' >"$dir/$RESULTS_HISTORY_LISTENER_FILE" ||
+    die "replay-mix $name: writing the listener's record $dir/$RESULTS_HISTORY_LISTENER_FILE failed"
+  kube set env deployment/listener "$RESULTS_HISTORY_BODIES=on" >/dev/null ||
+    die "replay-mix $name: the results history stopped the run before load: kubectl could not set $RESULTS_HISTORY_BODIES=on on deployment listener"
   kube_for 960 rollout status deployment/listener --timeout=900s >/dev/null ||
-    die "replay-mix $name: the results history stopped the run before load: deployment listener did not finish rolling to ENVOY_GITHUB_BODIES=on within 900 s"
-  note "replay-mix $name: the results history: the copy's listener runs with ENVOY_GITHUB_BODIES=on, so each pull request, review and push envelope it publishes carries GitHub's body"
+    die "replay-mix $name: the results history stopped the run before load: deployment listener did not finish rolling to $RESULTS_HISTORY_BODIES=on within 900 s"
+  note "replay-mix $name: the results history: the copy's listener runs with $RESULTS_HISTORY_BODIES=on, so each pull request, review and push envelope it publishes carries GitHub's body; $RESULTS_HISTORY_LISTENER_FILE records its setting before ($(jq -r '.before // "unset"' "$dir/$RESULTS_HISTORY_LISTENER_FILE")), which the run puts back when it ends"
+}
+
+results_history_listener_restore() {
+  local ship=${1:-} name=$RESULTS_HISTORY_LISTENER_STEP dir=$RESULTS_HISTORY_LISTENER_DIR before=$RESULTS_HISTORY_BODIES_BEFORE why=""
+  [ -n "$before" ] || return 0
+  RESULTS_HISTORY_BODIES_BEFORE=""
+  if ! copy_is_ours "deployment listener"; then
+    why="the lock does not give this run deployment listener"
+  elif ! kube set env deployment/listener "$before" >/dev/null; then
+    why="kubectl could not set $before on deployment listener"
+  elif ! kube_for 960 rollout status deployment/listener --timeout=900s >/dev/null; then
+    why="deployment listener did not finish rolling to $before within 900 s"
+  fi
+  # shellcheck disable=SC2016 # $b, $a and $w are jq's variables
+  jq --arg b "$before" --arg a "$(utc_now)" --arg w "$why" \
+    'if $w == "" then . + {restored: $b, restored_at: $a} else . + {restore_failed: $w, restore_failed_at: $a} end' \
+    "$dir/$RESULTS_HISTORY_LISTENER_FILE" >"$dir/$RESULTS_HISTORY_LISTENER_FILE.new" &&
+    mv -- "$dir/$RESULTS_HISTORY_LISTENER_FILE.new" "$dir/$RESULTS_HISTORY_LISTENER_FILE" ||
+    note "replay-mix $name: the results history: recording the listener's restore in $dir/$RESULTS_HISTORY_LISTENER_FILE failed"
+  if [ -z "$why" ]; then
+    note "replay-mix $name: the results history: deployment listener is back to $before, its setting before the run"
+  else
+    note "replay-mix $name: the results history: putting deployment listener back to $before failed: $why; it still runs with $RESULTS_HISTORY_BODIES=on: kubectl -n $NS set env deployment/listener $before"
+  fi
+  [ -z "$ship" ] || runner_put "$dir/$RESULTS_HISTORY_LISTENER_FILE" "/work/steps/$name/$RESULTS_HISTORY_LISTENER_FILE"
+}
+
+results_history_written() {
+  local name=$1 job=results-history-written-$1 secrets rc
+  [ -n "${OPT[results-history]:-}" ] || return 0
+  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
+  note "replay-mix $name: the results history: writing this run's left-out issue into the copy's database, before the run's Dispatch starts (loadgen results-history-written)"
+  runner_start -C "$secrets" "$job" /work/loadgen results-history-written -pg-file "$secrets/pg-url" -heads "$COPY_DIR/seeded-heads.json" \
+    -out "/work/steps/$name/$RESULTS_HISTORY_WRITTEN_FILE"
+  rc=$(runner_wait "$job" "$RESULTS_HISTORY_JOB_SECONDS" "$RUN_DIR/steps/$name")
+  if [ "$rc" = 0 ]; then
+    note "replay-mix $name: the results history's written issue: $(tr '\n' ' ' <"$RUN_DIR/steps/$name/$job.log" 2>/dev/null)"
+  else
+    note "replay-mix $name: the results history: loadgen results-history-written ended with $rc, so the run holds no written left-out issue and results.withheld fails naming why: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
+  fi
 }
 
 results_history_plan() {
   local name=$1 job=results-history-plan-$1 rc
   note "replay-mix $name: the results history: planning one history of the seeded heads (loadgen results-history-plan)"
-  runner_start "$job" /work/loadgen results-history-plan -heads "$COPY_DIR/seeded-heads.json" -out "/work/steps/$name/$RESULTS_HISTORY_PLAN_FILE"
+  runner_start "$job" /work/loadgen results-history-plan -heads "$COPY_DIR/seeded-heads.json" -written "/work/steps/$name/$RESULTS_HISTORY_WRITTEN_FILE" \
+    -out "/work/steps/$name/$RESULTS_HISTORY_PLAN_FILE"
   rc=$(runner_wait "$job" "$RESULTS_HISTORY_JOB_SECONDS" "$RUN_DIR/steps/$name")
   [ "$rc" = 0 ] ||
     die "replay-mix $name: the results history stopped the run before load: loadgen results-history-plan ended with $rc: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
@@ -161,6 +218,7 @@ results_history_capture() {
 
 results_history_window_start() {
   local name=$1 duration=$2 job=results-history-window-$1 secrets
+  [ -n "${OPT[results-history]:-}" ] || return 0
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   note "replay-mix $name: the results history: the window's moves, result writes and reads beside the replay (loadgen results-history-window)"
   runner_start -H "$secrets" "$job" /work/loadgen results-history-window -plan "/work/steps/$name/$RESULTS_HISTORY_PLAN_FILE" \
@@ -171,6 +229,7 @@ results_history_window_start() {
 
 results_history_window_wait() {
   local name=$1 seconds=$2 rc
+  [ -n "${OPT[results-history]:-}" ] || return 0
   rc=$(runner_wait "results-history-window-$name" "$seconds" "$RUN_DIR/steps/$name")
   [ "$rc" = 0 ] ||
     note "replay-mix $name: the results history: loadgen results-history-window ended with $rc, and its record says what it ran (see $RUN_DIR/steps/$name/results-history-window-$name.log)"
@@ -220,13 +279,12 @@ results_fill_prewindow() {
 
 results_fill_start() {
   local name=$1 pod
-  RESULTS_FILL_STOP="" RESULTS_FILL_EXIT="" RESULTS_FILL_ENDED="" RESULTS_FILL_ABSENT=""
-  RESULTS_FILL_STARTED=$(utc_now) RESULTS_FILL_FROM=$(now) RESULTS_FILL_BASE=/home/envoy/results-fill-$name
+  RESULTS_FILL_STOP="" RESULTS_FILL_EXIT="" RESULTS_FILL_ENDED="" RESULTS_FILL_ABSENT="" RESULTS_FILL_STARTED="" RESULTS_FILL_BASE=/home/envoy/results-fill-$name
   if ! pod=$(find_pod dispatch) || [ -z "$pod" ]; then
     RESULTS_FILL_POD="" RESULTS_FILL_STOP="was not started: no Dispatch pod was running to run it in"
     return 1
   fi
-  RESULTS_FILL_POD=$pod
+  RESULTS_FILL_POD=$pod RESULTS_FILL_STARTED=$(utc_now) RESULTS_FILL_FROM=$(now)
   note "replay-mix $name: the history fill ($RESULTS_FILL_PLACEMENT): envoy-dispatch $RESULTS_FILL_SUBCOMMAND of the build under test in the Dispatch pod $pod, on the copy's database, its GitHub reads answered by the GitHub fake"
   # shellcheck disable=SC2016 # expanded by the Dispatch pod's sh
   copy_exec "$pod" envoy-dispatch "the Dispatch pod $pod" sh -c 'f=$1; shift; rm -f "$f.rc" "$f.pid"; ( "$@" >"$f.log" 2>&1; printf "%s %s\n" "$?" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$f.rc" ) </dev/null >/dev/null 2>&1 & echo "$!" >"$f.pid"' \

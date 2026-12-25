@@ -821,8 +821,9 @@ func dependenciesSince(before, after githubfake.Counts) dependencyDelta {
 // reads: a head's CI, a commit's pull requests, the repository's default branch, a pull request's
 // merge state and commit messages, a commit, whether a branch holds a commit (a comparison of a
 // branch and a commit, and the branch's own ref), a comparison of two fixed commits (the merge
-// hold), and the App's token path. A read that mints its own token may add token-path sends and
-// nothing else. Each dependency is in a new fake's counts at 0.
+// hold), and the App's token path; the readiness sweep's read of a ruleset by its id, which no
+// results read sends, counts as other. A read that mints its own token may add token-path sends
+// and nothing else. Each dependency is in a new fake's counts at 0.
 func TestEachServerReadCountsUnderTheFactItReads(t *testing.T) {
 	t.Parallel()
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 2)})
@@ -888,6 +889,10 @@ func TestEachServerReadCountsUnderTheFactItReads(t *testing.T) {
 			_, err := appClient(t, base).RepositoryToken(ctx, "acme", "widgets")
 			return err
 		}},
+		{"BranchRuleset", []string{githubfake.DependencyOther}, func() error {
+			_, err := client.BranchRuleset(ctx, token, "acme", "widgets", 7)
+			return err
+		}},
 	} {
 		for _, dependency := range row.want {
 			if count, present := start.Dependencies[dependency]; !present || count != 0 {
@@ -917,7 +922,8 @@ func TestEachServerReadCountsUnderTheFactItReads(t *testing.T) {
 // shape of fewer than 100 a page count apart from it; a comparison of 100 or more a page, or of
 // GitHub's 250 where it names no page, counts as commit messages; one of fewer a page with a branch
 // on a side counts as whether the branch holds the commit. DependencyOf names the same for each.
-// GraphQL counts as no dependency of a results answer, and the fake's own paths count nothing.
+// A GraphQL query of none of the facts of a results answer counts as other, and the fake's own
+// paths count nothing.
 func TestAComparisonCountsUnderTheShapeItAsks(t *testing.T) {
 	t.Parallel()
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone})
@@ -941,8 +947,9 @@ func TestAComparisonCountsUnderTheShapeItAsks(t *testing.T) {
 	} {
 		before := countsOf(t, base)
 		var body any
+		const query = `{ repository(owner: "acme", name: "widgets") { nameWithOwner } }`
 		if row.method == http.MethodPost {
-			body = map[string]string{"query": `{ repository(owner: "acme", name: "widgets") { nameWithOwner } }`}
+			body = map[string]string{"query": query}
 		}
 		if response, answered := call(t, row.method, base+row.path, token, body, nil); response.StatusCode >= 300 {
 			t.Fatalf("%s %s answered %d %s", row.method, row.path, response.StatusCode, answered)
@@ -955,7 +962,11 @@ func TestAComparisonCountsUnderTheShapeItAsks(t *testing.T) {
 			if sum(byToken) == sum(before.Requests[class]) {
 				continue
 			}
-			if got := githubfake.DependencyOf(class, httptest.NewRequest(row.method, row.path, nil)); got != row.want {
+			var sent io.Reader
+			if body != nil {
+				sent = strings.NewReader(`{"query": ` + strconv.Quote(query) + `}`)
+			}
+			if got := githubfake.DependencyOf(class, httptest.NewRequest(row.method, row.path, sent)); got != row.want {
 				t.Errorf("DependencyOf(%q, %s %s) = %s; want %s", class, row.method, row.path, got, row.want)
 			}
 		}

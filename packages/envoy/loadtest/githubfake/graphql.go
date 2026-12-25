@@ -16,23 +16,102 @@ import (
 )
 
 func (c *call) graphQL() answer {
-	var request struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
-	}
-	if err := json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&request); err != nil {
-		return unhandledAnswer("a body that is no GraphQL request: " + err.Error())
-	}
-	set, err := parseGraphQL(request.Query)
-	if err != nil {
-		return unhandledAnswer("a query it cannot read: " + err.Error())
+	request, set, why := readGraphQL(c.request.Body)
+	if why != "" {
+		return unhandledAnswer(why)
 	}
 	query := graphQLQuery{variables: request.Variables, types: c.fake.graphQLTypes()}
 	data, err := query.answer(c.fake.queryRoot(), set)
 	if err != nil {
 		return unhandledAnswer("a query it cannot answer: " + err.Error())
 	}
-	return jsonAnswer(http.StatusOK, map[string]any{"data": data})
+	answered := jsonAnswer(http.StatusOK, map[string]any{"data": data})
+	reads := query.reads(set)
+	answered.reads = &reads
+	return answered
+}
+
+type graphQLRequest struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables"`
+}
+
+func readGraphQL(body io.Reader) (graphQLRequest, []selection, string) {
+	var request graphQLRequest
+	if err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&request); err != nil {
+		return request, nil, "a body that is no GraphQL request: " + err.Error()
+	}
+	set, err := parseGraphQL(request.Query)
+	if err != nil {
+		return request, nil, "a query it cannot read: " + err.Error()
+	}
+	return request, set, ""
+}
+
+var graphQLDependencyFields = []struct {
+	dependency string
+	fields     []string
+}{
+	{DependencyCI, []string{"statusCheckRollup", "checkSuites", "checkRuns", "status"}},
+	{DependencyMergeState, []string{"mergeable", "mergeStateStatus"}},
+	{DependencyCommitMessages, []string{"message", "messageHeadline", "messageBody"}},
+	{DependencyOnBranch, []string{"defaultBranchRef", "baseRef", "headRef", "ref", "refs"}},
+}
+
+func graphQLDependencyOf(set []selection) string {
+	selected := map[string]bool{}
+	var walk func([]selection)
+	walk = func(set []selection) {
+		for _, s := range set {
+			selected[s.name] = true
+			walk(s.children)
+		}
+	}
+	walk(set)
+	for _, row := range graphQLDependencyFields {
+		if slices.ContainsFunc(row.fields, func(field string) bool { return selected[field] }) {
+			return row.dependency
+		}
+	}
+	return DependencyOther
+}
+
+func graphQLDependency(r *http.Request, _ map[string]string) string {
+	if r.Body == nil {
+		return DependencyOther
+	}
+	_, set, why := readGraphQL(r.Body)
+	if why != "" {
+		return DependencyOther
+	}
+	return graphQLDependencyOf(set)
+}
+
+func (q graphQLQuery) reads(set []selection) requestReads {
+	reads := requestReads{dependency: graphQLDependencyOf(set)}
+	var walk func([]selection)
+	walk = func(set []selection) {
+		for _, s := range set {
+			arguments := make(map[string]any, len(s.arguments))
+			for name, value := range s.arguments {
+				arguments[name] = q.resolve(value)
+				reads.commits = appendCommits(reads.commits, arguments[name])
+			}
+			switch s.name {
+			case "repository":
+				if owner, name := stringArgument(arguments, "owner"), stringArgument(arguments, "name"); reads.repository == "" && owner != "" && name != "" {
+					reads.repository = owner + "/" + name
+				}
+			case "pullRequest", "issue", "issueOrPullRequest":
+				if number, ok := intArgument(arguments, "number"); ok {
+					reads.pulls = append(reads.pulls, number)
+				}
+			}
+			walk(s.children)
+		}
+	}
+	walk(set)
+	return reads.tidy()
 }
 
 type selection struct {
@@ -398,7 +477,14 @@ func (f *Fake) commitObject(full, sha string) *graphQLObject {
 		},
 		"checkSuites": connection("CheckSuiteConnection", none, func() *graphQLObject { return f.checkSuiteObject(full, sha) }, nil),
 		"status":      func(map[string]any) any { return graphQLNull{of: status} },
-		"parents":     connection("CommitConnection", none, func() *graphQLObject { return f.commitObject(full, sha) }, nil),
+		"parents": connection("CommitConnection", func() []*graphQLObject {
+			parents := f.parentsOf(full, sha)
+			objects := make([]*graphQLObject, len(parents))
+			for i, parent := range parents {
+				objects[i] = f.commitObject(full, parent)
+			}
+			return objects
+		}, func() *graphQLObject { return f.commitObject(full, sha) }, nil),
 	})
 }
 
@@ -518,13 +604,13 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		"stack": scalar(graphQLNull{of: func() *graphQLObject {
 			return objectOf("PullRequestStack", fields{"number": scalar(number), "baseRefName": scalar(base)})
 		}}),
-		"baseRef":           object(func() *graphQLObject { return f.refObject(full, defaultBranch) }),
+		"baseRef":           object(func() *graphQLObject { return f.refObject(full, base) }),
 		"statusCheckRollup": func(map[string]any) any { return f.rollupOf(full, head) },
 		"potentialMergeCommit": func(map[string]any) any {
 			if facts.merged != nil {
-				return graphQLNull{of: func() *graphQLObject { return f.testMergeObject(full, number, head) }}
+				return graphQLNull{of: func() *graphQLObject { return f.testMergeObject(full, number, base, head) }}
 			}
-			return f.testMergeObject(full, number, head)
+			return f.testMergeObject(full, number, base, head)
 		},
 		"repository": object(func() *graphQLObject { return f.repositoryObject(full) }),
 		"author":     object(func() *graphQLObject { return userObject(author) }),
@@ -554,8 +640,8 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	})
 }
 
-func (f *Fake) testMergeObject(full string, number int, head string) *graphQLObject {
-	base := f.branchSHA(full, defaultBranch)
+func (f *Fake) testMergeObject(full string, number int, branch, head string) *graphQLObject {
+	base := f.branchSHA(full, branch)
 	merge := f.commitObject(full, shaOf(full+"#"+strconv.Itoa(number)+"@"+base+"+"+head))
 	merge.fields["parents"] = connection("CommitConnection", func() []*graphQLObject {
 		return []*graphQLObject{f.commitObject(full, base), f.commitObject(full, head)}

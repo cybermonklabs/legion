@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,18 +20,21 @@ import (
 )
 
 type prHead struct {
-	Repo        string    `json:"repo"`
-	Number      int       `json:"number"`
-	SHA         string    `json:"sha"`
-	State       string    `json:"state"`
-	IssueKey    string    `json:"issue_key,omitempty"`
-	BaseRef     string    `json:"base_ref,omitempty"`
-	HeadRef     string    `json:"head_ref,omitempty"`
-	Title       string    `json:"title,omitempty"`
-	MergeCommit string    `json:"merge_commit,omitempty"`
-	MergedAt    time.Time `json:"merged_at,omitzero"`
-	CheckRuns   int       `json:"check_runs"`
-	Seeded      bool      `json:"seeded"`
+	Repo            string     `json:"repo"`
+	Number          int        `json:"number"`
+	SHA             string     `json:"sha"`
+	State           string     `json:"state"`
+	IssueKey        string     `json:"issue_key,omitempty"`
+	BaseRef         string     `json:"base_ref,omitempty"`
+	HeadRef         string     `json:"head_ref,omitempty"`
+	Title           string     `json:"title,omitempty"`
+	MergeCommit     string     `json:"merge_commit,omitempty"`
+	MergedAt        time.Time  `json:"merged_at,omitzero"`
+	CheckedAt       *time.Time `json:"checked_at,omitempty"`
+	AttributionRule int        `json:"attribution_rule"`
+	NamedBy         []string   `json:"named_by,omitempty"`
+	CheckRuns       int        `json:"check_runs"`
+	Seeded          bool       `json:"seeded"`
 }
 
 func (h *prHead) readRow(row map[string]any) {
@@ -37,10 +42,19 @@ func (h *prHead) readRow(row map[string]any) {
 	h.HeadRef, _ = row["head_ref"].(string)
 	h.Title, _ = row["title"].(string)
 	h.MergeCommit, _ = row["merge_commit_sha"].(string)
+	h.MergedAt, h.CheckedAt = time.Time{}, nil
 	if at, ok := row["merged_at"].(string); ok {
 		if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
 			h.MergedAt = t.UTC()
 		}
+	}
+	if at, ok := row["checked_at"].(string); ok {
+		if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
+			h.CheckedAt = new(t.UTC())
+		}
+	}
+	if rule, ok := row["attribution_rule"].(float64); ok {
+		h.AttributionRule = int(rule)
 	}
 }
 
@@ -57,6 +71,21 @@ type seededIssue struct {
 	ClosedAt           *time.Time `json:"closed_at,omitempty"`
 	ExternalLinks      int        `json:"external_links"`
 	VerificationChecks int        `json:"verification_checks"`
+}
+
+func readSeededHeadsFile(flag, path string) (seededHeads, error) {
+	var seeded seededHeads
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return seeded, fmt.Errorf("%s: %w", flag, err)
+	}
+	if err := json.Unmarshal(b, &seeded); err != nil {
+		return seeded, fmt.Errorf("%s %s is not seeded-heads.json: %w", flag, path, err)
+	}
+	if len(seeded.Heads) == 0 {
+		return seeded, fmt.Errorf("%s %s lists no head", flag, path)
+	}
+	return seeded, nil
 }
 
 const selectIssueFacts = `
@@ -262,11 +291,19 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	return out, nil
 }
 
+const selectResultNames = `
+	select commit_sha, array_agg(distinct issue_key order by issue_key)
+	from check_results where commit_sha = any($1::text[])
+	group by commit_sha`
+
 func readIssueFacts(ctx context.Context, tx pgx.Tx, out *seededHeads) error {
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&out.ReadAt); err != nil {
 		return fmt.Errorf("read the copy's clock: %w", err)
 	}
 	out.ReadAt = out.ReadAt.UTC()
+	if err := readResultNames(ctx, tx, out.Heads); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	var keys []string
 	for _, h := range out.Heads {
@@ -297,6 +334,43 @@ func readIssueFacts(ctx context.Context, tx pgx.Tx, out *seededHeads) error {
 	return nil
 }
 
+func readResultNames(ctx context.Context, tx pgx.Tx, heads []prHead) error {
+	shas := make([]string, 0, 2*len(heads))
+	for _, h := range heads {
+		shas = append(shas, h.SHA)
+		if h.MergeCommit != "" {
+			shas = append(shas, h.MergeCommit)
+		}
+	}
+	if len(shas) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, selectResultNames, shas)
+	if err != nil {
+		return fmt.Errorf("read the issues whose results name the heads' commits: %w", err)
+	}
+	named := map[string][]string{}
+	var sha string
+	var keys []string
+	if _, err := pgx.ForEachRow(rows, []any{&sha, &keys}, func() error {
+		named[sha] = slices.Clone(keys)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the issues whose results name the heads' commits: %w", err)
+	}
+	for i := range heads {
+		h := &heads[i]
+		h.NamedBy = nil
+		for _, key := range slices.Concat(named[h.SHA], named[h.MergeCommit]) {
+			if key != h.IssueKey && !slices.Contains(h.NamedBy, key) {
+				h.NamedBy = append(h.NamedBy, key)
+			}
+		}
+		slices.Sort(h.NamedBy)
+	}
+	return nil
+}
+
 func runPRHeads(args []string) error {
 	fs := newCommandFlagSet("pr-heads", "", "")
 	var pg, pgFile string
@@ -311,8 +385,10 @@ func runPRHeads(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "Writes, in one transaction, the pull request heads of each replica of the copy as its clone issue")
 		_, _ = fmt.Fprintln(fs.Output(), "holds them, at the shas the GitHub fake answers, a replica of a head with a merge commit at the one")
 		_, _ = fmt.Fprintln(fs.Output(), "githubfake.MergeCommitSHA gives its own number, and lists every head with its check runs, its pull")
-		_, _ = fmt.Fprintln(fs.Output(), "request's base and head refs, title, merge commit and merge time, and every head's issue with when it")
-		_, _ = fmt.Fprintln(fs.Output(), "closed, its explicit links and the checks of its Verification document, read at the copy's clock. A copy")
+		_, _ = fmt.Fprintln(fs.Output(), "request's base and head refs, title, merge commit and merge time, when a read of GitHub last stamped")
+		_, _ = fmt.Fprintln(fs.Output(), "it (checked_at) and the attribution rule that read judged it by, the other issues whose stored results")
+		_, _ = fmt.Fprintln(fs.Output(), "name its head or merge commit, and every head's issue with when it closed, its explicit links and the")
+		_, _ = fmt.Fprintln(fs.Output(), "checks of its Verification document, read at the copy's clock. A copy")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again. On the copy of a seed (copy.json's source), which")
 		_, _ = fmt.Fprintln(fs.Output(), "holds no head since no GitHub intake ran on it, it first writes one head for each clone issue in the")
 		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed.")

@@ -17,6 +17,7 @@ const (
 	historyFillOff           = "off"
 	historyFillAtMinute      = "at-minute:"
 	historyExamples          = 5
+	historyVerification      = "Verification v29 c-results-load"
 )
 
 const (
@@ -27,12 +28,15 @@ const (
 	measureCompleteReadsNotKnown  = "results.complete_reads.not_known"
 	measureGetNonComparisonSends  = "results.get.non_comparison_sends"
 	measureGetSendsFormat         = "results.get.sends.%s"
+	measureGetComparisonCensus    = "results.get.comparison_census"
 	measureAnswersCIUnreadWhole   = "results.answers.ci_unread_whole_heads"
 	measureAnswersDifferFromMain  = "results.answers.differ_from_main"
 	measureResultsStaleNo         = "results.stale_no"
 	measureResultsWithheld        = "results.withheld"
 	measureResultsRefusedWrite    = "results.refused_write"
 	measureResultsMovesNoReused   = "results.moves.no_reused"
+	measureResultsMovesLatePush   = "results.moves.late_push"
+	measureResultsMovesSideBase   = "results.moves.side_base"
 	measureResultsFill            = "results.fill"
 	measureResultsSendsFormat     = "results.sends.%s"
 	historyCountsLimit            = 1
@@ -40,14 +44,24 @@ const (
 	historyFixedComparisonAllowed = "a comparison of two fixed commits as per_page=1&page=2, or the App's token"
 )
 
-var historyGetSendDependencies = []string{
-	githubfake.DependencyCI, githubfake.DependencyCommitPulls, githubfake.DependencyDefaultBranch,
-	githubfake.DependencyMergeState, githubfake.DependencyCommitMessages, githubfake.DependencyOnBranch,
-}
-
-var historySendCallers = []struct{ line, caller string }{
-	{"intake", "webhook_intake"}, {"get_comparisons", githubResultsCaller},
-	{"fill", "results_history_fill"}, {"repair", "results_repair"},
+var historyCites = []struct{ id, quote string }{
+	{measureHistoryCounts, "A run with nothing seeded does not count, nor one where the whole heads, the results on the event-fed and filled heads, the nos stored before the moves or the answers the moves changed number 0."},
+	{measureCompleteReadsCalls, "every read with complete stored evidence sends zero GitHub requests"},
+	{measureCompleteReadsNotKnown, "every read with complete stored evidence sends zero GitHub requests"},
+	{"results.complete_reads.", "Record the count of complete-evidence reads for each route and require both counts to be nonzero."},
+	{measureGetNonComparisonSends, "Only a required comparison between two fixed commits can cause a GET to send a GitHub request."},
+	{measureGetComparisonCensus, "Only a required comparison between two fixed commits can cause a GET to send a GitHub request."},
+	{"results.get.sends.", "A GET sends no requests for CI, a commit's pull requests, default branches, merge state or commit messages."},
+	{measureAnswersCIUnreadWhole, "After the replay, no CI answer of a whole head reads `unread`"},
+	{measureAnswersDifferFromMain, "each merge-hold, on-branch and commit-message answer equals what `main` answers for the same head against the same fake"},
+	{measureResultsStaleNo, "Exercise a stale no with no stored answer at the new tip. It answers not known with zero GET sends until intake or delivery reconcile restores the needed evidence. Then require the answer that `main` gives."},
+	{measureResultsWithheld, "Each answer of a written issue that needs a missing fact is not known with its cause. The fake counts no read for the missing fact, and the GET queues nothing."},
+	{measureResultsRefusedWrite, "The refused result write is refused for now, recorded on the caller's retry, and then answers as `main` does."},
+	{measureResultsMovesNoReused, "No move of the default branch reuses a stored no at the old tip"},
+	{measureResultsMovesLatePush, "The late push is settled by a comparison, and its answers equal `main`'s."},
+	{measureResultsMovesSideBase, "a push to another base branch changes no on-branch answer: at least one result sits at a commit that only such a push brings and that holds its issue's merge, and it answers as `main` does"},
+	{measureResultsFill, "Leave one head in ten with no events, for the one-time history fill to fill before the replay"},
+	{"results.route.", "`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` each have p95 at most 300 ms, p99 at most 1 s, and 5xx answers at most 1 in 1,000"},
 }
 
 func resultsHistoryMeasures(in judgeInput) []measure {
@@ -63,8 +77,8 @@ func resultsHistoryMeasures(in judgeInput) []measure {
 		out = append(out, h.completeReadMeasures()...)
 		out = append(out, h.nonComparisonMeasure())
 		out = append(out, h.getSendMeasures()...)
-		out = append(out, h.ciUnreadMeasure(), h.differFromMainMeasure(), h.staleNoMeasure(), h.withheldMeasure(),
-			h.refusedWriteMeasure(), h.movesMeasure(), h.fillMeasure(in.Measured))
+		out = append(out, h.censusMeasure(), h.ciUnreadMeasure(), h.differFromMainMeasure(), h.staleNoMeasure(), h.withheldMeasure(),
+			h.refusedWriteMeasure(), h.movesMeasure(), h.latePushMeasure(), h.sideBaseMeasure(), h.fillMeasure(in.Measured))
 	}
 	out = append(out, h.sendsMeasures(in.Window)...)
 	if h.Unread != "" {
@@ -73,6 +87,22 @@ func resultsHistoryMeasures(in judgeInput) []measure {
 		}
 	}
 	return out
+}
+
+func historyCited(m measure) measure {
+	for _, c := range historyCites {
+		if m.ID != c.id && (!strings.HasSuffix(c.id, ".") || !strings.HasPrefix(m.ID, c.id)) {
+			continue
+		}
+		cite := fmt.Sprintf("%s: %q", historyVerification, c.quote)
+		if m.Reason == "" {
+			m.Reason = cite
+		} else {
+			m.Reason += "; " + cite
+		}
+		break
+	}
+	return m
 }
 
 func historyReported(id string, value *float64, reason string) measure {
@@ -86,15 +116,14 @@ func historyReported(id string, value *float64, reason string) measure {
 func historyGated(id string, limit float64, compare measureComparison, value *float64, reason string) measure {
 	l := limit
 	m := measure{ID: id, Unit: unitCount, Limit: &l, Comparison: compare, Gated: true, State: measureUnmeasured, Reason: reason}
-	if value == nil {
-		return m
+	if value != nil {
+		v := *value
+		m.Value, m.State = &v, measurePass
+		if (compare == compareAtMost && v > limit) || (compare == compareAtLeast && v < limit) {
+			m.State = measureFail
+		}
 	}
-	v := *value
-	m.Value, m.State = &v, measurePass
-	if (compare == compareAtMost && v > limit) || (compare == compareAtLeast && v < limit) {
-		m.State = measureFail
-	}
-	return m
+	return historyCited(m)
 }
 
 func historyCount(n int) *float64 { return new(float64(n)) }
@@ -117,11 +146,15 @@ type historyVerdict struct {
 func (v historyVerdict) measure(id string) measure {
 	switch {
 	case len(v.violations) > 0:
-		return historyGated(id, 0, compareAtMost, historyCount(len(v.violations)), historyExamplesOf(v.violations))
+		reason := historyExamplesOf(v.violations)
+		if len(v.unknown) > 0 {
+			reason += fmt.Sprintf("; and %d items without evidence: %s", len(v.unknown), historyExamplesOf(v.unknown))
+		}
+		return historyGated(id, 0, compareAtMost, historyCount(len(v.violations)), reason)
 	case v.none != "":
 		return historyGated(id, 0, compareAtMost, nil, v.none)
 	case len(v.unknown) > 0:
-		return historyGated(id, 0, compareAtMost, nil, historyExamplesOf(v.unknown))
+		return historyGated(id, 0, compareAtMost, nil, fmt.Sprintf("%d items without evidence: %s", len(v.unknown), historyExamplesOf(v.unknown)))
 	}
 	return historyGated(id, 0, compareAtMost, historyCount(0), v.passed)
 }
@@ -167,12 +200,37 @@ func (h *resultsHistoryInput) standingOf(label, issue, commit string) (answers [
 			continue
 		}
 		for _, route := range sortedKeys(i.Routes) {
-			for _, s := range historyStandingsAt(i.Routes[route], commit) {
-				answers = append(answers, s.Answer)
+			if r := i.Routes[route]; r.Status == http.StatusOK && r.ParseError == "" {
+				for _, s := range historyStandingsAt(r, commit) {
+					answers = append(answers, s.Answer)
+				}
 			}
 		}
 	}
 	return answers
+}
+
+func (h *resultsHistoryInput) usableAnswer(label, issue, route string) (historyRouteAnswer, string) {
+	a, held := h.Answers[label]
+	if !held {
+		return historyRouteAnswer{}, historyNoFile(historyAnswersFile(label))
+	}
+	i := slices.IndexFunc(a.Issues, func(i historyIssueAnswers) bool { return i.Key == issue })
+	if i < 0 {
+		return historyRouteAnswer{}, fmt.Sprintf("the %s capture holds no answer of %s", label, issue)
+	}
+	r, held := a.Issues[i].Routes[route]
+	switch {
+	case !held:
+		return r, fmt.Sprintf("the %s capture holds no %s answer of %s", label, route, issue)
+	case r.ParseError != "":
+		return r, fmt.Sprintf("the %s capture's %s answer of %s is no results read: %s", label, route, issue, r.ParseError)
+	case r.Status == 0:
+		return r, fmt.Sprintf("the %s capture's %s read of %s did not answer", label, route, issue)
+	case r.Status != http.StatusOK:
+		return r, fmt.Sprintf("the %s capture's %s read of %s answered %d", label, route, issue, r.Status)
+	}
+	return r, ""
 }
 
 func (h *resultsHistoryInput) countMeasures() []measure {
@@ -205,6 +263,22 @@ func (h *resultsHistoryInput) countMeasures() []measure {
 	plan("events", events, eventsReason)
 	plan("fill_heads", h.Counts.FillHeads, h.fillReason())
 	plan("left_out_heads", h.Counts.LeftOutHeads, h.LeftOut.Rule)
+	leftOutIssues := 0
+	for _, issue := range h.Issues {
+		if issue.Class == historyClassLeftOut {
+			leftOutIssues++
+		}
+	}
+	plan("left_out_issues", leftOutIssues, fmt.Sprintf("the plan's issues left out of both the events and the fill, %d of them written by the harness", len(h.Written)))
+	if h.Feed == nil {
+		out = append(out, historyReported(id("left_out_written"), nil, historyNoFile(resultsHistoryFeedFile)))
+	} else {
+		reason := fmt.Sprintf("the left-out issues the harness wrote for the run, as the feed records them; %d planned", len(h.Written))
+		if h.Feed.WrittenError != "" {
+			reason += "; the write failed: " + h.Feed.WrittenError
+		}
+		out = append(out, historyReported(id("left_out_written"), historyCount(len(h.Feed.Written)), reason))
+	}
 	if h.Window == nil {
 		out = append(out, historyReported(id("branch_moves"), nil, historyNoFile(resultsHistoryWindowFile)),
 			historyReported(id("late_pushes"), nil, historyNoFile(resultsHistoryWindowFile)))
@@ -462,108 +536,6 @@ func (h *resultsHistoryInput) completeReadMeasures() []measure {
 	return append(out, historyGated(measureCompleteReadsNotKnown, 0, compareAtMost, historyCount(notKnown), historyExamplesOf(reasons)))
 }
 
-type historyCaptureSends struct {
-	sends     map[string]int
-	ambiguous map[string][]string
-	unknown   []string
-	examined  int
-}
-
-func (h *resultsHistoryInput) captureSends(labels ...string) historyCaptureSends {
-	out := historyCaptureSends{sends: map[string]int{}, ambiguous: map[string][]string{}}
-	for _, label := range labels {
-		a, held := h.Answers[label]
-		if !held {
-			out.unknown = append(out.unknown, historyNoFile(historyAnswersFile(label)))
-			continue
-		}
-		for _, r := range a.Reads {
-			if r.Fake == nil {
-				continue
-			}
-			out.examined++
-			for _, d := range sortedKeys(r.Fake) {
-				n := r.Fake[d]
-				switch {
-				case n <= 0:
-				case r.Baseline == nil:
-					out.ambiguous[d] = append(out.ambiguous[d], fmt.Sprintf("%s capture read %d (%s %s): the fake counted %d %s requests and no baseline", label, r.ID, r.Issue, r.Route, n, d))
-				case r.Baseline[d] > 0:
-					out.ambiguous[d] = append(out.ambiguous[d], fmt.Sprintf("%s capture read %d (%s %s): the fake counted %d %s requests, and %d in the baseline beside it", label, r.ID, r.Issue, r.Route, n, d, r.Baseline[d]))
-				default:
-					out.sends[d] += n
-				}
-			}
-		}
-	}
-	return out
-}
-
-func historyPermitted(dependency string) bool {
-	return dependency == githubfake.DependencyFixedComparison || dependency == githubfake.DependencyToken
-}
-
-func (h *resultsHistoryInput) nonComparisonMeasure() measure {
-	g := h.Access.Get
-	if g.Lines == 0 {
-		return historyGated(measureGetNonComparisonSends, 0, compareAtMost, nil, fmt.Sprintf("the step's Dispatch logs (%s) hold no access line of a results GET", strings.Join(h.Access.Files, ", ")))
-	}
-	captured := h.captureSends(historyCaptureBefore, historyCaptureHead)
-	other := 0
-	var named, unknown []string
-	for _, d := range sortedKeys(captured.sends) {
-		if !historyPermitted(d) && captured.sends[d] > 0 {
-			other += captured.sends[d]
-			named = append(named, fmt.Sprintf("%s %d", d, captured.sends[d]))
-		}
-	}
-	for _, d := range sortedKeys(captured.ambiguous) {
-		if !historyPermitted(d) {
-			unknown = append(unknown, captured.ambiguous[d]...)
-		}
-	}
-	value := g.NonComparison + int64(other)
-	reason := fmt.Sprintf("%d of %d results GET access lines send other than comparisons (%d sends)", g.Differing, g.Lines, g.NonComparison)
-	if g.First != "" {
-		reason += ", first " + g.First
-	}
-	reason += fmt.Sprintf("; over %d capture reads the fake counted %d requests other than %s", captured.examined, other, historyFixedComparisonAllowed)
-	if len(named) > 0 {
-		reason += ": " + strings.Join(named, ", ")
-	}
-	if value == 0 && g.NoCalls > 0 {
-		unknown = append(unknown, fmt.Sprintf("%d of %d results GET access lines write no github_calls", g.NoCalls, g.Lines))
-	}
-	if value == 0 && len(unknown) > 0 {
-		return historyGated(measureGetNonComparisonSends, 0, compareAtMost, nil, historyExamplesOf(unknown))
-	}
-	m := historyGated(measureGetNonComparisonSends, 0, compareAtMost, new(float64(value)), reason)
-	m.Basis = &measureBasis{AtOrBelow: int64(g.Lines - g.Differing - g.NoCalls), Total: int64(g.Lines)}
-	return m
-}
-
-func (h *resultsHistoryInput) getSendMeasures() []measure {
-	captured := h.captureSends(historyCaptureHead)
-	var out []measure
-	for _, d := range historyGetSendDependencies {
-		id := fmt.Sprintf(measureGetSendsFormat, d)
-		switch {
-		case captured.sends[d] > 0:
-			out = append(out, historyGated(id, 0, compareAtMost, historyCount(captured.sends[d]),
-				fmt.Sprintf("the fake counted %d %s requests while the head capture's reads were in flight", captured.sends[d], d)))
-		case len(captured.unknown) > 0:
-			out = append(out, historyGated(id, 0, compareAtMost, nil, captured.unknown[0]))
-		case captured.examined == 0:
-			out = append(out, historyGated(id, 0, compareAtMost, nil, "the head capture holds no read with the fake's count by dependency"))
-		case len(captured.ambiguous[d]) > 0:
-			out = append(out, historyGated(id, 0, compareAtMost, nil, historyExamplesOf(captured.ambiguous[d])))
-		default:
-			out = append(out, historyGated(id, 0, compareAtMost, historyCount(0), fmt.Sprintf("over the head capture's %d reads with the fake's count by dependency", captured.examined)))
-		}
-	}
-	return out
-}
-
 func historyBasisKey(b historyBasis) string {
 	pr := ""
 	if b.PullRequest != nil {
@@ -573,7 +545,7 @@ func historyBasisKey(b historyBasis) string {
 }
 
 func historyItems(a historyRouteAnswer) map[string]string {
-	items := map[string]string{"status": strconv.Itoa(a.Status)}
+	items := map[string]string{}
 	for _, c := range a.Checks {
 		bases := make([]string, 0, len(c.ComparedWith))
 		for _, b := range c.ComparedWith {
@@ -613,39 +585,55 @@ func historyRouteDiff(a, b historyRouteAnswer) []string {
 }
 
 func (h *resultsHistoryInput) ciUnreadMeasure() measure {
-	head, held := h.Answers[historyCaptureHead]
-	if !held {
-		return historyGated(measureAnswersCIUnreadWhole, 0, compareAtMost, nil, historyNoFile(historyAnswersFile(historyCaptureHead)))
+	var v historyVerdict
+	excluded := map[string]int{}
+	for _, x := range h.CIExcluded {
+		excluded[x.Reason]++
 	}
-	whole := map[string]bool{}
-	for _, sha := range h.Whole {
-		whole[sha] = true
+	var why []string
+	for _, reason := range sortedKeys(excluded) {
+		why = append(why, fmt.Sprintf("%s %d", reason, excluded[reason]))
+	}
+	note := ""
+	if len(why) > 0 {
+		note = fmt.Sprintf("; %d whole heads excluded (%s)", len(h.CIExcluded), strings.Join(why, ", "))
+	}
+	if len(h.CISubjects) == 0 {
+		v.none = "the plan expects no CI subject of a whole head" + note
+		return v.measure(measureAnswersCIUnreadWhole)
 	}
 	examined := 0
-	var unread []string
-	for _, issue := range head.Issues {
-		for _, route := range sortedKeys(issue.Routes) {
-			for _, c := range issue.Routes[route].Checks {
-				for _, s := range c.Subjects {
-					if !whole[s.Basis.Commit] {
+	for _, s := range h.CISubjects {
+		for _, route := range historyRoutes {
+			answer, missing := h.usableAnswer(historyCaptureHead, s.Issue, route)
+			if missing != "" {
+				v.unknown = append(v.unknown, missing)
+				continue
+			}
+			found := false
+			for _, c := range answer.Checks {
+				if c.BlockID != s.Check {
+					continue
+				}
+				for _, subject := range c.Subjects {
+					if subject.Basis.Commit != s.SHA || (subject.Basis.Repo != "" && !strings.EqualFold(subject.Basis.Repo, s.Repo)) {
 						continue
 					}
-					examined++
-					if s.CIState == historyCIUnread {
-						unread = append(unread, fmt.Sprintf("%s %s check %s at %s", issue.Key, route, c.BlockID, s.Basis.Commit))
+					found = true
+					if subject.CIState == historyCIUnread {
+						v.violations = append(v.violations, fmt.Sprintf("%s %s check %s at %s", s.Issue, route, s.Check, s.SHA))
 					}
 				}
 			}
+			if !found {
+				v.unknown = append(v.unknown, fmt.Sprintf("the head capture's %s answer of %s holds no subject at %s under check %s", route, s.Issue, s.SHA, s.Check))
+				continue
+			}
+			examined++
 		}
 	}
-	if examined == 0 {
-		return historyGated(measureAnswersCIUnreadWhole, 0, compareAtMost, nil, "the head capture holds no subject at a whole head")
-	}
-	reason := fmt.Sprintf("of %d subjects at whole heads over both routes", examined)
-	if len(unread) > 0 {
-		reason += ": " + historyExamplesOf(unread)
-	}
-	return historyGated(measureAnswersCIUnreadWhole, 0, compareAtMost, historyCount(len(unread)), reason)
+	v.passed = fmt.Sprintf("over the %d expected subjects of whole heads on both routes (%d read)", len(h.CISubjects), examined) + note
+	return v.measure(measureAnswersCIUnreadWhole)
 }
 
 func (h *resultsHistoryInput) issueAnswers(label, issue string) (historyIssueAnswers, bool) {
@@ -662,166 +650,248 @@ func (h *resultsHistoryInput) issueAnswers(label, issue string) (historyIssueAns
 }
 
 func (h *resultsHistoryInput) differFromMainMeasure() measure {
-	head, hasHead := h.Answers[historyCaptureHead]
-	_, hasMain := h.Answers[historyCaptureMain]
-	switch {
-	case !hasHead:
-		return historyGated(measureAnswersDifferFromMain, 0, compareAtMost, nil, historyNoFile(historyAnswersFile(historyCaptureHead)))
-	case !hasMain:
-		return historyGated(measureAnswersDifferFromMain, 0, compareAtMost, nil, historyNoFile(historyAnswersFile(historyCaptureMain)))
-	}
-	class := h.issueClass()
 	var v historyVerdict
-	compared := 0
-	for _, issue := range head.Issues {
-		if c := class[issue.Key]; c != historyClassFed && c != historyClassFill {
+	compared, planned := 0, 0
+	for _, issue := range h.Issues {
+		if issue.Class != historyClassFed && issue.Class != historyClassFill {
 			continue
 		}
-		main, _ := h.issueAnswers(historyCaptureMain, issue.Key)
-		for _, route := range sortedKeys(issue.Routes) {
-			m, ok := main.Routes[route]
-			if !ok {
-				v.unknown = append(v.unknown, fmt.Sprintf("the main capture holds no %s answer of %s", route, issue.Key))
+		planned++
+		for _, route := range historyRoutes {
+			head, headMissing := h.usableAnswer(historyCaptureHead, issue.Key, route)
+			main, mainMissing := h.usableAnswer(historyCaptureMain, issue.Key, route)
+			if headMissing != "" || mainMissing != "" {
+				v.unknown = append(v.unknown, strings.TrimPrefix(headMissing+"; "+mainMissing, "; "))
 				continue
 			}
 			compared++
-			if diff := historyRouteDiff(issue.Routes[route], m); len(diff) > 0 {
+			if diff := historyRouteDiff(head, main); len(diff) > 0 {
 				v.violations = append(v.violations, fmt.Sprintf("%s %s: %s", issue.Key, route, historyExamplesOf(diff)))
 			}
 		}
 	}
-	if compared == 0 && len(v.violations) == 0 {
-		v.none = "the head capture holds no answer of a fed or filled issue that the main capture also holds"
+	if planned == 0 {
+		v.none = "the plan holds no fed or filled issue"
 	}
-	v.passed = fmt.Sprintf("over %d answers of fed and filled issues", compared)
+	v.passed = fmt.Sprintf("over %d answers, both routes of the plan's %d fed and filled issues", compared, planned)
 	return v.measure(measureAnswersDifferFromMain)
 }
 
+func historyStateAbsent(s historyStaleState) bool {
+	return !s.Row || s.OnBranch == nil || s.UnreadReason != "" || s.ComparedTip != s.Tip
+}
+
 func (h *resultsHistoryInput) staleNoMeasure() measure {
+	var v historyVerdict
 	switch {
 	case len(h.Stale) == 0:
-		return historyGated(measureResultsStaleNo, 0, compareAtMost, nil, "the plan writes no stale no")
+		v.none = "the plan writes no stale no"
 	case h.Window == nil:
-		return historyGated(measureResultsStaleNo, 0, compareAtMost, nil, historyNoFile(resultsHistoryWindowFile))
+		v.none = historyNoFile(resultsHistoryWindowFile)
 	case h.StaleTip.StoredAt.IsZero():
-		return historyGated(measureResultsStaleNo, 0, compareAtMost, nil, fmt.Sprintf("Dispatch's branch_tips never named the tip %s of the push that leaves the stale nos behind", h.StaleTip.Tip))
+		v.none = fmt.Sprintf("Dispatch's branch_tips never named the tip %s of the push that leaves the stale nos behind", h.StaleTip.Tip)
 	}
-	reads := h.readsOf(historyReadStale)
-	if len(reads) == 0 {
-		return historyGated(measureResultsStaleNo, 0, compareAtMost, nil, "no stale read ran")
+	if v.none != "" {
+		return v.measure(measureResultsStaleNo)
 	}
-	staleCommits := map[string]bool{}
+	from, until := h.StaleTip.StoredAt, h.StaleTip.Until
+	interval := until.Sub(from).Round(time.Second)
+	stale := map[string]historyResult{}
 	for _, r := range h.Stale {
-		staleCommits[r.Issue+" "+r.Commit] = true
+		stale[r.Issue] = r
 	}
-	tips := map[string]historyTipFact{}
-	for _, f := range h.Tips {
-		tips[fmt.Sprintf("%s/%d %s", f.Class, f.Read, f.Result)] = f
-	}
-	var v historyVerdict
-	known, turned := map[string]bool{}, map[string]bool{}
-	notKnown := 0
-	for _, r := range reads {
-		line, found := h.lineOf(r.Class, r.ID)
+	before, after, unstated, unsettled, absent := 0, 0, 0, 0, 0
+	last, lastAt, doubtAt := map[string]bool{}, map[string]time.Time{}, map[string]time.Time{}
+	restored, compared := map[string]bool{}, map[string]bool{}
+	for _, r := range h.readsOf(historyReadStale) {
+		result, planned := stale[r.Issue]
 		switch {
-		case !found || line.GitHubCalls == nil:
-			v.unknown = append(v.unknown, fmt.Sprintf("stale read %d has no access line with github_calls", r.ID))
-		case *line.GitHubCalls != 0:
-			v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) sent %d GitHub requests", r.ID, r.Route, *line.GitHubCalls))
-		}
-		if r.At.Before(h.StaleTip.StoredAt) {
-			v.violations = append(v.violations, fmt.Sprintf("stale read %d at %s came before branch_tips named the tip, at %s", r.ID, r.At.UTC().Format(time.RFC3339), h.StaleTip.StoredAt.UTC().Format(time.RFC3339)))
-		}
-		if r.Answer == nil {
-			v.unknown = append(v.unknown, fmt.Sprintf("stale read %d records no answer", r.ID))
+		case !planned:
+			continue
+		case r.At.Before(from):
+			before++
+			continue
+		case !until.IsZero() && !r.At.Before(until):
+			after++
+			continue
+		case r.StateBefore == nil || r.StateAfter == nil || r.StateBefore.Error != "" || r.StateAfter.Error != "":
+			unstated++
+			doubtAt[r.Issue] = r.At
 			continue
 		}
-		held := 0
-		for _, c := range r.Answer.Checks {
-			for _, s := range c.Results {
-				if !staleCommits[r.Issue+" "+s.Commit] {
-					continue
-				}
-				held++
-				key := r.Issue + " " + s.Commit
-				if s.Answer == historyAnswerUnknown {
-					notKnown++
-					if s.Reason != historyReasonNotRecorded {
-						v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s): the result at %s stands unknown (%s), not %s", r.ID, r.Route, s.Commit, s.Reason, historyReasonNotRecorded))
-					}
-					if known[key] {
-						v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s): the result at %s stands unknown again after a read knew it", r.ID, r.Route, s.Commit))
-					}
-					continue
-				}
-				known[key], turned[key] = true, true
-				fact, judged := tips[fmt.Sprintf("%s/%d %s", r.Class, r.ID, s.ID)]
-				if !judged {
-					v.unknown = append(v.unknown, fmt.Sprintf("stale read %d: the result at %s has no basis branch with a merge to judge it on", r.ID, s.Commit))
-					continue
-				}
-				want := historyAnswerOtherCommit
-				if fact.Held {
-					want = historyAnswerAtBasis
-				}
-				if s.Answer != want {
-					v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s): the result at %s stands %s, where %s's tip %s at the read's time says %s",
-						r.ID, r.Route, s.Commit, s.Answer, fact.Branch, fact.Tip, want))
+		b, a := *r.StateBefore, *r.StateAfter
+		var standings []historyStanding
+		if r.Answer != nil {
+			standings = historyStandingsAt(*r.Answer, result.Commit)
+		}
+		switch {
+		case b.Tip == a.Tip && historyStateAbsent(b) && historyStateAbsent(a):
+			absent++
+			last[r.Issue], lastAt[r.Issue] = true, r.At
+			if len(standings) == 0 {
+				v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s holds no result at %s", r.ID, r.Route, r.Issue, result.Commit))
+			}
+			for _, s := range standings {
+				if s.Answer != historyAnswerUnknown || s.Reason != historyReasonNotRecorded {
+					v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s answered the result at %s %s (%s) while no answer was stored at the tip %s, not unknown %s",
+						r.ID, r.Route, r.Issue, result.Commit, s.Answer, s.Reason, b.Tip, historyReasonNotRecorded))
 				}
 			}
-		}
-		if held == 0 {
-			v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s holds no stale result", r.ID, r.Route, r.Issue))
+			switch line, found := h.lineOf(r.Class, r.ID); {
+			case !found || line.GitHubCalls == nil:
+				v.unknown = append(v.unknown, fmt.Sprintf("stale read %d has no access line with github_calls", r.ID))
+			case *line.GitHubCalls != 0:
+				v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s sent %d GitHub requests while no answer was stored", r.ID, r.Route, r.Issue, *line.GitHubCalls))
+			}
+		case b.Tip == a.Tip && !historyStateAbsent(b) && !historyStateAbsent(a):
+			last[r.Issue], lastAt[r.Issue] = false, r.At
+			restored[r.Issue] = true
+			key := r.Issue + " " + r.Route
+			if compared[key] {
+				continue
+			}
+			compared[key] = true
+			main, missing := h.usableAnswer(historyCaptureMain, r.Issue, r.Route)
+			if missing != "" {
+				v.unknown = append(v.unknown, "the reference failed: "+missing)
+				continue
+			}
+			want := historyStandingsAt(main, result.Commit)
+			if len(standings) == 0 || !historyStandingsEqual(standings, want) {
+				v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s, the first once the answer was stored at %s: the result at %s stands %s, main's %s",
+					r.ID, r.Route, r.Issue, b.Tip, result.Commit, historyStandingsText(standings), historyStandingsText(want)))
+			}
+		default:
+			unsettled++
+			doubtAt[r.Issue] = r.At
 		}
 	}
-	if notKnown == 0 {
-		v.violations = append(v.violations, fmt.Sprintf("none of the %d stale reads answered a stale result unknown (%s)", len(reads), historyReasonNotRecorded))
+	if absent == 0 && len(restored) == 0 && unsettled == 0 {
+		v.none = fmt.Sprintf("no stale read in the interval holds both readings of the stored state (%d readings missing or failed)", unstated)
+		return v.measure(measureResultsStaleNo)
+	}
+	if absent == 0 {
+		v.unknown = append(v.unknown, "no stale read found the answer unstored at one tip before and after it: the run did not exercise a stale no with no stored answer")
 	}
 	for _, r := range h.Stale {
-		if !turned[r.Issue+" "+r.Commit] {
-			v.violations = append(v.violations, fmt.Sprintf("the stale result of %s at %s never turned known", r.Issue, r.Commit))
+		holds, settled := last[r.Issue]
+		switch {
+		case !settled:
+			v.unknown = append(v.unknown, fmt.Sprintf("no settled read of the stale result of %s at %s in the interval", r.Issue, r.Commit))
+		case holds && doubtAt[r.Issue].After(lastAt[r.Issue]):
+			v.unknown = append(v.unknown, fmt.Sprintf("the stale result of %s at %s had no stored answer at its last settled read, and the stored state of a later read in the interval could not be settled",
+				r.Issue, r.Commit))
+		case holds:
+			v.violations = append(v.violations, fmt.Sprintf("the stale result of %s at %s still had no stored answer at the end of its interval of %s", r.Issue, r.Commit, interval))
 		}
 	}
-	v.passed = fmt.Sprintf("over %d stale reads of %d stale results after branch_tips named %s at %s", len(reads), len(h.Stale), h.StaleTip.Tip, h.StaleTip.StoredAt.UTC().Format(time.RFC3339))
+	v.passed = fmt.Sprintf("over %d stale results from branch_tips naming %s at %s for %s: %d reads with no stored answer, %d results restored as main answers; %d reads unsettled, %d without the stored state, %d before and %d after the interval not judged",
+		len(h.Stale), h.StaleTip.Tip, from.UTC().Format(time.RFC3339), interval, absent, len(restored), unsettled, unstated, before, after)
 	return v.measure(measureResultsStaleNo)
 }
 
-func (h *resultsHistoryInput) withheldMeasure() measure {
-	if h.LeftOut.Issues == 0 {
-		refused := make([]string, 0, len(h.LeftOut.Refused))
-		for _, name := range sortedKeys(h.LeftOut.Refused) {
-			refused = append(refused, fmt.Sprintf("%s %d", name, h.LeftOut.Refused[name]))
+func (h *resultsHistoryInput) leftOutReads() []historyRead {
+	leftOut := map[string]bool{}
+	for _, issue := range h.Issues {
+		if issue.Class == historyClassLeftOut {
+			leftOut[issue.Key] = true
 		}
-		return historyGated(measureResultsWithheld, 0, compareAtMost, nil, fmt.Sprintf("no head qualified to be left out (%s); issues failing each condition: %s",
-			h.LeftOut.Rule, strings.Join(refused, ", ")))
+	}
+	for _, key := range h.Written {
+		leftOut[key] = true
 	}
 	reads := h.readsOf(historyReadWithheld)
-	if len(reads) == 0 {
-		why := "no left-out read ran"
-		if h.Window == nil {
-			why = historyNoFile(resultsHistoryWindowFile)
-		}
-		return historyGated(measureResultsWithheld, 0, compareAtMost, nil, why)
-	}
-	var v historyVerdict
-	caused, notKnown := 0, 0
-	for _, r := range reads {
-		n := r.NotKnown
-		if r.Answer != nil {
-			n, _ = notKnownOf(*r.Answer)
-		}
-		if n == 0 {
+	for _, label := range []string{historyCaptureBefore, historyCaptureHead} {
+		a, held := h.Answers[label]
+		if !held {
 			continue
 		}
-		notKnown++
-		line, found := h.lineOf(r.Class, r.ID)
-		if found && line.Caused && slices.ContainsFunc(line.CauseCommits, func(c string) bool { return slices.Contains(h.Withheld[r.Issue], c) }) {
-			caused++
+		for _, r := range a.Reads {
+			if !leftOut[r.Issue] {
+				continue
+			}
+			r.Class = historyCaptureClass(label)
+			if label == historyCaptureHead {
+				if answer, missing := h.usableAnswer(label, r.Issue, r.Route); missing == "" {
+					r.Answer = &answer
+				}
+			}
+			reads = append(reads, r)
 		}
 	}
-	if caused == 0 {
-		v.violations = append(v.violations, fmt.Sprintf("none of the %d left-out reads that held a not-known item (of %d) has a cause line (%q) under its access line's log_id that names a commit of its left-out heads",
-			notKnown, len(reads), historyCauseMessage))
+	return reads
+}
+
+func (h *resultsHistoryInput) withheldMeasure() measure {
+	var v historyVerdict
+	if len(h.Written) == 0 {
+		v.violations = append(v.violations, "the plan holds no left-out issue the harness writes for the run: "+h.WrittenWhy)
+	}
+	switch {
+	case h.Feed == nil:
+		v.unknown = append(v.unknown, historyNoFile(resultsHistoryFeedFile))
+	case h.Feed.WrittenError != "":
+		v.violations = append(v.violations, "the harness could not write the left-out issue: "+h.Feed.WrittenError)
+	default:
+		for _, key := range h.Written {
+			if !slices.Contains(h.Feed.Written, key) {
+				v.violations = append(v.violations, fmt.Sprintf("the feed record holds no write of the left-out issue %s", key))
+			}
+		}
+	}
+	if h.Window == nil {
+		v.none = historyNoFile(resultsHistoryWindowFile)
+		return v.measure(measureResultsWithheld)
+	}
+	written := map[string]int{}
+	for _, key := range h.Written {
+		written[key] = 0
+	}
+	caused, notKnownReads, ownReads := 0, 0, 0
+	reads := h.leftOutReads()
+	for _, r := range reads {
+		line, found := h.lineOf(r.Class, r.ID)
+		switch {
+		case !found:
+			v.unknown = append(v.unknown, fmt.Sprintf("%s read %d of the left-out issue %s has no access line, so neither its GitHub sends nor its cause line can be read", r.Class, r.ID, r.Issue))
+			continue
+		case line.GitHubCalls == nil:
+			v.unknown = append(v.unknown, fmt.Sprintf("%s read %d of the left-out issue %s has an access line with no github_calls", r.Class, r.ID, r.Issue))
+		case *line.GitHubCalls != 0:
+			v.violations = append(v.violations, fmt.Sprintf("%s read %d (%s) of the left-out issue %s sent %d GitHub requests", r.Class, r.ID, r.Route, r.Issue, *line.GitHubCalls))
+		}
+		if r.Answer == nil {
+			continue
+		}
+		notKnown, _ := notKnownOf(*r.Answer)
+		cause := line.Caused && slices.ContainsFunc(line.CauseCommits, func(c string) bool { return slices.Contains(h.Withheld[r.Issue], c) })
+		if _, isWritten := written[r.Issue]; isWritten {
+			written[r.Issue]++
+			switch {
+			case notKnown == 0:
+				v.violations = append(v.violations, fmt.Sprintf("%s read %d (%s) of the written issue %s answered every fact known", r.Class, r.ID, r.Route, r.Issue))
+			case !cause:
+				v.violations = append(v.violations, fmt.Sprintf("%s read %d (%s) of the written issue %s answered not known with no cause line (%q) under its log_id naming a commit of its head",
+					r.Class, r.ID, r.Route, r.Issue, historyCauseMessage))
+			}
+			continue
+		}
+		ownReads++
+		if notKnown > 0 {
+			notKnownReads++
+			if cause {
+				caused++
+			}
+		}
+	}
+	for _, key := range sortedKeys(written) {
+		if written[key] == 0 {
+			v.unknown = append(v.unknown, fmt.Sprintf("no read of the written issue %s holds an answer", key))
+		}
+	}
+	if ownReads > 0 && caused == 0 {
+		v.violations = append(v.violations, fmt.Sprintf("none of the %d reads of the copy's own left-out issues that held a not-known item (of %d) has a cause line (%q) under its log_id that names a commit of its left-out heads",
+			notKnownReads, ownReads, historyCauseMessage))
 	}
 	if len(h.Watches) == 0 {
 		v.unknown = append(v.unknown, "the plan names no watch of a withheld fact")
@@ -848,7 +918,8 @@ func (h *resultsHistoryInput) withheldMeasure() measure {
 			}
 		}
 	}
-	v.passed = fmt.Sprintf("over %d left-out reads of the heads %s", len(reads), h.LeftOut.Rule)
+	v.passed = fmt.Sprintf("over %d reads of the left-out issues (%d written by the harness), %d watches (%d comparison watches not judged, since a GET may compare two fixed commits)",
+		len(reads), len(h.Written), len(h.Watches), len(h.Unwatched))
 	return v.measure(measureResultsWithheld)
 }
 
@@ -880,32 +951,30 @@ func (h *resultsHistoryInput) refusedWriteMeasure() measure {
 	case counts.Refused != 1:
 		v.violations = append(v.violations, fmt.Sprintf("the fake refused the write's pair read %d times under %s, not once", counts.Refused, w.Result.Refuse.ID))
 	}
-	for _, label := range []string{historyCaptureHead, historyCaptureMain} {
-		if _, held := h.Answers[label]; !held {
-			v.unknown = append(v.unknown, historyNoFile(historyAnswersFile(label)))
-		}
-	}
-	if len(v.unknown) > 0 {
-		return v.measure(measureResultsRefusedWrite)
-	}
-	head, _ := h.issueAnswers(historyCaptureHead, w.Result.Issue)
-	main, _ := h.issueAnswers(historyCaptureMain, w.Result.Issue)
-	for _, route := range historyRoutes {
-		got, inHead := head.Routes[route]
-		want, inMain := main.Routes[route]
-		switch {
-		case !inHead || !inMain:
-			v.violations = append(v.violations, fmt.Sprintf("the %s answer of %s is missing from the head capture (%t) or main's (%t)", route, w.Result.Issue, !inHead, !inMain))
-			continue
-		case len(historyStandingsAt(got, w.Result.Commit)) == 0:
-			v.violations = append(v.violations, fmt.Sprintf("the head capture's %s answer of %s holds no result at %s", route, w.Result.Issue, w.Result.Commit))
-		case !historyStandingsEqual(historyStandingsAt(got, w.Result.Commit), historyStandingsAt(want, w.Result.Commit)):
-			v.violations = append(v.violations, fmt.Sprintf("%s %s: the result at %s stands %s, main's %s", w.Result.Issue, route, w.Result.Commit,
-				historyStandingsText(historyStandingsAt(got, w.Result.Commit)), historyStandingsText(historyStandingsAt(want, w.Result.Commit))))
-		}
-	}
-	v.passed = fmt.Sprintf("refused once by %s, then recorded after %d tries, and both routes stand as main's", w.Result.Refuse.ID, len(w.Tries))
+	v.violations = append(v.violations, h.equalsMain(w.Result.Issue, w.Result.Commit, &v.unknown)...)
+	v.passed = fmt.Sprintf("refused once by %s, then recorded after %d tries, and both routes stand as main's", ruleIDOf(w.Result.Refuse), len(w.Tries))
 	return v.measure(measureResultsRefusedWrite)
+}
+
+func (h *resultsHistoryInput) equalsMain(issue, commit string, unknown *[]string) []string {
+	var out []string
+	for _, route := range historyRoutes {
+		got, headMissing := h.usableAnswer(historyCaptureHead, issue, route)
+		want, mainMissing := h.usableAnswer(historyCaptureMain, issue, route)
+		if headMissing != "" || mainMissing != "" {
+			*unknown = append(*unknown, strings.TrimPrefix(headMissing+"; "+mainMissing, "; "))
+			continue
+		}
+		at := historyStandingsAt(got, commit)
+		switch {
+		case len(at) == 0:
+			out = append(out, fmt.Sprintf("the head capture's %s answer of %s holds no result at %s", route, issue, commit))
+		case !historyStandingsEqual(at, historyStandingsAt(want, commit)):
+			out = append(out, fmt.Sprintf("%s %s: the result at %s stands %s, main's %s", issue, route, commit,
+				historyStandingsText(at), historyStandingsText(historyStandingsAt(want, commit))))
+		}
+	}
+	return out
 }
 
 func ruleIDOf(r *githubfake.Rule) string {
@@ -937,26 +1006,6 @@ func historyStandingsText(s []historyStanding) string {
 		return "nothing"
 	}
 	return strings.Join(parts, ", ")
-}
-
-func (h *resultsHistoryInput) movesMeasure() measure {
-	f := h.Moves
-	var v historyVerdict
-	v.violations = f.Reused
-	switch {
-	case f.Unread != "":
-		v.none = f.Unread
-	case f.Examined == 0:
-		v.none = "no window read answered after a stored move"
-	}
-	for _, m := range f.Unstored {
-		v.unknown = append(v.unknown, "branch_tips never named the move "+m)
-	}
-	for _, m := range f.Unexamined {
-		v.unknown = append(v.unknown, "no window read answered while the fake's tip was the stored move "+m)
-	}
-	v.passed = fmt.Sprintf("over %d window reads after a stored move", f.Examined)
-	return v.measure(measureResultsMovesNoReused)
 }
 
 func (h *resultsHistoryInput) sendsMeasures(window windowSeries) []measure {
@@ -995,4 +1044,9 @@ func (h *resultsHistoryInput) sendsMeasures(window windowSeries) []measure {
 		}
 	}
 	return out
+}
+
+var historySendCallers = []struct{ line, caller string }{
+	{"intake", "webhook_intake"}, {"get_comparisons", githubResultsCaller},
+	{"fill", "results_history_fill"}, {"repair", "results_repair"},
 }

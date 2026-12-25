@@ -49,30 +49,37 @@ unhandled, so a call the fake misses shows as a count.
 
 A POST of a history to %s has the fake answer each repository it names from that history
 in place of the heads: its default branch, each commit's message, parents and date, each branch's
-tip, each pull request and its commits, each commit's pull requests, and each comparison of two of
-its commits or branches by their merge base, the commits each holds that the other does not and its
-status, as GitHub answers them. A POST of a move to %s puts a branch of such a history at
+tip, each pull request, its base branch at that branch's tip, its test merge commit on that tip and
+its commits, each commit's pull requests, and each comparison of two of its commits or branches by
+their merge base, the commits each holds that the other does not and its status, as GitHub answers
+them, in REST and GraphQL. A POST of a move to %s puts a branch of such a history at
 one of its commits, merging a pull request where it names one, and a GET there lists every move the
-fake took, the merges it was told of included. A POST of a rule to %s counts the requests
+fake took, the merges it was told of included. A POST of a merge group to %s makes the
+commit GitHub's merge queue tests a pull request of such a history with, its base's tip and the
+pull request's head its parents, holds it as the queue's branch, moves no other branch, and
+answers its sha and ref and the base's. A POST of a rule to %s counts the requests
 of one endpoint class to one repository whose path names the rule's names, and answers the first
 Times of them its Status in place of the read. A GET of %s answers when every head's CI
 was last made.
 
 It counts every request by endpoint class and token class (%s, %s, %s, %s, %s), by the
-dependency of a results answer it reads (%s), each armed rule's matches and refusals, and each
-installation's charged calls by counter (core, graphql) and hour, and serves those counts as JSON at
-%s, which loadgen run -github-fake reads at the window's start and end into
-github-fake.json. It logs to standard error the address it listens on, its latency, each
-installation and the heads it read, then one line for each request it has no route for, each
-limit switch, each making of the heads' CI, each history, move and rule it takes. It counts
-neither a GET of its counts, a POST of a merge, nor any request to its other paths above; any
-other request under /_githubfake/ is a path no route names, answered 501 and counted unhandled.
+dependency of a results answer it reads (%s; a GraphQL query by the fields it selects), each armed
+rule's matches and refusals, and each installation's charged calls by counter (core, graphql) and
+hour, and serves those counts as JSON at %s, which loadgen run -github-fake reads at the
+window's start and end into github-fake.json. It keeps a log of every request it counts: when it
+came, its class, path and query, its dependency, and the repository, commits and pull requests it
+names, which a GET of %s?after=<seq> answers, at most %d after that seq at a time. It logs
+to standard error the address it listens on, its latency, each installation and the heads it read,
+then one line for each request it has no route for, each limit switch, each making of the heads'
+CI, each history, move, merge group and rule it takes. It counts neither a GET of its counts, a
+POST of a merge, nor any request to its other paths above; any other request under /_githubfake/
+is a path no route names, answered 501 and counted unhandled.
 
 cluster.sh up --github-fake sample|0 --github-fake-image <ref> runs it as the Deployment and Service
 github-fake of the loadtest image, reading the copy's database, and results-load.sh runs it beside
 its stack.`,
-	CoreLimit, GraphQLLimit, LimitsPath, CIMadePath, MergesPath, HistoryPath, MovesPath, RulesPath, CIMadePath,
-	TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, strings.Join(dependencies, ", "), CountsPath)
+	CoreLimit, GraphQLLimit, LimitsPath, CIMadePath, MergesPath, HistoryPath, MovesPath, MergeGroupsPath, RulesPath, CIMadePath,
+	TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, strings.Join(dependencies, ", "), CountsPath, RequestsPath, RequestsPage)
 
 // Flags are github-fake's flags on a flag set (RegisterFlags), read once the set has parsed
 // (Command).

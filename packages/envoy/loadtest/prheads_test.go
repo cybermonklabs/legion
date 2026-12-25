@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
@@ -401,5 +403,83 @@ func TestTheHeadSeedListsEachPullAndGivesEachReplicaItsOwnMergeCommit(t *testing
 		if (issue.ClosedAt != nil) != closed || issue.ExternalLinks != links || issue.VerificationChecks != 0 {
 			t.Errorf("the seed lists %s as %+v; want closed %t, %d explicit links and no Verification check", issue.Key, issue, closed, links)
 		}
+	}
+}
+
+// Each listed head carries what the delivery reconcile reads it by, from its row: when a read of
+// GitHub last stamped it and the attribution rule that read judged it by; and the other issues
+// whose stored results name its head or its merge commit, which the results history's plan needs
+// to leave a head out of the run. A head no read stamped lists neither time nor rule, and a head
+// no other issue's result names lists no other issue.
+func TestTheHeadSeedListsEachHeadsReadStampAndTheIssuesThatNameIt(t *testing.T) {
+	t.Parallel()
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsFixture(t, tx, 1)
+	var artifact string
+	if err := tx.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
+		values ('PRH-5', 'PRH', 'verification-md', 'verification.md', 'doc', 'verification', '{"kind":"user","id":"alice"}'::jsonb)
+		returning id::text`).Scan(&artifact); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `update pull_request_heads set merge_commit_sha = md5(repo || number::text || 'merge') || '01234567'
+		where repo = 'acme/widgets' and number = 102`); err != nil {
+		t.Fatal(err)
+	}
+	var merge string
+	if err := tx.QueryRow(ctx, `select merge_commit_sha from pull_request_heads where repo = 'acme/widgets' and number = 102`).Scan(&merge); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{`update pull_request_heads set checked_at = now() - interval '2 hours', attribution_rule = $1 where repo = 'acme/widgets' and number = 101`,
+			[]any{delivery.AttributionRuleVersion}},
+		{`update pull_request_heads set checked_at = now() - interval '3 hours', attribution_rule = $1 where repo = 'acme/widgets' and number = 102`,
+			[]any{delivery.AttributionRuleVersion - 1}},
+		{`insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+			values ('PRH-5', 'PRH-5', $1::uuid, 'block-1', 1, 'digest', 'tester', $2, 'pass', '{"kind":"user","id":"alice"}'::jsonb)`,
+			[]any{artifact, merge}},
+	} {
+		if _, err := tx.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+			t.Fatalf("%s: %v", strings.Join(strings.Fields(stmt.sql), " "), err)
+		}
+	}
+	seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 1, sample)
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	stamped := 0
+	for _, h := range seeded.Heads {
+		id := h.Repo + "#" + strconv.Itoa(h.Number)
+		switch {
+		case h.Repo == "acme/widgets" && h.Number == 101:
+			stamped++
+			if h.CheckedAt == nil || h.AttributionRule != delivery.AttributionRuleVersion || len(h.NamedBy) != 0 {
+				t.Errorf("%s lists checked at %v under the rule %d, named by %v; want the row's stamp at this build's rule %d and no other issue",
+					id, h.CheckedAt, h.AttributionRule, h.NamedBy, delivery.AttributionRuleVersion)
+			}
+		case h.Repo == "acme/widgets" && h.Number == 102:
+			stamped++
+			if h.CheckedAt == nil || h.AttributionRule != delivery.AttributionRuleVersion-1 || !slices.Equal(h.NamedBy, []string{"PRH-5"}) {
+				t.Errorf("%s lists checked at %v under the rule %d, named by %v; want the row's older rule %d and PRH-5, whose result names its merge commit %s",
+					id, h.CheckedAt, h.AttributionRule, h.NamedBy, delivery.AttributionRuleVersion-1, merge)
+			}
+		case h.CheckedAt != nil || h.AttributionRule != 0 || len(h.NamedBy) != 0:
+			t.Errorf("%s lists checked at %v under the rule %d, named by %v; want no stamp and no other issue", id, h.CheckedAt, h.AttributionRule, h.NamedBy)
+		}
+	}
+	if stamped != 2 || merge == "" {
+		t.Errorf("the seed listed %d of the two stamped heads (the merge commit of #102 is %q)", stamped, merge)
 	}
 }

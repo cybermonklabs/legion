@@ -96,7 +96,7 @@ var routes = compile([]route{
 			"total_count": len(c.installation.repositories), "repository_selection": "all", "repositories": list,
 		}), link)
 	}},
-	{method: "POST", pattern: "/graphql", resource: graphql, answer: (*call).graphQL},
+	{method: "POST", pattern: "/graphql", resource: graphql, dependency: graphQLDependency, answer: (*call).graphQL},
 	{method: "GET", pattern: "/rate_limit", free: true, answer: (*call).rateLimit},
 	{method: "GET", pattern: "/user", answer: (*call).user},
 	{method: "DELETE", pattern: "/applications/{client_id}/token", answer: func(*call) answer { return noContent() }},

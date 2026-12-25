@@ -180,9 +180,12 @@ go_library(
         "results_history_feed.go",
         "results_history_input.go",
         "results_history_measures.go",
+        "results_history_moves.go",
         "results_history_plan.go",
+        "results_history_sends.go",
         "results_history_types.go",
         "results_history_window.go",
+        "results_history_written.go",
         "results_measures.go",
         "rooms.go",
         "routecensus.go",
@@ -435,9 +438,11 @@ go_test(
         "results_history_events_test.go",
         "results_history_feed_test.go",
         "results_history_judge_cases_test.go",
+        "results_history_line_cases_test.go",
         "results_history_measures_test.go",
         "results_history_plan_cases_test.go",
         "results_history_plan_test.go",
+        "results_history_window_cases_test.go",
         "results_history_window_test.go",
         "routecensus_test.go",
         "run_minutes_test.go",
@@ -1124,6 +1129,7 @@ go_test_part(
 # gazelle:exclude opendocs_lists_test.go
 # gazelle:exclude prheads_test.go
 # gazelle:exclude replay_seed_creator_test.go
+# gazelle:exclude results_history_written_test.go
 # keep
 go_test(
     name = "loadtest_background_test",
@@ -1151,6 +1157,7 @@ go_test(
         "opendocs_lists_test.go",
         "prheads_test.go",
         "replay_seed_creator_test.go",
+        "results_history_written_test.go",
         "testmain_test.go",
     ],
     data = ["//packages/envoy:go_tree"],

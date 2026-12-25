@@ -16,15 +16,24 @@ import (
 func historySHA(n int) string { return fmt.Sprintf("%040x", n) }
 
 var (
-	histF1    = historySHA(1)
-	histMerge = historySHA(2)
-	histWhole = historySHA(3)
-	histStale = historySHA(4)
-	histRefus = historySHA(5)
-	histLeft  = historySHA(6)
-	histTip   = historySHA(7)
-	histAt    = time.Date(2026, 12, 1, 12, 10, 0, 0, time.UTC)
+	histF1       = historySHA(1)
+	histMerge    = historySHA(2)
+	histWhole    = historySHA(3)
+	histStale    = historySHA(4)
+	histRefus    = historySHA(5)
+	histLeft     = historySHA(6)
+	histTip      = historySHA(7)
+	histLate0    = historySHA(8)
+	histLate1    = historySHA(9)
+	histForced   = historySHA(20)
+	histOwn1     = historySHA(21)
+	histSide     = historySHA(22)
+	histSideTip  = historySHA(23)
+	histRefMerge = historySHA(24)
+	histAt       = time.Date(2026, 12, 1, 12, 10, 0, 0, time.UTC)
 )
+
+const histTokenClass = "POST /app/installations/{installation_id}/access_tokens"
 
 func histAfter(id, commit, answer, reason string) historyCheck {
 	return historyCheck{BlockID: "after", ComparedWith: []historyBasis{{Kind: "branch", Branch: "main", MergeCommit: histMerge}}, PassAnswer: "yes",
@@ -46,39 +55,83 @@ func histChecks(issue, fedAnswer string) []historyCheck {
 		return []historyCheck{{BlockID: "after", ComparedWith: []historyBasis{}, PassAnswer: "unknown", PassReason: "not_recorded"}}
 	case "STALE-1":
 		return []historyCheck{histAfter("r-stale", histStale, "other_commit", "")}
+	case "LATE-1":
+		late := histAfter("r-late", histLate0, "at_basis", "")
+		late.Results = append(late.Results, historyStanding{ID: "r-own1", Commit: histOwn1, Answer: fedAnswer})
+		return []historyCheck{late}
+	case "SIDE-1":
+		return []historyCheck{histAfter("r-side", histSide, "other_commit", "")}
 	}
 	return []historyCheck{histAfter("r-ref", histRefus, "at_basis", "")}
 }
 
 var histIssues = []historyIssue{
-	{Key: "FED-1", Class: historyClassFed, Repo: "acme/widgets", Complete: true, Capture: true},
+	{Key: "FED-1", Class: historyClassFed, Repo: "acme/widgets", Pulls: []int{7}, Complete: true, Moved: true, Capture: true},
 	{Key: "FILL-1", Class: historyClassFill, Repo: "acme/widgets", Capture: true},
-	{Key: "LEFT-1", Class: historyClassLeftOut, Repo: "acme/widgets", Withheld: true, Capture: true},
+	{Key: "LEFT-1", Class: historyClassLeftOut, Repo: "acme/widgets", Pulls: []int{9}, Withheld: true, Written: true, Capture: true},
 	{Key: "STALE-1", Class: historyClassFed, Repo: "acme/widgets", Stale: true, Capture: true},
 	{Key: "REF-1", Class: historyClassFed, Repo: "acme/widgets", Capture: true},
+	{Key: "LATE-1", Class: historyClassFed, Repo: "acme/widgets", Moved: true, Capture: true},
+	{Key: "SIDE-1", Class: historyClassFed, Repo: "acme/widgets", Capture: true},
 }
 
-var histUnreadHomes = []string{"commit_holds_unread", "branch_commit_reads", "repository_default_branches", "commit_pull_coverage", "pull_request_merge_unread"}
+var histIssueCommits = map[string][]string{
+	"FED-1": {histF1, histMerge, histWhole}, "FILL-1": {histF1}, "LEFT-1": {histLeft}, "STALE-1": {histStale},
+	"REF-1": {histRefus, histRefMerge}, "LATE-1": {histLate0, histOwn1}, "SIDE-1": {histSide},
+}
+
+var histUnreadSchema = map[string]string{
+	"commit_holds_unread":         "(repo text, commit_sha text, merge_sha text, failed_by text)",
+	"branch_commit_reads":         "(repo text, branch text, commit_sha text, on_branch boolean, compared_tip text, unread_reason text, failed_by text)",
+	"repository_default_branches": "(repo text, branch text, failed_by text)",
+	"commit_pull_coverage":        "(repo text, commit_sha text, failed_by text)",
+	"pull_request_merge_unread":   "(repo text, number int, failed_by text)",
+}
+
+var histUnreadHomes = sortedKeys(histUnreadSchema)
 
 func histCapture(label, fedAnswer string) historyAnswers {
 	a := historyAnswers{Schema: 1, Label: label, At: histAt}
-	var id int64
+	var id, seq int64
 	for _, issue := range histIssues {
 		ia := historyIssueAnswers{Key: issue.Key, Class: issue.Class, Routes: map[string]historyRouteAnswer{}}
 		for _, route := range []string{historyRouteV1, historyRouteV2} {
 			id++
 			ia.Routes[route] = historyRouteAnswer{Status: 200, Checks: histChecks(issue.Key, fedAnswer)}
-			a.Reads = append(a.Reads, historyRead{ID: id, Class: historyReadCapture, Route: route, Issue: issue.Key, Status: 200,
-				Fake:     map[string]int{githubfake.DependencyCI: 0, githubfake.DependencyFixedComparison: 0},
-				Baseline: map[string]int{githubfake.DependencyCI: 0, githubfake.DependencyFixedComparison: 0}})
+			for k := int64(1); k <= 3; k++ {
+				a.Requests = append(a.Requests, githubfake.RequestRecord{Seq: seq + k, At: histAt, Class: histTokenClass,
+					Path: "/app/installations/1/access_tokens", Dependency: githubfake.DependencyToken})
+			}
+			a.Reads = append(a.Reads, historyRead{ID: id, Class: historyReadCapture, Route: route, Issue: issue.Key, At: histAt, Status: 200,
+				Serial: &historySerial{Start: histAt, End: histAt.Add(100 * time.Millisecond), Bracket: 250 * time.Millisecond,
+					BeforeFrom: seq, From: seq + 1, To: seq + 2, AfterTo: seq + 3}})
+			seq += 3
 		}
 		a.Issues = append(a.Issues, ia)
 	}
 	return a
 }
 
+func histSpanRow(a historyAnswers, read int, part string, row githubfake.RequestRecord) {
+	s := a.Reads[read].Serial
+	row.Seq = map[string]int64{"before": s.From, "span": s.To, "after": s.AfterTo}[part]
+	i := slices.IndexFunc(a.Requests, func(r githubfake.RequestRecord) bool { return r.Seq == row.Seq })
+	a.Requests[i] = row
+}
+
+func histRequest(dependency, class, path, repo string, commits []string, pulls []int) githubfake.RequestRecord {
+	return githubfake.RequestRecord{At: histAt, Class: class, Path: path, Dependency: dependency, Repository: repo, Commits: commits, Pulls: pulls}
+}
+
 func histStaleAnswer(answer, reason string) *historyRouteAnswer {
 	return &historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-stale", histStale, answer, reason)}}
+}
+
+func histState(stored bool) *historyStaleState {
+	if !stored {
+		return &historyStaleState{At: histAt, Tip: histTip, Row: true, UnreadReason: "read_bound"}
+	}
+	return &historyStaleState{At: histAt, Tip: histTip, Row: true, OnBranch: new(false), ComparedTip: histTip}
 }
 
 func histUnreadFacts(label string, named map[string][]string) *historyUnreadRecord {
@@ -89,20 +142,50 @@ func histUnreadFacts(label string, named map[string][]string) *historyUnreadReco
 	return rec
 }
 
+func histRead(id int64, class, route, issue string, at time.Time, answer *historyRouteAnswer) historyRead {
+	r := historyRead{ID: id, Class: class, Route: route, Issue: issue, At: at, Status: 200, Answer: answer}
+	if answer != nil {
+		r.NotKnown, _ = notKnownOf(*answer)
+	}
+	return r
+}
+
 func goodHistory() *resultsHistoryInput {
+	answer := func(issue, fedAnswer string) *historyRouteAnswer {
+		return &historyRouteAnswer{Status: 200, Checks: histChecks(issue, fedAnswer)}
+	}
 	h := &resultsHistoryInput{
 		Counts: historyPlanCounts{SeededHeads: 6, WholeHeads: 4, Runs: 9, Events: map[string]int{"pull_request": 3, "push": 2},
-			FillHeads: 1, LeftOutHeads: 1, BranchMoves: 1, LatePushes: 1},
-		Issues:   slices.Clone(histIssues),
-		LeftOut:  historyLeftOut{Rule: "heads merged over 30 days ago or closed unmerged, on closed issues with no explicit link", Issues: 1, Eligible: 2},
-		Withheld: map[string][]string{"LEFT-1": {histLeft}},
-		Whole:    []string{histWhole},
-		Watches:  []string{"watch-left"},
-		Refusals: []string{"refuse-forced", "refuse-write"},
-		Carried:  []historyResult{{Issue: "FED-1", Commit: histF1, Kind: historyResultOffBranch, Carried: histTip}},
-		Stale:    []historyResult{{Issue: "STALE-1", Commit: histStale, Kind: historyResultStaleNo}},
-		StaleTip: historyStaleTip{Repo: "acme/widgets", Branch: "main", Tip: histTip, StoredAt: histAt.Add(-time.Second)},
+			FillHeads: 1, LeftOutHeads: 1, BranchMoves: 4, LatePushes: 2},
+		Issues:     slices.Clone(histIssues),
+		LeftOut:    historyLeftOut{Rule: "heads merged over 30 days ago or closed unmerged, on closed issues with no explicit link", Issues: 1, Eligible: 2},
+		Withheld:   map[string][]string{"LEFT-1": {histLeft}},
+		Written:    []string{"LEFT-1"},
+		Names:      map[string]historyIssueNames{},
+		CISubjects: []historyCISubject{{Issue: "FED-1", Check: "ci", Repo: "acme/widgets", SHA: histWhole}},
+		CIExcluded: []historyCIExcluded{{Repo: "acme/widgets", SHA: historySHA(30), Number: 12, Reason: "no_linked_issue"}},
+		Watches:    []string{"watch-left"},
+		Refusals:   []string{"refuse-forced", "refuse-write"},
+		Carried:    []historyResult{{Issue: "FED-1", Commit: histF1, Kind: historyResultOffBranch, Carried: histTip}},
+		Stale:      []historyResult{{Issue: "STALE-1", Commit: histStale, Kind: historyResultStaleNo}},
+		StaleTip:   historyStaleTip{Repo: "acme/widgets", Branch: "main", Tip: histTip, StoredAt: histAt.Add(-time.Second), Until: histAt.Add(20 * time.Second)},
+		Moves: []historyMoveFact{
+			{Repo: "acme/widgets", Branch: "main", Tip: histTip, Kind: historyStepPush, Default: true, Issues: []string{"FED-1"},
+				Own:     &historyResult{Issue: "FED-1", Commit: histF1, Merge: histMerge, Kind: historyResultMoveOwn},
+				TakenAt: histAt.Add(-2 * time.Second), StoredAt: histAt.Add(-time.Second), Until: histAt.Add(20 * time.Second)},
+			{Repo: "acme/widgets", Branch: "release", Tip: histSideTip, Kind: historyStepBasePush,
+				Own:     &historyResult{Issue: "SIDE-1", Commit: histSide, Merge: historySHA(25), Kind: historyResultSideOwn},
+				TakenAt: histAt.Add(5 * time.Second), StoredAt: histAt.Add(6 * time.Second)},
+			{Repo: "acme/widgets", Branch: "main", Tip: histLate0, Kind: historyStepLatePush, Default: true, Issues: []string{"LATE-1"},
+				TakenAt: histAt.Add(27 * time.Second), Until: histAt.Add(28 * time.Second), Overtaken: true},
+			{Repo: "acme/widgets", Branch: "main", Tip: histLate1, Kind: historyStepLatePush, Default: true, Issues: []string{"LATE-1"},
+				Own:     &historyResult{Issue: "LATE-1", Commit: histOwn1, Merge: historySHA(26), Kind: historyResultMoveOwn},
+				TakenAt: histAt.Add(28 * time.Second), StoredAt: histAt.Add(29 * time.Second)},
+		},
+		Late:         &historyResult{Issue: "LATE-1", Commit: histLate0, Kind: historyResultLatePush},
+		SideNotMoved: []historySideBase{{Repo: "acme/widgets", Base: "develop", Reason: "no_merged_pull"}},
 		Feed: &historyFeedRecord{Deliveries: map[string]historySent{"pull_request": {Sent: 3, Answered: map[string]int{"202": 3}}},
+			Written: []string{"LEFT-1"},
 			Results: []historyWrite{
 				{Result: historyResult{Issue: "FED-1", Commit: histF1, Kind: historyResultOffBranch, Carried: histTip}, Recorded: true, Tries: []historyTry{{Status: 201}}},
 				{Result: historyResult{Issue: "FILL-1", Commit: histF1, Kind: historyResultHoldsMerge}, Recorded: true, Tries: []historyTry{{Status: 201}}},
@@ -117,14 +200,35 @@ func goodHistory() *resultsHistoryInput {
 			Reads: []historyRead{
 				{ID: 1, Class: historyReadComplete, Route: historyRouteV1, Issue: "FED-1", At: histAt, Status: 200},
 				{ID: 2, Class: historyReadComplete, Route: historyRouteV2, Issue: "FED-1", At: histAt, Status: 200},
-				{ID: 3, Class: historyReadStale, Route: historyRouteV1, Issue: "STALE-1", At: histAt, Status: 200, NotKnown: 1, Answer: histStaleAnswer("unknown", "not_recorded")},
-				{ID: 4, Class: historyReadStale, Route: historyRouteV2, Issue: "STALE-1", At: histAt.Add(5 * time.Second), Status: 200, NotKnown: 1, Answer: histStaleAnswer("unknown", "not_recorded")},
-				{ID: 5, Class: historyReadStale, Route: historyRouteV1, Issue: "STALE-1", At: histAt.Add(10 * time.Second), Status: 200, Answer: histStaleAnswer("other_commit", "")},
-				{ID: 6, Class: historyReadWithheld, Route: historyRouteV1, Issue: "LEFT-1", At: histAt, Status: 200, NotKnown: 1,
-					Answer: &historyRouteAnswer{Status: 200, Checks: histChecks("LEFT-1", "")}, Rules: map[string]int{"watch-left": 0}},
+				{ID: 3, Class: historyReadStale, Route: historyRouteV1, Issue: "STALE-1", At: histAt, Status: 200, NotKnown: 1, Answer: histStaleAnswer("unknown", "not_recorded"),
+					StateBefore: histState(false), StateAfter: histState(false)},
+				{ID: 4, Class: historyReadStale, Route: historyRouteV2, Issue: "STALE-1", At: histAt.Add(5 * time.Second), Status: 200, NotKnown: 1, Answer: histStaleAnswer("unknown", "not_recorded"),
+					StateBefore: histState(false), StateAfter: histState(false)},
+				{ID: 5, Class: historyReadStale, Route: historyRouteV1, Issue: "STALE-1", At: histAt.Add(10 * time.Second), Status: 200, Answer: histStaleAnswer("other_commit", ""),
+					StateBefore: histState(true), StateAfter: histState(true)},
+				histRead(6, historyReadWithheld, historyRouteV1, "LEFT-1", histAt, answer("LEFT-1", "")),
+				histRead(7, historyReadMoved, historyRouteV1, "FED-1", histAt, answer("FED-1", "at_basis")),
+				histRead(8, historyReadMoved, historyRouteV2, "FED-1", histAt, answer("FED-1", "at_basis")),
+				histRead(9, historyReadSide, historyRouteV1, "SIDE-1", histAt.Add(10*time.Second), answer("SIDE-1", "")),
+				histRead(10, historyReadSide, historyRouteV2, "SIDE-1", histAt.Add(10*time.Second), answer("SIDE-1", "")),
+				histRead(11, historyReadMoved, historyRouteV1, "LATE-1", histAt.Add(40*time.Second), answer("LATE-1", "at_basis")),
+				histRead(12, historyReadMoved, historyRouteV2, "LATE-1", histAt.Add(40*time.Second), answer("LATE-1", "at_basis")),
 			},
 			Rules: map[string]githubfake.RuleCounts{"refuse-forced": {Matched: 2, Refused: 1}, "refuse-write": {Matched: 2, Refused: 1}, "watch-left": {}},
-			Moves: []githubfake.MoveRecord{{Repository: "acme/widgets", Branch: "main", Tip: histTip, At: histAt.Add(-2 * time.Second)}},
+			Moves: []githubfake.MoveRecord{{Repository: "acme/widgets", Branch: "main", Tip: histTip, At: histAt.Add(-2 * time.Second)},
+				{Repository: "acme/widgets", Branch: "release", Tip: histSideTip, At: histAt.Add(5 * time.Second)},
+				{Repository: "acme/widgets", Branch: "main", Tip: histLate0, At: histAt.Add(27 * time.Second)},
+				{Repository: "acme/widgets", Branch: "main", Tip: histLate1, At: histAt.Add(28 * time.Second)}},
+			LatePush: &historyLatePush{Repo: "acme/widgets", Branch: "main", Before: histForced, After: histLate0, DeliveredAt: histAt.Add(31 * time.Second), Answer: "202",
+				Tips: []historyTipReading{{At: histAt.Add(32 * time.Second), Tip: histLate1}, {At: histAt.Add(33 * time.Second), Tip: histLate1}}},
+			Requests: []githubfake.RequestRecord{
+				{Seq: 1, At: histAt.Add(100 * time.Millisecond), Class: historyCompareClass, Path: "/repos/acme/widgets/compare/" + histRefus + "..." + histRefMerge,
+					Query: "per_page=1&page=2", Dependency: githubfake.DependencyFixedComparison, Repository: "acme/widgets", Commits: []string{histRefus, histRefMerge}},
+				{Seq: 2, At: histAt.Add(31500 * time.Millisecond), Class: historyCompareClass, Path: "/repos/acme/widgets/compare/" + histForced + "..." + histLate0,
+					Dependency: githubfake.DependencyComparisonOtherPage, Repository: "acme/widgets", Commits: []string{histForced, histLate0}},
+			},
+			Skew: []historySkew{{Source: "fake", Sent: histAt, Answered: histAt.Add(10 * time.Millisecond), Date: histAt},
+				{Source: "dispatch", Sent: histAt, Answered: histAt.Add(10 * time.Millisecond), Date: histAt}},
 		},
 		Fill: &historyFill{Placement: "before-window", Started: histAt.Add(-20 * time.Minute), Ended: histAt.Add(-5 * time.Minute), Exit: new(0), LastLine: "results-fill: filled 2 heads"},
 		Answers: map[string]historyAnswers{
@@ -132,16 +236,22 @@ func goodHistory() *resultsHistoryInput {
 			historyCaptureHead:   histCapture(historyCaptureHead, "at_basis"),
 			historyCaptureMain:   histCapture(historyCaptureMain, "at_basis"),
 		},
-		Facts:  histUnreadFacts(historyCaptureHead, map[string][]string{"commit_holds_unread": {"log-elsewhere"}}),
-		Access: historyAccess{Files: []string{"final-metrics-a.log"}, Reads: map[string]historyAccessLine{}, Get: historyGetSends{Lines: 20}, Writes: historyWriteSends{Lines: 3, Calls: 4}},
-		Moves:  historyMovesFacts{Examined: 6},
+		Facts: histUnreadFacts(historyCaptureHead, map[string][]string{"commit_holds_unread": {"log-elsewhere"}}),
+		Access: historyAccess{Files: []string{"final-metrics-a.log"}, Reads: map[string]historyAccessLine{},
+			Get: historyGetSends{Lines: 20, Routes: map[string]int{historyRouteV1: 10, historyRouteV2: 10}, InWindow: 20,
+				Claims: []historyGetClaim{{Issue: "REF-1", Route: historyRouteV1, Start: histAt, End: histAt.Add(200 * time.Millisecond), Claimed: 1}}},
+			Writes: historyWriteSends{Lines: 3, Calls: 4}},
 	}
-	for _, id := range []int64{3, 4, 5} {
-		h.Tips = append(h.Tips, historyTipFact{Class: historyReadStale, Read: id, Result: "r-stale", Branch: "main", Tip: histTip})
+	for _, issue := range histIssues {
+		h.Names[issue.Key] = historyIssueNames{Repo: issue.Repo, Commits: histIssueCommits[issue.Key], Pulls: issue.Pulls}
 	}
 	for _, label := range []string{historyCaptureBefore, historyCaptureHead} {
 		for _, r := range h.Answers[label].Reads {
-			h.Access.Reads[historyUserAgent(historyCaptureClass(label), r.ID)] = historyAccessLine{Route: r.Route, Status: 200, GitHubCalls: new(int64(0))}
+			line := historyAccessLine{Route: r.Route, Status: 200, GitHubCalls: new(int64(0))}
+			if r.Issue == "LEFT-1" {
+				line.LogID, line.Caused, line.CauseCommits = fmt.Sprintf("log-%s-%d", label, r.ID), true, []string{histLeft}
+			}
+			h.Access.Reads[historyUserAgent(historyCaptureClass(label), r.ID)] = line
 		}
 	}
 	for _, r := range h.Window.Reads {
@@ -194,16 +304,39 @@ func TestEveryResultsLinePassesOnAGoodRun(t *testing.T) {
 	}
 }
 
+// Each gated results line cites the Verification whose check it judges, v29, and none cites the
+// version it replaced.
+func TestEachGatedResultsLineCitesVerificationV29(t *testing.T) {
+	t.Parallel()
+	cited := 0
+	for _, m := range historyMeasuresOf(goodHistory()) {
+		if !m.Gated || !strings.HasPrefix(m.ID, "results.") {
+			continue
+		}
+		if !strings.Contains(m.Reason, "Verification v29") || strings.Contains(m.Reason, "v28") {
+			t.Errorf("%s's reason is %q, want it citing Verification v29 and no earlier version", m.ID, m.Reason)
+			continue
+		}
+		cited++
+	}
+	if cited == 0 {
+		t.Fatal("no gated results line cited Verification v29")
+	}
+}
+
 // The counts come from the run's records: the feed's 2 recorded writes and the refused write the
 // window recorded on retry, all on fed and filled issues; the one result the plan put on a
 // commit a window move carries, other_commit before and at_basis after; each refusal rule's one
-// refusal and its retry; the result writes' github_calls; and the window's requests by caller.
+// refusal and its retry; the left-out issues of the plan and the written ones the feed recorded;
+// the result writes' github_calls; and the window's requests by caller.
 func TestTheResultsHistoryCountsComeFromTheRecords(t *testing.T) {
 	t.Parallel()
-	ms := historyMeasuresOf(goodHistory())
+	h := goodHistory()
+	ms := historyMeasuresOf(h)
 	for id, want := range map[string]float64{
 		"results.history.seeded_heads": 6, "results.history.whole_heads": 4, "results.history.runs": 9, "results.history.events": 5,
-		"results.history.fill_heads": 1, "results.history.left_out_heads": 1, "results.history.branch_moves": 1, "results.history.late_pushes": 1,
+		"results.history.fill_heads": 1, "results.history.left_out_heads": 1, "results.history.left_out_issues": 1, "results.history.left_out_written": float64(len(h.Feed.Written)),
+		"results.history.branch_moves": float64(len(h.Window.Moves)), "results.history.late_pushes": 1,
 		"results.history.results_recorded": 3, "results.history.results_on_fed_and_filled": 3, "results.history.nos_before_moves": 1,
 		"results.history.answers_moves_changed": 1, "results.history.refused_reads": 2, "results.history.refused_retries": 2,
 		"results.sends.result_writes": 4, "results.sends.intake": 7, "results.sends.get_comparisons": 2, "results.sends.fill": 3, "results.sends.repair": 1,
@@ -263,80 +396,103 @@ func TestTheCompleteReadsFailWithoutARouteOrWithAGitHubCall(t *testing.T) {
 	}
 }
 
+// Line 1: a results GET's access line whose github_calls exceeds its github_comparison_calls
+// fails, as does a request the fake's log charges to a serial capture read other than a fixed
+// comparison or a token; each route needs an access line.
 func TestNonComparisonSendsFailEveryOtherGitHubRequest(t *testing.T) {
 	t.Parallel()
 	h := goodHistory()
-	h.Access.Get = historyGetSends{Lines: 20, Differing: 1, NonComparison: 1, First: "GET /api/v1/issues/FED-1/results: github_calls 1, github_comparison_calls 0"}
+	h.Access.Get.Differing, h.Access.Get.NonComparison, h.Access.Get.First = 1, 1, "GET /api/v1/issues/FED-1/results: github_calls 1, github_comparison_calls 0"
 	m := wantHistoryState(t, historyMeasuresOf(h), "results.get.non_comparison_sends", measureFail, "a line that sent a non-comparison request")
-	if m.Value == nil || *m.Value != 1 || m.Basis == nil || m.Basis.AtOrBelow != 19 || m.Basis.Total != 20 || !strings.Contains(m.Reason, "FED-1") {
-		t.Errorf("results.get.non_comparison_sends is %+v, want 1 send on 1 of 20 lines, naming the line", m)
+	if m.Value == nil || *m.Value != 1 || m.Basis == nil || m.Basis.AtOrBelow != int64(h.Access.Get.Lines-1) || m.Basis.Total != int64(h.Access.Get.Lines) || !strings.Contains(m.Reason, "FED-1") {
+		t.Errorf("results.get.non_comparison_sends is %+v, want 1 send on 1 of %d lines, naming the line", m, h.Access.Get.Lines)
 	}
 
 	for _, c := range []struct {
 		name string
-		fake map[string]int
+		row  githubfake.RequestRecord
 		want measureState
 	}{
-		{"a commit's pull requests", map[string]int{githubfake.DependencyCommitPulls: 1}, measureFail},
-		{"a comparison of two fixed commits in another page shape", map[string]int{githubfake.DependencyComparisonOtherPage: 1}, measureFail},
-		{"a fixed comparison as per_page=1&page=2 and a token mint", map[string]int{githubfake.DependencyFixedComparison: 1, githubfake.DependencyToken: 1}, measurePass},
+		{"a commit's pull requests of the read's head", histRequest(githubfake.DependencyCommitPulls, "GET /repos/{owner}/{repo}/commits/{sha}/pulls",
+			"/repos/acme/widgets/commits/"+histWhole+"/pulls", "acme/widgets", []string{histWhole}, nil), measureFail},
+		{"a comparison of the read's commits in another page shape", histRequest(githubfake.DependencyComparisonOtherPage, historyCompareClass,
+			"/repos/acme/widgets/compare/"+histF1+"..."+histMerge, "acme/widgets", []string{histF1, histMerge}, nil), measureFail},
+		{"a fixed comparison of the read's commits", histRequest(githubfake.DependencyFixedComparison, historyCompareClass,
+			"/repos/acme/widgets/compare/"+histF1+"..."+histMerge, "acme/widgets", []string{histF1, histMerge}, nil), measurePass},
 	} {
 		h := goodHistory()
-		h.Access.Reads["loadgen-results-history/capture-head/1"] = historyAccessLine{Status: 200, GitHubCalls: new(int64(2))}
-		h.Answers[historyCaptureHead].Reads[0].Fake = c.fake
+		histSpanRow(h.Answers[historyCaptureHead], 0, "span", c.row)
 		wantHistoryState(t, historyMeasuresOf(h), "results.get.non_comparison_sends", c.want, c.name)
 	}
 
 	h = goodHistory()
-	h.Answers[historyCaptureHead].Reads[0].Fake = map[string]int{githubfake.DependencyMergeState: 1}
-	h.Answers[historyCaptureHead].Reads[0].Baseline = map[string]int{githubfake.DependencyMergeState: 1}
-	wantHistoryState(t, historyMeasuresOf(h), "results.get.non_comparison_sends", measureUnmeasured, "a send the baseline beside it explains")
-
-	h = goodHistory()
-	h.Access.Get = historyGetSends{Lines: 20, NoCalls: 3}
+	h.Access.Get.NoCalls = 3
 	wantHistoryState(t, historyMeasuresOf(h), "results.get.non_comparison_sends", measureUnmeasured, "lines that write no github_calls")
+	h = goodHistory()
+	h.Access.Get.Routes[historyRouteV2] = 0
+	wantHistoryState(t, historyMeasuresOf(h), "results.get.non_comparison_sends", measureUnmeasured, "no access line of a v2 GET")
 	h.Access.Get = historyGetSends{}
 	wantHistoryState(t, historyMeasuresOf(h), "results.get.non_comparison_sends", measureUnmeasured, "no results GET line")
 }
 
-// Control 3: a results read that reads GitHub's check runs again fails results.get.sends.ci,
-// whatever github_calls Dispatch reports; a send the baseline beside it also saw, or no read
-// counted by dependency, leaves the line unmeasured.
-func TestGetSendsFailEachDependencyAReadSent(t *testing.T) {
+// Control 3 and the serial capture's controls: a request in a serial read's span that names the
+// read issue's head is charged to the read and fails its dependency's line, whatever github_calls
+// Dispatch reports; a same-issue background request in a quiet bracket makes the read ambiguous,
+// not charged, and more than one ambiguous read in ten leaves the lines unmeasured; a read the
+// capture's log does not hold whole, or no serial read, leaves them unmeasured.
+func TestGetSendsChargeOnlyRequestsNamingTheReadIssueBetweenQuietBrackets(t *testing.T) {
 	t.Parallel()
+	checkRuns := histRequest(githubfake.DependencyCI, "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", "/repos/acme/widgets/commits/"+histWhole+"/check-runs",
+		"acme/widgets", []string{histWhole}, nil)
 	h := goodHistory()
-	h.Answers[historyCaptureHead].Reads[2].Fake = map[string]int{githubfake.DependencyCI: 3}
+	histSpanRow(h.Answers[historyCaptureHead], 0, "span", checkRuns)
 	ms := historyMeasuresOf(h)
-	m := wantHistoryState(t, ms, "results.get.sends.ci", measureFail, "a read that read 3 check runs while Dispatch reported none")
-	if m.Value == nil || *m.Value != 3 {
-		t.Errorf("results.get.sends.ci is %v, want 3", m.Value)
+	m := wantHistoryState(t, ms, "results.get.sends.ci", measureFail, "a read that read its head's check runs while Dispatch reported none")
+	if m.Value == nil || *m.Value != 1 || !strings.Contains(m.Reason, "FED-1") {
+		t.Errorf("results.get.sends.ci is %+v, want 1 charged to FED-1's read", m)
 	}
 	wantHistoryState(t, ms, "results.get.sends.merge_state", measurePass, "a read that read check runs alone")
-	wantHistoryState(t, ms, "results.get.non_comparison_sends", measureFail, "a read that read 3 check runs")
+	wantHistoryState(t, ms, "results.get.non_comparison_sends", measureFail, "a read that read check runs")
 
 	h = goodHistory()
-	h.Answers[historyCaptureHead].Reads[2].Fake = map[string]int{githubfake.DependencyDefaultBranch: 1}
-	h.Answers[historyCaptureHead].Reads[2].Baseline = map[string]int{githubfake.DependencyDefaultBranch: 2}
-	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.default_branch", measureUnmeasured, "a send the baseline also saw")
+	histSpanRow(h.Answers[historyCaptureHead], 0, "span", histRequest(githubfake.DependencyCommitPulls, "GET /repos/{owner}/{repo}/pulls/{number}",
+		"/repos/acme/widgets/pulls/7", "acme/widgets", nil, []int{7}))
+	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.commit_pulls", measureFail, "a read of the read issue's pull request by number")
+
+	reads := len(h.Answers[historyCaptureHead].Reads)
+	for _, n := range []int{1, reads/10 + 1} {
+		h = goodHistory()
+		histSpanRow(h.Answers[historyCaptureHead], 0, "span", checkRuns)
+		for i := range n {
+			read := h.Answers[historyCaptureHead].Reads[i+1]
+			bracketed := checkRuns
+			bracketed.Commits = h.Names[read.Issue].Commits[:1]
+			histSpanRow(h.Answers[historyCaptureHead], i+1, "before", bracketed)
+		}
+		ambiguous := n*10 > reads
+		m := measureByID(t, historyMeasuresOf(h), "results.get.sends.default_branch")
+		if (m.State == measureUnmeasured) != ambiguous {
+			t.Errorf("%d of %d reads with a same-issue request in a bracket: results.get.sends.default_branch is %s (%q), want unmeasured %t", n, reads, m.State, m.Reason, ambiguous)
+		}
+	}
 
 	h = goodHistory()
-	h.Answers[historyCaptureHead].Reads[2].Fake = map[string]int{githubfake.DependencyDefaultBranch: 1}
-	h.Answers[historyCaptureHead].Reads[2].Baseline = nil
-	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.default_branch", measureUnmeasured, "a send with no baseline")
+	h.Answers[historyCaptureHead] = func(a historyAnswers) historyAnswers { a.Requests = a.Requests[1:]; return a }(h.Answers[historyCaptureHead])
+	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measureUnmeasured, "a serial read the capture's log does not hold whole")
 
 	h = goodHistory()
 	for i := range h.Answers[historyCaptureHead].Reads {
-		h.Answers[historyCaptureHead].Reads[i].Fake = nil
+		h.Answers[historyCaptureHead].Reads[i].Serial = nil
 	}
-	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measureUnmeasured, "no read counted by dependency")
+	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measureUnmeasured, "no serial read")
 
 	h = goodHistory()
 	delete(h.Answers, historyCaptureHead)
 	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measureUnmeasured, "no head capture")
 }
 
-// Control 1: a results read that answers unread for a whole head's CI check fails the line, on
-// either route.
+// Control 1: a results read that answers unread for an expected subject of a whole head's CI
+// fails the line, on either route; a plan that expects no subject leaves it unmeasured.
 func TestCIUnreadAtAWholeHeadFails(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{historyRouteV1, historyRouteV2} {
@@ -348,12 +504,16 @@ func TestCIUnreadAtAWholeHeadFails(t *testing.T) {
 		}
 	}
 	h := goodHistory()
-	h.Whole = nil
-	wantHistoryState(t, historyMeasuresOf(h), "results.answers.ci_unread_whole_heads", measureUnmeasured, "no subject at a whole head")
+	h.CISubjects = nil
+	wantHistoryState(t, historyMeasuresOf(h), "results.answers.ci_unread_whole_heads", measureUnmeasured, "no expected subject")
+	h = goodHistory()
+	h.Answers[historyCaptureHead].Issues[0].Routes[historyRouteV2] = historyRouteAnswer{Status: 200, ParseError: "the answer holds neither checks nor items", Checks: []historyCheck{}}
+	wantHistoryState(t, historyMeasuresOf(h), "results.answers.ci_unread_whole_heads", measureUnmeasured, "an unparseable v2 answer of the whole head's issue")
 }
 
 // Controls 4, 5 and 6: a fed or filled issue whose head answer differs from main's fails the
-// line; a left-out issue is not compared; without a main capture the line is unmeasured.
+// line; a left-out issue is not compared; an unparseable answer is missing evidence; without a
+// main capture the line is unmeasured.
 func TestAnswersThatDifferFromMainFail(t *testing.T) {
 	t.Parallel()
 	h := goodHistory()
@@ -368,13 +528,19 @@ func TestAnswersThatDifferFromMainFail(t *testing.T) {
 	wantHistoryState(t, historyMeasuresOf(h), "results.answers.differ_from_main", measurePass, "a left-out issue that differs")
 
 	h = goodHistory()
+	h.Answers[historyCaptureMain].Issues[0].Routes[historyRouteV1] = historyRouteAnswer{Status: 200, ParseError: "the answer is no results read", Checks: []historyCheck{}}
+	wantHistoryState(t, historyMeasuresOf(h), "results.answers.differ_from_main", measureUnmeasured, "an unparseable main answer")
+
+	h = goodHistory()
 	delete(h.Answers, historyCaptureMain)
 	wantHistoryState(t, historyMeasuresOf(h), "results.answers.differ_from_main", measureUnmeasured, "no main capture")
 }
 
-// Every stale read comes after branch_tips named the push's tip and sends no GitHub request;
-// each answers a stale result unknown with not_recorded until it turns known, and then as the
-// fake's tip at the read's time says, never unknown again; each stale result turns known.
+// The stale no, judged from the stale push's stored tip until the next move reaches the fake: a
+// read with no stored answer at one tip before and after it answers unknown not_recorded and
+// sends nothing; the first read once the answer is stored answers as main does; a result still
+// unstored at the end fails. Unsettled reads and reads after the interval are not judged; a
+// failed reference or no recorded state leaves the line unmeasured.
 func TestTheStaleNoLineFailsEachBreach(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -382,45 +548,52 @@ func TestTheStaleNoLineFailsEachBreach(t *testing.T) {
 		fault func(h *resultsHistoryInput)
 		want  measureState
 	}{
-		{"a read before known answers read_failed", func(h *resultsHistoryInput) { h.Window.Reads[2].Answer = histStaleAnswer("unknown", "read_failed") }, measureFail},
-		{"a known answer the fake's tip does not hold", func(h *resultsHistoryInput) { h.Window.Reads[4].Answer = histStaleAnswer("at_basis", "") }, measureFail},
-		{"a known at_basis where the fake's tip held the commit", func(h *resultsHistoryInput) {
-			h.Window.Reads[4].Answer = histStaleAnswer("at_basis", "")
-			h.Tips[2].Held = true
-		}, measurePass},
-		{"a read sent a request", func(h *resultsHistoryInput) {
+		{"an unstored read that answered read_failed", func(h *resultsHistoryInput) { h.Window.Reads[2].Answer = histStaleAnswer("unknown", "read_failed") }, measureFail},
+		{"an unstored read that answered known", func(h *resultsHistoryInput) { h.Window.Reads[3].Answer = histStaleAnswer("other_commit", "") }, measureFail},
+		{"an unstored read that sent a request", func(h *resultsHistoryInput) {
 			h.Access.Reads["loadgen-results-history/stale/4"] = historyAccessLine{Status: 200, GitHubCalls: new(int64(1))}
 		}, measureFail},
-		{"a read before branch_tips named the tip", func(h *resultsHistoryInput) { h.StaleTip.StoredAt = histAt.Add(time.Second) }, measureFail},
-		{"unknown again after a read knew it", func(h *resultsHistoryInput) {
-			later := h.Window.Reads[3]
-			later.ID, later.At = 7, histAt.Add(20*time.Second)
-			h.Window.Reads = append(h.Window.Reads, later)
-			h.Access.Reads["loadgen-results-history/stale/7"] = historyAccessLine{Status: 200, GitHubCalls: new(int64(0))}
+		{"the first stored answer unlike main's", func(h *resultsHistoryInput) { h.Window.Reads[4].Answer = histStaleAnswer("at_basis", "") }, measureFail},
+		{"a result never restored", func(h *resultsHistoryInput) {
+			h.Window.Reads[4].StateBefore, h.Window.Reads[4].StateAfter = histState(false), histState(false)
 		}, measureFail},
-		{"the answer never turned known", func(h *resultsHistoryInput) { h.Window.Reads[4].Answer = histStaleAnswer("unknown", "not_recorded") }, measureFail},
-		{"no read answered not known", func(h *resultsHistoryInput) { h.Window.Reads = slices.Delete(h.Window.Reads, 2, 4) }, measureFail},
-		{"a read holds no stale result", func(h *resultsHistoryInput) {
-			h.Window.Reads[2].Answer = &historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-other", histF1, "unknown", "not_recorded")}}
-		}, measureFail},
-		{"a read with no access line", func(h *resultsHistoryInput) { delete(h.Access.Reads, "loadgen-results-history/stale/3") }, measureUnmeasured},
-		{"a known answer with no tip to judge it on", func(h *resultsHistoryInput) { h.Tips = h.Tips[:2] }, measureUnmeasured},
-		{"branch_tips never named the tip", func(h *resultsHistoryInput) { h.StaleTip.StoredAt = time.Time{} }, measureUnmeasured},
-		{"no stale read ran", func(h *resultsHistoryInput) {
-			h.Window.Reads = slices.DeleteFunc(h.Window.Reads, func(r historyRead) bool { return r.Class == historyReadStale })
+		{"an unsettled read that answered known", func(h *resultsHistoryInput) {
+			h.Window.Reads[3].Answer, h.Window.Reads[3].StateAfter = histStaleAnswer("other_commit", ""), histState(true)
+		}, measurePass},
+		{"a read after the next move that answered unknown again", func(h *resultsHistoryInput) {
+			late := h.Window.Reads[3]
+			late.ID, late.At = 13, h.StaleTip.Until.Add(time.Second)
+			h.Window.Reads = append(h.Window.Reads, late)
+		}, measurePass},
+		{"a stored state read that failed", func(h *resultsHistoryInput) {
+			h.Window.Reads[4].StateAfter = &historyStaleState{At: histAt, Error: "connection refused"}
 		}, measureUnmeasured},
+		{"the reference read failed", func(h *resultsHistoryInput) {
+			h.Answers[historyCaptureMain].Issues[3].Routes[historyRouteV1] = historyRouteAnswer{Status: 503, Checks: []historyCheck{}}
+		}, measureUnmeasured},
+		{"no recorded state", func(h *resultsHistoryInput) {
+			for i := range h.Window.Reads {
+				h.Window.Reads[i].StateBefore, h.Window.Reads[i].StateAfter = nil, nil
+			}
+		}, measureUnmeasured},
+		{"no unstored read", func(h *resultsHistoryInput) { h.Window.Reads = slices.Delete(h.Window.Reads, 2, 4) }, measureUnmeasured},
+		{"an unstored read with no access line", func(h *resultsHistoryInput) { delete(h.Access.Reads, "loadgen-results-history/stale/3") }, measureUnmeasured},
+		{"branch_tips never named the tip", func(h *resultsHistoryInput) { h.StaleTip.StoredAt = time.Time{} }, measureUnmeasured},
 		{"no stale no planned", func(h *resultsHistoryInput) { h.Stale = nil }, measureUnmeasured},
 	} {
 		h := goodHistory()
 		c.fault(h)
-		wantHistoryState(t, historyMeasuresOf(h), "results.stale_no", c.want, c.name)
+		m := wantHistoryState(t, historyMeasuresOf(h), "results.stale_no", c.want, c.name)
+		if c.name == "a result never restored" && !strings.Contains(m.Reason, h.StaleTip.Until.Sub(h.StaleTip.StoredAt).String()) {
+			t.Errorf("results.stale_no names %q, want the interval's length", m.Reason)
+		}
 	}
 }
 
-// A left-out read must hold a not-known item whose cause line names a commit of its left-out
-// heads, no watch of a withheld fact may match since it was armed, and no unread fact's
-// failed_by in the head capture's record may name a results GET; the line is unmeasured where no
-// head qualified, no left-out read ran, or the record or a watch cannot be read whole.
+// Line 3: every answer of the written issue is not known with a cause line naming a commit of its
+// head; every read of a left-out issue sends nothing; no watch of a withheld fact matched; no
+// unread fact's failed_by names a results GET; and the run wrote its issue. The line is
+// unmeasured where the record or a watch cannot be read whole.
 func TestTheWithheldLineFailsEachBreach(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -434,32 +607,46 @@ func TestTheWithheldLineFailsEachBreach(t *testing.T) {
 		{"a cause line naming another commit", func(h *resultsHistoryInput) {
 			h.Access.Reads["loadgen-results-history/withheld/6"] = historyAccessLine{Status: 200, GitHubCalls: new(int64(0)), LogID: "log-w", Caused: true, CauseCommits: []string{histF1}}
 		}, measureFail},
-		{"the left-out read known", func(h *resultsHistoryInput) {
+		{"the written issue answered known", func(h *resultsHistoryInput) {
 			h.Window.Reads[5].NotKnown, h.Window.Reads[5].Answer = 0, &historyRouteAnswer{Status: 200, Checks: []historyCheck{{BlockID: "after", PassAnswer: "no"}}}
 		}, measureFail},
+		{"the written issue answered known in the head capture", func(h *resultsHistoryInput) {
+			h.Answers[historyCaptureHead].Issues[2].Routes[historyRouteV2] = historyRouteAnswer{Status: 200, Checks: []historyCheck{{BlockID: "after", PassAnswer: "no"}}}
+		}, measureFail},
+		{"a left-out read that sent a request", func(h *resultsHistoryInput) {
+			line := h.Access.Reads["loadgen-results-history/withheld/6"]
+			line.GitHubCalls = new(int64(1))
+			h.Access.Reads["loadgen-results-history/withheld/6"] = line
+		}, measureFail},
+		{"no written issue in the plan", func(h *resultsHistoryInput) {
+			h.Written, h.WrittenWhy = nil, "the copy holds no project to write it in"
+		}, measureFail},
+		{"the write failed", func(h *resultsHistoryInput) {
+			h.Feed.Written, h.Feed.WrittenError = nil, "insert into issues: permission denied"
+		}, measureFail},
+		{"no write of the written issue recorded", func(h *resultsHistoryInput) { h.Feed.Written = nil }, measureFail},
 		{"a watch matched outside every left-out read", func(h *resultsHistoryInput) { h.Window.Rules["watch-left"] = githubfake.RuleCounts{Matched: 1} }, measureFail},
 		{"an unread row names a GET", func(h *resultsHistoryInput) {
 			h.Access.UnreadNamed = []string{"commit_holds_unread names the log id log-g of GET /api/v1/issues/LEFT-1/results"}
 		}, measureFail},
+		{"a left-out read with no access line", func(h *resultsHistoryInput) { delete(h.Access.Reads, "loadgen-results-history/withheld/6") }, measureUnmeasured},
 		{"no unread facts", func(h *resultsHistoryInput) { h.Facts = nil }, measureUnmeasured},
 		{"main's unread facts", func(h *resultsHistoryInput) { h.Facts.Label = historyCaptureMain }, measureUnmeasured},
-		{"a home the capture did not read", func(h *resultsHistoryInput) { delete(h.Facts.FailedBy, "pull_request_merge_unread") }, measureUnmeasured},
+		{"a home the capture did not read", func(h *resultsHistoryInput) { delete(h.Facts.FailedBy, histUnreadHomes[0]) }, measureUnmeasured},
 		{"a watch the fake does not report", func(h *resultsHistoryInput) { delete(h.Window.Rules, "watch-left") }, measureUnmeasured},
 		{"a plan with no watch", func(h *resultsHistoryInput) { h.Watches = nil }, measureUnmeasured},
-		{"no left-out read", func(h *resultsHistoryInput) {
+		{"no read of the written issue", func(h *resultsHistoryInput) {
 			h.Window.Reads = slices.DeleteFunc(h.Window.Reads, func(r historyRead) bool { return r.Class == historyReadWithheld })
+			for _, label := range []string{historyCaptureBefore, historyCaptureHead} {
+				a := h.Answers[label]
+				a.Reads = slices.DeleteFunc(a.Reads, func(r historyRead) bool { return r.Issue == "LEFT-1" })
+				h.Answers[label] = a
+			}
 		}, measureUnmeasured},
 	} {
 		h := goodHistory()
 		c.fault(h)
 		wantHistoryState(t, historyMeasuresOf(h), "results.withheld", c.want, c.name)
-	}
-
-	h := goodHistory()
-	h.LeftOut = historyLeftOut{Rule: "closed unmerged heads on closed issues", Refused: map[string]int{"issue open": 4}}
-	m := wantHistoryState(t, historyMeasuresOf(h), "results.withheld", measureUnmeasured, "no head qualified")
-	if !strings.Contains(m.Reason, "closed unmerged heads on closed issues") || !strings.Contains(m.Reason, "issue open 4") {
-		t.Errorf("results.withheld names %q, want the plan's rule and the refused issues", m.Reason)
 	}
 }
 
@@ -487,6 +674,9 @@ func TestTheRefusedWriteLineFailsEachBreach(t *testing.T) {
 		{"no refused write", func(h *resultsHistoryInput) { h.Window.Results = nil }, measureUnmeasured},
 		{"no count of the refusal rule", func(h *resultsHistoryInput) { delete(h.Window.Rules, "refuse-write") }, measureUnmeasured},
 		{"no main capture", func(h *resultsHistoryInput) { delete(h.Answers, historyCaptureMain) }, measureUnmeasured},
+		{"main's read failed", func(h *resultsHistoryInput) {
+			h.Answers[historyCaptureMain].Issues[4].Routes[historyRouteV1] = historyRouteAnswer{Status: 0, Checks: []historyCheck{}}
+		}, measureUnmeasured},
 	} {
 		h := goodHistory()
 		c.fault(h)
@@ -513,109 +703,157 @@ func historyMovesFixture() (resultsHistoryPlan, map[string]string) {
 	return plan, sha
 }
 
-func historyMovedRead(id int64, class string, at time.Time, commit, answer, merge string) historyRead {
-	return historyRead{ID: id, Class: class, Route: historyRouteV1, Issue: "FED-1", At: at, Status: 200, Answer: &historyRouteAnswer{Status: 200, Checks: []historyCheck{{
-		BlockID: "after", ComparedWith: []historyBasis{{Kind: "branch", Branch: "main", MergeCommit: merge}}, PassAnswer: "no",
-		Results: []historyStanding{{ID: fmt.Sprintf("r-%d", id), Commit: commit, Answer: answer}},
-	}}}}
-}
-
-// Each read after a move was stored is judged on the fake's tip at the read's time: a result
-// whose commit that tip holds, and that holds the basis's merge, may not stand other_commit. A
-// read before the move was stored, a read while the fake's tip is a move not yet stored, a commit
-// the tip does not hold and a commit a forced move dropped are not reuses.
-func TestTheMovesFactsFindAReusedNo(t *testing.T) {
+// Line 5, default-branch moves: each is judged by its own result alone, between Dispatch's store
+// of its tip and the next move reaching the fake: an own result that answers off the branch then
+// fails; one that was not no before the move, or that no read of each route saw, leaves the line
+// unmeasured; reads between the fake's move and the store, and after the next move, are not
+// judged; an overtaken move is excluded.
+func TestTheMovesLineJudgesEachDefaultMoveByItsOwnResult(t *testing.T) {
 	t.Parallel()
-	plan, sha := historyMovesFixture()
-	t0 := histAt
-	window := &historyWindowRecord{
-		Moves: []githubfake.MoveRecord{{Repository: "acme/widgets", Branch: "main", Tip: sha["F1"], At: t0}},
-		Steps: []historyStepRun{{Kind: historyStepPush, Repo: "acme/widgets", Branch: "main", Tip: sha["F1"], PushedAt: t0, StoredAt: t0.Add(2 * time.Second)}},
-		Reads: []historyRead{
-			historyMovedRead(1, historyReadComplete, t0.Add(time.Second), sha["F1"], "other_commit", sha["M"]),
-			historyMovedRead(2, historyReadMoved, t0.Add(3*time.Second), sha["F1"], "other_commit", sha["M"]),
-			historyMovedRead(3, historyReadMoved, t0.Add(3*time.Second), sha["X"], "other_commit", sha["M"]),
-			historyMovedRead(4, historyReadMoved, t0.Add(3*time.Second), sha["F1"], "at_basis", sha["M"]),
-			historyMovedRead(5, historyReadCapture, t0.Add(3*time.Second), sha["F1"], "other_commit", sha["M"]),
-		},
+	offBranch := func(id int64, route string, at time.Time) historyRead {
+		return histRead(id, historyReadMoved, route, "FED-1", at, &historyRouteAnswer{Status: 200, Checks: histChecks("FED-1", "other_commit")})
 	}
-	facts := historyMovesOf(plan, window)
-	if facts.Unread != "" || facts.Examined != 3 || len(facts.Reused) != 1 || !strings.Contains(facts.Reused[0], "moved read 2 ") || len(facts.Unstored)+len(facts.Unexamined) != 0 {
-		t.Errorf("the moves facts are %+v, want reads 2, 3 and 4 examined and read 2's reused no alone", facts)
-	}
-
-	window.Moves = append(window.Moves, githubfake.MoveRecord{Repository: "acme/widgets", Branch: "main", Tip: sha["T0"], At: t0.Add(time.Minute)})
-	window.Steps = append(window.Steps, historyStepRun{Kind: historyStepForced, Repo: "acme/widgets", Branch: "main", Tip: sha["T0"], StoredAt: t0.Add(70 * time.Second)})
-	window.Reads = []historyRead{
-		historyMovedRead(1, historyReadMoved, t0.Add(3*time.Second), sha["F1"], "at_basis", sha["M"]),
-		historyMovedRead(2, historyReadMoved, t0.Add(65*time.Second), sha["F1"], "other_commit", sha["M"]),
-		historyMovedRead(3, historyReadStale, t0.Add(2*time.Minute), sha["F1"], "other_commit", sha["M"]),
-	}
-	if facts := historyMovesOf(plan, window); facts.Examined != 2 || len(facts.Reused) != 0 || len(facts.Unexamined) != 0 {
-		t.Errorf("reads while the forced move was not yet stored, and after it dropped F1, gave %+v, want reads 1 and 3 examined and no reuse", facts)
-	}
-
-	window.Reads = window.Reads[:1]
-	if facts := historyMovesOf(plan, window); len(facts.Unexamined) != 1 || !strings.Contains(facts.Unexamined[0], sha["T0"]) {
-		t.Errorf("a stored move no read saw gave %+v, want it unexamined", facts)
-	}
-
-	window.Steps[0].StoredAt = time.Time{}
-	if facts := historyMovesOf(plan, window); len(facts.Unstored) != 0 {
-		t.Errorf("a move the next stored move passed gave %+v, want it not counted unstored", facts)
-	}
-	window.Steps[1].StoredAt = time.Time{}
-	if facts := historyMovesOf(plan, window); len(facts.Unstored) != 2 || !strings.Contains(facts.Unstored[1], sha["T0"]) {
-		t.Errorf("two moves branch_tips never named gave %+v, want both unstored", facts)
-	}
-
-	if facts := historyMovesOf(plan, &historyWindowRecord{}); facts.Unread == "" {
-		t.Errorf("a window with no move gave %+v, want it unread", facts)
-	}
-}
-
-func TestTheMovesLineFailsAReusedNoAndNeedsEveryMoveSeen(t *testing.T) {
-	t.Parallel()
 	for _, c := range []struct {
 		name  string
-		facts historyMovesFacts
+		fault func(h *resultsHistoryInput)
 		want  measureState
 	}{
-		{"a reused no", historyMovesFacts{Examined: 3, Reused: []string{"moved read 2 of FED-1: result r-2 stands other_commit"}}, measureFail},
-		{"a move never stored", historyMovesFacts{Examined: 3, Unstored: []string{"acme/widgets main to " + histTip}}, measureUnmeasured},
-		{"a stored move no read saw", historyMovesFacts{Examined: 3, Unexamined: []string{"acme/widgets main to " + histTip}}, measureUnmeasured},
-		{"no read after a move", historyMovesFacts{}, measureUnmeasured},
+		{"an own result off the branch after the store", func(h *resultsHistoryInput) {
+			h.Window.Reads = append(h.Window.Reads, offBranch(20, historyRouteV2, histAt.Add(time.Second)))
+		}, measureFail},
+		{"an own result off the branch before the store", func(h *resultsHistoryInput) {
+			h.Window.Reads = append(h.Window.Reads, offBranch(20, historyRouteV2, histAt.Add(-1500*time.Millisecond)))
+		}, measurePass},
+		{"an own result off the branch after the next move", func(h *resultsHistoryInput) {
+			h.Window.Reads = append(h.Window.Reads, offBranch(20, historyRouteV2, h.Moves[0].Until))
+		}, measurePass},
+		{"an own result not no before the move", func(h *resultsHistoryInput) {
+			h.Answers[historyCaptureBefore] = histCapture(historyCaptureBefore, "at_basis")
+		}, measureUnmeasured},
+		{"an own result no v2 read saw", func(h *resultsHistoryInput) {
+			h.Window.Reads = slices.DeleteFunc(h.Window.Reads, func(r historyRead) bool {
+				return r.Class == historyReadMoved && r.Issue == "FED-1" && r.Route == historyRouteV2
+			})
+		}, measureUnmeasured},
+		{"a move Dispatch never stored and nothing overtook", func(h *resultsHistoryInput) { h.Moves[3].StoredAt = time.Time{} }, measureUnmeasured},
+		{"a move with no own result", func(h *resultsHistoryInput) { h.Moves[0].Own = nil }, measureUnmeasured},
+		{"an overtaken move with no own result", func(h *resultsHistoryInput) { h.Moves[2].Own = nil }, measurePass},
+		{"no move the fake took", func(h *resultsHistoryInput) {
+			h.MovesUnread = resultsHistoryWindowFile + " holds no move the fake took"
+		}, measureUnmeasured},
 	} {
 		h := goodHistory()
-		h.Moves = c.facts
+		c.fault(h)
 		wantHistoryState(t, historyMeasuresOf(h), "results.moves.no_reused", c.want, c.name)
 	}
 }
 
-// The stale reads' tips come from the fake's moves at each read's time: before the push the plan's
-// tip, after it the push's tip, and the commit is held where that tip holds it and it holds the
-// basis's merge.
-func TestTheStaleTipsComeFromTheFakesMoves(t *testing.T) {
+// The late-push control: the intake's comparison of the late push's two tips in the fake's log
+// after its delivery, branch_tips naming the overtaking push after it, and the result at the late
+// push's commit standing as main's; each observation missing or wrong fails or leaves it
+// unmeasured.
+func TestTheLatePushControlNeedsEachObservation(t *testing.T) {
 	t.Parallel()
-	plan, sha := historyMovesFixture()
-	t0 := histAt
-	window := &historyWindowRecord{
-		Moves: []githubfake.MoveRecord{{Repository: "acme/widgets", Branch: "main", Tip: sha["F1"], At: t0}},
-		Reads: []historyRead{
-			historyMovedRead(1, historyReadStale, t0.Add(-time.Second), sha["F1"], "other_commit", sha["M"]),
-			historyMovedRead(2, historyReadStale, t0.Add(time.Second), sha["F1"], "unknown", sha["M"]),
-			historyMovedRead(3, historyReadStale, t0.Add(time.Second), sha["X"], "other_commit", sha["M"]),
-		},
+	for _, c := range []struct {
+		name  string
+		fault func(h *resultsHistoryInput)
+		want  measureState
+	}{
+		{"no intake comparison in the log", func(h *resultsHistoryInput) { h.Window.Requests = h.Window.Requests[:1] }, measureFail},
+		{"the comparison before the delivery", func(h *resultsHistoryInput) {
+			h.Window.Requests[1].At = h.Window.LatePush.DeliveredAt.Add(-time.Minute)
+		}, measureFail},
+		{"branch_tips moved back to the late push", func(h *resultsHistoryInput) { h.Window.LatePush.Tips[1].Tip = histLate0 }, measureFail},
+		{"the result unlike main's", func(h *resultsHistoryInput) {
+			h.Answers[historyCaptureMain].Issues[5].Routes[historyRouteV1] = historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-late", histLate0, "other_commit", "")}}
+		}, measureFail},
+		{"no request log", func(h *resultsHistoryInput) { h.Window.Requests = nil }, measureUnmeasured},
+		{"every branch_tips reading failed", func(h *resultsHistoryInput) {
+			for i := range h.Window.LatePush.Tips {
+				h.Window.LatePush.Tips[i] = historyTipReading{At: histAt, Error: "timeout"}
+			}
+		}, measureUnmeasured},
+		{"no late push recorded", func(h *resultsHistoryInput) { h.Window.LatePush = nil }, measureUnmeasured},
+		{"never delivered", func(h *resultsHistoryInput) { h.Window.LatePush.DeliveredAt = time.Time{} }, measureUnmeasured},
+		{"no planned result", func(h *resultsHistoryInput) { h.Late = nil }, measureUnmeasured},
+		{"main's read failed", func(h *resultsHistoryInput) {
+			h.Answers[historyCaptureMain].Issues[5].Routes[historyRouteV2] = historyRouteAnswer{Status: 503, Checks: []historyCheck{}}
+		}, measureUnmeasured},
+	} {
+		h := goodHistory()
+		c.fault(h)
+		wantHistoryState(t, historyMeasuresOf(h), "results.moves.late_push", c.want, c.name)
 	}
-	stale := []historyResult{{Issue: "FED-1", Commit: sha["F1"]}, {Issue: "FED-1", Commit: sha["X"]}}
-	tips := newHistoryTimeline(plan, window).staleTips(window, stale)
-	want := []historyTipFact{
-		{Class: historyReadStale, Read: 1, Result: "r-1", Branch: "main", Tip: sha["T0"], Held: false},
-		{Class: historyReadStale, Read: 2, Result: "r-2", Branch: "main", Tip: sha["F1"], Held: true},
-		{Class: historyReadStale, Read: 3, Result: "r-3", Branch: "main", Tip: sha["F1"], Held: false},
+}
+
+// Side bases: the result at a commit only the side push brings answers, after Dispatch stored the
+// side tip and in the head capture, as main does; its designated read turning at_basis while
+// main's stays fails; no such read, no stored side tip, or no side move leaves it unmeasured.
+func TestTheSideBaseLineComparesTheSideResultWithMain(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		fault func(h *resultsHistoryInput)
+		want  measureState
+	}{
+		{"the designated read at_basis", func(h *resultsHistoryInput) {
+			h.Window.Reads[8].Answer = &historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-side", histSide, "at_basis", "")}}
+		}, measureFail},
+		{"the head capture at_basis", func(h *resultsHistoryInput) {
+			h.Answers[historyCaptureHead].Issues[6].Routes[historyRouteV2] = historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-side", histSide, "at_basis", "")}}
+		}, measureFail},
+		{"no designated read", func(h *resultsHistoryInput) {
+			h.Window.Reads = slices.DeleteFunc(h.Window.Reads, func(r historyRead) bool { return r.Class == historyReadSide })
+		}, measureUnmeasured},
+		{"a designated read before the store", func(h *resultsHistoryInput) {
+			h.Window.Reads = slices.DeleteFunc(h.Window.Reads, func(r historyRead) bool { return r.Class == historyReadSide && r.Route == historyRouteV2 })
+			h.Window.Reads[8].At, h.Window.Reads[8].Answer = h.Moves[1].StoredAt.Add(-time.Second),
+				&historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-side", histSide, "at_basis", "")}}
+		}, measureUnmeasured},
+		{"no stored side tip", func(h *resultsHistoryInput) { h.Moves[1].StoredAt = time.Time{} }, measureUnmeasured},
+		{"no side move", func(h *resultsHistoryInput) { h.Moves = slices.Delete(h.Moves, 1, 2) }, measureUnmeasured},
+	} {
+		h := goodHistory()
+		c.fault(h)
+		wantHistoryState(t, historyMeasuresOf(h), "results.moves.side_base", c.want, c.name)
 	}
-	if !slices.Equal(tips, want) {
-		t.Errorf("the stale tips are %+v, want %+v", tips, want)
+}
+
+// The census: each window GET claiming k comparisons needs k fixed comparisons of a pair of its
+// issue in the fake's log within the tolerance of its span; more is reported, fewer fails; a row
+// eligible for two GETs makes both ambiguous; a skew above the tolerance leaves it unmeasured.
+func TestTheComparisonCensusMatchesEachClaimInTheFakesLog(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		fault func(h *resultsHistoryInput)
+		want  measureState
+	}{
+		{"a claim with no comparison in its span", func(h *resultsHistoryInput) { h.Window.Requests[0].At = histAt.Add(-5 * time.Second) }, measureFail},
+		{"a comparison 500 ms past the span, inside the tolerance", func(h *resultsHistoryInput) {
+			h.Window.Requests[0].At = h.Access.Get.Claims[0].End.Add(500 * time.Millisecond)
+		}, measurePass},
+		{"a claim of one with two comparisons of its pair", func(h *resultsHistoryInput) {
+			again := h.Window.Requests[0]
+			again.Seq = 3
+			h.Window.Requests = append(h.Window.Requests, again)
+		}, measurePass},
+		{"a comparison of another issue's commits", func(h *resultsHistoryInput) { h.Window.Requests[0].Commits = []string{histF1, histMerge} }, measureFail},
+		{"two overlapping GETs of one issue sharing one comparison", func(h *resultsHistoryInput) {
+			h.Access.Get.Claims = append(h.Access.Get.Claims, historyGetClaim{Issue: "REF-1", Route: historyRouteV2, Start: histAt, End: histAt.Add(300 * time.Millisecond), Claimed: 1})
+		}, measureUnmeasured},
+		{"a skew above the tolerance", func(h *resultsHistoryInput) { h.Window.Skew[0].Date = histAt.Add(3 * time.Second) }, measureUnmeasured},
+		{"no clock reading", func(h *resultsHistoryInput) { h.Window.Skew = nil }, measureUnmeasured},
+		{"no request log", func(h *resultsHistoryInput) { h.Window.Requests = nil }, measureUnmeasured},
+		{"no GET in the window", func(h *resultsHistoryInput) { h.Access.Get.InWindow, h.Access.Get.Claims = 0, nil }, measureUnmeasured},
+		{"no claim", func(h *resultsHistoryInput) { h.Access.Get.Claims = nil }, measurePass},
+	} {
+		h := goodHistory()
+		c.fault(h)
+		m := wantHistoryState(t, historyMeasuresOf(h), "results.get.comparison_census", c.want, c.name)
+		if c.name == "a claim of one with two comparisons of its pair" && !strings.Contains(m.Reason, "1 with more comparisons than claimed") {
+			t.Errorf("results.get.comparison_census names %q, want the claim with more comparisons reported", m.Reason)
+		}
 	}
 }
 
@@ -673,20 +911,26 @@ func historyStepFiles(t *testing.T, dir string) {
 	plan.Schema = 1
 	plan.Issues = slices.Clone(histIssues)
 	plan.LeftOut = historyLeftOut{Rule: "heads merged over 30 days ago or closed unmerged, on closed issues with no explicit link", Issues: 1, Eligible: 1}
-	plan.Heads = []historyHead{{Repo: "acme/widgets", SHA: histWhole, IssueKey: "FED-1", Class: historyClassFed, Whole: true},
+	plan.Heads = []historyHead{{Repo: "acme/widgets", Number: 7, SHA: histWhole, IssueKey: "FED-1", Class: historyClassFed, Whole: true},
 		{Repo: "acme/widgets", Number: 9, SHA: histLeft, IssueKey: "LEFT-1", Class: historyClassLeftOut}, {Repo: "acme/widgets", SHA: sha["X"], Class: historyClassFed}}
-	plan.Watches = []githubfake.Rule{{ID: "watch-left"}}
+	plan.Written = &historyWritten{Key: "LEFT-1", Repo: "acme/widgets", Number: 9, SHA: histLeft, MergeCommit: historySHA(40), Filler: historySHA(41)}
+	plan.Watches = []githubfake.Rule{{ID: "watch-left", Class: historyCommitPullsClass}, {ID: "watch-compare", Class: historyCompareClass}}
+	plan.CISubjects = []historyCISubject{{Issue: "FED-1", Check: "ci", Repo: "acme/widgets", SHA: histWhole}}
 	plan.Prewindow.Results = []historyResult{{Issue: "FED-1", Commit: histF1, Kind: historyResultOffBranch, Carried: histTip},
-		{Issue: "STALE-1", Commit: histStale, Kind: historyResultStaleNo}}
-	plan.Window = []historyStep{{Kind: historyStepPush, Move: &githubfake.Move{Repository: "acme/widgets", Branch: "main", Tip: histTip}},
+		{Issue: "STALE-1", Commit: histStale, Kind: historyResultStaleNo}, {Issue: "LATE-1", Commit: histLate0, Kind: historyResultLatePush}}
+	plan.Window = []historyStep{{Kind: historyStepPush, Move: &githubfake.Move{Repository: "acme/widgets", Branch: "main", Tip: histTip}, Issues: []string{"FED-1"},
+		Own: &historyResult{Issue: "FED-1", Commit: histF1, Merge: histMerge, Kind: historyResultMoveOwn}},
 		{Kind: historyStepStaleOpen, After: histTip, Issues: []string{"STALE-1"}},
 		{Kind: historyStepForced, Rule: &githubfake.Rule{ID: "refuse-forced", Status: 502, Times: 1}},
 		{Kind: historyStepResult, Result: &historyResult{Issue: "REF-1", Kind: historyResultRefusedWrite, Refuse: &githubfake.Rule{ID: "refuse-write", Status: 502, Times: 1}}},
-		{Kind: historyStepResult, Rule: &githubfake.Rule{ID: "refuse-never", Status: 502}}}
+		{Kind: historyStepResult, Rule: &githubfake.Rule{ID: "refuse-never", Status: 502}},
+		{Kind: historyStepLatePush, Move: &githubfake.Move{Repository: "acme/widgets", Branch: "main", Tip: histLate0}, Issues: []string{"LATE-1"}},
+		{Kind: historyStepLatePush, Move: &githubfake.Move{Repository: "acme/widgets", Branch: "main", Tip: histLate1}}}
 	writeJudgeStepJSON(t, dir, resultsHistoryPlanFile, plan)
 	h := goodHistory()
 	writeJudgeStepJSON(t, dir, resultsHistoryFeedFile, h.Feed)
 	h.Window.Reads[0].Answer = &historyRouteAnswer{Status: 200, Checks: histChecks("FED-1", "at_basis")}
+	h.Window.Steps = append(h.Window.Steps, historyStepRun{Kind: historyStepLatePush, Repo: "acme/widgets", Branch: "main", Tip: histLate1, StoredAt: histAt.Add(29 * time.Second)})
 	writeJudgeStepJSON(t, dir, resultsHistoryWindowFile, h.Window)
 	writeJudgeStepJSON(t, dir, resultsHistoryFillFile, h.Fill)
 	writeJudgeStepJSON(t, dir, "results-history-unread-head.json", histUnreadFacts(historyCaptureHead, map[string][]string{"commit_holds_unread": {"g2"}}))
@@ -702,10 +946,14 @@ func historyAccessLogLine(route, path, agent, extra string) string {
 
 // judge-input keeps the plan's facts and the records, and reads Dispatch's logs: each history
 // read's access line by its User-Agent, a cause line's commits on the read whose log_id it
-// carries, the results GETs of the build under test that sent other than comparisons, each GET
-// an unread fact's failed_by names, and the result writes' github_calls in the window, each request
-// once though two logs hold its line; main's log and main's capture reads are not the build under
-// test. A rule that refuses no time is no refusal rule. Only stale and left-out reads keep answers.
+// carries, the results GETs of the build under test by route and those that sent other than
+// comparisons, the window's GETs that claim comparisons with their spans, each GET an unread
+// fact's failed_by names, and the result writes' github_calls in the window, each request once
+// though two logs hold its line; main's log and main's capture reads are not the build under
+// test. A rule that refuses no time is no refusal rule, and a comparison watch is not judged. The
+// moves come from the plan's steps, the fake's moves and Dispatch's stores: the late push the
+// later one overtook, each move until the next reached the fake. Only stale, left-out, moved and
+// side reads keep answers.
 func TestJudgeInputReadsTheResultsHistoryPart(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -736,16 +984,35 @@ func TestJudgeInputReadsTheResultsHistoryPart(t *testing.T) {
 	if h == nil || h.Unread != "" || h.FillOnly {
 		t.Fatalf("judge-input kept the results history as %+v, want it read", h)
 	}
-	if !slices.Equal(h.Whole, []string{histWhole}) || !slices.Equal(h.Watches, []string{"watch-left"}) || !slices.Equal(h.Refusals, []string{"refuse-forced", "refuse-write"}) ||
-		len(h.Stale) != 1 || h.Stale[0].Commit != histStale || len(h.Carried) != 1 || h.Carried[0].Commit != histF1 || !slices.Equal(h.Withheld["LEFT-1"], []string{histLeft}) ||
+	if len(h.CISubjects) != 1 || h.CISubjects[0].SHA != histWhole || !slices.Equal(h.Watches, []string{"watch-left"}) || !slices.Equal(h.Unwatched, []string{"watch-compare"}) ||
+		!slices.Equal(h.Refusals, []string{"refuse-forced", "refuse-write"}) || len(h.Stale) != 1 || h.Stale[0].Commit != histStale || len(h.Carried) != 1 ||
+		h.Carried[0].Commit != histF1 || h.Late == nil || h.Late.Commit != histLate0 || !slices.Equal(h.Written, []string{"LEFT-1"}) ||
+		!slices.Contains(h.Withheld["LEFT-1"], histLeft) || !slices.Contains(h.Withheld["LEFT-1"], historySHA(40)) ||
 		len(h.Answers) != 3 || h.Fill == nil || h.Facts == nil || h.Facts.Label != historyCaptureHead {
-		t.Errorf("judge-input kept %+v, want the plan's whole head, watch, refusal rules, carried and stale results, left-out head, three captures, the fill and the head's unread facts", h)
+		t.Errorf("judge-input kept %+v, want the plan's CI subject, judged and comparison watches, refusal rules, carried, stale and late results, the written issue's head and merge, three captures, the fill and the head's unread facts", h)
 	}
-	if h.StaleTip.Tip != histTip || !h.StaleTip.StoredAt.Equal(histAt.Add(-time.Second)) || len(h.Tips) != 3 {
-		t.Errorf("judge-input kept the stale tip %+v and %d tip facts, want the push's tip stored a second before the reads and one fact for each stale read", h.StaleTip, len(h.Tips))
+	if n := h.Names["FED-1"]; n.Repo != "acme/widgets" || !slices.Contains(n.Commits, histWhole) || !slices.Contains(n.Commits, histF1) || !slices.Contains(n.Pulls, 7) {
+		t.Errorf("FED-1's names are %+v, want its repository, head, result commit and pull request", n)
 	}
-	if got := h.Access.Get; got.Lines != 4 || got.Differing != 1 || got.NonComparison != 1 || !strings.Contains(got.First, "dispatch/1.0") {
-		t.Errorf("the results GET lines sum to %+v, want 4 lines of the build under test, 1 that sent a request no comparison", got)
+	if h.StaleTip.Tip != histTip || !h.StaleTip.StoredAt.Equal(histAt.Add(-time.Second)) || !h.StaleTip.Until.Equal(histAt.Add(27*time.Second)) {
+		t.Errorf("judge-input kept the stale tip %+v, want the push's tip stored a second before the reads, judged until the next move reached the fake", h.StaleTip)
+	}
+	byTip := map[string]historyMoveFact{}
+	for _, m := range h.Moves {
+		byTip[m.Tip] = m
+	}
+	if m := byTip[histTip]; !m.Default || m.Own == nil || m.Own.Commit != histF1 || !m.TakenAt.Equal(histAt.Add(-2*time.Second)) || m.Overtaken {
+		t.Errorf("the push's move is %+v, want the default branch's, its own result, taken at the fake's time", m)
+	}
+	if m := byTip[histLate0]; !m.Overtaken || !m.StoredAt.IsZero() {
+		t.Errorf("the late push's move is %+v, want overtaken: never stored, and the later push stored", m)
+	}
+	if got := h.Access.Get; got.Lines != 4 || got.Routes[historyRouteV1] != 3 || got.Routes[historyRouteV2] != 1 || got.Differing != 1 || got.NonComparison != 1 || !strings.Contains(got.First, "dispatch/1.0") {
+		t.Errorf("the results GET lines sum to %+v, want 4 lines of the build under test (3 of v1), 1 that sent a request no comparison", got)
+	}
+	if claims := h.Access.Get.Claims; len(claims) != 1 || claims[0].Issue != "FED-1" || claims[0].Route != historyRouteV2 || claims[0].Claimed != 2 ||
+		claims[0].End.Sub(claims[0].Start) != 12*time.Millisecond {
+		t.Errorf("the window's claims are %+v, want FED-1's v2 GET claiming 2 over its 12 ms", claims)
 	}
 	if got := h.Access.Writes; got.Lines != 1 || got.Calls != 3 {
 		t.Errorf("the result writes sum to %+v, want the one write's 3 calls", got)
@@ -762,7 +1029,7 @@ func TestJudgeInputReadsTheResultsHistoryPart(t *testing.T) {
 		t.Error("judge-input kept main's capture read as the build under test's")
 	}
 	for _, r := range h.Window.Reads {
-		if keeps := r.Class == historyReadStale || r.Class == historyReadWithheld; keeps != (r.Answer != nil) {
+		if keeps := slices.Contains(historyAnsweredReadClasses, r.Class); keeps != (r.Answer != nil) {
 			t.Errorf("window read %d (%s) keeps answer %v", r.ID, r.Class, r.Answer)
 		}
 	}

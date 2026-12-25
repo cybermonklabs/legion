@@ -781,13 +781,17 @@ func TestTheSenderSendsABasePushOfAModelledRepositoryToItsRedirectBranch(t *test
 		Heads: []historyHead{{Repo: "acme/widgets", Number: 7, Class: historyClassFed}, {Repo: "acme/gears", Number: 8, Class: historyClassFill},
 			{Repo: "acme/widgets", Number: 9, Class: historyClassLeftOut}},
 	}
-	held, replicas, dropped := webhookHistoryOf(plan, [][]prHead{{modelled, gears, leftOut}})
-	if dropped != 1 || !slices.Equal(replicas[0], []prHead{modelled, gears}) {
-		t.Fatalf("the plan keeps %v and drops %d heads; want acme/widgets#9, which it leaves out, dropped", replicas[0], dropped)
+	held, replicas, dropped := webhookHistoryOf(plan, [][]prHead{{modelled, gears, leftOut}}, "http://127.0.0.1:1")
+	kept := make([]string, 0, len(replicas[0]))
+	for _, head := range replicas[0] {
+		kept = append(kept, fmt.Sprintf("%s#%d", head.Repo, head.Number))
+	}
+	if dropped != 1 || !slices.Equal(kept, []string{"acme/widgets#7", "acme/gears#8"}) {
+		t.Fatalf("the plan keeps %v and drops %d heads; want acme/widgets#9, which it leaves out, dropped", kept, dropped)
 	}
 	rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}, Redirected: new(0)}
 	run := webhookRun{plan: webhookPlan{sent: []webhookPlanned{{"push", "", 0.5}, {"pull_request", "opened", 0.5}}, total: 1}, replicas: replicas, copies: 1, run: 1_700_000_000, seed: 7,
-		inflight: 1 << 20, subscriptions: &webhookSubscriptions{subscribed: []int{0, 1}, baseShare: 1}, modelled: held,
+		inflight: 1 << 20, subscriptions: &webhookSubscriptions{subscribed: []int{0, 1}, baseShare: 1}, history: held,
 		poster: webhookPoster{client: srv.Client(), listener: srv.URL, secret: "s"}, sleep: func(context.Context, time.Time) bool { return true }}
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	run.send(context.Background(), start, start.Add(time.Minute), rec)
@@ -808,8 +812,8 @@ func TestTheSenderSendsABasePushOfAModelledRepositoryToItsRedirectBranch(t *test
 			t.Errorf("a base push of acme/gears, which the history does not model, went to %s; want refs/heads/main", ref)
 		}
 	}
-	if *rec.Redirected != len(refs["acme/widgets"]) || rec.Unsent["pull_request"] == 0 || events["acme/widgets"]["pull_request"] != 0 || events["acme/gears"]["pull_request"] == 0 {
-		t.Errorf("the record counts %d base pushes redirected and left out %v; the listener got %d pushes to acme/widgets and the events %v; want each redirect counted, and acme/widgets' pull requests left out and counted",
-			*rec.Redirected, rec.Unsent, len(refs["acme/widgets"]), events)
+	if *rec.Redirected != len(refs["acme/widgets"]) || events["acme/widgets"]["pull_request"] != 0 || events["acme/gears"]["pull_request"] == 0 {
+		t.Errorf("the record counts %d base pushes redirected; the listener got %d pushes to acme/widgets and the events %v; want each redirect counted, and no made-up pull request of the modelled acme/widgets",
+			*rec.Redirected, len(refs["acme/widgets"]), events)
 	}
 }

@@ -40,18 +40,20 @@ From the repository root:
     --pg "postgres://postgres@127.0.0.1:$(jq .ports.postgres <root>/stack.json)/postgres?sslmode=disable" \
     --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir>
 
---results-history runs the results history of cluster.sh's replay-mix on this machine: the
-listener takes GitHub's webhooks with a throwaway secret and the copy's listener's GitHub
-settings, and runs with ENVOY_GITHUB_BODIES=on, so each pull request, review and push envelope
-carries GitHub's body; before the window loadgen results-history-plan of seeded-heads.json,
-loadgen results-history-feed (the history told to the fake, CI, events and Verification
-documents through the listener), the history fill at its placement, loadgen
-results-history-feed -results and the before capture (loadgen results-history-capture -label
-before); loadgen results-history-window beside the run; then the head capture and BINARY's log
-copied into the step as results-history-dispatch-head.log; with --main-dispatch MAIN, BINARY
-stopped and MAIN started in its place with the same settings, database, NATS, listener and
-fake, the main capture, and MAIN's log as results-history-dispatch-main.log. Each capture reads
-every issue the plan captures, 8 at a time, with -pg-file and -fake.
+--results-history runs the results history of cluster.sh's replay-mix on this machine, the run
+Verification v29's c-results-load asks for: the listener takes GitHub's webhooks with a throwaway
+secret and the copy's listener's GitHub settings, and runs with ENVOY_GITHUB_BODIES=on, so each
+pull request, review and push envelope carries GitHub's body; before the window loadgen
+results-history-plan of seeded-heads.json, loadgen results-history-feed (the history told to the
+fake, CI, events and Verification documents through the listener), the history fill at its
+placement, loadgen results-history-feed -results and the before capture (loadgen
+results-history-capture -label before); loadgen results-history-window beside the run; then the
+head capture and BINARY's log copied into the step as results-history-dispatch-head.log; with
+--main-dispatch MAIN, BINARY stopped and MAIN started in its place with the same settings,
+database, NATS, listener and fake, the main capture, and MAIN's log as
+results-history-dispatch-main.log. Each capture reads every issue the plan captures with -pg-file
+and -fake: its first 200 reads one at a time (-serial), each between two quiet spans of one length
+with no read in flight, so the fake's request log says what each read sent; the rest 8 at a time.
 --results-fill (default before-window with --results-history, else off) runs BINARY results-fill
 once with BINARY's settings: before the window, where a fill that fails stops the run, or
 started at minute M of the window (a whole minute below D, given in s, m or h), so its sends from

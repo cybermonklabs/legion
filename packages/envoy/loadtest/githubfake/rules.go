@@ -198,7 +198,12 @@ func classesOf(table []route) map[string]route {
 // of two whole shas asking per_page=1&page=2 and nothing else, DependencyFixedComparison, and of
 // two whole shas in any other shape of fewer than 100 a page, DependencyComparisonOtherPage; POST
 // .../access_tokens, GET /app/installations and /app/installations/{installation}, and GET
-// /repos/{owner}/{repo}/installation, DependencyToken; any other request, DependencyOther.
+// /repos/{owner}/{repo}/installation, DependencyToken; a GraphQL query (POST /graphql, read from
+// r's body) by the first of these whose fields it selects anywhere: statusCheckRollup,
+// checkSuites, checkRuns or status, DependencyCI; mergeable or mergeStateStatus,
+// DependencyMergeState; message, messageHeadline or messageBody, DependencyCommitMessages;
+// defaultBranchRef, baseRef, headRef, ref or refs, DependencyOnBranch; any other request,
+// DependencyOther.
 func DependencyOf(class string, r *http.Request) string {
 	matched, known := routeByClass[class]
 	if !known {

@@ -180,7 +180,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly cluster=$here/cluster.sh
 readonly real_path=$PATH
 real_sleep=$(PATH=$real_path command -v sleep)
-readonly cleanup_term_seconds=10
+cleanup_term_seconds=10
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cluster-test.XXXXXX")
 readonly part_tmpdir=$tmp/scratch
 mkdir -m 700 -- "$part_tmpdir"
@@ -197,8 +197,8 @@ own_steps() {
   done < <(pgrep -f -- "$cluster step --namespace $ns ")
 }
 
-marked_processes_gone() {
-  local action=$1 proc pid cmdline pending=0
+marked_processes_drained() {
+  local proc pid cmdline pending=0 now=${EPOCHREALTIME/[.,]/}
   grep -lszxF -- "CLUSTER_TEST_MARK=$mark" /proc/[0-9]*/environ >"$scan" || true
   while IFS= read -r proc; do
     pid=${proc#/proc/}
@@ -206,14 +206,14 @@ marked_processes_gone() {
     [[ $pid != "$$" && $pid != "$check_pid" ]] || continue
     ((++pending))
     printf '%s\n' "$pid"
-    if [ "$action" = term ]; then
+    if [ -z "${termed[$pid]-}" ]; then
+      termed[$pid]=$((10#$now))
       kill -TERM "$pid" 2>/dev/null || true
-    elif [ "$action" = kill ]; then
+    elif ((10#$now - termed[$pid] >= cleanup_term_seconds * 1000000)); then
       cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
       grep -qszxF -- "CLUSTER_TEST_MARK=$mark" "$proc" || continue
       if kill -KILL "$pid" 2>/dev/null; then
-        printf 'cleanup: sent KILL to pid %s after %ss of TERM grace: %s\n' \
-          "$pid" "$cleanup_term_seconds" "$cmdline" >&2
+        printf 'sent KILL to pid %s after %ss of TERM grace: %s\n' "$pid" "$cleanup_term_seconds" "$cmdline" >>"$scan.kills"
       fi
     fi
   done <"$scan"
@@ -221,7 +221,7 @@ marked_processes_gone() {
 }
 
 cleanup() {
-  local f pid
+  local f pid line
   for f in "$tmp"/root*/*/heartbeat.pid "$tmp"/root*/*/sampler.pid; do
     pid=$(cat -- "$f" 2>/dev/null) || continue
     kill -TERM -- "-$pid" 2>/dev/null || true
@@ -230,15 +230,9 @@ cleanup() {
     kill -TERM -- "$pid" 2>/dev/null || true
   done < <(own_steps)
   local mark=$CLUSTER_TEST_MARK scan=$tmp/cleanup-processes check_pid=$BASHPID
-  if ! marked_processes_gone term >/dev/null; then
-    local action=wait now=${EPOCHREALTIME/[.,]/} deadline
-    deadline=$((10#$now + cleanup_term_seconds * 1000000))
-    until marked_processes_gone "$action" >/dev/null; do
-      now=${EPOCHREALTIME/[.,]/}
-      if ((10#$now >= deadline)); then action=kill; fi
-      "$real_sleep" 0.1 || true
-    done
-  fi
+  local -A termed=()
+  until marked_processes_drained >/dev/null; do "$real_sleep" 0.1 || true; done
+  [ ! -s "$scan.kills" ] || while IFS= read -r line; do printf 'cleanup: %s\n' "$line" >&2; done <"$scan.kills"
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -479,12 +473,16 @@ case $verb in
         fi
         if [ -f "$FAKE_DIR/events.json" ]; then print_json_file "$FAKE_DIR/events.json"; else echo '{"items": []}'; fi
         ;;
-      # The CI lane's read of the listener's two CI settings before its switch: ENVOY_CI_VERIFY as
-      # FAKE_DIR/listener-verify holds it (on, as up applies it, where there is no such file) and
-      # ENVOY_GITHUB_CI_COPIES=on where FAKE_DIR/listener-copies is, as the fake's set env leaves them.
+      # The listener's settings as the CI lane and the results history read them before they set
+      # theirs: ENVOY_CI_VERIFY as FAKE_DIR/listener-verify holds it (on, as up applies it, where
+      # there is no such file), ENVOY_GITHUB_CI_COPIES=on where FAKE_DIR/listener-copies is, and
+      # ENVOY_GITHUB_BODIES as FAKE_DIR/listener-bodies holds it (unset where there is none), as the
+      # fake's set env leaves them.
       *'get deployment listener -o jsonpath={.spec.template.spec.containers[?(@.name=="envoy-listener")].env}')
         jq -cn --arg v "$(cat "$FAKE_DIR/listener-verify" 2>/dev/null || echo on)" --argjson c "$([ -f "$FAKE_DIR/listener-copies" ] && echo true || echo false)" \
-          '[{name: "ENVOY_CI_VERIFY", value: $v}] + (if $c then [{name: "ENVOY_GITHUB_CI_COPIES", value: "on"}] else [] end)'
+          --arg b "$(cat "$FAKE_DIR/listener-bodies" 2>/dev/null)" \
+          '[{name: "ENVOY_CI_VERIFY", value: $v}] + (if $c then [{name: "ENVOY_GITHUB_CI_COPIES", value: "on"}] else [] end)
+            + (if $b == "" then [] else [{name: "ENVOY_GITHUB_BODIES", value: $b}] end)'
         ;;
       *"get deployment listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
         # The listener principal up applied in manifests/listener.yaml.
@@ -1003,7 +1001,9 @@ case $verb in
       # the script itself writes the credentials and its job's EXIT trap removes them; the job it
       # starts is credential_reader, in place of the loadgen command the start line names.
       # FAKE_RUNNER_EXEC_FAIL_AT_START: the pod goes away once the job runs in it, so the start is
-      # the last exec of the runner that answers, and a step has nothing left but its wait.
+      # the last exec of the runner that answers, and a step has nothing left but its wait. A
+      # loadgen results-history job writes its -out file in the fake runner's /work, and a capture
+      # given -pg-file its unread record beside it, as the job would; runner-wrote lists each.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
         if [[ $c == *"/work/loadgen mix-credentials "* ]]; then
@@ -1020,6 +1020,21 @@ case $verb in
             sh -c "$credential_reader" sh "${cmd[4]}" "$FAKE_DIR/runner$claimed" "$FAKE_DIR/runner-credentials" || exit $?
         fi
         [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_START:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
+        if [ "${cmd[5]:-}" = /work/loadgen ] && [[ ${cmd[6]:-} == results-history-* ]]; then
+          wrote=() label="" pg=""
+          for ((i = 7; i < ${#cmd[@]}; i++)); do
+            case ${cmd[i]} in
+              -out) wrote+=("${cmd[i + 1]}") ;;
+              -label) label=${cmd[i + 1]} ;;
+              -pg-file) pg=1 ;;
+            esac
+          done
+          [ "${cmd[6]}" != results-history-capture ] || [ -z "$pg" ] || [ ${#wrote[@]} = 0 ] ||
+            wrote+=("${wrote[0]%/*}/results-history-unread-$label.json")
+          for f in "${wrote[@]}"; do
+            mkdir -p "$FAKE_DIR/runner${f%/*}" && printf '{}\n' >"$FAKE_DIR/runner$f" && printf '%s\n' "$f" >>"$FAKE_DIR/runner-wrote"
+          done
+        fi
         ;;
       # replay_checksum: the runner's own script too, with credential_reader and then the checksum
       # line standing in for loadgen replay-checksum.
@@ -1371,15 +1386,23 @@ case $verb in
         exit $?
         ;;
       # replay-mix: loadgen judge-input assembles the step's files in the runner. The fake records
-      # the call and succeeds in place of loadgen.
+      # the call and succeeds in place of loadgen; judge-input-files lists the fake runner's step
+      # directory as judge-input would read it.
       "/work/loadgen judge-input "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/judge-input-runs"
+        step=${c#*-step }
+        ls -1 -- "$FAKE_DIR/runner${step%% *}" >"$FAKE_DIR/judge-input-files" 2>/dev/null || true
         ;;
       # replay-mix: loadgen job-files writes the step's framed files to the runner's standard output,
       # which cluster.sh forwards to the Job's log. The fake records the call and prints one framed
-      # line that holds no credential, so a part can prove no Secret value reaches the Job's log.
+      # line that holds no credential, so a part can prove no Secret value reaches the Job's log;
+      # job-files-shipped lists the files the call would ship: its script run on the fake runner's
+      # step directory, the names it hands job-files printed in place of loadgen's frames.
       'sh -c cd "/work/steps/'*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/job-files-runs"
+        printf '#!/bin/sh\nshift 5\nprintf "%%s\\n" "$@"\n' >"$FAKE_DIR/job-files-args" && chmod +x "$FAKE_DIR/job-files-args"
+        ship=${cmd[2]//\/work\//$FAKE_DIR/runner/work/}
+        sh -c "${ship//"$FAKE_DIR/runner/work/loadgen"/$FAKE_DIR/job-files-args}" "${cmd[@]:3}" >"$FAKE_DIR/job-files-shipped" 2>/dev/null || true
         printf 'loadtest-file %s judge-input.json begin 0 %s 0\nloadtest-file %s judge-input.json end\n' \
           "${cmd[5]:-run}" "$(printf '' | sha256sum | cut -d' ' -f1)" "${cmd[5]:-run}"
         ;;
@@ -1459,12 +1482,17 @@ case $verb in
     ;;
   set)
     if [[ " $* " == *" set env deployment/listener "* ]]; then
+      if [ -n "${FAKE_SET_ENV_FAIL:-}" ] && [[ " $* " == *" $FAKE_SET_ENV_FAIL "* ]]; then
+        echo 'error: failed to patch deployment/listener: the server rejected our request for an unknown reason' >&2
+        exit 1
+      fi
       for setting in "$@"; do
         case $setting in
           ENVOY_GITHUB_CI_COPIES=on) : >"$FAKE_DIR/listener-copies" ;;
           ENVOY_GITHUB_CI_COPIES-) rm -f "$FAKE_DIR/listener-copies" ;;
           ENVOY_CI_VERIFY=*) printf '%s\n' "${setting#*=}" >"$FAKE_DIR/listener-verify" ;;
           ENVOY_GITHUB_BODIES=*) printf '%s\n' "${setting#*=}" >"$FAKE_DIR/listener-bodies" ;;
+          ENVOY_GITHUB_BODIES-) rm -f "$FAKE_DIR/listener-bodies" ;;
         esac
       done
     fi
@@ -2130,7 +2158,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_RESULTS_FILL FAKE_DRIVE_PARTIAL FAKE_SETTINGS
+  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_RESULTS_FILL FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SET_ENV_FAIL
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -2244,7 +2272,8 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/results-fill-runs" "$fake/results-fill-polls" "$fake/listener-bodies"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/results-fill-runs" "$fake/results-fill-polls" "$fake/listener-bodies" \
+    "$fake/runner-wrote" "$fake/judge-input-files" "$fake/job-files-shipped" "$fake/job-files-args"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -2490,11 +2519,12 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags results-history-flag-refusals results-history-tenfold-outside results-history-run-job "
+readonly cluster_test_static_parts=" start-sites all-flags teardown-late-child results-history-flag-refusals results-history-tenfold-outside results-history-run-job "
 check_part_end() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
-  marked_processes_gone term >/dev/null || true
-  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" marked_processes_gone wait
+  local -A termed=()
+  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" marked_processes_drained
+  [ ! -s "$scan.kills" ] || note "part $label: $(tr '\n' ' ' <"$scan.kills")"
   if [ -s "$fake_dir/kubectl-no-ns.log" ]; then
     fail "part $label: kubectl was called without -n $ns: $(head -n 5 "$fake_dir/kubectl-no-ns.log")"
   fi
@@ -2513,6 +2543,83 @@ all_gone() {
   for pid in "$@"; do
     if kill -0 "$pid" 2>/dev/null; then return 1; fi
   done
+}
+
+teardown_marked() { grep -qszxF -- "CLUSTER_TEST_MARK=$2" "/proc/$1/environ"; }
+
+teardown_reap() {
+  local f pid
+  for f in "$1"/*-pid; do
+    pid=$(cat -- "$f" 2>/dev/null) || continue
+    ! teardown_marked "$pid" "$2" || builtin kill -KILL "$pid" 2>/dev/null || true
+  done
+}
+
+teardown_case() {
+  local case_=$1 dir=$tmp/teardown-$1 case_mark rc=0 deadline seed late=""
+  case_mark=teardown-$1-$$-${EPOCHREALTIME/[.,]/}
+  mkdir -m 700 -- "$dir"
+  printf . >"$dir/kubectl-count"
+  deadline=$(($(proof_now_ms) + (cleanup_term_seconds + 10) * 1000))
+  [ -z "$proof_deadline_ms" ] || ((deadline < LEGION_PROOF_DEADLINE_MS)) || deadline=$LEGION_PROOF_DEADLINE_MS
+  (
+    spawn() {
+      local try
+      if [ "$1" = stubborn ]; then
+        (
+          trap '' TERM
+          export CLUSTER_TEST_MARK=$case_mark
+          exec "$real_sleep" 90
+        ) &
+      else
+        CLUSTER_TEST_MARK=$case_mark "$real_sleep" 90 &
+      fi
+      spawned=$!
+      for ((try = 0; try < 200; try++)); do
+        teardown_marked "$spawned" "$case_mark" && return 0
+        "$real_sleep" 0.02
+      done
+      return 1
+    }
+    kill() {
+      if [ "$case_" != clean ] && [ "$1" = -TERM ] && [ "${2:-}" = "$seed" ] && [ ! -e "$dir/late-pid" ]; then
+        spawn "$case_" || exit 3
+        printf '%s\n' "$spawned" >"$dir/late-pid"
+      fi
+      builtin kill "$@"
+    }
+    spawn seed || exit 3
+    seed=$spawned
+    printf '%s\n' "$seed" >"$dir/seed-pid"
+    [ "$case_" != stubborn ] || cleanup_term_seconds=1
+    proof_deadline_ms='' proof_unguarded=''
+    LEGION_PROOF_DEADLINE_MS=$deadline
+    proof_guard_from_env
+    check_part_end "teardown-$case_" "$case_mark" "$dir"
+  ) >"$dir/out" 2>&1 || rc=$?
+  seed=$(cat -- "$dir/seed-pid" 2>/dev/null) || seed=""
+  [ "$case_" = clean ] || late=$(cat -- "$dir/late-pid" 2>/dev/null) || late=""
+  if ((rc == 3)) || [ -z "$seed" ] || { [ "$case_" != clean ] && [ -z "$late" ]; }; then
+    teardown_reap "$dir" "$case_mark"
+    fail "teardown-late-child, case $case_: the case did not start its marked children (seed ${seed:-none}, late ${late:-none}): $(tail -n 5 "$dir/out")"
+  fi
+  if [ -n "$late" ] && teardown_marked "$late" "$case_mark"; then
+    teardown_reap "$dir" "$case_mark"
+    fail "teardown-late-child, case $case_: check_part_end ended with $rc and left the marked child $late, started during its first TERM after its first scan, running: $(tail -n 5 "$dir/out")"
+  fi
+  if ((rc != 0)) || teardown_marked "$seed" "$case_mark"; then
+    teardown_reap "$dir" "$case_mark"
+    fail "teardown-late-child, case $case_: check_part_end ended with $rc, its first marked child $seed $(teardown_marked "$seed" "$case_mark" && echo running || echo gone): $(tail -n 5 "$dir/out")"
+  fi
+}
+
+part_teardown_late_child() {
+
+local case_
+for case_ in clean late stubborn; do
+  teardown_case "$case_"
+done
+pass "check_part_end stops each marked process it finds, also one started during its first TERM, after its first scan (late), and KILLs one that ignores TERM once its TERM grace (cleanup_term_seconds, 1 s in this case) has passed (stubborn); with no late child (clean) it ends as before"
 }
 
 part_refusals() {

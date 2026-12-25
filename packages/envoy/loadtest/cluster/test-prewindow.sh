@@ -6,7 +6,7 @@
 # common.sh in DIR, and nothing else of the checkout.
 loadtest_image_tree() {
   mkdir -p -- "$1/bin" &&
-    cp -- "$here/cluster.sh" "$here/standins.sh" "$here/prewindow.sh" "$here/cilane.sh" "$1/bin/" &&
+    cp -- "$here/cluster.sh" "$here/standins.sh" "$here/prewindow.sh" "$here/cilane.sh" "$here/results_history.sh" "$1/bin/" &&
     cp -R -- "$here/manifests" "$1/bin/manifests" &&
     cp -- "$here/../common.sh" "$1/common.sh"
 }

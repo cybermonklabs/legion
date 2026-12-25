@@ -169,9 +169,7 @@ func (h *historyModel) merge(told Merge) (moved string, err error) {
 	}
 	commit := cmp.Or(pull.mergeCommit, MergeCommitSHA(told.Repository, told.Number))
 	if _, held := h.ancestry.bySHA[commit]; !held {
-		owner, _ := ownerOf(h.name)
-		message := "Merge pull request #" + strconv.Itoa(told.Number) + " from " + owner + "/" + cmp.Or(pull.headRef, "head-"+strconv.Itoa(told.Number)) + "\n\n" + pull.title
-		if err := h.ancestry.add(commit, []string{tip, h.head(pull).sha}, message, told.MergedAt); err != nil {
+		if err := h.ancestry.add(commit, []string{tip, h.head(pull).sha}, h.mergeMessage(pull), told.MergedAt); err != nil {
 			return "", err
 		}
 	}
@@ -179,6 +177,36 @@ func (h *historyModel) merge(told Merge) (moved string, err error) {
 	h.index(commit, told.Number)
 	h.branches[base] = commit
 	return base, nil
+}
+
+func (h *historyModel) mergeMessage(pull *historyPull) string {
+	owner, _ := ownerOf(h.name)
+	number := strconv.Itoa(pull.number)
+	return "Merge pull request #" + number + " from " + owner + "/" + cmp.Or(pull.headRef, "head-"+number) + "\n\n" + pull.title
+}
+
+func (h *historyModel) mergeGroup(told MergeGroup) (MergeGroupCommit, error) {
+	pull := h.pulls[told.Number]
+	if pull == nil {
+		return MergeGroupCommit{}, fmt.Errorf("githubfake: the history of %s holds no pull request #%d", h.name, told.Number)
+	}
+	if base := cmp.Or(pull.baseRef, h.defaultBranch); told.Base != base {
+		return MergeGroupCommit{}, fmt.Errorf("githubfake: a merge group of %s queues #%d on %q, not on its base %s", h.name, told.Number, told.Base, base)
+	}
+	tip, held := h.branches[told.Base]
+	if !held {
+		return MergeGroupCommit{}, fmt.Errorf("githubfake: the history of %s puts %s, the base of #%d, at no commit", h.name, told.Base, told.Number)
+	}
+	head := h.head(pull).sha
+	commit := shaOf(h.name + "#" + strconv.Itoa(told.Number) + "@queue " + tip + "+" + head)
+	if _, held := h.ancestry.bySHA[commit]; !held {
+		if err := h.ancestry.add(commit, []string{tip, head}, h.mergeMessage(pull), time.Now().UTC().Truncate(time.Second)); err != nil {
+			return MergeGroupCommit{}, err
+		}
+	}
+	branch := "gh-readonly-queue/" + told.Base + "/pr-" + strconv.Itoa(told.Number) + "-" + tip
+	h.branches[branch] = commit
+	return MergeGroupCommit{HeadSHA: commit, HeadRef: "refs/heads/" + branch, BaseSHA: tip, BaseRef: "refs/heads/" + told.Base}, nil
 }
 
 func (h *historyModel) move(told Move) error {
@@ -291,6 +319,25 @@ func (f *Fake) defaultBranchOf(full string) string {
 	return defaultBranch
 }
 
+func (f *Fake) parentsOf(full, sha string) []string {
+	f.headsMu.RLock()
+	defer f.headsMu.RUnlock()
+	h := f.histories[strings.ToLower(full)]
+	if h == nil {
+		return nil
+	}
+	at, held := h.ancestry.bySHA[sha]
+	if !held {
+		return nil
+	}
+	parents := h.ancestry.commits[at].parents
+	shas := make([]string, len(parents))
+	for i, parent := range parents {
+		shas[i] = h.ancestry.commits[parent].sha
+	}
+	return shas
+}
+
 func (f *Fake) takeHistory(r *http.Request) answer {
 	if r.Method != http.MethodPost {
 		return methodNotAllowed(http.MethodPost)
@@ -365,6 +412,33 @@ func (f *Fake) takeMove(r *http.Request) answer {
 	}
 	_, _ = fmt.Fprintf(f.log, "githubfake: %s moved %s to %s\n", told.Repository, told.Branch, told.Tip)
 	return noContent()
+}
+
+func (f *Fake) takeMergeGroup(r *http.Request) answer {
+	if r.Method != http.MethodPost {
+		return methodNotAllowed(http.MethodPost)
+	}
+	var told MergeGroup
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&told); err != nil {
+		return jsonAnswer(http.StatusBadRequest, map[string]string{"message": "githubfake: a merge group's body is no MergeGroup: " + err.Error()})
+	}
+	f.headsMu.Lock()
+	h := f.histories[strings.ToLower(told.Repository)]
+	var made MergeGroupCommit
+	var err error
+	if h == nil {
+		err = fmt.Errorf("githubfake: a merge group of %q names no repository the fake was told a history of", told.Repository)
+	} else {
+		made, err = h.mergeGroup(told)
+	}
+	f.headsMu.Unlock()
+	if err != nil {
+		return jsonAnswer(http.StatusBadRequest, map[string]string{"message": err.Error()})
+	}
+	_, _ = fmt.Fprintf(f.log, "githubfake: %s queued #%d on %s at %s as %s\n", told.Repository, told.Number, told.Base, made.BaseSHA, made.HeadSHA)
+	return jsonAnswer(http.StatusOK, made)
 }
 
 func (c *call) toldRepository() (answer, bool) {

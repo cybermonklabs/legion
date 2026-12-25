@@ -7,12 +7,13 @@ import (
 )
 
 const (
-	resultsHistoryPlanFile   = "results-history-plan.json"
-	resultsHistoryFeedFile   = "results-history-feed.json"
-	resultsHistoryFillFile   = "results-history-fill.json"
-	resultsHistoryWindowFile = "results-history-window.json"
-	resultsHistoryAnswersFmt = "results-history-answers-%s.json"
-	resultsHistorySchema     = 1
+	resultsHistoryPlanFile    = "results-history-plan.json"
+	resultsHistoryFeedFile    = "results-history-feed.json"
+	resultsHistoryFillFile    = "results-history-fill.json"
+	resultsHistoryWindowFile  = "results-history-window.json"
+	resultsHistoryWrittenFile = "results-history-written.json"
+	resultsHistoryAnswersFmt  = "results-history-answers-%s.json"
+	resultsHistorySchema      = 1
 )
 
 const (
@@ -34,6 +35,7 @@ const (
 	historyReadWithheld    = "withheld"
 	historyReadCapture     = "capture"
 	historyReadMoved       = "moved"
+	historyReadSide        = "side"
 )
 
 const (
@@ -45,6 +47,9 @@ const (
 	historyResultOffBranch    = "off_branch"
 	historyResultStaleNo      = "stale_no"
 	historyResultRefusedWrite = "refused_write"
+	historyResultMoveOwn      = "move_own"
+	historyResultSideOwn      = "side_own"
+	historyResultLatePush     = "late_push"
 )
 
 const (
@@ -58,18 +63,24 @@ const (
 )
 
 type resultsHistoryPlan struct {
-	Schema       int                `json:"schema"`
-	Seed         uint64             `json:"seed"`
-	Heads        []historyHead      `json:"heads"`
-	History      githubfake.History `json:"history"`
-	Verification string             `json:"verification"`
-	Checks       historyChecks      `json:"checks"`
-	Issues       []historyIssue     `json:"issues"`
-	LeftOut      historyLeftOut     `json:"left_out"`
-	Watches      []githubfake.Rule  `json:"watches"`
-	Prewindow    historyPrewindow   `json:"prewindow"`
-	Window       []historyStep      `json:"window"`
-	Counts       historyPlanCounts  `json:"counts"`
+	Schema             int                 `json:"schema"`
+	Seed               uint64              `json:"seed"`
+	Heads              []historyHead       `json:"heads"`
+	History            githubfake.History  `json:"history"`
+	Verification       string              `json:"verification"`
+	Checks             historyChecks       `json:"checks"`
+	Issues             []historyIssue      `json:"issues"`
+	LeftOut            historyLeftOut      `json:"left_out"`
+	Written            *historyWritten     `json:"written,omitempty"`
+	WrittenWhy         string              `json:"written_why,omitempty"`
+	Watches            []githubfake.Rule   `json:"watches"`
+	CISubjects         []historyCISubject  `json:"ci_subjects"`
+	CISubjectsExcluded []historyCIExcluded `json:"ci_subjects_excluded"`
+	SideBase           *historySideBase    `json:"side_base,omitempty"`
+	SideBasesNotMoved  []historySideBase   `json:"side_bases_not_moved"`
+	Prewindow          historyPrewindow    `json:"prewindow"`
+	Window             []historyStep       `json:"window"`
+	Counts             historyPlanCounts   `json:"counts"`
 }
 
 type historyChecks struct {
@@ -103,6 +114,7 @@ type historyIssue struct {
 	Stale    bool   `json:"stale,omitempty"`
 	Moved    bool   `json:"moved,omitempty"`
 	Withheld bool   `json:"withheld,omitempty"`
+	Written  bool   `json:"written,omitempty"`
 	Capture  bool   `json:"capture,omitempty"`
 }
 
@@ -112,6 +124,55 @@ type historyLeftOut struct {
 	Issues   int            `json:"issues"`
 	Eligible int            `json:"eligible"`
 	Refused  map[string]int `json:"refused"`
+}
+
+type historyWritten struct {
+	Key             string    `json:"key,omitempty"`
+	Repo            string    `json:"repo,omitempty"`
+	Number          int       `json:"number,omitempty"`
+	Title           string    `json:"title,omitempty"`
+	HeadRef         string    `json:"head_ref,omitempty"`
+	BaseRef         string    `json:"base_ref,omitempty"`
+	SHA             string    `json:"sha,omitempty"`
+	Commits         []string  `json:"commits,omitempty"`
+	MergeCommit     string    `json:"merge_commit,omitempty"`
+	Filler          string    `json:"filler,omitempty"`
+	MergedAt        time.Time `json:"merged_at,omitzero"`
+	ClosedAt        time.Time `json:"closed_at,omitzero"`
+	CheckedAt       time.Time `json:"checked_at,omitzero"`
+	AttributionRule int       `json:"attribution_rule,omitempty"`
+}
+
+type historyWrittenRecord struct {
+	Schema     int       `json:"schema"`
+	WrittenAt  time.Time `json:"written_at"`
+	Error      string    `json:"error,omitempty"`
+	Project    string    `json:"project,omitempty"`
+	ArtifactID string    `json:"artifact_id,omitempty"`
+	Checks     []string  `json:"checks,omitempty"`
+	historyWritten
+}
+
+type historyCISubject struct {
+	Issue string `json:"issue"`
+	Check string `json:"check"`
+	Repo  string `json:"repo"`
+	SHA   string `json:"sha"`
+}
+
+type historyCIExcluded struct {
+	Repo   string `json:"repo"`
+	SHA    string `json:"sha"`
+	Number int    `json:"number"`
+	Reason string `json:"reason"`
+}
+
+type historySideBase struct {
+	Repo   string `json:"repo"`
+	Base   string `json:"base"`
+	Number int    `json:"number,omitempty"`
+	Issue  string `json:"issue,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type historyEvent struct {
@@ -140,6 +201,7 @@ type historyResult struct {
 	Verdict string           `json:"verdict"`
 	Kind    string           `json:"kind"`
 	Carried string           `json:"carried,omitempty"`
+	Merge   string           `json:"merge,omitempty"`
 	Refuse  *githubfake.Rule `json:"refuse,omitempty"`
 }
 
@@ -162,6 +224,7 @@ type historyStep struct {
 	Rule   *githubfake.Rule `json:"rule,omitempty"`
 	Events []historyEvent   `json:"events,omitempty"`
 	Result *historyResult   `json:"result,omitempty"`
+	Own    *historyResult   `json:"own,omitempty"`
 	Issues []string         `json:"issues,omitempty"`
 	After  string           `json:"after,omitempty"`
 }
@@ -174,6 +237,8 @@ type historyPlanCounts struct {
 	FedHeads       int            `json:"fed_heads"`
 	FillHeads      int            `json:"fill_heads"`
 	LeftOutHeads   int            `json:"left_out_heads"`
+	LeftOutIssues  int            `json:"left_out_issues"`
+	LeftOutWritten int            `json:"left_out_written"`
 	BranchMoves    int            `json:"branch_moves"`
 	LatePushes     int            `json:"late_pushes"`
 	Results        map[string]int `json:"results"`
@@ -194,6 +259,8 @@ type historyFeedRecord struct {
 	CIMadeAt      time.Time              `json:"ci_made_at"`
 	HistoryTold   int                    `json:"history_told"`
 	WatchesArmed  int                    `json:"watches_armed"`
+	Written       []string               `json:"written"`
+	WrittenError  string                 `json:"written_error,omitempty"`
 	Deliveries    map[string]historySent `json:"deliveries"`
 	Verifications historySent            `json:"verifications"`
 	Results       []historyWrite         `json:"results"`
@@ -219,14 +286,17 @@ type historyTry struct {
 }
 
 type historyWindowRecord struct {
-	Schema  int                              `json:"schema"`
-	Started time.Time                        `json:"started"`
-	Ended   time.Time                        `json:"ended"`
-	Steps   []historyStepRun                 `json:"steps"`
-	Results []historyWrite                   `json:"results"`
-	Reads   []historyRead                    `json:"reads"`
-	Rules   map[string]githubfake.RuleCounts `json:"rules"`
-	Moves   []githubfake.MoveRecord          `json:"moves"`
+	Schema   int                              `json:"schema"`
+	Started  time.Time                        `json:"started"`
+	Ended    time.Time                        `json:"ended"`
+	Steps    []historyStepRun                 `json:"steps"`
+	Results  []historyWrite                   `json:"results"`
+	Reads    []historyRead                    `json:"reads"`
+	Rules    map[string]githubfake.RuleCounts `json:"rules"`
+	Moves    []githubfake.MoveRecord          `json:"moves"`
+	LatePush *historyLatePush                 `json:"late_push,omitempty"`
+	Requests []githubfake.RequestRecord       `json:"requests"`
+	Skew     []historySkew                    `json:"skew"`
 }
 
 type historyStepRun struct {
@@ -243,19 +313,53 @@ type historyStepRun struct {
 	Error      string         `json:"error,omitempty"`
 }
 
+type historyLatePush struct {
+	Repo        string              `json:"repo"`
+	Branch      string              `json:"branch"`
+	Before      string              `json:"before"`
+	After       string              `json:"after"`
+	DeliveredAt time.Time           `json:"delivered_at,omitzero"`
+	Answer      string              `json:"answer"`
+	Tips        []historyTipReading `json:"tips"`
+}
+
+type historyTipReading struct {
+	At    time.Time `json:"at"`
+	Tip   string    `json:"tip,omitempty"`
+	Error string    `json:"error,omitempty"`
+}
+
+type historySkew struct {
+	Source   string    `json:"source"`
+	Sent     time.Time `json:"sent"`
+	Answered time.Time `json:"answered,omitzero"`
+	Date     time.Time `json:"date,omitzero"`
+	Error    string    `json:"error,omitempty"`
+}
+
+type historyStaleState struct {
+	At           time.Time `json:"at"`
+	Tip          string    `json:"tip,omitempty"`
+	Row          bool      `json:"row"`
+	OnBranch     *bool     `json:"on_branch,omitempty"`
+	ComparedTip  string    `json:"compared_tip,omitempty"`
+	UnreadReason string    `json:"unread_reason,omitempty"`
+	Error        string    `json:"error,omitempty"`
+}
+
 const (
 	historyRouteV1 = "v1"
 	historyRouteV2 = "v2"
 )
 
 type historyAnswers struct {
-	Schema int                       `json:"schema"`
-	Label  string                    `json:"label"`
-	Build  string                    `json:"build"`
-	At     time.Time                 `json:"at"`
-	Issues []historyIssueAnswers     `json:"issues"`
-	Reads  []historyRead             `json:"reads"`
-	Fake   map[string]map[string]int `json:"fake_requests,omitempty"`
+	Schema   int                        `json:"schema"`
+	Label    string                     `json:"label"`
+	Build    string                     `json:"build"`
+	At       time.Time                  `json:"at"`
+	Issues   []historyIssueAnswers      `json:"issues"`
+	Reads    []historyRead              `json:"reads"`
+	Requests []githubfake.RequestRecord `json:"requests,omitempty"`
 }
 
 type historyIssueAnswers struct {
@@ -265,24 +369,25 @@ type historyIssueAnswers struct {
 }
 
 type historyRouteAnswer struct {
-	Status int            `json:"status"`
-	Checks []historyCheck `json:"checks"`
+	Status     int            `json:"status"`
+	ParseError string         `json:"parse_error,omitempty"`
+	Checks     []historyCheck `json:"checks"`
 }
 
 type historyRead struct {
-	ID        int64               `json:"id"`
-	Class     string              `json:"class"`
-	Route     string              `json:"route"`
-	Issue     string              `json:"issue"`
-	At        time.Time           `json:"at"`
-	Status    int                 `json:"status"`
-	ElapsedMS float64             `json:"elapsed_ms"`
-	NotKnown  int                 `json:"not_known"`
-	Reasons   []string            `json:"reasons,omitempty"`
-	Answer    *historyRouteAnswer `json:"answer,omitempty"`
-	Fake      map[string]int      `json:"fake,omitempty"`
-	Baseline  map[string]int      `json:"baseline,omitempty"`
-	Rules     map[string]int      `json:"rules,omitempty"`
+	ID          int64               `json:"id"`
+	Class       string              `json:"class"`
+	Route       string              `json:"route"`
+	Issue       string              `json:"issue"`
+	At          time.Time           `json:"at"`
+	Status      int                 `json:"status"`
+	ElapsedMS   float64             `json:"elapsed_ms"`
+	NotKnown    int                 `json:"not_known"`
+	Reasons     []string            `json:"reasons,omitempty"`
+	Answer      *historyRouteAnswer `json:"answer,omitempty"`
+	StateBefore *historyStaleState  `json:"state_before,omitempty"`
+	StateAfter  *historyStaleState  `json:"state_after,omitempty"`
+	Serial      *historySerial      `json:"serial,omitempty"`
 }
 
 type historyCheck struct {

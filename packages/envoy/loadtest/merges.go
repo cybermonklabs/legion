@@ -262,16 +262,9 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 }
 
 func readMergeHeads(path string) ([]prHead, error) {
-	b, err := os.ReadFile(path)
+	seeded, err := readSeededHeadsFile("-merge-heads", path)
 	if err != nil {
-		return nil, fmt.Errorf("-merge-heads: %w", err)
-	}
-	var seeded seededHeads
-	if err := json.Unmarshal(b, &seeded); err != nil {
-		return nil, fmt.Errorf("-merge-heads %s is not seeded-heads.json: %w", path, err)
-	}
-	if len(seeded.Heads) == 0 {
-		return nil, fmt.Errorf("-merge-heads %s lists no head", path)
+		return nil, err
 	}
 	return seeded.Heads, nil
 }

@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,36 +20,48 @@ import (
 const (
 	resultsHistoryDispatchLogPrefix = "results-history-dispatch-"
 	historyCauseMessage             = "dispatch: a results read could not learn a fact its answer rests on"
-	historyBasisBranch              = "branch"
 )
 
 var historyResultWriteRoutes = []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/results"}
 
-var historyMovedReadClasses = []string{historyReadComplete, historyReadStale, historyReadWithheld, historyReadMoved}
+var historyAnsweredReadClasses = []string{historyReadStale, historyReadWithheld, historyReadMoved, historyReadSide}
 
 var historyFullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type resultsHistoryInput struct {
-	Unread   string                    `json:"unread,omitempty"`
-	FillOnly bool                      `json:"fill_only,omitempty"`
-	Counts   historyPlanCounts         `json:"counts"`
-	Issues   []historyIssue            `json:"issues"`
-	LeftOut  historyLeftOut            `json:"left_out"`
-	Withheld map[string][]string       `json:"withheld,omitempty"`
-	Whole    []string                  `json:"whole_heads"`
-	Watches  []string                  `json:"watches"`
-	Refusals []string                  `json:"refusals"`
-	Carried  []historyResult           `json:"carried,omitempty"`
-	Stale    []historyResult           `json:"stale,omitempty"`
-	StaleTip historyStaleTip           `json:"stale_tip"`
-	Tips     []historyTipFact          `json:"tips,omitempty"`
-	Feed     *historyFeedRecord        `json:"feed,omitempty"`
-	Window   *historyWindowRecord      `json:"window,omitempty"`
-	Fill     *historyFill              `json:"fill,omitempty"`
-	Answers  map[string]historyAnswers `json:"answers,omitempty"`
-	Facts    *historyUnreadRecord      `json:"unread_facts,omitempty"`
-	Access   historyAccess             `json:"access"`
-	Moves    historyMovesFacts         `json:"moves"`
+	Unread       string                       `json:"unread,omitempty"`
+	FillOnly     bool                         `json:"fill_only,omitempty"`
+	Counts       historyPlanCounts            `json:"counts"`
+	Issues       []historyIssue               `json:"issues"`
+	LeftOut      historyLeftOut               `json:"left_out"`
+	Withheld     map[string][]string          `json:"withheld,omitempty"`
+	Written      []string                     `json:"written,omitempty"`
+	WrittenWhy   string                       `json:"written_why,omitempty"`
+	Names        map[string]historyIssueNames `json:"names,omitempty"`
+	CISubjects   []historyCISubject           `json:"ci_subjects,omitempty"`
+	CIExcluded   []historyCIExcluded          `json:"ci_subjects_excluded,omitempty"`
+	Watches      []string                     `json:"watches"`
+	Unwatched    []string                     `json:"unwatched,omitempty"`
+	Refusals     []string                     `json:"refusals"`
+	Carried      []historyResult              `json:"carried,omitempty"`
+	Stale        []historyResult              `json:"stale,omitempty"`
+	StaleTip     historyStaleTip              `json:"stale_tip"`
+	Moves        []historyMoveFact            `json:"moves,omitempty"`
+	MovesUnread  string                       `json:"moves_unread,omitempty"`
+	Late         *historyResult               `json:"late,omitempty"`
+	SideNotMoved []historySideBase            `json:"side_bases_not_moved,omitempty"`
+	Feed         *historyFeedRecord           `json:"feed,omitempty"`
+	Window       *historyWindowRecord         `json:"window,omitempty"`
+	Fill         *historyFill                 `json:"fill,omitempty"`
+	Answers      map[string]historyAnswers    `json:"answers,omitempty"`
+	Facts        *historyUnreadRecord         `json:"unread_facts,omitempty"`
+	Access       historyAccess                `json:"access"`
+}
+
+type historyIssueNames struct {
+	Repo    string   `json:"repo"`
+	Commits []string `json:"commits,omitempty"`
+	Pulls   []int    `json:"pulls,omitempty"`
 }
 
 type historyStaleTip struct {
@@ -55,15 +69,21 @@ type historyStaleTip struct {
 	Branch   string    `json:"branch,omitempty"`
 	Tip      string    `json:"tip,omitempty"`
 	StoredAt time.Time `json:"stored_at,omitzero"`
+	Until    time.Time `json:"until,omitzero"`
 }
 
-type historyTipFact struct {
-	Class  string `json:"class"`
-	Read   int64  `json:"read"`
-	Result string `json:"result"`
-	Branch string `json:"branch"`
-	Tip    string `json:"tip"`
-	Held   bool   `json:"held"`
+type historyMoveFact struct {
+	Repo      string         `json:"repo"`
+	Branch    string         `json:"branch"`
+	Tip       string         `json:"tip"`
+	Kind      string         `json:"kind"`
+	Default   bool           `json:"default,omitempty"`
+	Own       *historyResult `json:"own,omitempty"`
+	Issues    []string       `json:"issues,omitempty"`
+	TakenAt   time.Time      `json:"taken_at,omitzero"`
+	StoredAt  time.Time      `json:"stored_at,omitzero"`
+	Until     time.Time      `json:"until,omitzero"`
+	Overtaken bool           `json:"overtaken,omitempty"`
 }
 
 type historyAccess struct {
@@ -87,25 +107,29 @@ type historyAccessLine struct {
 }
 
 type historyGetSends struct {
-	Lines         int    `json:"lines"`
-	NoCalls       int    `json:"no_github_calls"`
-	Differing     int    `json:"differing"`
-	NonComparison int64  `json:"non_comparison_sends"`
-	First         string `json:"first,omitempty"`
+	Lines         int               `json:"lines"`
+	Routes        map[string]int    `json:"routes"`
+	NoCalls       int               `json:"no_github_calls"`
+	Differing     int               `json:"differing"`
+	NonComparison int64             `json:"non_comparison_sends"`
+	First         string            `json:"first,omitempty"`
+	InWindow      int               `json:"in_window"`
+	Claims        []historyGetClaim `json:"claims,omitempty"`
+}
+
+type historyGetClaim struct {
+	Issue   string    `json:"issue"`
+	Route   string    `json:"route"`
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+	Claimed int64     `json:"claimed"`
+	LogID   string    `json:"log_id,omitempty"`
 }
 
 type historyWriteSends struct {
 	Lines   int   `json:"lines"`
 	NoCalls int   `json:"no_github_calls"`
 	Calls   int64 `json:"github_calls"`
-}
-
-type historyMovesFacts struct {
-	Examined   int      `json:"examined"`
-	Reused     []string `json:"reused,omitempty"`
-	Unread     string   `json:"unread,omitempty"`
-	Unstored   []string `json:"unstored,omitempty"`
-	Unexamined []string `json:"unexamined,omitempty"`
 }
 
 func historyAnswersFile(label string) string { return fmt.Sprintf(resultsHistoryAnswersFmt, label) }
@@ -118,12 +142,13 @@ func resultsHistoryRequiredFiles() []string {
 }
 
 func readStepResultsHistory(step string, ws, we time.Time) (*resultsHistoryInput, error) {
-	plan, found, err := readStepFile[resultsHistoryPlan](filepath.Join(step, resultsHistoryPlanFile), "results history plan", "a results history plan", true)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
+	path := filepath.Join(step, resultsHistoryPlanFile)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return readStepFillAlone(step, ws, we)
+	}
+	plan, err := readResultsHistoryPlan(path)
+	if err != nil {
+		return nil, fmt.Errorf("the run's results history plan: %w", err)
 	}
 	h := &resultsHistoryInput{Counts: plan.Counts, Issues: plan.Issues, LeftOut: plan.LeftOut, Answers: map[string]historyAnswers{}}
 	h.planFacts(plan)
@@ -151,13 +176,10 @@ func readStepResultsHistory(step string, ws, we time.Time) (*resultsHistoryInput
 	if h.Access, err = readHistoryAccess(step, h.Facts, ws, we); err != nil {
 		return nil, err
 	}
-	timeline := newHistoryTimeline(plan, h.Window)
-	h.Moves = timeline.judgedMoves(h.Window)
-	h.StaleTip.StoredAt = timeline.storedAt(h.StaleTip.Repo, h.StaleTip.Branch, h.StaleTip.Tip)
-	h.Tips = timeline.staleTips(h.Window, h.Stale)
+	h.windowFacts(plan)
 	if h.Window != nil {
 		for i := range h.Window.Reads {
-			if r := &h.Window.Reads[i]; r.Class != historyReadStale && r.Class != historyReadWithheld {
+			if r := &h.Window.Reads[i]; !slices.Contains(historyAnsweredReadClasses, r.Class) {
 				r.Answer = nil
 			}
 		}
@@ -183,12 +205,12 @@ func readStepFillAlone(step string, ws, we time.Time) (*resultsHistoryInput, err
 }
 
 func (h *resultsHistoryInput) planFacts(plan resultsHistoryPlan) {
-	for _, head := range plan.Heads {
-		if head.Whole {
-			h.Whole = append(h.Whole, head.SHA)
-		}
-	}
+	h.CISubjects, h.CIExcluded, h.SideNotMoved = plan.CISubjects, plan.CISubjectsExcluded, plan.SideBasesNotMoved
 	for _, w := range plan.Watches {
+		if w.Class == historyCompareClass {
+			h.Unwatched = append(h.Unwatched, w.ID)
+			continue
+		}
 		h.Watches = append(h.Watches, w.ID)
 	}
 	refusal := func(r *githubfake.Rule) {
@@ -201,8 +223,11 @@ func (h *resultsHistoryInput) planFacts(plan resultsHistoryPlan) {
 		if r.Carried != "" {
 			h.Carried = append(h.Carried, r)
 		}
-		if r.Kind == historyResultStaleNo {
+		switch r.Kind {
+		case historyResultStaleNo:
 			h.Stale = append(h.Stale, r)
+		case historyResultLatePush:
+			h.Late = new(r)
 		}
 	}
 	for _, s := range plan.Window {
@@ -219,10 +244,31 @@ func (h *resultsHistoryInput) planFacts(plan resultsHistoryPlan) {
 			}
 		}
 	}
-	withheld := map[string]bool{}
+	h.WrittenWhy = plan.WrittenWhy
 	for _, issue := range plan.Issues {
+		if issue.Written {
+			h.Written = append(h.Written, issue.Key)
+		}
+	}
+	if plan.Written != nil && plan.Written.Key != "" && !slices.Contains(h.Written, plan.Written.Key) {
+		h.Written = append(h.Written, plan.Written.Key)
+	}
+	h.issueNames(plan)
+}
+
+func (h *resultsHistoryInput) issueNames(plan resultsHistoryPlan) {
+	leftOut := map[string]bool{}
+	h.Names = map[string]historyIssueNames{}
+	for _, issue := range plan.Issues {
+		h.Names[issue.Key] = historyIssueNames{Repo: issue.Repo, Pulls: slices.Clone(issue.Pulls)}
 		if issue.Class == historyClassLeftOut {
-			withheld[issue.Key] = true
+			leftOut[issue.Key] = true
+		}
+	}
+	if w := plan.Written; w != nil && w.Key != "" {
+		leftOut[w.Key] = true
+		if _, held := h.Names[w.Key]; !held {
+			h.Names[w.Key] = historyIssueNames{Repo: w.Repo, Pulls: []int{w.Number}}
 		}
 	}
 	pulls := map[string]githubfake.Pull{}
@@ -231,23 +277,113 @@ func (h *resultsHistoryInput) planFacts(plan resultsHistoryPlan) {
 			pulls[strings.ToLower(repo.Repository)+"#"+strconv.Itoa(p.Number)] = p
 		}
 	}
-	for _, head := range plan.Heads {
-		if !withheld[head.IssueKey] {
-			continue
+	add := func(key string, commits ...string) {
+		n, held := h.Names[key]
+		if !held {
+			return
+		}
+		for _, c := range commits {
+			if c != "" && !slices.Contains(n.Commits, c) {
+				n.Commits = append(n.Commits, c)
+			}
+		}
+		h.Names[key] = n
+	}
+	withhold := func(key string, commits ...string) {
+		if !leftOut[key] {
+			return
 		}
 		if h.Withheld == nil {
 			h.Withheld = map[string][]string{}
 		}
-		commits := append(h.Withheld[head.IssueKey], head.SHA)
-		if p, held := pulls[strings.ToLower(head.Repo)+"#"+strconv.Itoa(head.Number)]; held {
-			commits = append(commits, p.Commits...)
-			if p.MergeCommit != "" {
-				commits = append(commits, p.MergeCommit)
+		for _, c := range commits {
+			if c != "" && !slices.Contains(h.Withheld[key], c) {
+				h.Withheld[key] = append(h.Withheld[key], c)
 			}
 		}
-		h.Withheld[head.IssueKey] = commits
+	}
+	for _, head := range plan.Heads {
+		commits := []string{head.SHA}
+		if p, held := pulls[strings.ToLower(head.Repo)+"#"+strconv.Itoa(head.Number)]; held {
+			commits = append(append(commits, p.Commits...), p.MergeCommit)
+		}
+		add(head.IssueKey, commits...)
+		withhold(head.IssueKey, commits...)
+		if n, held := h.Names[head.IssueKey]; held && head.Number != 0 && !slices.Contains(n.Pulls, head.Number) {
+			n.Pulls = append(n.Pulls, head.Number)
+			h.Names[head.IssueKey] = n
+		}
+	}
+	if w := plan.Written; w != nil && w.Key != "" {
+		commits := append(append([]string{w.SHA}, w.Commits...), w.MergeCommit)
+		add(w.Key, commits...)
+		withhold(w.Key, commits...)
+	}
+	results := slices.Clone(plan.Prewindow.Results)
+	for _, s := range plan.Window {
+		for _, r := range []*historyResult{s.Result, s.Own} {
+			if r != nil {
+				results = append(results, *r)
+			}
+		}
+	}
+	for _, r := range results {
+		add(r.Issue, r.Commit, r.Merge)
 	}
 }
+
+func (h *resultsHistoryInput) windowFacts(plan resultsHistoryPlan) {
+	switch {
+	case h.Window == nil:
+		h.MovesUnread = historyNoFile(resultsHistoryWindowFile)
+		return
+	case len(h.Window.Moves) == 0:
+		h.MovesUnread = resultsHistoryWindowFile + " holds no move the fake took"
+	}
+	defaults := map[string]string{}
+	for _, r := range plan.History.Repositories {
+		defaults[strings.ToLower(r.Repository)] = r.DefaultBranch
+	}
+	taken := map[string][]githubfake.MoveRecord{}
+	for _, m := range h.Window.Moves {
+		key := historyBranchKey(m.Repository, m.Branch)
+		taken[key] = append(taken[key], m)
+	}
+	stored := func(repo, branch, tip string) time.Time {
+		for _, s := range h.Window.Steps {
+			if strings.EqualFold(s.Repo, repo) && s.Branch == branch && s.Tip == tip && !s.StoredAt.IsZero() {
+				return s.StoredAt
+			}
+		}
+		return time.Time{}
+	}
+	for _, s := range plan.Window {
+		if s.Move == nil {
+			continue
+		}
+		m := s.Move
+		key := historyBranchKey(m.Repository, m.Branch)
+		fact := historyMoveFact{Repo: m.Repository, Branch: m.Branch, Tip: m.Tip, Kind: s.Kind, Own: s.Own, Issues: s.Issues,
+			Default: defaults[strings.ToLower(m.Repository)] == m.Branch, StoredAt: stored(m.Repository, m.Branch, m.Tip), Until: h.Window.Ended}
+		moves := taken[key]
+		if i := slices.IndexFunc(moves, func(t githubfake.MoveRecord) bool { return t.Tip == m.Tip }); i >= 0 {
+			fact.TakenAt = moves[i].At
+			for _, later := range moves[i+1:] {
+				if later.At.After(fact.TakenAt) {
+					fact.Until = later.At
+					break
+				}
+			}
+		}
+		fact.LateRedelivery = s.Kind == historyStepLatePush && s.Own == nil
+		h.Moves = append(h.Moves, fact)
+		if m.Tip == h.StaleTip.Tip && strings.EqualFold(m.Repository, h.StaleTip.Repo) && m.Branch == h.StaleTip.Branch {
+			h.StaleTip.StoredAt, h.StaleTip.Until = fact.StoredAt, fact.Until
+		}
+	}
+}
+
+func historyBranchKey(repo, branch string) string { return strings.ToLower(repo) + " " + branch }
 
 func readHistoryRecord[T any](step, file, noun string) (*T, error) {
 	v, found, err := readStepFile[T](filepath.Join(step, file), noun, "a "+noun, true)
@@ -258,7 +394,7 @@ func readHistoryRecord[T any](step, file, noun string) (*T, error) {
 }
 
 func readHistoryAccess(step string, facts *historyUnreadRecord, ws, we time.Time) (historyAccess, error) {
-	acc := historyAccess{Reads: map[string]historyAccessLine{}, Files: []string{}}
+	acc := historyAccess{Reads: map[string]historyAccessLine{}, Files: []string{}, Get: historyGetSends{Routes: map[string]int{}}}
 	var paths []string
 	for _, pattern := range []string{finalLogPrefix + "*" + finalLogSuffix, resultsHistoryDispatchLogPrefix + "*.log"} {
 		matches, err := filepath.Glob(filepath.Join(step, pattern))
@@ -305,6 +441,25 @@ type historyLogScan struct {
 	causes    map[string][]string
 	logged    map[string]bool
 	ws, we    time.Time
+}
+
+func historyRouteOf(pattern string) string {
+	if strings.HasPrefix(pattern, "/api/v1/") {
+		return historyRouteV1
+	}
+	return historyRouteV2
+}
+
+func historyIssueOfPath(path string) string {
+	parts := strings.Split(path, "/")
+	if len(parts) < 5 {
+		return ""
+	}
+	key, err := url.PathUnescape(parts[4])
+	if err != nil {
+		return parts[4]
+	}
+	return key
 }
 
 func (s historyLogScan) read(acc *historyAccess, path string) error {
@@ -368,7 +523,8 @@ func (s historyLogScan) read(acc *historyAccess, path string) error {
 				acc.Reads[line.UserAgent] = access
 			}
 		}
-		if line.Method == http.MethodPost && slices.Contains(historyResultWriteRoutes, line.Route) && !line.At.Before(s.ws) && !line.At.After(s.we) {
+		inWindow := !line.At.Before(s.ws) && !line.At.After(s.we)
+		if line.Method == http.MethodPost && slices.Contains(historyResultWriteRoutes, line.Route) && inWindow {
 			acc.Writes.Lines++
 			if calls == nil {
 				acc.Writes.NoCalls++
@@ -380,7 +536,17 @@ func (s historyLogScan) read(acc *historyAccess, path string) error {
 		if line.Method != http.MethodGet || !keepResults(map[string]string{"method": line.Method, "route": line.Route}) {
 			continue
 		}
+		route := historyRouteOf(line.Route)
 		acc.Get.Lines++
+		acc.Get.Routes[route]++
+		if inWindow {
+			acc.Get.InWindow++
+			if comparison != nil && *comparison > 0 {
+				end := line.At.UTC()
+				acc.Get.Claims = append(acc.Get.Claims, historyGetClaim{Issue: historyIssueOfPath(line.Path), Route: route,
+					Start: end.Add(-time.Duration(line.ElapsedMS) * time.Millisecond), End: end, Claimed: *comparison, LogID: logID})
+			}
+		}
 		if tables, named := s.failedBy[logID]; named && logID != "" {
 			acc.UnreadNamed = append(acc.UnreadNamed, fmt.Sprintf("%s names the log id %s of GET %s at %s", strings.Join(tables, " and "), logID, line.Path, line.At.UTC().Format(time.RFC3339)))
 		}
@@ -405,179 +571,4 @@ func (s historyLogScan) read(acc *historyAccess, path string) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil
-}
-
-type historyTimelineMove struct {
-	record   githubfake.MoveRecord
-	storedAt time.Time
-}
-
-type historyTimeline struct {
-	ancestries map[string]*githubfake.Ancestry
-	initial    map[string]string
-	byBranch   map[string][]historyTimelineMove
-	issueRepo  map[string]string
-}
-
-func historyBranchKey(repo, branch string) string { return strings.ToLower(repo) + " " + branch }
-
-func newHistoryTimeline(plan resultsHistoryPlan, window *historyWindowRecord) historyTimeline {
-	t := historyTimeline{ancestries: map[string]*githubfake.Ancestry{}, initial: map[string]string{}, byBranch: map[string][]historyTimelineMove{}, issueRepo: map[string]string{}}
-	for _, r := range plan.History.Repositories {
-		t.ancestries[strings.ToLower(r.Repository)] = githubfake.NewAncestry(r)
-		for branch, tip := range r.Branches {
-			t.initial[historyBranchKey(r.Repository, branch)] = tip
-		}
-	}
-	for _, issue := range plan.Issues {
-		t.issueRepo[issue.Key] = issue.Repo
-	}
-	if window == nil {
-		return t
-	}
-	for _, m := range window.Moves {
-		move := historyTimelineMove{record: m}
-		for _, s := range window.Steps {
-			if strings.EqualFold(s.Repo, m.Repository) && s.Branch == m.Branch && s.Tip == m.Tip && !s.StoredAt.IsZero() {
-				move.storedAt = s.StoredAt
-				break
-			}
-		}
-		key := historyBranchKey(m.Repository, m.Branch)
-		t.byBranch[key] = append(t.byBranch[key], move)
-	}
-	return t
-}
-
-func (t historyTimeline) storedAt(repo, branch, tip string) time.Time {
-	for _, m := range t.byBranch[historyBranchKey(repo, branch)] {
-		if m.record.Tip == tip {
-			return m.storedAt
-		}
-	}
-	return time.Time{}
-}
-
-func (t historyTimeline) latest(key string, at time.Time) (historyTimelineMove, bool) {
-	var found historyTimelineMove
-	held := false
-	for _, m := range t.byBranch[key] {
-		if !m.record.At.After(at) {
-			found, held = m, true
-		}
-	}
-	return found, held
-}
-
-func (t historyTimeline) tipAt(key string, at time.Time) string {
-	if m, held := t.latest(key, at); held {
-		return m.record.Tip
-	}
-	return t.initial[key]
-}
-
-func (t historyTimeline) basisRepo(b historyBasis, issue string) string {
-	if b.Repo != "" {
-		return b.Repo
-	}
-	return t.issueRepo[issue]
-}
-
-func (t historyTimeline) judgedMoves(window *historyWindowRecord) historyMovesFacts {
-	switch {
-	case window == nil:
-		return historyMovesFacts{Unread: "the step holds no " + resultsHistoryWindowFile}
-	case len(window.Moves) == 0:
-		return historyMovesFacts{Unread: resultsHistoryWindowFile + " holds no move the fake took"}
-	}
-	var facts historyMovesFacts
-	examined := map[string]bool{}
-	for _, r := range window.Reads {
-		if r.Answer == nil || !slices.Contains(historyMovedReadClasses, r.Class) {
-			continue
-		}
-		counted := false
-		for _, c := range r.Answer.Checks {
-			for _, b := range c.ComparedWith {
-				if b.Kind != historyBasisBranch || b.MergeCommit == "" {
-					continue
-				}
-				repo := t.basisRepo(b, r.Issue)
-				key := historyBranchKey(repo, b.Branch)
-				m, held := t.latest(key, r.At)
-				if !held || m.storedAt.IsZero() || m.storedAt.After(r.At) {
-					continue
-				}
-				examined[key+" "+m.record.Tip] = true
-				counted = true
-				a := t.ancestries[strings.ToLower(repo)]
-				for _, s := range c.Results {
-					if s.Answer != historyAnswerOtherCommit || (s.Repo != "" && !strings.EqualFold(s.Repo, repo)) || a == nil {
-						continue
-					}
-					if a.Contains(m.record.Tip, s.Commit) && a.Contains(s.Commit, b.MergeCommit) {
-						facts.Reused = append(facts.Reused, fmt.Sprintf("%s read %d of %s at %s: result %s at %s stands other_commit, and %s's tip %s then held it and it holds the merge %s",
-							r.Class, r.ID, r.Issue, r.At.UTC().Format(time.RFC3339), s.ID, s.Commit, b.Branch, m.record.Tip, b.MergeCommit))
-					}
-				}
-			}
-		}
-		if counted {
-			facts.Examined++
-		}
-	}
-	for _, key := range sortedKeys(t.byBranch) {
-		moves := t.byBranch[key]
-		for i, m := range moves {
-			name := fmt.Sprintf("%s %s to %s", m.record.Repository, m.record.Branch, m.record.Tip)
-			switch {
-			case m.storedAt.IsZero() && !slices.ContainsFunc(moves[i+1:], func(later historyTimelineMove) bool { return !later.storedAt.IsZero() }):
-				facts.Unstored = append(facts.Unstored, name)
-			case !m.storedAt.IsZero() && !examined[key+" "+m.record.Tip]:
-				facts.Unexamined = append(facts.Unexamined, name)
-			}
-		}
-	}
-	return facts
-}
-
-func (t historyTimeline) staleTips(window *historyWindowRecord, stale []historyResult) []historyTipFact {
-	if window == nil {
-		return nil
-	}
-	commits := map[string]bool{}
-	for _, r := range stale {
-		commits[r.Issue+" "+r.Commit] = true
-	}
-	var out []historyTipFact
-	for _, r := range window.Reads {
-		if r.Class != historyReadStale || r.Answer == nil {
-			continue
-		}
-		for _, c := range r.Answer.Checks {
-			for _, b := range c.ComparedWith {
-				if b.Kind != historyBasisBranch || b.MergeCommit == "" {
-					continue
-				}
-				repo := t.basisRepo(b, r.Issue)
-				a := t.ancestries[strings.ToLower(repo)]
-				tip := t.tipAt(historyBranchKey(repo, b.Branch), r.At)
-				if a == nil || tip == "" {
-					continue
-				}
-				for _, s := range c.Results {
-					if !commits[r.Issue+" "+s.Commit] || (s.Repo != "" && !strings.EqualFold(s.Repo, repo)) {
-						continue
-					}
-					out = append(out, historyTipFact{Class: r.Class, Read: r.ID, Result: s.ID, Branch: b.Branch, Tip: tip,
-						Held: a.Contains(tip, s.Commit) && a.Contains(s.Commit, b.MergeCommit)})
-				}
-			}
-		}
-	}
-	return out
-}
-
-func historyMovesOf(plan resultsHistoryPlan, window *historyWindowRecord) historyMovesFacts {
-	return newHistoryTimeline(plan, window).judgedMoves(window)
 }

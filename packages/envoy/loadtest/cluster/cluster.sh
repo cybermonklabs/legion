@@ -583,23 +583,36 @@
 #       fails, or another read, stops the run before load, naming the step. As the window would
 #       open, a lane in another mode than the setup left it, or that serves with no ci_check_runs
 #       row, stops the run before load.
-#       The results history (results_history.sh): --results-history (it needs a copy with
-#       --github-fake, and is refused beside --merges-per-day, each of whose merges would move the
-#       fake's history with no push event the copy reads) runs one history that the fed events and
-#       the GitHub fake both describe. After the pull request subscribers and the pre-window phase,
-#       before the arms: the copy's listener rolled to ENVOY_GITHUB_BODIES=on, so each pull request,
-#       review and push envelope it publishes carries GitHub's body; then, each in the runner,
-#       loadgen results-history-plan of the seeded heads (<step>/results-history-plan.json); loadgen
-#       results-history-feed, which tells the fake the history and feeds each whole head's CI, the
-#       fed heads' events and the Verification documents through the listener, signed with its
-#       webhook secret (the job reads the copy's two tokens, its DSN and that secret by file); the
-#       history fill at its placement (below); loadgen results-history-feed -results, the results
-#       written before the window (both into <step>/results-history-feed.json); and the before
-#       capture (loadgen results-history-capture -label before). One of these that fails stops the
-#       run before load, naming it. Through the window loadgen results-history-window runs beside
-#       loadgen run, its moves, result writes and reads in <step>/results-history-window.json,
-#       waited for as the webhook sender is, and the window's loadgen webhooks takes -history-plan.
-#       After the window and the drain, while Dispatch still serves, comes the head capture. With
+#       The results history (results_history.sh), the run Verification v29's c-results-load asks
+#       for: --results-history (it needs a copy with --github-fake, and is refused beside
+#       --merges-per-day, each of whose merges would move the fake's history with no push event the
+#       copy reads) runs one history that the fed events and the GitHub fake both describe. Right
+#       after the CI lane's setup, before the stand-ins and the pull request subscribers start, the
+#       copy's listener rolls to ENVOY_GITHUB_BODIES=on, so each pull request, review and push
+#       envelope it publishes carries GitHub's body; <step>/results-history-listener.json records
+#       the setting before (null where unset), the value set and when, and the run puts the setting
+#       before back once the pull request subscribers have stopped, and on its way out when a step
+#       stops it, recording that (restored, restored_at) or why it could not (restore_failed). Once
+#       loadgen is in the runner, before the stub embedder's roll starts the run's Dispatch and
+#       before the fill, loadgen results-history-written writes the run's own left-out issue
+#       straight into the copy's database (a closed issue with an old merged head, no explicit link
+#       and a Verification document holding a ci_check check, the head's checked_at current and its
+#       attribution rule the build's), into <step>/results-history-written.json; one that fails does
+#       not stop the run, and results.withheld fails naming why. After the pre-window phase, before
+#       the arms, each in the runner: loadgen results-history-plan of the seeded heads and that
+#       record (-written; <step>/results-history-plan.json); loadgen results-history-feed, which
+#       tells the fake the history and feeds each whole head's CI, the fed heads' events and the
+#       Verification documents through the listener, signed with its webhook secret (the job reads
+#       the copy's two tokens, its DSN and that secret by file); the history fill at its placement
+#       (below); loadgen results-history-feed -results, the results written before the window (both
+#       into <step>/results-history-feed.json); and the before capture (loadgen
+#       results-history-capture -label before). One of these that fails stops the run before load,
+#       naming it. Through the window loadgen results-history-window runs beside loadgen run, its
+#       moves, result writes and reads in <step>/results-history-window.json, waited for as the
+#       webhook sender is, and the window's loadgen webhooks takes -history-plan and -fake, so it
+#       builds each modelled repository's pull_request and merge_group delivery from the history and
+#       asks the fake for each merge group's commit. After the window
+#       and the drain, while Dispatch still serves, comes the head capture. With
 #       --results-history-main-commit SHA (in-cluster its image by digest,
 #       --results-history-main-image, which run-job checks against the commit's image before it
 #       prints the Job), once each Dispatch process has written its final metrics lines, the run
@@ -607,10 +620,12 @@
 #       the main capture against the same store and fake, stops it, and renders the head's build back
 #       at 0 replicas; a main capture that fails leaves the step without
 #       results-history-answers-main.json and the run goes on. Each capture reads every issue the
-#       plan captures, 8 at a time (-concurrency 8), with -fake the GitHub fake and -pg-file the
-#       copy's DSN, into <step>/results-history-answers-<label>.json and
-#       results-history-unread-<label>.json; the step ships the head's unread record, and the run
-#       names the results_history part (-step-parts).
+#       plan captures, with -fake the GitHub fake and -pg-file the copy's DSN: its first 200 reads
+#       one at a time, each between two quiet spans of the fake's request log with no read in flight
+#       (loadgen results-history-capture -serial, default 200), the rest 8 at a time (-concurrency
+#       8), into <step>/results-history-answers-<label>.json and results-history-unread-<label>.json;
+#       the step ships the listener's and the written issue's records and the head's unread record,
+#       and the run names the results_history part (-step-parts).
 #       --results-fill before-window|at-minute:M|off (default before-window with --results-history,
 #       else off; unless off it needs --github-fake and the copy's Postgres pod, and is refused
 #       otherwise before anything is made) places the one-time history fill: envoy-dispatch
@@ -620,7 +635,8 @@
 #       minute below --duration's), so its sends from then to the window's end fall in the judged
 #       hour, and waited for after the window, before the window's end handling, its record holding
 #       when it ended; off runs none (the fill-off control). <step>/results-history-fill.json records
-#       the command, its placement, start, end, exit status and last line, and a build whose
+#       the command, its placement, its start (once a Dispatch pod was found to run it in, so a fill
+#       that never started records none), end, exit status and last line, and a build whose
 #       envoy-dispatch has no results-fill as absent with the words it answered, which does not stop
 #       the run; the fill's log is <step>/results-history-fill.log. With --results-fill and no
 #       --results-history, the fill's record and log are the step's only results-history files.
@@ -6367,7 +6383,7 @@ cmd_replay_mix() {
   use_run
   require_own_issuer
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
-  trap replay_deleted_watch_cancel EXIT
+  trap 'replay_deleted_watch_cancel; results_history_listener_restore' EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
@@ -6797,7 +6813,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json results-history-fill.json results-history-feed.json results-history-window.json results-history-answers-before.json results-history-answers-head.json results-history-answers-main.json results-history-unread-head.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json results-history-fill.json results-history-listener.json results-history-written.json results-history-feed.json results-history-window.json results-history-answers-before.json results-history-answers-head.json results-history-answers-main.json results-history-unread-head.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -6957,6 +6973,7 @@ replay_mix_run() {
   [ -z "${OPT[webhook-no-record]:-}" ] ||
     note "replay-mix $name: no webhook sender runs, in the pre-window phase or the window, since the named day holds no delivery to production's listener: ${OPT[webhook-no-record]}"
   ci_lane_setup "$name" "$dir"
+  results_history_listener "$name" "$dir"
 
   mapfile -t REPLAY_DISPATCH_DEPLOYMENTS < <(dispatch_replicas | cut -d' ' -f1)
 
@@ -6973,6 +6990,7 @@ replay_mix_run() {
   fi
   [ -z "${OPT[webhook-rates]:-}" ] || runner_put "${OPT[webhook-rates]}" "/work/steps/$name/webhook-rates.json"
   [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
+  results_history_written "$name"
   replay_credentials_prepare "$name"
   delivery_settings_give "$name"
 
@@ -7039,10 +7057,11 @@ replay_mix_run() {
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
   local webhook_flags=(-rate-multiple "$rate")
-  [ -z "${OPT[results-history]:-}" ] || webhook_flags+=(-history-plan "/work/steps/$name/$RESULTS_HISTORY_PLAN_FILE")
+  [ -z "${OPT[results-history]:-}" ] ||
+    webhook_flags+=(-history-plan "/work/steps/$name/$RESULTS_HISTORY_PLAN_FILE" -fake "http://github-fake.$NS.svc:9022")
   [ -z "${OPT[webhook-rates]:-}" ] ||
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((30 + $(duration_seconds "$duration")))s" "${webhook_flags[@]}"
-  [ -z "${OPT[results-history]:-}" ] || results_history_window_start "$name" "$duration"
+  results_history_window_start "$name" "$duration"
 
   replay_mix_arms_fire "$name"
 
@@ -7053,7 +7072,7 @@ replay_mix_run() {
     rc=$(runner_wait "webhooks-$name" "$run_seconds" "$dir")
     [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record says what it sent (see $dir/webhooks-$name.log)"
   fi
-  [ -z "${OPT[results-history]:-}" ] || results_history_window_wait "$name" "$run_seconds"
+  results_history_window_wait "$name" "$run_seconds"
   results_fill_window_end "$name" "$dir"
   stand_in_served "$name" end
 
@@ -7096,6 +7115,7 @@ replay_mix_run() {
     rc=$(runner_wait "pr-subscribers-$name" 60 "$dir")
     [ "$rc" = 0 ] || note "replay-mix $name: loadgen pr-subscribers ended with $rc; its record says what it held (see $dir/pr-subscribers-$name.log)"
   fi
+  results_history_listener_restore ship
 
   replay_collect "$name" "$dir"
   replay_db_cpu "$name" "$dir"

@@ -80,11 +80,14 @@ func newCaptureDispatch(t *testing.T, fakeURL string, answer func(issue, route s
 func writeCapturePlan(t *testing.T, dir string) string {
 	t.Helper()
 	path := filepath.Join(dir, "plan.json")
-	writeJudgeStepJSON(t, dir, "plan.json", resultsHistoryPlan{Schema: 1, Issues: []historyIssue{
+	writeJudgeStepJSON(t, dir, "plan.json", resultsHistoryPlan{Schema: resultsHistorySchema, Issues: []historyIssue{
 		{Key: "HIST-1", Class: historyClassFed, Repo: "acme/widgets", Capture: true},
 		{Key: "HIST-2", Class: historyClassFill, Repo: "acme/widgets", Capture: true},
 		{Key: "HIST-3", Class: historyClassLeftOut, Repo: "acme/widgets"},
-	}})
+	}, History: githubfake.History{Repositories: []githubfake.RepositoryHistory{{
+		Repository: "acme/widgets", DefaultBranch: "main", Branches: map[string]string{"main": strings.Repeat("a", 40)},
+		Commits: []githubfake.Commit{{SHA: strings.Repeat("a", 40), Message: "root"}},
+	}}}})
 	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("fixture-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -107,10 +110,10 @@ func readCapture(t *testing.T, path string) historyAnswers {
 // The capture reads each capture issue of the plan once on each route, in the plan's order, and
 // names each read in its User-Agent, capture-<label>/<read id>; it keeps each answer cut to its
 // bases, pass, subjects with their CI state and results with where their commits stand, the
-// read's not-known items, and, with -fake at -concurrency 1, the fake's requests by dependency
-// while the read was in flight: the reads whose Dispatch asked the fake for a commit's pull
-// requests hold 1 under commit_pulls, and the others 0. An issue the plan does not capture is not
-// read.
+// read's not-known items, and, with -fake, each read's span and quiet brackets as sequence
+// numbers of the fake's request log, with the log's rows over them: the reads whose Dispatch
+// asked the fake for a commit's pull requests hold that request in their span, and the others
+// hold nothing there. An issue the plan does not capture is not read.
 func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 	t.Parallel()
 	fake, err := githubfake.New(githubfake.Options{Repositories: []string{"acme/widgets"}, Latency: githubfake.LatencyNone})
@@ -137,19 +140,6 @@ func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 		t.Fatalf("results-history-capture: %v", err)
 	}
 	a := readCapture(t, out)
-	counts, err := http.Get(fakeServer.URL + githubfake.CountsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var counted map[string]int
-	var answer struct {
-		Dependencies map[string]int `json:"dependencies"`
-	}
-	err = json.NewDecoder(counts.Body).Decode(&answer)
-	_ = counts.Body.Close()
-	if counted = answer.Dependencies; err != nil || len(counted) == 0 {
-		t.Fatalf("the fake's counts hold no dependency (%v)", err)
-	}
 	if a.Label != "head" || a.Build != "buildsha" || len(a.Issues) != 2 || a.Issues[0].Key != "HIST-1" || a.Issues[1].Key != "HIST-2" {
 		t.Fatalf("the capture is %+v, want label head, build buildsha and HIST-1 then HIST-2", a)
 	}
@@ -158,6 +148,10 @@ func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 	}{{"HIST-1", historyRouteV1}, {"HIST-1", historyRouteV2}, {"HIST-2", historyRouteV1}, {"HIST-2", historyRouteV2}}
 	if len(a.Reads) != len(want) {
 		t.Fatalf("the capture holds %d reads, want %d: %+v", len(a.Reads), len(want), a.Reads)
+	}
+	rows := map[int64]githubfake.RequestRecord{}
+	for _, r := range a.Requests {
+		rows[r.Seq] = r
 	}
 	for i, w := range want {
 		r := a.Reads[i]
@@ -168,20 +162,32 @@ func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 		if got, _ := d.agent(w.issue + " " + w.route); got != agent {
 			t.Errorf("the %s read of %s came with User-Agent %q, want %q", w.route, w.issue, got, agent)
 		}
+		s := r.Serial
+		if s == nil || s.BeforeFrom > s.From || s.From > s.To || s.To > s.AfterTo || s.Bracket <= 0 {
+			t.Fatalf("read %d (%s %s) records the serial span %+v, want its brackets and span in order", r.ID, w.issue, w.route, s)
+		}
+		var spanned, bracketed []string
+		for seq := s.BeforeFrom + 1; seq <= s.AfterTo; seq++ {
+			row, held := rows[seq]
+			if !held {
+				t.Errorf("read %d records the span %d to %d, and the capture holds no request %d", r.ID, s.BeforeFrom+1, s.AfterTo, seq)
+				continue
+			}
+			if seq > s.From && seq <= s.To {
+				spanned = append(spanned, row.Dependency+" "+row.Path)
+				continue
+			}
+			bracketed = append(bracketed, row.Dependency+" "+row.Path)
+		}
 		pulls := 0
 		if w.issue == "HIST-2" {
 			pulls = 1
 		}
-		if r.Fake == nil || r.Fake[githubfake.DependencyCommitPulls] != pulls || r.Fake[githubfake.DependencyCI] != 0 {
-			t.Errorf("read %d (%s %s) records the fake's requests %v, want %d under commit_pulls and none under ci", r.ID, w.issue, w.route, r.Fake, pulls)
+		if len(spanned) != pulls || (pulls == 1 && !strings.Contains(spanned[0], githubfake.DependencyCommitPulls)) {
+			t.Errorf("read %d (%s %s) spans the fake's requests %v, want %d, under commit_pulls", r.ID, w.issue, w.route, spanned, pulls)
 		}
-		if r.Baseline == nil || r.Baseline[githubfake.DependencyCommitPulls] != 0 {
-			t.Errorf("read %d (%s %s) records the baseline %v, want one with no request, since no read was in flight", r.ID, w.issue, w.route, r.Baseline)
-		}
-		for key := range counted {
-			if _, held := r.Fake[key]; !held {
-				t.Errorf("read %d records the fake's requests %v, which lack the fake's dependency %q", r.ID, r.Fake, key)
-			}
+		if len(bracketed) != 0 {
+			t.Errorf("read %d (%s %s) holds the requests %v in its quiet brackets, want none, since no read was in flight", r.ID, w.issue, w.route, bracketed)
 		}
 	}
 	if _, read := d.agent("HIST-3 " + historyRouteV1); read {
@@ -189,7 +195,7 @@ func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 	}
 	for _, route := range []string{historyRouteV1, historyRouteV2} {
 		got := a.Issues[0].Routes[route]
-		if got.Status != http.StatusOK || len(got.Checks) != 1 {
+		if got.Status != http.StatusOK || got.ParseError != "" || len(got.Checks) != 1 {
 			t.Fatalf("HIST-1's %s answer is %+v, want 200 and the one check", route, got)
 		}
 		c := got.Checks[0]
@@ -206,20 +212,12 @@ func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 	if a.Reads[0].NotKnown != 2 || len(a.Reads[0].Reasons) != 2 {
 		t.Errorf("HIST-1's read holds %d not-known items (%v), want 2: the pass answered unknown and the subject's CI unread", a.Reads[0].NotKnown, a.Reads[0].Reasons)
 	}
-	spanned := 0
-	for _, byToken := range a.Fake {
-		for _, n := range byToken {
-			spanned += n
-		}
-	}
-	if spanned != 2 {
-		t.Errorf("the capture's span records %d requests of the fake (%v), want the 2 its reads of HIST-2 caused", spanned, a.Fake)
-	}
 }
 
-// With -tally 0 no read records the fake's counts; a read Dispatch refuses keeps its status and
-// the refusal as its reason, and no check.
-func TestTheCaptureRecordsARefusedReadAndNoDependenciesInParallel(t *testing.T) {
+// An answer that is no results read keeps its body's fault as the route's parse_error, and the
+// read's reason; a read Dispatch refuses keeps its status and the refusal as its reason, and no
+// check. With -serial 0 no read records a span of the fake's log.
+func TestTheCaptureRecordsARefusedReadAndAnUnparseableBody(t *testing.T) {
 	t.Parallel()
 	fake, err := githubfake.New(githubfake.Options{Repositories: []string{"acme/widgets"}, Latency: githubfake.LatencyNone})
 	if err != nil {
@@ -228,8 +226,11 @@ func TestTheCaptureRecordsARefusedReadAndNoDependenciesInParallel(t *testing.T) 
 	fakeServer := httptest.NewServer(fake)
 	t.Cleanup(fakeServer.Close)
 	d := newCaptureDispatch(t, "", func(issue, route string) (int, string) {
-		if issue == "HIST-2" {
+		switch {
+		case issue == "HIST-2":
 			return http.StatusInternalServerError, `{"code":"INTERNAL"}`
+		case issue == "HIST-1" && route == historyRouteV2:
+			return http.StatusOK, `{"issue":"HIST-1","total":1}`
 		}
 		return http.StatusOK, `{"checks":[],"items":[]}`
 	})
@@ -237,33 +238,39 @@ func TestTheCaptureRecordsARefusedReadAndNoDependenciesInParallel(t *testing.T) 
 	plan := writeCapturePlan(t, dir)
 	out := filepath.Join(dir, "answers.json")
 	if err := runResultsHistoryCapture([]string{"-plan", plan, "-url", d.server.URL, "-token-file", filepath.Join(dir, "token"),
-		"-label", "before", "-fake", fakeServer.URL, "-tally", "0", "-concurrency", "2", "-out", out}); err != nil {
+		"-label", "before", "-fake", fakeServer.URL, "-serial", "0", "-concurrency", "2", "-out", out}); err != nil {
 		t.Fatalf("results-history-capture: %v", err)
 	}
 	a := readCapture(t, out)
 	for _, r := range a.Reads {
-		if r.Fake != nil {
-			t.Errorf("read %d at -tally 0 records the fake's requests %v, want none", r.ID, r.Fake)
+		if r.Serial != nil {
+			t.Errorf("read %d at -serial 0 records the span %+v, want none", r.ID, r.Serial)
 		}
 		if r.Issue == "HIST-2" && (r.Status != http.StatusInternalServerError || len(r.Reasons) != 1 || !strings.Contains(r.Reasons[0], "500")) {
 			t.Errorf("the refused read %+v keeps no status 500 with the refusal as its reason", r)
 		}
 	}
-	if got := a.Issues[1].Routes[historyRouteV1]; got.Status != http.StatusInternalServerError || len(got.Checks) != 0 {
-		t.Errorf("HIST-2's refused answer is %+v, want 500 and no check", got)
+	if len(a.Requests) != 0 {
+		t.Errorf("the capture at -serial 0 holds %d requests of the fake's log, want none", len(a.Requests))
+	}
+	if got := a.Issues[1].Routes[historyRouteV1]; got.Status != http.StatusInternalServerError || got.ParseError != "" || len(got.Checks) != 0 {
+		t.Errorf("HIST-2's refused answer is %+v, want 500, no parse_error and no check", got)
+	}
+	if got := a.Issues[0].Routes[historyRouteV2]; got.Status != http.StatusOK || !strings.Contains(got.ParseError, "neither checks nor items") || len(got.Checks) != 0 {
+		t.Errorf("HIST-1's v2 answer is %+v, want 200 with the body's fault as its parse_error and no check", got)
 	}
 	if got, _ := d.agent("HIST-2 " + historyRouteV2); !strings.HasPrefix(got, "loadgen-results-history/capture-before/") {
 		t.Errorf("the before capture's read came with User-Agent %q, want loadgen-results-history/capture-before/<id>", got)
 	}
 }
 
-// A capture refuses a label that is none of the three, and a fake that counts no request by
-// dependency: an older fake would leave every read's dependencies 0, a clean answer the capture
-// could not have seen fail.
-func TestTheCaptureRefusesAnUnknownLabelAndAFakeWithoutDependencies(t *testing.T) {
+// A capture refuses a label that is none of the three, and a fake whose counts name no last
+// logged request: an older fake would bracket every read with an empty log, a clean answer the
+// capture could not have seen fail.
+func TestTheCaptureRefusesAnUnknownLabelAndAFakeWithoutARequestLog(t *testing.T) {
 	t.Parallel()
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprint(w, `{"started":"2026-12-01T00:00:00Z","requests":{},"unhandled":0,"installations":{}}`)
+		_, _ = fmt.Fprint(w, `{"started":"2026-12-01T00:00:00Z","requests":{},"dependencies":{"ci":0},"unhandled":0,"installations":{}}`)
 	}))
 	t.Cleanup(old.Close)
 	d := newCaptureDispatch(t, "", func(string, string) (int, string) { return http.StatusOK, `{"checks":[]}` })
@@ -275,8 +282,8 @@ func TestTheCaptureRefusesAnUnknownLabelAndAFakeWithoutDependencies(t *testing.T
 	if err := runResultsHistoryCapture(args("after", old.URL)); err == nil || !strings.Contains(err.Error(), "-label") {
 		t.Errorf("the label after gave %v, want a refusal naming -label", err)
 	}
-	if err := runResultsHistoryCapture(args("main", old.URL)); err == nil || !strings.Contains(err.Error(), "by dependency") {
-		t.Errorf("a fake whose counts hold no dependencies gave %v, want a refusal naming them", err)
+	if err := runResultsHistoryCapture(args("main", old.URL)); err == nil || !strings.Contains(err.Error(), "request log") {
+		t.Errorf("a fake whose counts name no last logged request gave %v, want a refusal naming the log", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "out.json")); err == nil {
 		t.Error("a refused capture wrote its file")
@@ -384,9 +391,9 @@ func TestTheCaptureWritesTheUnreadFactsFailedBy(t *testing.T) {
 	}
 }
 
-// With -tally 1 the first read alone runs with the fake's counts and a baseline; the others run
-// with neither.
-func TestTheCaptureTalliesTheFirstReadsAlone(t *testing.T) {
+// With -serial 1 the first read alone runs between quiet brackets of the fake's log; the others
+// run with no span, and the log's rows reach the record only through the serial read.
+func TestTheCaptureRunsTheFirstReadsSerially(t *testing.T) {
 	t.Parallel()
 	fake, err := githubfake.New(githubfake.Options{Repositories: []string{"acme/widgets"}, Latency: githubfake.LatencyNone})
 	if err != nil {
@@ -399,12 +406,16 @@ func TestTheCaptureTalliesTheFirstReadsAlone(t *testing.T) {
 	plan := writeCapturePlan(t, dir)
 	out := filepath.Join(dir, "answers.json")
 	if err := runResultsHistoryCapture([]string{"-plan", plan, "-url", d.server.URL, "-token-file", filepath.Join(dir, "token"),
-		"-label", "head", "-fake", fakeServer.URL, "-tally", "1", "-concurrency", "3", "-out", out}); err != nil {
+		"-label", "head", "-fake", fakeServer.URL, "-serial", "1", "-concurrency", "3", "-out", out}); err != nil {
 		t.Fatalf("results-history-capture: %v", err)
 	}
-	for _, r := range readCapture(t, out).Reads {
-		if tallied := r.ID == 1; tallied != (r.Fake != nil) || tallied != (r.Baseline != nil) {
-			t.Errorf("read %d records the fake's requests %v and the baseline %v, want both on read 1 alone", r.ID, r.Fake, r.Baseline)
+	a := readCapture(t, out)
+	for _, r := range a.Reads {
+		if serial := r.ID == 1; serial != (r.Serial != nil) {
+			t.Errorf("read %d records the serial span %+v, want one on read 1 alone", r.ID, r.Serial)
 		}
+	}
+	if a.Reads[0].Serial == nil || a.Reads[0].Serial.AfterTo != int64(len(a.Requests)) {
+		t.Errorf("the capture holds %d requests of the fake's log up to %+v, want the log through the serial read's last bracket", len(a.Requests), a.Reads[0].Serial)
 	}
 }

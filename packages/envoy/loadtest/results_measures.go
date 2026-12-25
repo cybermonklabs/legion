@@ -75,7 +75,7 @@ func resultsMeasures(in judgeInput) []measure {
 					stat, unit string
 					limit      float64
 				}{{"p95", unitSeconds, resultsP95Limit}, {"p99", unitSeconds, resultsP99Limit}, {"5xx_rate", unitRatio, errorShareLimitFamily}} {
-					out = append(out, unmeasured(fmt.Sprintf(resultsRouteIDFormat, r.method, r.pattern, g.stat), g.unit, g.limit, in.Window.Reason))
+					out = append(out, historyCited(unmeasured(fmt.Sprintf(resultsRouteIDFormat, r.method, r.pattern, g.stat), g.unit, g.limit, in.Window.Reason)))
 				}
 			}
 		}
@@ -126,13 +126,13 @@ func resultsRouteMeasures(delta map[string]float64, gated bool) []measure {
 			out = append(out, p95, p99)
 			continue
 		}
-		out = append(out, p95, p99, errorShareMeasure(id("5xx_rate"), delta, keep, errorShareLimitFamily))
+		out = append(out, historyCited(p95), historyCited(p99), historyCited(errorShareMeasure(id("5xx_rate"), delta, keep, errorShareLimitFamily)))
 	}
 	return out
 }
 
 const resultsPerReadReported = "reported with the results history part, under which a results GET may send a required comparison of two fixed commits; " +
-	measureCompleteReadsCalls + " and " + measureGetNonComparisonSends + " gate the results reads' GitHub requests"
+	measureCompleteReadsCalls + ", " + measureGetNonComparisonSends + " and " + measureGetComparisonCensus + " gate the results reads' GitHub requests"
 
 func resultsPerReadUnder(history bool, m measure) measure {
 	if !history {

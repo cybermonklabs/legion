@@ -25,7 +25,8 @@ const (
 	historyReadTimeout     = 30 * time.Second
 	historyChecksPageLimit = 200
 	historyUnreadFmt       = "results-history-unread-%s.json"
-	historyTallyDefault    = 200
+	historySerialDefault   = 200
+	historyBracketLeast    = 250 * time.Millisecond
 )
 
 const (
@@ -64,21 +65,23 @@ func historyCaptureClass(label string) string { return historyReadCapture + "-" 
 
 func runResultsHistoryCapture(args []string) error {
 	fs := newCommandFlagSet("results-history-capture",
-		"-plan <plan> -url <dispatch url> -token-file <file> -label before|head|main [-fake <url>] [-tally 200] [-concurrency 1] [-pg-file <file>] -out results-history-answers-<label>.json",
+		"-plan <plan> -url <dispatch url> -token-file <file> -label before|head|main [-fake <url>] [-serial 200] [-concurrency 1] [-pg-file <file>] -out results-history-answers-<label>.json",
 		"Reads GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks once for each capture issue of\n"+
 			"the plan, each with the User-Agent "+historyUserAgentPrefix+"capture-<label>/<read id>, which names the read's\n"+
 			"access line, and writes each answer cut to its merge-hold, on-branch, commit-message and CI answers,\n"+
-			"with each read's status, time and not-known items. With -fake, the first -tally reads run one at a\n"+
-			"time, each with the fake's requests by dependency while it was in flight and, as its baseline, the\n"+
-			"fake's requests by dependency over as long again right after it with no read in flight; the other\n"+
-			"reads run -concurrency at a time. With -pg-file it writes, beside -out, results-history-unread-<label>.json:\n"+
-			"the log ids each table of unread facts names in failed_by, and each such table the copy does not hold.")
+			"with each read's status, time and not-known items; an answer that is no results read is kept as its\n"+
+			"parse_error. With -fake, the first -serial reads run one at a time, each bracketed by two quiet spans\n"+
+			"of one length with no read in flight (the read before's length, at least 250 ms): the record holds\n"+
+			"each read's span and brackets as sequence numbers of the fake's request log, and the log's requests\n"+
+			"from the first bracket to the last; the other reads run -concurrency at a time. With -pg-file it\n"+
+			"writes, beside -out, results-history-unread-<label>.json: the log ids each table of unread facts\n"+
+			"names in failed_by, and each such table the copy does not hold.")
 	planPath := fs.String("plan", "", "loadgen results-history-plan's plan, whose capture issues are read (required)")
 	dispatchURL := fs.String("url", "", "the copy's Dispatch (required)")
 	tokenFile := fs.String("token-file", "", "file holding a personal token of the copy, the bearer of each read (required; never printed)")
 	label := fs.String("label", "", "the capture: before (before the window's first move), head (after the window) or main (main's build against the same store and fake) (required)")
-	fakeURL := fs.String("fake", "", "the GitHub fake, whose counts by dependency are read around each of the first -tally reads")
-	tally := fs.Int("tally", historyTallyDefault, "with -fake, how many reads run one at a time with the fake's counts by dependency and a baseline, 0 or more")
+	fakeURL := fs.String("fake", "", "the GitHub fake, whose request log brackets each of the first -serial reads")
+	serial := fs.Int("serial", historySerialDefault, "with -fake, how many reads run one at a time between quiet brackets of the fake's request log, 0 or more")
 	concurrency := fs.Int("concurrency", 1, "the other reads in flight at once, 1 or more")
 	pgFile := fs.String("pg-file", "", "file holding the copy's Postgres URL, whose unread facts' failed_by are written to results-history-unread-<label>.json")
 	out := fs.String("out", "", "where the capture is written, results-history-answers-<label>.json in the step (required)")
@@ -94,8 +97,8 @@ func runResultsHistoryCapture(args []string) error {
 		return fmt.Errorf("-label %q is none of %s, %s and %s", *label, historyCaptureBefore, historyCaptureHead, historyCaptureMain)
 	case *concurrency < 1:
 		return fmt.Errorf("-concurrency %d is under 1", *concurrency)
-	case *tally < 0:
-		return fmt.Errorf("-tally %d is under 0", *tally)
+	case *serial < 0:
+		return fmt.Errorf("-serial %d is under 0", *serial)
 	}
 	for _, u := range []struct{ flag, value string }{{"-url", *dispatchURL}, {"-fake", *fakeURL}} {
 		if u.value == "" {
@@ -109,14 +112,14 @@ func runResultsHistoryCapture(args []string) error {
 	if err := readCredentials(credentialFile{"-token", "-token-file", *tokenFile, &token}, credentialFile{"-pg", "-pg-file", *pgFile, &pg}); err != nil {
 		return err
 	}
-	plan, _, err := readStepFile[resultsHistoryPlan](*planPath, "results history plan", "a results history plan", false)
+	plan, err := readResultsHistoryPlan(*planPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("-plan: %w", err)
 	}
 	ctx := context.Background()
 	c := historyCapture{
 		base: strings.TrimRight(*dispatchURL, "/"), token: token, label: *label, fake: strings.TrimRight(*fakeURL, "/"),
-		tally: *tally, concurrency: *concurrency, client: &http.Client{Timeout: historyReadTimeout}, lg: newLogger("results-history-capture"),
+		serial: *serial, concurrency: *concurrency, client: &http.Client{Timeout: historyReadTimeout}, lg: newLogger("results-history-capture"),
 	}
 	answers, err := c.capture(ctx, plan.Issues)
 	if err != nil {
@@ -125,9 +128,9 @@ func runResultsHistoryCapture(args []string) error {
 	if err := writeIndentedJSON(*out, answers); err != nil {
 		return err
 	}
-	c.lg.Printf("wrote %s: %d issues, %d reads, %d answered 200, %d with the fake's counts, %d not-known items", *out, len(answers.Issues), len(answers.Reads),
+	c.lg.Printf("wrote %s: %d issues, %d reads, %d answered 200, %d serial with %d requests of the fake's log, %d not-known items", *out, len(answers.Issues), len(answers.Reads),
 		historyCountReads(answers.Reads, func(r historyRead) bool { return r.Status == http.StatusOK }),
-		historyCountReads(answers.Reads, func(r historyRead) bool { return r.Fake != nil }), historySumNotKnown(answers.Reads))
+		historyCountReads(answers.Reads, func(r historyRead) bool { return r.Serial != nil }), len(answers.Requests), historySumNotKnown(answers.Reads))
 	if pg == "" {
 		return nil
 	}
@@ -145,7 +148,7 @@ func runResultsHistoryCapture(args []string) error {
 
 type historyCapture struct {
 	base, token, label, fake string
-	tally, concurrency       int
+	serial, concurrency      int
 	client                   *http.Client
 	lg                       *log.Logger
 }
@@ -154,6 +157,16 @@ type historyCaptureJob struct {
 	issue int
 	route string
 	read  historyRead
+}
+
+type historySerial struct {
+	Start      time.Time     `json:"start"`
+	End        time.Time     `json:"end"`
+	Bracket    time.Duration `json:"bracket"`
+	BeforeFrom int64         `json:"before_from"`
+	From       int64         `json:"from"`
+	To         int64         `json:"to"`
+	AfterTo    int64         `json:"after_to"`
 }
 
 func (c historyCapture) capture(ctx context.Context, issues []historyIssue) (historyAnswers, error) {
@@ -172,21 +185,22 @@ func (c historyCapture) capture(ctx context.Context, issues []historyIssue) (his
 	if len(jobs) == 0 {
 		return answers, errors.New("the plan names no capture issue")
 	}
-	tallied := 0
-	var spanBefore githubFakeTally
-	if c.fake != "" {
-		var err error
-		if spanBefore, err = c.fakeTally(ctx); err != nil {
-			return answers, err
-		}
-		tallied = min(c.tally, len(jobs))
-	}
 	answered := make([]historyRouteAnswer, len(jobs))
-	for i := range jobs[:tallied] {
-		var err error
-		if answered[i], err = c.tallied(ctx, &jobs[i].read); err != nil {
+	serial := 0
+	if c.fake != "" && c.serial > 0 {
+		requests := &historyRequestLog{base: c.fake, client: c.client}
+		if err := requests.start(ctx); err != nil {
 			return answers, err
 		}
+		serial = min(c.serial, len(jobs))
+		bracket := historyBracketLeast
+		for i := range jobs[:serial] {
+			var err error
+			if answered[i], bracket, err = c.serialRead(ctx, requests, &jobs[i].read, bracket); err != nil {
+				return answers, err
+			}
+		}
+		answers.Requests = requests.rows
 	}
 	next := make(chan int)
 	var wg sync.WaitGroup
@@ -197,7 +211,7 @@ func (c historyCapture) capture(ctx context.Context, issues []historyIssue) (his
 			}
 		})
 	}
-	for i := tallied; i < len(jobs); i++ {
+	for i := serial; i < len(jobs); i++ {
 		next <- i
 	}
 	close(next)
@@ -206,41 +220,44 @@ func (c historyCapture) capture(ctx context.Context, issues []historyIssue) (his
 		answers.Issues[job.issue].Routes[job.route] = answered[i]
 		answers.Reads = append(answers.Reads, job.read)
 	}
-	if c.fake != "" {
-		after, err := c.fakeTally(ctx)
-		if err != nil {
-			return answers, err
-		}
-		answers.Fake = after.requestsSince(spanBefore)
-	}
 	return answers, nil
 }
 
-func (c historyCapture) tallied(ctx context.Context, r *historyRead) (historyRouteAnswer, error) {
-	before, err := c.fakeTally(ctx)
-	if err != nil {
-		return historyRouteAnswer{}, err
+func (c historyCapture) serialRead(ctx context.Context, requests *historyRequestLog, r *historyRead, bracket time.Duration) (historyRouteAnswer, time.Duration, error) {
+	s := historySerial{Bracket: bracket, BeforeFrom: requests.last}
+	if err := historyQuiet(ctx, bracket); err != nil {
+		return historyRouteAnswer{}, bracket, err
 	}
-	start := time.Now()
+	if err := requests.sync(ctx); err != nil {
+		return historyRouteAnswer{}, bracket, err
+	}
+	s.From = requests.last
 	answer := c.read(ctx, r)
-	after, err := c.fakeTally(ctx)
-	if err != nil {
-		return answer, err
+	s.Start, s.End = r.At, time.Now().UTC()
+	if err := requests.sync(ctx); err != nil {
+		return answer, bracket, err
 	}
-	r.Fake = after.dependenciesSince(before)
-	timer := time.NewTimer(time.Since(start))
+	s.To = requests.last
+	if err := historyQuiet(ctx, bracket); err != nil {
+		return answer, bracket, err
+	}
+	if err := requests.sync(ctx); err != nil {
+		return answer, bracket, err
+	}
+	s.AfterTo = requests.last
+	r.Serial = &s
+	return answer, max(s.End.Sub(s.Start), historyBracketLeast), nil
+}
+
+func historyQuiet(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		timer.Stop()
-		return answer, ctx.Err()
+		return ctx.Err()
 	case <-timer.C:
+		return nil
 	}
-	baseline, err := c.fakeTally(ctx)
-	if err != nil {
-		return answer, err
-	}
-	r.Baseline = baseline.dependenciesSince(after)
-	return answer, nil
 }
 
 func (c historyCapture) read(ctx context.Context, r *historyRead) historyRouteAnswer {
@@ -250,6 +267,9 @@ func (c historyCapture) read(ctx context.Context, r *historyRead) historyRouteAn
 	r.Status = status
 	answer := historyRouteAnswer{Status: status, Checks: []historyCheck{}}
 	switch {
+	case err != nil && status == http.StatusOK:
+		answer.ParseError = "the body did not arrive whole: " + err.Error()
+		r.Reasons = []string{answer.ParseError}
 	case err != nil:
 		r.Reasons = []string{"the read did not answer: " + err.Error()}
 	case status != http.StatusOK:
@@ -257,6 +277,7 @@ func (c historyCapture) read(ctx context.Context, r *historyRead) historyRouteAn
 	default:
 		projected, perr := projectResultsAnswer(body)
 		if perr != nil {
+			answer.ParseError = perr.Error()
 			r.Reasons = []string{perr.Error()}
 			break
 		}
@@ -303,56 +324,51 @@ func getHistoryRoute(ctx context.Context, client *http.Client, base, token, rout
 	return resp.StatusCode, body, time.Since(start), err
 }
 
-type githubFakeTally struct {
-	requests     map[string]map[string]int
-	dependencies map[string]int
+type historyRequestLog struct {
+	base   string
+	client *http.Client
+	rows   []githubfake.RequestRecord
+	last   int64
 }
 
-func (c historyCapture) fakeTally(ctx context.Context) (githubFakeTally, error) {
-	body, err := getOK(ctx, c.client, c.fake+githubfake.CountsPath)
+func (l *historyRequestLog) start(ctx context.Context) error {
+	var counts struct {
+		Last *int64 `json:"last_request"`
+	}
+	if err := l.get(ctx, githubfake.CountsPath, &counts); err != nil {
+		return err
+	}
+	if counts.Last == nil {
+		return fmt.Errorf("the GitHub fake at %s names no last request of its log: it is a build before the request log", l.base)
+	}
+	l.last = *counts.Last
+	return nil
+}
+
+func (l *historyRequestLog) sync(ctx context.Context) error {
+	for {
+		var page []githubfake.RequestRecord
+		if err := l.get(ctx, githubfake.RequestsPath+"?after="+strconv.FormatInt(l.last, 10), &page); err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		l.rows = append(l.rows, page...)
+		l.last = page[len(page)-1].Seq
+	}
+}
+
+func (l *historyRequestLog) get(ctx context.Context, path string, v any) error {
+	body, err := getOK(ctx, l.client, l.base+path)
 	if err != nil {
-		return githubFakeTally{}, fmt.Errorf("the GitHub fake's counts: %w", err)
+		return fmt.Errorf("the GitHub fake's request log: %w", err)
 	}
 	defer func() { _ = body.Close() }()
-	var counts struct {
-		Requests     map[string]map[string]int `json:"requests"`
-		Dependencies map[string]int            `json:"dependencies"`
+	if err := json.NewDecoder(body).Decode(v); err != nil {
+		return fmt.Errorf("the GitHub fake's request log: %w", err)
 	}
-	if err := json.NewDecoder(body).Decode(&counts); err != nil {
-		return githubFakeTally{}, fmt.Errorf("the GitHub fake's counts: %w", err)
-	}
-	if len(counts.Dependencies) == 0 {
-		return githubFakeTally{}, fmt.Errorf("the GitHub fake at %s counts no request by dependency: it is a build before results histories", c.fake)
-	}
-	return githubFakeTally{requests: counts.Requests, dependencies: counts.Dependencies}, nil
-}
-
-func (t githubFakeTally) dependenciesSince(before githubFakeTally) map[string]int {
-	out := make(map[string]int, len(t.dependencies))
-	for d, n := range t.dependencies {
-		out[d] = n - before.dependencies[d]
-	}
-	for d, n := range before.dependencies {
-		if _, held := t.dependencies[d]; !held {
-			out[d] = -n
-		}
-	}
-	return out
-}
-
-func (t githubFakeTally) requestsSince(before githubFakeTally) map[string]map[string]int {
-	out := map[string]map[string]int{}
-	for class, byToken := range t.requests {
-		for token, n := range byToken {
-			if d := n - before.requests[class][token]; d != 0 {
-				if out[class] == nil {
-					out[class] = map[string]int{}
-				}
-				out[class][token] = d
-			}
-		}
-	}
-	return out
+	return nil
 }
 
 type historyAnswerCheck struct {

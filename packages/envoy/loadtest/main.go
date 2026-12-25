@@ -49,6 +49,7 @@ var loadgenCommands = []struct {
 	{"attribution-passes", "Record a step's attribution passes and the load test's staging from the copy's database", runAttributionPasses},
 	{"pr-subscribers", "Hold sessions subscribed to a day's peak of pull requests times a multiple on the copy's heads", runPRSubscribers},
 	{"webhooks", "Post signed GitHub webhooks to the copy's listener at a day's rate of each event", runWebhooks},
+	{"results-history-written", "Write a run's left-out issue into the copy before Dispatch starts: closed, unlinked, with a Verification document and an old merged head", runResultsHistoryWritten},
 	{"results-history-plan", "Plan the one history a results-history run tells the GitHub fake and feeds Dispatch, and print its counts, without a stack", runResultsHistoryPlan},
 	{"results-history-feed", "Tell the fake the history and feed Dispatch its CI, events and Verification documents before the window, or with -results its results", runResultsHistoryFeed},
 	{"results-history-window", "Run the history's window: its moves, events and result writes at their offsets, and the probe reads of the results routes", runResultsHistoryWindow},

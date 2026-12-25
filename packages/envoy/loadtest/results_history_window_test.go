@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,8 +73,13 @@ func TestTheWindowArmsEachRuleBeforeItsMoveAndPostsEachStepInOrder(t *testing.T)
 			}
 			return historyFakeTip(fake, repo, branch), nil
 		},
+		states: func(_ context.Context, repo, branch, sha string) *historyStaleState {
+			tip := historyFakeTip(fake, repo, branch)
+			on := false
+			return &historyStaleState{At: time.Now(), Tip: tip, Row: true, OnBranch: &on, ComparedTip: tip}
+		},
 		duration: 3 * time.Second, completeRate: 20, staleEvery: 20 * time.Millisecond, movedEvery: 50 * time.Millisecond, withheldEvery: 100 * time.Millisecond,
-		storedEvery: 10 * time.Millisecond, storedLongest: time.Second, now: time.Now, sleep: sleepUntil, lg: log.New(io.Discard, "", 0)}
+		storedEvery: 10 * time.Millisecond, storedLongest: time.Second, lateWatch: 200 * time.Millisecond, now: time.Now, sleep: sleepUntil, lg: log.New(io.Discard, "", 0)}
 	rec := w.run(context.Background(), time.Now())
 
 	var kinds, wantKinds []string
@@ -146,17 +150,27 @@ func TestTheWindowArmsEachRuleBeforeItsMoveAndPostsEachStepInOrder(t *testing.T)
 		}
 		classes[class]++
 	}
+	present := map[string]int{}
 	for _, r := range rec.Reads {
 		if r.Class == historyReadStale {
 			stale[r.Issue]++
+			if r.StateBefore == nil || r.StateAfter == nil {
+				t.Errorf("stale read %d of %s records the state before %+v and after %+v; want the stored state on each side of it", r.ID, r.Issue, r.StateBefore, r.StateAfter)
+			}
+			if historyStablePresent(r) {
+				present[r.Issue+" "+r.Route]++
+			}
 		}
 		if r.Status != http.StatusOK || r.Answer == nil || r.NotKnown != 0 {
 			t.Errorf("read %d of %s (%s, %s) answered %d with %d not known; want 200 with its answer projected", r.ID, r.Issue, r.Class, r.Route, r.Status, r.NotKnown)
 		}
 	}
-	for _, issue := range plan.Issues {
-		if issue.Stale && stale[issue.Key] != 2*3 {
-			t.Errorf("the stale issue %s was read %d times; want both routes until its answer was known for 3 reads in a row", issue.Key, stale[issue.Key])
+	for issue := range stale {
+		for _, route := range []string{historyRouteV1, historyRouteV2} {
+			if present[issue+" "+route] > 1 {
+				t.Errorf("the %s reads of the stale issue %s found its answer stored at the stored tip %d times; want the reads to stop at the first",
+					route, issue, present[issue+" "+route])
+			}
 		}
 	}
 	if len(stale) == 0 || classes[historyReadComplete] == 0 || classes[historyReadMoved] == 0 || classes[historyReadWithheld] == 0 {
@@ -180,102 +194,69 @@ func TestTheWindowArmsEachRuleBeforeItsMoveAndPostsEachStepInOrder(t *testing.T)
 	}
 }
 
-// Each withheld read records, by rule id, how many requests each watch on its issue's left-out
-// heads matched while it was in flight, read from the fake's counts around it: a fact the read made
-// Dispatch fetch counts on that read alone, a request to the fake before the read counts on none,
-// and every other read of a withheld issue records each of its watches at 0.
-func TestEachWithheldReadRecordsTheWatchesItsIssueMatchedInFlight(t *testing.T) {
+// The window records the late redelivery: the push a later push to its branch overtook, when the
+// listener answered it, and the branch's stored tip read after that answer, so the late-push
+// control can read whether the tip still names the push that overtook it. It also keeps the fake's
+// log of the window's comparisons and a reading of each clock at the start and at the end.
+func TestTheWindowRecordsTheLateRedeliveryAndTheCensusInputs(t *testing.T) {
 	t.Parallel()
 	sample, err := githubfake.DefaultSample()
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := mustPlanSeeded(t, historyFixtureSeeded(600), 1, 40, 0)
+	plan := mustPlanSeeded(t, historyFixtureSeeded(600), 1, 40, 40)
 	fake := historyFakeServer(t, sample)
 	client := newHistoryFakeClient(fake)
 	ctx := context.Background()
 	if err := client.post(ctx, githubfake.HistoryPath, plan.History); err != nil {
 		t.Fatalf("tell the fake the history: %v", err)
 	}
-	for _, rule := range plan.Watches {
-		if err := client.post(ctx, githubfake.RulesPath, rule); err != nil {
-			t.Fatalf("arm %s: %v", rule.ID, err)
-		}
-	}
-	shaOf := map[string]string{}
-	for _, h := range plan.Heads {
-		shaOf[h.Repo+"#"+strconv.Itoa(h.Number)] = h.SHA
-	}
-	want := map[string][]string{}
-	var target historyIssue
-	for _, issue := range plan.Issues {
-		if !issue.Withheld {
-			continue
-		}
-		if target.Key == "" {
-			target = issue
-		}
-		for _, rule := range plan.Watches {
-			for _, number := range issue.Pulls {
-				if rule.Repository == issue.Repo && (slices.Contains(rule.Names, shaOf[issue.Repo+"#"+strconv.Itoa(number)]) ||
-					(rule.Class == historyPullClass && slices.Equal(rule.Names, []string{strconv.Itoa(number)}))) {
-					want[issue.Key] = append(want[issue.Key], rule.ID)
-				}
-			}
-		}
-	}
-	if target.Key == "" {
-		t.Fatal("the plan reads no left-out issue withheld")
-	}
-	pull := "/repos/" + target.Repo + "/pulls/" + strconv.Itoa(target.Pulls[0])
-	var pullRule string
-	for _, rule := range plan.Watches {
-		if rule.Class == historyPullClass && rule.Repository == target.Repo && slices.Equal(rule.Names, []string{strconv.Itoa(target.Pulls[0])}) {
-			pullRule = rule.ID
-		}
-	}
-	if resp, err := http.Get(fake + pull); err == nil {
-		_ = resp.Body.Close()
-	}
-	dispatch, dispatchSrv := newHistoryDispatchSpy(t)
-	dispatch.onRead = func(r *http.Request) {
-		if r.URL.Path == historyRoutePath(historyRouteV1, target.Key) {
-			if resp, err := http.Get(fake + pull); err == nil {
-				_ = resp.Body.Close()
-			}
-		}
-	}
-	quiet := plan
-	quiet.Window = nil
-	w := &historyWindow{plan: quiet, idx: newHistoryIndex(plan.History), fake: client, dispatch: newHistoryDispatch(dispatchSrv.URL, "dispatch-token"),
-		duration: 300 * time.Millisecond, staleEvery: time.Second, movedEvery: time.Second, withheldEvery: time.Hour,
-		storedEvery: time.Second, storedLongest: time.Second, now: time.Now, sleep: sleepUntil, lg: log.New(io.Discard, "", 0)}
+	listener := &historyListenerSpy{secret: "secret"}
+	listenerSrv := httptest.NewServer(listener)
+	t.Cleanup(listenerSrv.Close)
+	_, dispatchSrv := newHistoryDispatchSpy(t)
+	w := &historyWindow{plan: plan, idx: newHistoryIndex(plan.History), fake: client, dispatch: newHistoryDispatch(dispatchSrv.URL, "dispatch-token"),
+		poster: webhookPoster{client: listenerSrv.Client(), listener: listenerSrv.URL, secret: "secret"},
+		tips: func(_ context.Context, repo, branch string) (string, error) {
+			return historyFakeTip(fake, repo, branch), nil
+		},
+		duration: 2 * time.Second, completeRate: 0, staleEvery: time.Hour, movedEvery: time.Hour, withheldEvery: time.Hour,
+		storedEvery: 20 * time.Millisecond, storedLongest: time.Second, lateWatch: 300 * time.Millisecond, now: time.Now, sleep: sleepUntil,
+		lg: log.New(io.Discard, "", 0)}
 	rec := w.run(ctx, time.Now())
-	read := 0
-	for _, r := range rec.Reads {
-		if r.Class != historyReadWithheld {
-			t.Errorf("read %d is of the class %s; want only withheld reads", r.ID, r.Class)
-			continue
-		}
-		read++
-		var ids []string
-		for id, n := range r.Rules {
-			ids = append(ids, id)
-			wanted := 0
-			if r.Issue == target.Key && r.Route == historyRouteV1 && id == pullRule {
-				wanted = 1
-			}
-			if n != wanted {
-				t.Errorf("the %s withheld read of %s records %s matching %d; want %d", r.Route, r.Issue, id, n, wanted)
-			}
-		}
-		slices.Sort(ids)
-		wantIDs := slices.Sorted(slices.Values(want[r.Issue]))
-		if !slices.Equal(ids, wantIDs) {
-			t.Errorf("the %s withheld read of %s records the rules %v; want its left-out heads' watches %v", r.Route, r.Issue, ids, wantIDs)
+
+	var late []string
+	for _, s := range plan.Window {
+		if s.Kind == historyStepLatePush {
+			late = append(late, s.Move.Tip)
 		}
 	}
-	if read != 2*len(want) || pullRule == "" {
-		t.Errorf("the window made %d withheld reads of %d issues (pull rule %q); want each issue on both routes once", read, len(want), pullRule)
+	if rec.LatePush == nil {
+		t.Fatalf("the window recorded no late redelivery; the plan holds the late pushes %v", late)
+	}
+	if rec.LatePush.After != late[0] || rec.LatePush.Branch != historyDefaultBranch || rec.LatePush.DeliveredAt.IsZero() || len(rec.LatePush.Tips) == 0 {
+		t.Errorf("the late redelivery is %+v; want the overtaken push to %s on %s, when the listener answered it, and the stored tip read after it",
+			rec.LatePush, late[0], historyDefaultBranch)
+	}
+	for _, reading := range rec.LatePush.Tips {
+		if reading.At.Before(rec.LatePush.DeliveredAt) || (reading.Error == "" && reading.Tip != late[1]) {
+			t.Errorf("a tip read for the late redelivery is %+v; want it after the delivery at %s, naming the push that overtook it (%s)",
+				reading, rec.LatePush.DeliveredAt, late[1])
+		}
+	}
+	for _, r := range rec.Requests {
+		if r.Class != historyCompareClass {
+			t.Errorf("the window kept the request %+v of the fake's log; want its comparisons alone", r)
+		}
+	}
+	sources := map[string]int{}
+	for _, s := range rec.Skew {
+		sources[s.Source]++
+		if s.Sent.IsZero() || s.Answered.Before(s.Sent) {
+			t.Errorf("the skew reading %+v names no request and answer of the runner's clock", s)
+		}
+	}
+	if sources["fake"] != 2 || sources["dispatch"] != 2 {
+		t.Errorf("the window read the clocks %v; want the fake's and Dispatch's at the start and the end", sources)
 	}
 }

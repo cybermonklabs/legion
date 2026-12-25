@@ -3,8 +3,9 @@
 // GraphQL query the server sends (routes, graphQL), after the time a real read of the same
 // endpoint class took (the latency sample, github-latency.json), and counts each request
 // by endpoint class and token class, and by the dependency of a results answer it reads
-// (DependencyOf), and each installation's charged calls by counter and hour. The load test's judge
-// reads those counts at CountsPath.
+// (DependencyOf), and each installation's charged calls by counter and hour, and logs each request
+// it counts with when it came and what it names (RequestRecord). The load test's judge reads those
+// counts at CountsPath and that log at RequestsPath.
 //
 // It answers the X-RateLimit-* headers the server's counter (githubrate.Counter) reads, with the
 // limits of production's installation, to each token that spends a budget of its own: an
@@ -29,26 +30,27 @@
 // check-suites and workflow-runs lists answer, all made, and run in parallel for a minute, a minute
 // before the fake was last told to make every head's CI (CIMadePath), or at 2026-12-01 until it
 // is; and a pull request's reviews are drawn from its head's sha (ReviewCount), each found by its
-// node id too. An unmerged pull request's test merge commit is a commit of its own, whose
-// parents are the default branch's tip and the pull request's head and whose check runs are drawn
-// by its own sha. A ruleset read by its id holds no rule, as each branch's rules are none, and is
-// revised at the read, so no revision a webhook delivered is newer. A pull request's merge-queue
-// enqueue and removal are each made at the second the fake is read for it, in whole seconds as
-// GitHub's createdAt is, and the server journals a queue move by its kind, head and time: so two
-// moves of one kind and head read in one second are one row, as two such moves GitHub made in one
-// second are.
+// node id too. An unmerged pull request's test merge commit is a commit of its own, whose parents
+// are the tip of the branch it merges into and the pull request's head and whose check runs are
+// drawn by its own sha. A ruleset read by its id holds no rule, as each branch's rules are none,
+// and is revised at the read, so no revision a webhook delivered is newer. A pull request's
+// merge-queue enqueue and removal are each made at the second the fake is read for it, in whole
+// seconds as GitHub's createdAt is, and the server journals a queue move by its kind, head and
+// time: so two moves of one kind and head read in one second are one row, as two such moves GitHub
+// made in one second are.
 //
 // A repository the fake is told a history of (HistoryPath, History) answers from that history in
-// place of the heads, as GitHub answers: its default branch; a commit's message, parents and date
-// (GET .../commits/{ref}, a branch naming its tip, and .../git/commits/{sha}); a branch's tip; a
-// pull request's title, author, head and base, state and merge, in REST and GraphQL, and its
-// commits with their messages; a commit's pull requests, those whose commits hold it and the
-// merged one whose merge commit it is; and a comparison of base...head, each a commit or a branch
-// of the history, by their merge base (Ancestry), the commits head holds that base does not
-// (ahead_by) and those base holds that head does not (behind_by), and its status, identical,
-// ahead, behind or diverged. It lists the commits head holds oldest first, as GitHub does: the
-// newest 250 of them where the read asks for no page, else per_page of them a page, 250 where it
-// names none and at most 1000. A whole sha the history does not hold is answered from the heads,
+// place of the heads, as GitHub answers: its default branch, GraphQL's defaultBranchRef among them;
+// a commit's message, parents and date (GET .../commits/{ref}, a branch naming its tip,
+// .../git/commits/{sha}, and GraphQL's parents); a branch's tip; a pull request's title, author,
+// head and base, state and merge, in REST and GraphQL, its base as GraphQL's baseRef at that
+// branch's tip, and its commits with their messages; a commit's pull requests, those whose commits
+// hold it and the merged one whose merge commit it is; and a comparison of base...head, each a
+// commit or a branch of the history, by their merge base (Ancestry), the commits head holds that
+// base does not (ahead_by) and those base holds that head does not (behind_by), and its status,
+// identical, ahead, behind or diverged. It lists the commits head holds oldest first, as GitHub
+// does: the newest 250 of them where the read asks for no page, else per_page of them a page, 250
+// where it names none and at most 1000. A whole sha the history does not hold is answered from the heads,
 // as in a repository without a history: it stands for a commit of production's that the history
 // does not model, which the copy's results and the replay's writes name, and GitHub's refusal of
 // it would turn each of those into a refused write or an unknown answer. A name that is neither a
@@ -59,7 +61,9 @@
 // commit of the history, and the merge it carries merges its pull request there; a merge told at
 // MergesPath merges the pull request at its planned merge commit, else MergeCommitSHA, with the
 // base's tip and the head as its parents, and moves the base there; a GET of MovesPath lists each
-// move the fake took, a merge's included (MoveRecord).
+// move the fake took, a merge's included (MoveRecord). A merge group (MergeGroupsPath, MergeGroup)
+// makes the commit GitHub's merge queue tests a pull request with, on its base's tip, and holds it
+// as the queue's branch, moving no other (MergeGroupCommit).
 //
 // A rule (RulesPath, Rule) counts the requests of one endpoint class to one repository whose path
 // after the repository names its names: a name is named where it is one of the path's segments
@@ -193,6 +197,7 @@ type Fake struct {
 	tokens       map[string]*installation
 	requests     map[string]map[string]int
 	dependencies map[string]int
+	requestLog   []RequestRecord
 	unhandled    int
 	created      int64
 	users        map[string]budgets
@@ -305,11 +310,14 @@ func ownerOf(repository string) (string, error) {
 }
 
 // ServeHTTP answers r as GitHub would, in the shape the server reads, after the sample's time,
-// counted, or the Status of the first rule (RulesPath) that refuses it; or answers the counts at
-// CountsPath, takes a merge at MergesPath, switches the limits it answers at LimitsPath, makes
-// every head's CI anew or answers when it last did at CIMadePath, takes a history at HistoryPath,
-// takes a move or answers the moves it took at MovesPath, or arms a rule at RulesPath.
+// counted and logged, or the Status of the first rule (RulesPath) that refuses it; or answers the
+// counts at CountsPath, takes a merge at MergesPath, switches the limits it answers at LimitsPath,
+// makes every head's CI anew or answers when it last did at CIMadePath, takes a history at
+// HistoryPath, takes a move or answers the moves it took at MovesPath, arms a rule at RulesPath,
+// makes a merge group's commit at MergeGroupsPath, or answers the requests it logged at
+// RequestsPath.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	received := time.Now().UTC()
 	if r.Method == http.MethodGet && r.URL.Path == CountsPath {
 		writeAnswer(w, jsonAnswer(http.StatusOK, f.Counts()))
 		return
@@ -334,6 +342,12 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case RulesPath:
 		writeAnswer(w, f.armRule(r))
 		return
+	case MergeGroupsPath:
+		writeAnswer(w, f.takeMergeGroup(r))
+		return
+	case RequestsPath:
+		writeAnswer(w, f.requestLogAnswer(r))
+		return
 	}
 	matched, params, ok := match(r)
 	if !ok {
@@ -343,7 +357,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token, held, spends := f.tokenOf(r)
 	app := f.appOf(r)
 	if refusal, refused := f.applyRules(matched, params, r); refused {
-		f.count(matched, params, r, token, app)
+		f.count(matched, r, token, app, matched.readsOf(r, params), received)
 		f.wait(r.Context(), matched.sample)
 		writeAnswer(w, refusal)
 		return
@@ -371,23 +385,31 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer.header.Set("X-RateLimit-Used", strconv.Itoa(used))
 		answer.header.Set("X-RateLimit-Resource", resource)
 	}
-	f.count(matched, params, r, token, app)
+	reads := answer.reads
+	if reads == nil {
+		read := matched.readsOf(r, params)
+		reads = &read
+	}
+	f.count(matched, r, token, app, *reads, received)
 	f.wait(r.Context(), matched.sample)
 	writeAnswer(w, answer)
 }
 
-func (f *Fake) count(matched route, params map[string]string, r *http.Request, token, app string) {
-	dependency := matched.dependencyOf(r, params)
+func (f *Fake) count(matched route, r *http.Request, token, app string, reads requestReads, received time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.requests[matched.class] == nil {
 		f.requests[matched.class] = map[string]int{}
 	}
 	f.requests[matched.class][token]++
-	f.dependencies[dependency]++
+	f.dependencies[reads.dependency]++
 	if app != "" {
 		f.apps[app]++
 	}
+	f.requestLog = append(f.requestLog, RequestRecord{
+		Seq: int64(len(f.requestLog) + 1), At: received, Class: matched.class, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery,
+		Dependency: reads.dependency, Repository: reads.repository, Commits: reads.commits, Pulls: reads.pulls,
+	})
 }
 
 func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
@@ -536,8 +558,9 @@ func (f *Fake) wait(ctx context.Context, class string) {
 
 // Counts is what the fake has counted since it started: each request by endpoint class and token
 // class, and by the dependency of a results answer it reads (Dependencies, each of the Dependency*
-// keys present, DependencyOf), each armed rule's counts by its ID (Rules), and each installation's
-// charged calls.
+// keys present, DependencyOf), each armed rule's counts by its ID (Rules), each installation's
+// charged calls, and the Seq of the last request it logged (LastRequest, 0 before any), which a
+// GET of RequestsPath after it answers none of.
 type Counts struct {
 	Started       time.Time                     `json:"started"`
 	Requests      map[string]map[string]int     `json:"requests"`
@@ -546,6 +569,7 @@ type Counts struct {
 	Apps          map[string]int                `json:"apps,omitempty"`
 	Unhandled     int                           `json:"unhandled"`
 	Installations map[string]InstallationCounts `json:"installations"`
+	LastRequest   int64                         `json:"last_request"`
 }
 
 // InstallationCounts is one installation's two counters.
@@ -577,6 +601,7 @@ func (f *Fake) Counts() Counts {
 	defer f.mu.Unlock()
 	counts := Counts{
 		Started: f.started, Requests: make(map[string]map[string]int, len(f.requests)), Unhandled: f.unhandled,
+		LastRequest:   int64(len(f.requestLog)),
 		Dependencies:  make(map[string]int, len(dependencies)),
 		Installations: make(map[string]InstallationCounts, len(f.installations)), Apps: maps.Clone(f.apps),
 	}
@@ -609,6 +634,7 @@ type answer struct {
 	body      []byte
 	header    http.Header
 	unhandled string
+	reads     *requestReads
 }
 
 func unhandledAnswer(why string) answer { return answer{unhandled: why} }

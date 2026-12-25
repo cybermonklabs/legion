@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,6 +81,50 @@ func (f historyFakeClient) get(ctx context.Context, path string, v any) error {
 		return fmt.Errorf("GET %s answered what is not its JSON: %w", path, err)
 	}
 	return nil
+}
+
+func (f historyFakeClient) header(ctx context.Context, path string) (http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", path, err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp.Header, nil
+}
+
+func (f historyFakeClient) mergeGroup(ctx context.Context, told githubfake.MergeGroup) (githubfake.MergeGroupCommit, error) {
+	body, err := json.Marshal(told)
+	if err != nil {
+		return githubfake.MergeGroupCommit{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.base+githubfake.MergeGroupsPath, bytes.NewReader(body))
+	if err != nil {
+		return githubfake.MergeGroupCommit{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return githubfake.MergeGroupCommit{}, fmt.Errorf("POST %s: %w", githubfake.MergeGroupsPath, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if err != nil {
+		return githubfake.MergeGroupCommit{}, fmt.Errorf("POST %s: %w", githubfake.MergeGroupsPath, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return githubfake.MergeGroupCommit{}, fmt.Errorf("POST %s of %s#%d answered %d: %s", githubfake.MergeGroupsPath, told.Repository, told.Number,
+			resp.StatusCode, strings.TrimSpace(string(answer)))
+	}
+	var commit githubfake.MergeGroupCommit
+	if err := json.Unmarshal(answer, &commit); err != nil {
+		return commit, fmt.Errorf("POST %s answered what is not a merge group's commit: %w", githubfake.MergeGroupsPath, err)
+	}
+	return commit, nil
 }
 
 func (f historyFakeClient) ciMadeAt(ctx context.Context) (time.Time, error) {
@@ -376,8 +420,16 @@ func (f *historyFeed) writeDocuments(ctx context.Context) historySent {
 	return sent
 }
 
+func (f *historyFeed) written() ([]string, string) {
+	if f.plan.Written == nil {
+		return []string{}, cmp.Or(f.plan.WrittenWhy, "the plan holds no written left-out issue")
+	}
+	return []string{f.plan.Written.Key}, ""
+}
+
 func (f *historyFeed) prewindow(ctx context.Context, settle time.Duration) (historyFeedRecord, error) {
 	rec := historyFeedRecord{Schema: resultsHistorySchema, Started: f.now().UTC(), Results: []historyWrite{}}
+	rec.Written, rec.WrittenError = f.written()
 	if err := f.fake.post(ctx, githubfake.HistoryPath, f.plan.History); err != nil {
 		return rec, fmt.Errorf("tell the fake the history: %w", err)
 	}
@@ -435,18 +487,7 @@ func (f *historyFeed) results(ctx context.Context, rec *historyFeedRecord) {
 }
 
 func readHistoryFeedRecord(path string) (historyFeedRecord, bool, error) {
-	var rec historyFeedRecord
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return rec, false, nil
-	}
-	if err != nil {
-		return rec, false, err
-	}
-	if err := json.Unmarshal(b, &rec); err != nil {
-		return rec, false, fmt.Errorf("-out %s is not loadgen results-history-feed's record: %w", path, err)
-	}
-	return rec, true, nil
+	return readStepFile[historyFeedRecord](path, "results-history-feed record at -out", "loadgen results-history-feed's record", true)
 }
 
 func runResultsHistoryFeed(args []string) error {
@@ -454,9 +495,11 @@ func runResultsHistoryFeed(args []string) error {
 		"Feeds Dispatch the history of loadgen results-history-plan's plan before the window: tells the GitHub fake the history and\n"+
 			"arms its watches on the left-out heads, writes the Verification document of each chosen issue (a new version where the issue\n"+
 			"holds one), posts each whole head's CI as the fake answers it (a completed check_run per run, the suite's check_suite and its\n"+
-			"workflow_run of attempt 1) and the fed heads' pull_request, merge_group and push events to the listener, signed, at -rate with\n"+
-			"each branch's and each pull request's deliveries in order, and waits -settle. With -results it instead writes the results the\n"+
-			"plan records before the window, each retried after a refusal's Retry-After, and adds them to the record at -out.")
+			"workflow_run of attempt 1; a head left to the fill gets none) and the fed heads' pull_request, merge_group and push events to\n"+
+			"the listener, signed, at -rate with each branch's and each pull request's deliveries in order, and waits -settle. The record\n"+
+			"keeps the key of the issue loadgen results-history-written wrote for the run, or why the plan holds none. With -results it\n"+
+			"instead writes the results the plan records before the window, each retried after a refusal's Retry-After, and adds them to\n"+
+			"the record at -out.")
 	planPath := fs.String("plan", "", "loadgen results-history-plan's plan (required)")
 	fakeURL := fs.String("fake", "", "the GitHub fake's base URL (required without -results)")
 	listener := fs.String("listener", "", "the listener's GitHub route, http://<listener>/webhook/github (required without -results)")
@@ -505,6 +548,7 @@ func runResultsHistoryFeed(args []string) error {
 		}
 		if !held {
 			rec = historyFeedRecord{Schema: resultsHistorySchema, Started: time.Now().UTC()}
+			rec.Written, rec.WrittenError = f.written()
 		}
 		f.results(ctx, &rec)
 		if err := writeIndentedJSON(*out, rec); err != nil {

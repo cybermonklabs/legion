@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -104,15 +105,16 @@ func TestNosBeforeTheMovesCountOnlyResultsAMoveCarries(t *testing.T) {
 	}
 }
 
-// The fake's count of a capture read's sends is judged also where Dispatch's access line reports
-// no GitHub call.
-func TestACaptureReadsFakeSendsCountWhereDispatchReportsNone(t *testing.T) {
+// A request of the read issue in a serial capture read's span is charged to the read also where
+// Dispatch's access line reports no GitHub call.
+func TestACaptureReadsChargedSendsCountWhereDispatchReportsNone(t *testing.T) {
 	t.Parallel()
 	h := goodHistory()
-	h.Answers[historyCaptureHead].Reads[0].Fake = map[string]int{githubfake.DependencyCI: 2}
-	m := wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measureFail, "2 check-run reads the access line does not count")
-	if m.Value == nil || *m.Value != 2 {
-		t.Errorf("results.get.sends.ci is %v, want 2", m.Value)
+	histSpanRow(h.Answers[historyCaptureHead], 0, "span", histRequest(githubfake.DependencyCI, "GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
+		"/repos/acme/widgets/commits/"+histWhole+"/check-runs", "acme/widgets", []string{histWhole}, nil))
+	m := wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measureFail, "a check-run read the access line does not count")
+	if m.Value == nil || *m.Value != 1 {
+		t.Errorf("results.get.sends.ci is %v, want 1", m.Value)
 	}
 }
 
@@ -142,35 +144,33 @@ func TestResultWritesSendsComeFromTheWriteAccessLines(t *testing.T) {
 	}
 }
 
-// A stale read after the answer turned known still sends no GitHub request.
-func TestStaleReadsAfterTheAnswerTurnedKnownStillSendNothing(t *testing.T) {
+// A stale read whose stored state is present before and after it may send a comparison: the line
+// bounds the sends of the reads with no stored answer alone.
+func TestStaleReadsAfterTheAnswerIsStoredMaySend(t *testing.T) {
 	t.Parallel()
 	h := goodHistory()
 	later := h.Window.Reads[4]
-	later.ID, later.At, later.Route = 7, later.At.Add(5*time.Second), historyRouteV2
+	later.ID, later.At, later.Route = 13, later.At.Add(5*time.Second), historyRouteV2
 	h.Window.Reads = append(h.Window.Reads, later)
-	h.Access.Reads["loadgen-results-history/stale/7"] = historyAccessLine{Status: 200, GitHubCalls: new(int64(1))}
-	wantHistoryState(t, historyMeasuresOf(h), "results.stale_no", measureFail, "a v2 stale read after the answer was known sent a request")
+	h.Access.Reads["loadgen-results-history/stale/13"] = historyAccessLine{Status: 200, GitHubCalls: new(int64(1))}
+	wantHistoryState(t, historyMeasuresOf(h), "results.stale_no", measurePass, "a stale read after the answer was stored sent a comparison")
+
+	h = goodHistory()
+	h.Access.Reads["loadgen-results-history/stale/3"] = historyAccessLine{Status: 200, GitHubCalls: new(int64(1))}
+	wantHistoryState(t, historyMeasuresOf(h), "results.stale_no", measureFail, "a stale read with no stored answer sent a request")
 }
 
-// The stale no's known answer is judged on the fake's tips at the read's time, not on main's
-// capture after the window.
-func TestTheStaleNoIsJudgedOnTheFakesTipsNotMainsCapture(t *testing.T) {
-	t.Parallel()
-	h := goodHistory()
-	for _, route := range []string{historyRouteV1, historyRouteV2} {
-		h.Answers[historyCaptureMain].Issues[3].Routes[route] = historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-stale", histStale, "unknown", "read_failed")}}
-	}
-	wantHistoryState(t, historyMeasuresOf(h), "results.stale_no", measurePass, "main's capture answers the stale result otherwise after the window")
-}
-
-// The refused write's result must stand on both routes in both captures.
+// The refused write's result must stand on both routes in both captures; a capture missing one
+// of them is missing evidence, not a difference.
 func TestTheRefusedWriteNeedsBothRoutesInBothCaptures(t *testing.T) {
 	t.Parallel()
 	for _, label := range []string{historyCaptureHead, historyCaptureMain} {
 		h := goodHistory()
 		delete(h.Answers[label].Issues[4].Routes, historyRouteV2)
-		wantHistoryState(t, historyMeasuresOf(h), "results.refused_write", measureFail, "the "+label+" capture lacks the refused issue's v2 answer")
+		m := wantHistoryState(t, historyMeasuresOf(h), "results.refused_write", measureUnmeasured, "the "+label+" capture lacks the refused issue's v2 answer")
+		if !strings.Contains(m.Reason, "REF-1") || !strings.Contains(m.Reason, label) {
+			t.Errorf("results.refused_write names %q, want the %s capture's missing v2 answer of REF-1", m.Reason, label)
+		}
 	}
 }
 
@@ -182,36 +182,28 @@ func TestTheRefusedWriteNeedsTheFakesOneRefusalOfItsPair(t *testing.T) {
 	wantHistoryState(t, historyMeasuresOf(h), "results.refused_write", measureFail, "the fake refused no pair read")
 }
 
-// A move branch_tips never named leaves results.moves.no_reused unmeasured; no time after the push
-// stands in for it.
+// A move branch_tips never named, which no later stored move overtook, leaves
+// results.moves.no_reused unmeasured; no time after the push stands in for it.
 func TestAMoveDispatchNeverStoredLeavesTheMovesLineUnmeasured(t *testing.T) {
 	t.Parallel()
-	plan, sha := historyMovesFixture()
-	window := &historyWindowRecord{
-		Moves: []githubfake.MoveRecord{{Repository: "acme/widgets", Branch: "main", Tip: sha["F1"], At: histAt}},
-		Steps: []historyStepRun{{Kind: historyStepPush, Repo: "acme/widgets", Branch: "main", Tip: sha["F1"], PushedAt: histAt}},
-		Reads: []historyRead{historyMovedRead(1, historyReadMoved, histAt.Add(31*time.Second), sha["F1"], "at_basis", sha["M"])},
-	}
 	h := goodHistory()
-	h.Moves = historyMovesOf(plan, window)
-	wantHistoryState(t, historyMeasuresOf(h), "results.moves.no_reused", measureUnmeasured, "a move branch_tips never named")
+	h.Moves[0].StoredAt = time.Time{}
+	m := wantHistoryState(t, historyMeasuresOf(h), "results.moves.no_reused", measureUnmeasured, "a move branch_tips never named")
+	if !strings.Contains(m.Reason, histTip) {
+		t.Errorf("results.moves.no_reused names %q, want the move's tip %s", m.Reason, histTip)
+	}
 }
 
-// Each stored move needs a window read made while it was the fake's tip; a read of the first
-// move alone leaves the line unmeasured.
-func TestEachStoredMoveNeedsAReadWhileItWasTheTip(t *testing.T) {
+// Each stored default-branch move needs its own result read on both routes while it was the
+// fake's tip: a second move whose own result no read saw leaves the line unmeasured.
+func TestEachStoredMoveNeedsItsOwnResultRead(t *testing.T) {
 	t.Parallel()
-	plan, sha := historyMovesFixture()
-	window := &historyWindowRecord{
-		Moves: []githubfake.MoveRecord{{Repository: "acme/widgets", Branch: "main", Tip: sha["F1"], At: histAt},
-			{Repository: "acme/widgets", Branch: "main", Tip: sha["T0"], At: histAt.Add(time.Minute)}},
-		Steps: []historyStepRun{{Kind: historyStepPush, Repo: "acme/widgets", Branch: "main", Tip: sha["F1"], StoredAt: histAt.Add(2 * time.Second)},
-			{Kind: historyStepForced, Repo: "acme/widgets", Branch: "main", Tip: sha["T0"], StoredAt: histAt.Add(62 * time.Second)}},
-		Reads: []historyRead{historyMovedRead(1, historyReadMoved, histAt.Add(3*time.Second), sha["F1"], "at_basis", sha["M"])},
-	}
 	h := goodHistory()
-	h.Moves = historyMovesOf(plan, window)
-	wantHistoryState(t, historyMeasuresOf(h), "results.moves.no_reused", measureUnmeasured, "the second move seen by no read")
+	h.Window.Reads = slices.DeleteFunc(h.Window.Reads, func(r historyRead) bool { return r.Issue == "LATE-1" && r.Class == historyReadMoved })
+	m := wantHistoryState(t, historyMeasuresOf(h), "results.moves.no_reused", measureUnmeasured, "the later move's own result seen by no read")
+	if !strings.Contains(m.Reason, "LATE-1") {
+		t.Errorf("results.moves.no_reused names %q, want the unexamined move's own issue LATE-1", m.Reason)
+	}
 }
 
 // A left-out watch that matched at any time since it was armed fails the line, though no
@@ -278,44 +270,65 @@ func TestTheWithheldCauseLineMustNameAWithheldCommit(t *testing.T) {
 	wantHistoryState(t, historyMeasuresOf(h), "results.withheld", measureFail, "a cause line naming no commit of the left-out heads")
 }
 
-// The capture reads the merge-state home of unread facts, pull_request_merge_unread.
-func TestTheCaptureReadsTheMergeStateUnreadHome(t *testing.T) {
+// The capture reads every home of unread facts the fixture's schema holds, the merge-state one
+// (pull_request_merge_unread) among them, and lists none of them absent: a home the capture's
+// code stopped reading is missing from the record.
+func TestTheCaptureReadsEveryUnreadHomeTheFixtureCreates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	base := isolatedTestDatabaseURL(t, ctx, database)
-	for _, sql := range []string{
-		`create schema merge_unread_fixture`,
-		`create table merge_unread_fixture.pull_request_merge_unread (repo text, number int, failed_by text not null)`,
-		`insert into merge_unread_fixture.pull_request_merge_unread values ('acme/widgets', 7, 'log-m')`,
-	} {
-		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+	if _, err := database.Pool.Exec(ctx, `create schema unread_homes_fixture`); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range histUnreadHomes {
+		if _, err := database.Pool.Exec(ctx, `create table unread_homes_fixture.`+home+` `+histUnreadSchema[home]); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into unread_homes_fixture.pull_request_merge_unread values ('acme/widgets', 7, 'log-m')`); err != nil {
+		t.Fatal(err)
 	}
 	sep := "?"
 	if strings.Contains(base, "?") {
 		sep = "&"
 	}
-	rec, err := readHistoryUnread(ctx, base+sep+"search_path=merge_unread_fixture", "head")
+	rec, err := readHistoryUnread(ctx, base+sep+"search_path=unread_homes_fixture", "head")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(rec.Absent) != 0 {
+		t.Errorf("the record lists %v absent, and the fixture created every home", rec.Absent)
+	}
+	for _, home := range histUnreadHomes {
+		if _, read := rec.FailedBy[home]; !read {
+			t.Errorf("the record reads %v, which lacks the home %s the fixture created", sortedKeys(rec.FailedBy), home)
+		}
 	}
 	if got := rec.FailedBy["pull_request_merge_unread"]; !slices.Equal(got, []string{"log-m"}) {
 		t.Errorf("the record reads %v of pull_request_merge_unread, want its log-m", rec.FailedBy)
 	}
 }
 
-// The capture keeps every dependency the fake counts, also one it has not seen before.
-func TestTheCaptureReadsEveryDependencyTheFakeCounts(t *testing.T) {
+// The capture keeps each row of the fake's request log as the fake wrote it, a dependency it has
+// not seen before included, and pages the log until it answers no row.
+func TestTheCaptureKeepsEveryRowOfTheFakesRequestLog(t *testing.T) {
 	t.Parallel()
 	var sent atomic.Int64
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == githubfake.CountsPath {
-			_, _ = fmt.Fprintf(w, `{"requests":{},"dependencies":{"ci":0,"comparison_other_page":%d}}`, sent.Load())
-			return
+		switch {
+		case r.URL.Path == githubfake.CountsPath:
+			_, _ = fmt.Fprint(w, `{"requests":{},"dependencies":{"ci":0},"last_request":0}`)
+		case r.URL.Path == githubfake.RequestsPath:
+			after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			if last := sent.Load(); after < last {
+				_, _ = fmt.Fprintf(w, `[{"seq":%d,"at":"2026-12-01T12:10:00Z","class":"POST /graphql","path":"/graphql","dependency":"a_dependency_of_a_later_fake","repo":"acme/widgets"}]`, after+1)
+				return
+			}
+			_, _ = fmt.Fprint(w, `[]`)
+		default:
+			sent.Add(1)
 		}
-		sent.Add(1)
 	}))
 	t.Cleanup(fake.Close)
 	d := newCaptureDispatch(t, fake.URL, func(string, string) (int, string) { return http.StatusOK, `{"checks":[],"items":[]}` })
@@ -326,13 +339,18 @@ func TestTheCaptureReadsEveryDependencyTheFakeCounts(t *testing.T) {
 		"-label", "head", "-fake", fake.URL, "-out", out}); err != nil {
 		t.Fatalf("results-history-capture: %v", err)
 	}
-	for _, r := range readCapture(t, out).Reads {
-		want := 0
-		if r.Issue == "HIST-2" {
-			want = 1
+	a := readCapture(t, out)
+	if int64(len(a.Requests)) != sent.Load() || len(a.Requests) == 0 {
+		t.Fatalf("the capture holds %d rows of the fake's log, want the %d requests it answered", len(a.Requests), sent.Load())
+	}
+	for i, row := range a.Requests {
+		if row.Seq != int64(i+1) || row.Dependency != "a_dependency_of_a_later_fake" || row.Repository != "acme/widgets" {
+			t.Errorf("row %d is %+v, want the fake's own sequence, dependency and repository", i, row)
 		}
-		if got, held := r.Fake["comparison_other_page"]; !held || got != want {
-			t.Errorf("read %d of %s records %v, want comparison_other_page %d", r.ID, r.Issue, r.Fake, want)
+	}
+	for _, r := range a.Reads {
+		if r.Serial == nil || r.Serial.AfterTo > int64(len(a.Requests)) {
+			t.Errorf("read %d spans %+v, want it inside the log the capture kept", r.ID, r.Serial)
 		}
 	}
 }
