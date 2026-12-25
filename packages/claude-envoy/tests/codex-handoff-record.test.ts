@@ -35,7 +35,11 @@ function frame(id = MESSAGE): RenderInboundResult {
 
 // A Dispatch stand-in that keeps each attempt's handoff as Dispatch does: an accept that asks for
 // it holds it pending, and a record makes it recorded.
-async function codexSession(name: string, record: (asked: number) => Error | undefined) {
+async function codexSession(
+  name: string,
+  record: (asked: number) => Error | undefined,
+  nativeReady?: () => Promise<void>,
+) {
   const file = userTurnStateFile(directory, name)
   const calls: string[] = []
   const warnings: string[] = []
@@ -86,6 +90,7 @@ async function codexSession(name: string, record: (asked: number) => Error | und
       state: userTurnState(file, await readUserTurnState(file)),
       dispatch: async () => client,
       nativeAdmission: { ready: () => true, held: () => false },
+      ...(nativeReady === undefined ? {} : { nativeReady }),
       deliver: async (item) => {
         calls.push(
           `deliver ${item.dispatchMessageId} after handoff ${handoffs.get(item.dispatchMessageId ?? "") ?? "none"}`,
@@ -259,6 +264,51 @@ test("a fresh frame's Send waits behind every Send a restarted process recovers,
     session.calls.includes(`accept ${FRESH} handoff=required`),
   )
   session.retries[0]?.()
+  await Promise.all([recovering, handingFresh])
+  expect(session.calls.filter((call) => call.startsWith("deliver"))).toEqual([
+    `deliver ${MESSAGE} after handoff recorded`,
+    `deliver ${LATER} after handoff recorded`,
+    `deliver ${FRESH} after handoff recorded`,
+  ])
+})
+
+test("a fresh frame that arrives while a restarted process's recovery waits for Codex goes after every Send that recovery restores", async () => {
+  // Recovery's own wait for Codex is held; the fresh frame's passes at once, as where recovery's
+  // preflight takes longer than a frame's accept.
+  const ready = Promise.withResolvers<void>()
+  let restarted = false
+  let waits = 0
+  const session = await codexSession(
+    "recovery-preflight-in-order",
+    () => undefined,
+    () => (restarted && waits++ === 0 ? ready.promise : Promise.resolve()),
+  )
+  const first = await session.router()
+  for (const id of [MESSAGE, LATER]) {
+    expect(
+      await first.prepare(
+        frame(id),
+        () => undefined,
+        () => undefined,
+      ),
+    ).toBeDefined()
+  }
+  resetUserTurnAcceptsForTests()
+  restarted = true
+  const router = await session.router()
+  const recovering = router.recover()
+  await until("the recovery's wait for Codex", () => waits === 1)
+  const fresh = await router.prepare(
+    frame(FRESH),
+    () => undefined,
+    () => undefined,
+  )
+  const handingFresh = fresh?.handoff()
+  await until("the fresh Send's accept", () =>
+    session.calls.includes(`accept ${FRESH} handoff=required`),
+  )
+  expect(session.calls.some((call) => call.startsWith("deliver"))).toBe(false)
+  ready.resolve()
   await Promise.all([recovering, handingFresh])
   expect(session.calls.filter((call) => call.startsWith("deliver"))).toEqual([
     `deliver ${MESSAGE} after handoff recorded`,

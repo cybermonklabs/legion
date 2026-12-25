@@ -151,3 +151,22 @@ test("a wait for a record that Dispatch's router answers 404 NO_ROUTE ends no la
   run.advance(400);
   expect(await send.step()).toBe("unrecorded");
 });
+
+test("once the route's ten minutes have passed, every wait for a record, the late asks' included, backs off and is never zero", async () => {
+  const run = rig((call) => (call === 1 ? noRoute() : call === 2 ? unavailable() : noRoute()));
+  const first = run.records.record(ATTEMPT, "session-1", owned);
+  expect(await first.step()).toBe("held");
+  run.advance(HANDOFF_ROUTE_RECHECK_MS);
+  const second = run.records.record({ messageId: "message-2", attempt: 1 }, "session-1", owned);
+  expect(await second.step()).toBe("held");
+  const paused = second.pause();
+  run.retries.shift()?.();
+  await paused;
+  expect(await second.step()).toBe("unrecorded");
+  for (let late = 0; late < 3; late++) {
+    await until("a late ask's pause", () => run.retries.length === 1);
+    run.retries.shift()?.();
+  }
+  await until("the fourth late pause", () => run.retries.length === 1);
+  expect(run.waits).toEqual([1000, 2000, 4000, 8000, 16000]);
+});

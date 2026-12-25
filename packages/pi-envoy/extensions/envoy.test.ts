@@ -2842,6 +2842,82 @@ describe("the live view's stop", () => {
     expect(replies).toEqual([]);
   });
 
+  test("a Stop whose abort throws releases a shell Send that waits for its handoff record unwithdrawn, and its redelivery runs it", async () => {
+    const slug = "shell-record-failed-stop";
+    const work = mkdtempSync(join(tmpdir(), "envoy-shell-record-failed-stop-"));
+    const recorded = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const host = createQueuedInputHost();
+    const { agent, emit, replies, fixture } = await bootStop(slug, {
+      ...host,
+      abort: () => {
+        host.abort();
+        throw new Error("abort failed while the shell waited");
+      },
+      idle: () => false,
+      cwd: work,
+      accept: () => ({
+        accepted: true,
+        body: "!touch ran",
+        writeReceipt: "pending",
+        handoff: "pending",
+      }),
+      dispatch: async (url, init) => {
+        if (!url.pathname.endsWith("/handoffs")) return undefined;
+        asked.resolve();
+        await recorded.promise;
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer"),
+              accepted_as: "user_turn",
+              body: "!touch ran",
+              write_receipt: "pending",
+              handoff: "recorded",
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    try {
+      await watch();
+      await emit("agent_start");
+      const turnId = running();
+      agent.push(directDispatchEnvelope("steer", slug, { body: "!touch ran" }), `_INBOX.${slug}`);
+      await settled("the shell Send's handoff record request", asked.promise);
+      await interrupt(turnId, `${slug}-stop`);
+      expect(answers(`${slug}-stop`)).toEqual([
+        {
+          outcome: "cannot_stop",
+          reason: "Oh My Pi's abort failed: abort failed while the shell waited",
+          v: protocol,
+        },
+      ]);
+      expect(stopEntries(fixture)).toEqual([]);
+      recorded.resolve();
+      await until("the canceled shell Send to release its frame", () =>
+        relayAnswers(`_INBOX.${slug}`).includes("nak")
+      );
+      expect(relayAnswers(`_INBOX.${slug}`)).toEqual(["received", "refused:claim_release", "nak"]);
+    } finally {
+      recorded.resolve();
+    }
+    await settle();
+    expect(existsSync(join(work, "ran"))).toBe(false);
+    agent.push(
+      directDispatchEnvelope("steer", `${slug}-again`, { body: "!touch ran" }),
+      `_INBOX.${slug}.again`
+    );
+    await until("the redelivered shell command to run", () => existsSync(join(work, "ran")));
+    await until("the shell command's reply", () => replies.length > 0);
+    expect(replies).toEqual([
+      expect.objectContaining({
+        path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+        body: expect.objectContaining({ command_outcome: "ran" }),
+      }),
+    ]);
+  });
+
   // If this test fails because it is brittle, delete it.
   test("skills and prompt-producing slash inputs consume withdrawal slots and are named by Stop", async () => {
     const body = (index: number) =>
@@ -6462,6 +6538,45 @@ describe("envoy OMP extension", () => {
       throw error;
     }
   }
+
+  test("a restored shell Send whose accept held no handoff pending runs at once where Dispatch has no route for its record", async () => {
+    const cwd = makeCommandDirectory();
+    const slug = "confirmed-queued-shell-no-route";
+    const body = "!printf 'once\\n' >> runs; printf canonical";
+    const output = join(cwd, "runs");
+    const {
+      session: original,
+      frame,
+      inbox,
+      release,
+    } = await queueConfirmedCommand(slug, body, cwd);
+    const records: string[] = [];
+    await original.fixture.handlers.get("session_shutdown")?.({}, original.context);
+    release();
+    const entries = JSON.parse(JSON.stringify(original.fixture.entries)) as readonly unknown[];
+    const resumed = await bootDirectSession(`${slug}-resumed`, {
+      accept: () => ({ status: 409, code: "ACCEPT_ALREADY_ACCEPTED" }),
+      entries,
+      branch: [],
+      cwd,
+      sendUserInput: async () => ({ handled: "prompt" }),
+      dispatch: (url) => {
+        if (!url.pathname.endsWith("/handoffs")) return undefined;
+        records.push(url.pathname);
+        return Response.json({ code: "NO_ROUTE", error: "no route" }, { status: 404 });
+      },
+    });
+    try {
+      const agent = natsState.controls.get("notifications.agent.ses_delivery");
+      if (agent === undefined || agent === original.agent) throw new Error("no resumed relay");
+      agent.push(frame(), `${inbox}.returned`);
+      await until("the restored shell command to run", () => existsSync(output));
+      expect(readFileSync(output, "utf8")).toBe("once\n");
+      expect(records).toHaveLength(1);
+    } finally {
+      await resumed.fixture.handlers.get("session_shutdown")?.({}, resumed.context);
+    }
+  });
 
   for (const [transition, kind] of [
     ["an ordinary session move", "move"],

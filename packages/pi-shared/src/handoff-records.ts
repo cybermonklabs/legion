@@ -97,15 +97,16 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
     return { recorded: true, settled };
   };
 
+  // A wait that the router's 404 NO_ROUTE answers started ends no later than the route's ten
+  // minutes, so the Send goes on time; once they have passed, and for every other wait, the delay
+  // backs off from RECORD_RETRY_MS to RECORD_RETRY_MAX_MS and is never zero.
   const schedule = (): (() => Promise<void>) => {
     let wait = RECORD_RETRY_MS;
     return () => {
       const waited = Promise.withResolvers<void>();
-      const capLeft =
-        routeRefusedSince === undefined
-          ? wait
-          : Math.max(0, routeRefusedSince + HANDOFF_ROUTE_RECHECK_MS - now());
-      retryAfter(waited.resolve, Math.min(wait, capLeft));
+      const left =
+        routeRefusedSince === undefined ? 0 : routeRefusedSince + HANDOFF_ROUTE_RECHECK_MS - now();
+      retryAfter(waited.resolve, left > 0 ? Math.min(wait, left) : wait);
       wait = Math.min(wait * 2, RECORD_RETRY_MAX_MS);
       return waited.promise;
     };

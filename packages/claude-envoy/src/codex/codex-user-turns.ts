@@ -280,7 +280,30 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     check()
   }
 
+  // A recovery pass takes its place in the handoff queue when it starts, before its first wait,
+  // so a frame that arrives while it waits for Codex or for saved replies goes after every Send it
+  // restores. The pass leaves the queue once each Send is submitted to Codex: Codex's own take of
+  // a Send, which can wait for a hook or a sweep, is awaited outside the queue and the attempt.
+  // A Send the pass leaves to its attempt's current owner and hands over later takes a place of
+  // its own.
   const recover = async (): Promise<void> => {
+    const native: Promise<void>[] = []
+    let inPass = true
+    await inOrder(async () => {
+      try {
+        await recoveryPass(native, () => inPass)
+      } finally {
+        inPass = false
+      }
+    })
+    for (const result of await Promise.allSettled(native)) {
+      if (result.status === "rejected") {
+        warn(`could not recover a Codex message: ${messageFor(result.reason)}`)
+      }
+    }
+  }
+
+  const recoveryPass = async (native: Promise<void>[], inPass: () => boolean): Promise<void> => {
     const actorId = options.sessionId()
     try {
       await options.nativeReady?.()
@@ -290,53 +313,58 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     }
     if (options.sessionId() !== actorId) return
     await recoverCommandReplies({ ...options, taken: writes.take }, codexCommandRefusal(), actorId)
-    await inOrder(() =>
-      recoverReservations({
-        actorId,
-        dispatch: async () => {
+    await recoverReservations({
+      actorId,
+      dispatch: async () => {
+        checkActor(actorId)
+        const client = await options.dispatch(ACCEPT_TIMEOUT_MS)
+        checkActor(actorId)
+        return client
+      },
+      state: reservations,
+      recordsHandoff: () => true,
+      acceptedPending: records.acceptedPending,
+      commandRunning: () => false,
+      hostHolds: (key) => submitted.has(key) && !hostWrote(key),
+      recovery: {
+        kind: "handoff",
+        async handoff(accepted) {
           checkActor(actorId)
-          const client = await options.dispatch(ACCEPT_TIMEOUT_MS)
-          checkActor(actorId)
-          return client
-        },
-        state: reservations,
-        recordsHandoff: () => true,
-        acceptedPending: records.acceptedPending,
-        commandRunning: () => false,
-        hostHolds: (key) => submitted.has(key) && !hostWrote(key),
-        recovery: {
-          kind: "handoff",
-          async handoff(accepted) {
+          const { delivery, turn } = accepted
+          const key = handledAttemptKey(delivery.id, delivery.attempt)
+          if (turn.body.startsWith("/")) {
+            if (state.command(key) !== "answered") await state.queueCommand(key)
             checkActor(actorId)
-            const { delivery, turn } = accepted
-            const key = handledAttemptKey(delivery.id, delivery.attempt)
-            if (turn.body.startsWith("/")) {
-              if (state.command(key) !== "answered") await state.queueCommand(key)
+            await state.settleCommand(key, async () => {
               checkActor(actorId)
-              await state.settleCommand(key, async () => {
-                checkActor(actorId)
-                await postThenRecordTake(
-                  () => options.reply(delivery, codexCommandRefusal(), actorId),
-                  () => writes.take({ sessionId: actorId, messageId: delivery.id }),
-                )
-                return true
-              })
-            } else {
-              const handed = await handOverOnceRecorded(
-                accepted,
-                actorId,
-                () => checkActor(actorId),
-                () => undefined,
-                (act) => act(),
+              await postThenRecordTake(
+                () => options.reply(delivery, codexCommandRefusal(), actorId),
+                () => writes.take({ sessionId: actorId, messageId: delivery.id }),
               )
-              await handed?.queued
-            }
-          },
+              return true
+            })
+            return
+          }
+          const handOver = () =>
+            handOverOnceRecorded(
+              accepted,
+              actorId,
+              () => checkActor(actorId),
+              () => undefined,
+              (act) => act(),
+            )
+          if (inPass()) {
+            const handed = await handOver()
+            if (handed !== undefined) native.push(handed.queued)
+            return
+          }
+          const handed = await inOrder(handOver)
+          await handed?.queued
         },
-        warn: (id, error) => warn(`could not recover Codex message ${id}: ${messageFor(error)}`),
-        queued: (step) => logQueuedRecovery(log, step),
-      }),
-    )
+      },
+      warn: (id, error) => warn(`could not recover Codex message ${id}: ${messageFor(error)}`),
+      queued: (step) => logQueuedRecovery(log, step),
+    })
   }
 
   return {

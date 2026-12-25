@@ -2479,6 +2479,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         body: turn.body,
         confirmed_at_ms: Date.now(),
         mode: turn.mode,
+        ...(accepted.receipt === "unwritten" && accepted.handoffPending === true
+          ? { handoff_pending: true as const }
+          : {}),
       };
       owner.pendingCommands.set(key, { receipt, delivery, kind });
       rememberCommand(key, receipt);
@@ -2866,7 +2869,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             if (
               accepted === undefined ||
               handsNothing(accepted) ||
-              commandKind(accepted.turn.body) === "shell"
+              (commandKind(accepted.turn.body) === "shell" &&
+                !(accepted.receipt === "unwritten" && accepted.handoffPending === true))
             ) {
               claim.releaseReservation();
               input = undefined;
@@ -3127,35 +3131,38 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             message_id: direct.id,
             attempt: direct.attempt,
           };
-          if (
+          const owed =
             (accepted?.receipt === "unwritten" && accepted.handoffPending === true) ||
-            (resumedCommand !== undefined && pending.answer === undefined)
-          ) {
-            const scoped = commandAddressKey(shellAddress);
-            openUserTurnAccepts.set(scoped, { address: shellAddress, delivery: direct });
-            let recorded: Awaited<ReturnType<typeof recordHandedOver>>;
-            try {
-              recorded = await recordHandedOver(
-                { messageId: direct.id, attempt: direct.attempt },
-                () => !relayOpen(owner) || nativeWrites.withdrawn(shellAddress),
-                true
-              );
-            } finally {
-              openUserTurnAccepts.delete(scoped);
-            }
+            pending.receipt.handoff_pending === true;
+          if (owed || (resumedCommand !== undefined && pending.answer === undefined)) {
+            // A shell Send that owes its record keeps its queued input until it runs, so a Stop
+            // withdraws it as it withdraws a model Send, and only once the Stop takes.
+            const recorded = await recordHandedOver(
+              { messageId: direct.id, attempt: direct.attempt },
+              () =>
+                input?.cancellation.signal.aborted === true ||
+                !relayOpen(owner) ||
+                nativeWrites.withdrawn(shellAddress),
+              owed,
+              input?.withdrawn
+            );
+            if (input?.cancellation.signal.aborted) return;
             if (recorded === "stopped" && !nativeWrites.withdrawn(shellAddress)) {
+              claim.releaseReservation();
               returnPendingCommand(owner, commandKey);
               owner.waitingHandoffs.delete(held);
               goBack();
               return;
             }
             if (recorded !== "go" || nativeWrites.withdrawn(shellAddress)) {
+              claim.releaseReservation();
               owner.pendingCommands.delete(commandKey);
               markCommand(command, "refuse");
               finishCommand(Promise.resolve(true));
               return;
             }
           }
+          claim.releaseReservation();
           if (resumedCommand === undefined) {
             owner.pendingCommands.delete(commandKey);
             finishCommand(runShellCommandTurn(direct, owner, command, shell));

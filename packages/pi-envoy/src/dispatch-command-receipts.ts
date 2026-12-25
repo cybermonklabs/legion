@@ -48,6 +48,9 @@ const receipt = z.union([
     body: z.string(),
     mode: z.enum(["aside", "steer"]),
     confirmed_at_ms: z.number().int().nonnegative(),
+    // The accept asked Dispatch to hold the Send's handoff pending, so its command runs only
+    // once Dispatch holds the record, also after a restart.
+    handoff_pending: z.literal(true).optional(),
   }),
   succeededReceipt,
   replyPendingReceipt,
