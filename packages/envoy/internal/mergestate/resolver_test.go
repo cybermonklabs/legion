@@ -10,9 +10,11 @@ import (
 type mergeCatalog struct {
 	repositories      []string
 	err               error
+	listingErr        error
 	suspended         bool
 	installationsRead []int64
 	installationLists int
+	freshListings     int
 }
 
 func (c *mergeCatalog) ReadInstallations(context.Context) ([]Installation, error) {
@@ -20,8 +22,14 @@ func (c *mergeCatalog) ReadInstallations(context.Context) ([]Installation, error
 	return []Installation{{ID: 7, AccountLogin: "acme", Suspended: c.suspended}, {ID: 8, AccountLogin: "not-acme"}}, c.err
 }
 
-func (c *mergeCatalog) ReadInstallationRepositoriesByID(_ context.Context, id int64) ([]string, error) {
+func (c *mergeCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
 	c.installationsRead = append(c.installationsRead, id)
+	if FreshToken(ctx) {
+		c.freshListings++
+	}
+	if c.listingErr != nil {
+		return nil, c.listingErr
+	}
 	return c.repositories, c.err
 }
 

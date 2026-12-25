@@ -45,16 +45,20 @@ func catalogReader(bucket *memBucket, github GitHub, now func() time.Time, catal
 // alias for each number, with an error entry of errorType on its path when errorType is set, read
 // by ParseAnswer.
 type lastingGitHub struct {
-	reads     int
-	err       error
-	null      bool
-	nullReads int
-	errorType string
-	first     func()
+	reads      int
+	freshReads int
+	err        error
+	null       bool
+	nullReads  int
+	errorType  string
+	first      func()
 }
 
-func (g *lastingGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
+func (g *lastingGitHub) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
 	g.reads++
+	if FreshToken(ctx) {
+		g.freshReads++
+	}
 	if g.first != nil {
 		first := g.first
 		g.first = nil
@@ -133,6 +137,53 @@ func TestReviewInstallationEventResolvesAnUnresolvedTopic(t *testing.T) {
 	passesFor(t, listener, reader, &now, time.Hour)
 	if catalog.installationLists != 2 {
 		t.Fatalf("a redelivered installation event listed the installations %d times in all, want 2", catalog.installationLists)
+	}
+}
+
+// TestReviewInstallationEventMintsOneFreshTokenForAFailingRead: the first read after an installation
+// event asks for a fresh token. When it fails for another cause, such as a 502, its retries on the
+// ladder use the token that read minted.
+func TestReviewInstallationEventMintsOneFreshTokenForAFailingRead(t *testing.T) {
+	ctx := context.Background()
+	p := PullRequest{Owner: "acme", Repo: "tool", Number: "1"}
+	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	github := &lastingGitHub{err: errSuspended}
+	reader := catalogReader(bucket, github, listener.Now, &mergeCatalog{})
+	passesFor(t, listener, reader, &now, time.Hour)
+	github.err = errors.New("GitHub answered 502")
+	before := github.reads
+	if err := listener.Observe(ctx, "installation", installationBody("unsuspend", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	passesFor(t, listener, reader, &now, 5*time.Minute)
+	if retries := github.reads - before; retries < 3 || github.freshReads != 1 {
+		t.Fatalf("after the unsuspend, %d reads that GitHub answered 502 asked for %d fresh tokens, want several reads and 1 fresh token", retries, github.freshReads)
+	}
+}
+
+// TestReviewInstallationEventListsWithOneFreshTokenForAFailingListing: the first resolution after an
+// installation event lists with a fresh token. When the listing fails for another cause, its retries
+// on the ladder use the token that listing minted.
+func TestReviewInstallationEventListsWithOneFreshTokenForAFailingListing(t *testing.T) {
+	ctx := context.Background()
+	subject := PullRequest{Owner: "acme", Repo: "tool", Number: "1", TopicOnly: true}
+	listener, bucket, _ := newTestListener(nil)
+	listener.Subscribers = namespaceSubscribers{subject: subject}
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	catalog := &mergeCatalog{}
+	reader := catalogReader(bucket, &namespaceGitHub{}, listener.Now, catalog)
+	passesFor(t, listener, reader, &now, time.Hour)
+	catalog.listingErr = errors.New("GitHub answered 502")
+	before := len(catalog.installationsRead)
+	if err := listener.Observe(ctx, "installation", installationBody("created", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	passesFor(t, listener, reader, &now, 5*time.Minute)
+	if retries := len(catalog.installationsRead) - before; retries < 3 || catalog.freshListings != 1 {
+		t.Fatalf("after the installation event, %d listings that GitHub answered 502 asked for %d fresh tokens, want several listings and 1 fresh token", retries, catalog.freshListings)
 	}
 }
 

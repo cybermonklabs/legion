@@ -165,7 +165,7 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 			default:
 				return ErrUnchanged
 			}
-			current.InstallationRetries = eventRetries
+			current.InstallationRetries, current.FreshRead = eventRetries, true
 			return nil
 		})
 		errs = append(errs, err)

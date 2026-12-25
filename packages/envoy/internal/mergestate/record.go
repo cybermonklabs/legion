@@ -62,6 +62,11 @@ type Record struct {
 	OwedSeq    uint64 `json:"owed_seq,omitempty"`
 	Resolved   bool   `json:"resolved,omitempty"`
 	NextReadAt int64  `json:"next_read_at,omitempty"`
+	// FreshRead marks the record's first claim or resolution after an installation event, which
+	// reads with a token minted for it (FreshToken): a token cached from before repositories were
+	// added to an installation may not see them. The claim or resolution clears it, so a read that
+	// fails for another cause retries with the token that read minted.
+	FreshRead bool `json:"fresh_read,omitempty"`
 	// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
 	// AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.
 	// Once the wait's retries are spent it sets NextReadAt waitBound on, and the paths that end the
@@ -233,7 +238,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.Seq != r.OwedSeq {
 		return false
 	}
-	r.InstallationRetries, r.PullRequestRetries, r.AwaitsEvent = 0, 0, ""
+	r.InstallationRetries, r.PullRequestRetries, r.AwaitsEvent, r.FreshRead = 0, 0, "", false
 	if r.Standing != nil && (a.State != "OPEN" || a.Mergeable == Mergeable || a.Head != r.Standing.Head) {
 		r.Standing = nil
 	}

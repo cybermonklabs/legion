@@ -862,3 +862,89 @@ func TestMergeStateReadAfterARepositoryIsAddedMintsAFreshToken(t *testing.T) {
 		})
 	}
 }
+
+// TestMergeStateWakeMintsOnceWhenTheReadKeepsFailing: after an unsuspend, a pull request whose reads
+// keep failing, with a 403 on its installed repository or a 502, retries on the ladder with the one
+// token the first read after the wake minted.
+func TestMergeStateWakeMintsOnceWhenTheReadKeepsFailing(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusForbidden, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			var mu sync.Mutex
+			suspended, minted, queries := true, 0, 0
+			suspendedAt := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+			base := githubtest.Server(t, githubtest.Spec{
+				Handle: func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					switch r.Method + " " + r.URL.Path {
+					case "GET /repos/acme/widgets/installation", "GET /app/installations/7":
+						suspension := ""
+						if suspended {
+							suspension = fmt.Sprintf(`"suspended_at":%q,`, suspendedAt)
+						}
+						fmt.Fprintf(w, `{"id":7,"account":{"login":"acme"},%s"permissions":{"metadata":"read","pull_requests":"read"}}`, suspension)
+					case "POST /app/installations/7/access_tokens":
+						if suspended {
+							w.WriteHeader(http.StatusForbidden)
+							fmt.Fprint(w, `{"message":"This installation has been suspended"}`)
+							return
+						}
+						minted++
+						w.WriteHeader(http.StatusCreated)
+						fmt.Fprintf(w, `{"token":"ghs_%d","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, minted, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+					case "POST /graphql":
+						queries++
+						w.WriteHeader(status)
+						fmt.Fprint(w, `{"message":"refused"}`)
+					default:
+						githubtest.Unexpected(t, w, r)
+					}
+				},
+			})
+			counts := func() (int, int) {
+				mu.Lock()
+				defer mu.Unlock()
+				return minted, queries
+			}
+			_, pem := githubtest.Key(t)
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+			bucket := &mergeStateMemBucket{values: map[string]mergeStateMemValue{}}
+			now := time.Unix(100, 0)
+			clock := func() time.Time { return now }
+			quiet := slog.New(slog.DiscardHandler)
+			listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateOneSubscriber{p}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: newAppMergeStates(client), Log: quiet, Now: clock}
+			passes := func(d time.Duration) {
+				for start := now; now.Before(start.Add(d)); now = now.Add(mergestate.PassInterval) {
+					if now.Sub(start)%mergestate.ScanInterval == 0 {
+						if err := listener.Scan(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					reader.Pass(ctx)
+				}
+			}
+			passes(time.Hour)
+			mu.Lock()
+			suspended = false
+			mu.Unlock()
+			mintsBefore, queriesBefore := counts()
+			unsuspend := map[string]any{"action": "unsuspend", "installation": map[string]any{"id": float64(7), "account": map[string]any{"login": "acme"}}}
+			if err := listener.Observe(ctx, "installation", unsuspend); err != nil {
+				t.Fatal(err)
+			}
+			passes(10 * time.Minute)
+			mintsAfter, queriesAfter := counts()
+			if retries := queriesAfter - queriesBefore; retries < 10 || mintsAfter-mintsBefore != 1 {
+				t.Fatalf("after the unsuspend, %d reads answered %d cost %d mints, want about one read per 30 s and 1 mint", retries, status, mintsAfter-mintsBefore)
+			}
+		})
+	}
+}
