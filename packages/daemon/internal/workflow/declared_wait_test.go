@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -672,7 +674,7 @@ func assertWaitSettlementCause(t *testing.T, pool *pgxpool.Pool, run record.Run,
 	}
 }
 
-func TestWaitSettlementOnlyReadsPhasesWhenNeeded(t *testing.T) {
+func TestWaitSettlementReturnsDecodeErrorsOnlyForNeededPhases(t *testing.T) {
 	t.Parallel()
 	for _, ended := range []bool{true, false} {
 		t.Run(map[bool]string{true: "run ended", false: "phase needed"}[ended], func(t *testing.T) {
@@ -681,6 +683,12 @@ func TestWaitSettlementOnlyReadsPhasesWhenNeeded(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			const id = "phase-read-wait"
 			run := declareWaitOn(t, pool, engine, seedWaitTester(t, pool), "ses", id, waitTesterClock())
+			var standing record.Run
+			const standingID = "other-phase-read-wait"
+			if ended {
+				standing = seedWaitTesterOn(t, pool, "LEGION-210", "LEGION-210", "standing", 1)
+				seedOpenRunWait(t, pool, standing, standingID, "standing")
+			}
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if ended {
 					_, changed, err := record.NewStore().EndRun(ctx, tx, run.Ref, "")
@@ -710,8 +718,12 @@ func TestWaitSettlementOnlyReadsPhasesWhenNeeded(t *testing.T) {
 				if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
 					t.Fatalf("settle ended run: result %+v, error %v", result, err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), "decode the review decision") {
-				t.Fatalf("settle a run that needs the phase: got %v, want a decision decode error", err)
+				assertWaitSettlementCause(t, pool, standing, standingID, "")
+			} else {
+				var decodeErr *json.UnmarshalTypeError
+				if !errors.As(err, &decodeErr) || decodeErr.Value != "array" {
+					t.Fatalf("settle a run that needs the phase: got %v, want a JSON array decode error", err)
+				}
 			}
 			wait := runWaitOf(t, pool, run.Ref).Wait
 			if wait == nil || wait.ID != id || (wait.EndedAt != nil) != ended || wait.EndCause != wantCause {
