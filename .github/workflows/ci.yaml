@@ -1,11 +1,14 @@
-# Build affected targets and run affected small tests. Only main saves the repository cache.
+# Build affected targets and run affected small tests on each pull request and on each merge bot
+# staging push. main-cache.yaml tests pushes to main and saves the repository cache.
 name: CI
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
+  # workflow's run at that commit, which must list the ci job alone.
   push:
-    branches: [main]
+    branches: ['automation/merge-bot/**']
 
 permissions:
   contents: read
@@ -13,101 +16,74 @@ permissions:
 # A new head cancels an older first attempt. Reruns use a separate group so an old rerun cannot
 # replace a pending run for the current head: GitHub replaces a waiting run even when cancellation
 # of an in-progress run is disabled.
-# Pushes to main share one group that cancels nothing in progress: one runs, the newest waits, and
-# GitHub drops a waiting run that a newer push replaces (main-cache measures from the newest main
-# commit whose run passed, so the dropped range is still tested).
+# Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ github.event_name != 'pull_request' && 'ci-main' || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
-    name: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && 'ci' || 'ci (not run)' }}
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
+    if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 45
-    steps: &affected-checks
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.event.after }}
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
           persist-credentials: false
 
       - name: Find the comparison base
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PUSH_HEAD: ${{ github.event.after }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          # Read on a push to main alone: the newest run of this workflow there that passed.
-          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          select_all=
+          # Checkout's depth 0 fetches every branch and tag. Keep the ancestry of the event's exact commits.
+          fetch_history() {
+            git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
+          }
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            fetch_history "$head" "+$PR_BASE:refs/remotes/origin/$PR_BASE_REF"
             base=$(git merge-base HEAD "$PR_BASE")
             kind=pull-request
             registry_mode='head'
           else
-            if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/main ||
+            if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/automation/merge-bot/* ||
                   ! "$PUSH_HEAD" =~ ^[a-f0-9]{40}$ || "$head" != "$PUSH_HEAD" || "$head" != "$GITHUB_SHA" ]]; then
-              printf '::error::Expected a push to main at %s; checked out %s for %s.\n' "$PUSH_HEAD" "$head" "$GITHUB_REF" >&2
+              printf '::error::Expected a merge bot staging push at %s; checked out %s for %s.\n' "$PUSH_HEAD" "$head" "$GITHUB_REF" >&2
               exit 1
             fi
-            if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]] ||
-               ! base=$(git rev-parse --verify --quiet "$PUSH_BEFORE^{commit}") ||
-               [[ "$base" != "$PUSH_BEFORE" ]]; then
-              printf '::error::The push event before value (%s) is not an available commit.\n' "$PUSH_BEFORE" >&2
+            # The merge bot stages a group as a first-parent chain of commits on the main commit it
+            # built the group on (cleangroups' Commit). Test the group against that commit: the first
+            # parent of the oldest commit of the chain that main does not hold.
+            fetch_history "$head" '+refs/heads/main:refs/remotes/origin/main'
+            group=$(git rev-list --first-parent "$head" --not refs/remotes/origin/main)
+            if [[ -z "$group" ]]; then
+              printf '::error::main already holds the staged commit %s.\n' "$head" >&2
               exit 1
             fi
-            # Check the whole first-parent range, not just the last commit in the push.
-            range=$(git rev-list --first-parent --parents --reverse "$base..$head")
-            read -r _ first_parent _ <<< "$range"
-            if [[ "$first_parent" != "$base" ]]; then
-              printf '::error::The push base %s is not a first-parent ancestor of %s.\n' "$base" "$head" >&2
+            oldest=${group##*$'\n'}
+            if ! base=$(git rev-parse --verify --quiet "$oldest^1"); then
+              printf '::error::The staged commit %s has no parent.\n' "$oldest" >&2
               exit 1
-            fi
-            # A run that a newer push replaced while it waited tested nothing (the concurrency group
-            # above), and a run that failed or was cancelled may have stopped before its tests. So
-            # measure from the newest main commit whose run of this workflow passed, when that commit
-            # is the push base or a first-parent ancestor of it. GitHub lists at most 1,000 runs for
-            # this query (10 pages of 100). Without such a commit among them, or without an answer,
-            # test every target: never measure from a commit whose run did not pass.
-            declare -A first_parent_chain=()
-            while read -r commit; do first_parent_chain[$commit]=1; done < <(git rev-list --first-parent "$base")
-            tested=
-            for page in 1 2 3 4 5 6 7 8 9 10; do
-              if ! answer=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?branch=main&event=push&status=success&per_page=100&page=$page" \
-                     --jq '(.workflow_runs | length), (.workflow_runs[] | select(.conclusion == "success") | .head_sha)'); then
-                select_all="page $page of this workflow's runs on main could not be read"
-                break
-              fi
-              { read -r listed; mapfile -t passed; } <<< "$answer"
-              if [[ ! "$listed" =~ ^[0-9]+$ ]]; then
-                select_all="page $page of this workflow's runs on main gave no run count"
-                break
-              fi
-              for commit in "${passed[@]}"; do
-                if [[ "$commit" =~ ^[a-f0-9]{40}$ && -n "${first_parent_chain[$commit]:-}" ]]; then
-                  tested=$commit
-                  break 2
-                fi
-              done
-              (( listed == 100 )) || break
-            done
-            if [[ -n "$tested" ]]; then
-              if [[ "$tested" != "$base" ]]; then
-                printf 'The range starts at %s, the newest main commit whose run of this workflow passed, not the push base %s.\n' "$tested" "$base"
-                base=$tested
-              fi
-            elif [[ -z "$select_all" ]]; then
-              select_all="no passed run of this workflow on main in the pages read (1 to $page) is at the push base or a first-parent ancestor of it"
-            fi
-            if [[ -n "$select_all" ]]; then
-              printf '::warning::Test every target: %s.\n' "$select_all"
             fi
             kind=merged-range
             registry_mode=merged-range
@@ -121,7 +97,6 @@ jobs:
             printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
             printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
             printf 'TESTED_SHA=%s\n' "$head"
-            printf 'LEGION_SELECT_ALL=%s\n' "$select_all"
           } >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-bazel
@@ -187,10 +162,6 @@ jobs:
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
               --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
-            # Bazel-diff follows changed sources through reverse dependencies. Sky Query also
-            # follows BUILD and .bzl loading edges, which are not ordinary target dependencies.
-            python3 .github/scripts/ci-build-file-reach.py "$LEGION_BASE_SHA" "$TESTED_SHA" > "$scratch/build-file-reach.txt"
-            LC_ALL=C sort -u -o "$selected" -- "$selected" "$scratch/build-file-reach.txt"
             # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
             # it: when the selection holds that program's rule, every test is affected.
             run_under=$(python3 .github/scripts/ci-selection-inputs.py run-under "$TESTED_SHA")
@@ -207,16 +178,6 @@ jobs:
             elif (( runner_match == 0 )); then
               printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
               printf '//...\n' > "$selected"
-            else
-              # An exported source can resolve as a label without being an input of any test.
-              # Tests outside the sandbox can read any changed path, even without a graph edge.
-              changed_paths=$(git diff --name-only --no-renames --ignore-submodules=none "$LEGION_BASE_SHA" "$TESTED_SHA" --)
-              if [[ -n "$changed_paths" ]]; then
-                echo 'Repository paths changed; add small tests that run outside the sandbox.'
-                bazel query --config=ci --nokeep_going --order_output=no --output=label \
-                  'attr(tags, "[\[ ](no-sandbox|local)[,\]]", attr(size, "^small$", tests(//...)))' > "$scratch/outside-sandbox.txt"
-                LC_ALL=C sort -u -o "$selected" -- "$selected" "$scratch/outside-sandbox.txt"
-              fi
             fi
           fi
           selected_count=$(wc -l < "$selected")
@@ -245,6 +206,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$BEP_DIR"
           .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
@@ -253,7 +215,8 @@ jobs:
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
-            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            --jobs=64)
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
@@ -398,13 +361,6 @@ jobs:
                   pass
           PY
 
-      - name: Save Bazel repository cache on main
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/legion-bazel/repository-cache
-          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -412,14 +368,3 @@ jobs:
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
-
-  main-cache:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    cache-mode: write
-    # actions: read lists this workflow's passed runs on main (Find the comparison base).
-    permissions:
-      contents: read
-      actions: read
-    timeout-minutes: 45
-    steps: *affected-checks

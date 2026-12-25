@@ -279,7 +279,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 	return conn, nil
 }
 
-const LeasePoolSize = 48
+const LeasePoolSize = 50
 
 func (p *Pool) Leases() (*LeaseCallers, error) {
 	p.mu.Lock()

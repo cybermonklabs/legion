@@ -30,9 +30,9 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	if _, err := embedqueue.ReserveLeases(&holds); err != nil {
 		t.Fatal(err)
 	}
-	if added := len(holds.Reserved()); store.LeasePoolSize != 44+added || store.ConnectionsPerProcess != 136+added {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want %d and %d (44 and 136 with the %d callers of search upkeep's and the embedding queue's holds: %s): the cancel's worker takes no lease",
-			store.LeasePoolSize, store.ConnectionsPerProcess, 44+added, 136+added, added, strings.Join(holds.Reserved(), ", "))
+	if added := len(holds.Reserved()); store.LeasePoolSize != 46+added || store.ConnectionsPerProcess != 138+added {
+		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want %d and %d (46 and 138 with the %d callers of search upkeep's and the embedding queue's holds: %s): the cancel's worker takes no lease",
+			store.LeasePoolSize, store.ConnectionsPerProcess, 46+added, 138+added, added, strings.Join(holds.Reserved(), ", "))
 	}
 	for _, name := range groupCancelProcesses {
 		run.requireStarted(t, name)

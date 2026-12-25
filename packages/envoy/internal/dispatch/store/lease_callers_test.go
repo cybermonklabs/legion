@@ -21,8 +21,8 @@ func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []strin
 
 func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 	t.Parallel()
-	if LeasePoolSize != 48 || ConnectionsPerProcess != 140 {
-		t.Fatalf("lease pool and per-process ceiling = %d and %d, want 48 and 140", LeasePoolSize, ConnectionsPerProcess)
+	if LeasePoolSize != 50 || ConnectionsPerProcess != 142 {
+		t.Fatalf("lease pool and per-process ceiling = %d and %d, want 50 and 142", LeasePoolSize, ConnectionsPerProcess)
 	}
 	database := openTestStore(t)
 
