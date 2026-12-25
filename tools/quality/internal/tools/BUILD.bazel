@@ -108,6 +108,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/testexec",
+        "//packages/envoy/testwait",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
         "//tools/quality/internal/run",
@@ -128,9 +129,15 @@ go_test(
 [
     go_test_part(
         name = name,
+        size = "medium",
         of = "tools_test",
         args = ["-test.run=" + anchored(tests)],
+        deadline = 240,
         shared = True,
+        tags = [
+            "block-network",
+            "exclusive",
+        ],
         tools = [
             "bun",
             "tar",
