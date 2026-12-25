@@ -3066,6 +3066,24 @@ describe("a broker token Dispatch says is not live", () => {
     expect(refusedKeys).toEqual([refusedKeys[0], refusedKeys[0], refusedKeys[0]]);
   });
 
+  test("a write whose dead token is answered after its last-ask moment is not sent again", async () => {
+    const { state, writeRetry } = fakeClock();
+    const sent = fakeFetch([notLive(), jsonResponse({ id: "message-1" }, 201)]);
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await sent.fetchImpl(input, init);
+      state.at = writeRetry.inFlightWithinMs + 1;
+      return answer;
+    }) as typeof fetch;
+    const traded = brokered(["dead", "fresh"]);
+
+    await expect(
+      new DispatchClient("http://dispatch.test", traded.credential, fetchImpl, {
+        writeRetry,
+      }).message("DSP-1", { body: "Shipped.", actor })
+    ).rejects.toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
+    expect(presented(sent.requests)).toEqual(["DPoP dead"]);
+  });
+
   test("a read that meets a dead token and an overload tells the credential once", async () => {
     const { state, writeRetry } = fakeClock();
     const issue = { key: "DSP-1", title: "Issue" };

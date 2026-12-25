@@ -1,0 +1,6 @@
+{
+  "basis": "Updates and inserts on graph_nodes and inserts on graph_tuples record the change-request block schema. Attribute and attribute_of insert triggers write backlink_pending. Foreign keys that reference graph_nodes may check their source tables.",
+  "mode": "transactional",
+  "allowed": ["ask_followers", "asks", "block_refs", "comments", "document_blocks"],
+  "required": ["backlink_pending", "graph_nodes", "graph_tuples"]
+}

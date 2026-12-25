@@ -18,7 +18,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { myAsksKey } from "../../api/queries";
+import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -51,6 +51,7 @@ import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import {
   installInboxApiMocks,
+  installInboxIssueAskReads,
   issueAsk,
   mockAskReads,
   mockCommentThreadReads,
@@ -66,6 +67,7 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
+installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
@@ -159,6 +161,7 @@ function seedDocument(
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
     client.setQueryData(["asks", artifact.issue_key], []);
+    client.setQueryData(issueDocumentAsksQuery(artifact.issue_key, artifact.id).queryKey, []);
   }
   for (const [number, markdown] of Object.entries(versions)) {
     client.setQueryData(
@@ -2530,7 +2533,10 @@ test("a thread's subject line reads as deleted for a deleted root and marks an e
   }
 });
 
-test("an issue message conversation reads the issue's messages", async () => {
+test("an issue message conversation reads only its own conversation", async () => {
+  const getMessage = spyOn(api, "getMessage").mockRejectedValue(
+    new ApiError(404, { error: "no message seeded" })
+  );
   const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
   const { view } = renderThread(
     threadRow({
@@ -2543,10 +2549,17 @@ test("an issue message conversation reads the issue's messages", async () => {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
     await waitFor(() =>
-      expect(listIssueMessages.mock.calls.map(([key]) => key)).toContain("CORE-1")
+      expect(getMessage).toHaveBeenCalledWith(
+        "CORE-1",
+        "message-1",
+        undefined,
+        expect.any(AbortSignal)
+      )
     );
+    expect(listIssueMessages).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getMessage.mockRestore();
     listIssueMessages.mockRestore();
   }
 });

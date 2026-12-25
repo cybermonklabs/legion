@@ -52,22 +52,24 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
-// for the records a daemon writes of an issue, its step records, its plans, its role holders and
-// the step_session of its own project's handoffs (api's
+// for the records a daemon writes of an issue, its step records, its plans, its attestation
+// records, its role holders and the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
-// broker token's alone. A person-scoped broker token holds ScopePerson alone
-// (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
-// ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
-// sign-in's token holds the ones of ScopePerson, ScopeP0, ScopeSettings and ScopeIssueCreate
-// its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
-// check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
-// is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
-// one string.
+// broker token's alone. A broker token that names a person under the project scope person holds
+// ScopePerson alone (brokerPersonScopes), except a confirmed box sign-in and the approve-only
+// token, which hold ScopePerson and ScopeApprove (brokerSignInApproveScopes and
+// brokerApproveOnlyScopes), and a Dispatch sign-in's token, which holds the ones of ScopePerson,
+// ScopeP0, ScopeSettings and ScopeIssueCreate its person approved. The token of a machine nobody
+// has signed in on names a service and no person under that project scope and holds no scope.
+// None of them holds this scope. DISPATCH_SCOPES in @legion/contracts and the check on
+// agent_tokens.scopes do not name it either, so no personal token can hold it. The word is the
+// broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are one
+// string.
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
@@ -148,6 +150,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
@@ -1935,7 +1938,9 @@ type CheckCI struct {
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
 // result, the issue it was recorded on (Issue, which is the check's issue only when the result
-// was recorded there) and the check it proves.
+// was recorded there) and the check it proves. RequestID, AttemptID and Ran are the result's own
+// (displaymodel.CheckResult), each left out where the result has none, so a result an older
+// client recorded carries the payload of the release before.
 type CheckResultEventPayload struct {
 	ResultID        string `json:"result_id"`
 	Issue           string `json:"issue"`
@@ -1947,6 +1952,9 @@ type CheckResultEventPayload struct {
 	Verdict         string `json:"verdict"`
 	Role            string `json:"role"`
 	CommitSHA       string `json:"commit_sha"`
+	RequestID       string `json:"request_id,omitempty"`
+	AttemptID       string `json:"attempt_id,omitempty"`
+	Ran             *bool  `json:"ran,omitempty"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's
@@ -3393,10 +3401,10 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 // for each role topic one of them owes, that topic and the earliest such event, with its id and
 // publish_error, the comment's comment.created event's id being $1. Its rows are the earlier
 // events MentionCopyHolderSQL cannot judge: each holds a copy bound for the role's holder, and
-// only the caller can read who that is now (copyrule.Holder's holds, which the API's send and the
-// outbox's fallback pass each give it). It reads the same owner's unpublished events as
-// MentionCopyHolderSQL, through events_outbox_owner, and answers no row - the usual case - when
-// none of them owes a role route.
+// only the caller can read who that is now (copyrule.Holder's holds, which the relay's lane of
+// delivery intents and the outbox's fallback pass each give it). It reads the same owner's
+// unpublished events as MentionCopyHolderSQL, through events_outbox_owner, and answers no row -
+// the usual case - when none of them owes a role route.
 const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k.id, k.publish_error
 		from events c
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
@@ -3802,6 +3810,34 @@ const (
 	PriorityDeleted = "deleted"
 )
 
+const ControllerFeedEventType = "controller.feed"
+
+var ControllerFeedActor = Actor{Kind: "system", ID: "controller-feed"}
+
+// ControllerFeedEventPayload records the destination and evidence before the issue graph can move.
+type ControllerFeedEventPayload struct {
+	Project string                 `json:"project"`
+	Write   ControllerFeedWrite    `json:"write"`
+	Changes []ControllerFeedChange `json:"changes"`
+	Text    string                 `json:"text"`
+}
+
+type ControllerFeedWrite struct {
+	EventType string `json:"event_type"`
+	EventID   int64  `json:"event_id"`
+	Actor     Actor  `json:"actor"`
+}
+
+type ControllerFeedChange struct {
+	Kind     string  `json:"kind"`
+	Issue    string  `json:"issue,omitempty"`
+	Title    string  `json:"title,omitempty"`
+	Priority string  `json:"priority,omitempty"`
+	Field    string  `json:"field,omitempty"`
+	Before   *string `json:"before,omitempty"`
+	After    *string `json:"after,omitempty"`
+}
+
 // UserThreadStateEventPayload is `user_thread_state.updated`: one viewer's read of the Inbox's
 // threads moved. It names the viewer so their other open tabs and devices drop the row, and the
 // thread when one thread's read mark moved (PUT /api/v1/me/threads/{id}/read, or a thread mark's
@@ -4006,10 +4042,11 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
-// none says so with an empty list rather than none, so a reader tells it from a build of an
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload) and
+// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload). A build that
+// adds none says so with an empty list rather than none, so a reader tells it from a build of an
 // earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for"}
+var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for

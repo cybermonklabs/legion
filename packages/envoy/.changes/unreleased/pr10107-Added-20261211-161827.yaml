@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Dispatch adds graph transaction identities, ordered document gates and node heads, and the
+  side tables needed for later commit-position publication. The inert close checks the seal,
+  top-level identity and migration effect record without publishing positions, links or head
+  revisions. Each migration is limited independently to 1,000 actual tuple inserts and 1,000
+  distinct held heads, measured from immutable starting counts on its identity. Clearing
+  notes cannot reset a budget. Changed identities, inconsistent notes or held lists, and
+  unavailable counting are refused before commit. Existing graph writers and process
+  advertisements remain at protocol 0, with NULL floors and no migration accounting.
+  Graph-writing migrations use the open, append and seal protocol, checked by a graph-specific
+  static CI reader and real-runner lock observations. There is no pre-deploy migration census
+  or companion file. A migration versioned below the protocol foundation that writes no graph
+  or protocol table needs no receipt and no matrix row; one that writes either takes a version
+  after the foundation. Row security, policies, indexes, columns of a built-in type with no or a
+  constant default, and triggers of trigger functions the same file defines that write no graph
+  data (a BEFORE trigger's only when it keeps every row) are schema on the graph data tables,
+  not graph writes. A migration may grant USAGE on schema public.
+time: 2026-12-11T16:18:27Z
+custom:
+    Issue: pr10107

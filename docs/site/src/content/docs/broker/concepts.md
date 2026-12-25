@@ -1147,6 +1147,14 @@ profile of a secret a group owns is the group's ([A group's secret](#a-groups-se
 tier, a `maxGrant` of an hour at most, and `requesters` that name the owner once.
 A withhold covers every profile of the withheld name's source, and the source's own name, in both directions, on every live or dormant enrollment of the session: once a session's operator has withheld a source or any profile of it, the session asks for each of them as for a human-tier secret, and every grant it got one of them on without asking ends with the revoked one.
 So a revoke of a read profile's grant withholds its write sibling too.
+A login alias, `{"name": "OWNER_SLACK_LOGIN", "source": "SLACK_LOGIN", "loginAlias": true}`, gives a
+person's own `slack-login` or `google-login` secret a second name. The alias takes its source's
+value, owner, tier, `requesters` and `max-grant`, so a session gets the same answer under both
+names, and the source stays served by its own name. The profiles file is refused when an alias
+names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or
+`allow`, an empty or `null` value included. The alias is refused `profile-block-mismatch` when its
+source is of another type, no person owns it, it carries a `proxy` or `proxy-narrowed` tag, or
+another profile holds the source's name or is served in its place.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
@@ -1441,8 +1449,18 @@ roster drops the person the pod acts for nobody until the roster lists them agai
 named for the pod's UID, `pod/<UID>`, never for its name, which whoever creates the pod chooses: no
 other pod, of any person, holds that session, though every person's pod of the namespace runs as
 one account. Its grants are bound to the UID, so a replacement pod is a new session and asks the
-person again for each human-tier secret. A token of another cluster, or one bound to no pod, is no
-person's.
+person again for each human-tier secret. The exception is a pod whose cluster proves the session it
+runs: in a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, a pod created after that namespace's
+cutoff, whose one controller is a live Sandbox on which the session watch recorded an Oh My Pi
+session id (`agent-session/recorded-omp-session`), enrolls under that session id, and its grants
+follow its person, as the person's own session's grants do. So a session the person moved from a
+dev box into a pod, and a replacement pod of the same Sandbox, take the live grants the session
+holds, with no second approval. The pod states no session itself. The broker reads the record when
+the pod enrolls, waits for the cluster where it cannot read the Sandbox (`503 CLUSTER_UNAVAILABLE`),
+and never renames an enrollment, so a pod that enrolled before the watch recorded its Sandbox keeps
+its `pod/<UID>` name until a new enrollment of it is made. A dev box session naming that session
+takes nothing from a pod of it whose enrollment is still live. A token of another cluster, or one
+bound to no pod, is no person's.
 
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
@@ -1718,7 +1736,9 @@ The broker evaluates every name
   airlock, echoing `github_app`; a read-only body gets each of that broker's read set — `actions`,
   `checks`, `contents`, `metadata`, `pull_requests` and `statuses` — at read where the profile
   holds it, and none it does not. `BROKER_GITHUB_APP_FIELD_SECRETS` names the stored secrets this
-  may hand over at all, and a body for any other is refused.
+  may hand over at all, and a body for any other is refused; a secret tagged
+  `proxy-narrowed=true` is refused even where the list names it, at the request and at each
+  release of a grant made from the field.
   Such a grant releases only through that field, with the same `read_only`, and no `--target`
   grant is released through it. With `BROKER_GITHUB_APP_FIELD=off`, for a requester the list does
   not name, and for a body it cannot serve, the field is refused `400 GITHUB_APP_FIELD_REMOVED` on
@@ -2009,7 +2029,8 @@ The session name, with the principal beside it, is what decides which enrollment
 The principal is what the enrolling box proved, never anything its launcher states: the person, for
 a box of theirs and for their sign-in on a machine; the fleet's Google account, for a machine's own
 session; for a pod, the service account its projected token proved, paired with the account the
-token login that enrolled it proved
+token login that enrolled it proved; for a person's pod, that account, its pod's UID and its person,
+or its person alone where its cluster proves the session it runs
 (`packages/envoy/internal/cipher/enroll/enroll.go`, `carryPrincipal`).
 A pod's grants follow that pair because the pods of several daemons can run as one account, and each
 daemon logs in as an account of its own: a pod one daemon enrolled under another daemon's session
@@ -2018,8 +2039,10 @@ carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
 under its service account alone. A listed pod's own token exchange claims the name under that same
-account; a person's pod's claims it under its person, and the two never meet, because its
-enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
+account; a person's pod's claims it under its person. A person's pod named for its UID never meets
+that claim, because its `pod/<UID>` name is one the exchange refuses a trade; a person's pod whose
+cluster proves the session it runs holds that session's name under its person, the principal its
+own trades claim the name under.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
@@ -2038,11 +2061,17 @@ one it came from.
 
 Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
-paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
-session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
+paired with the enrolling pod's (below), a Dispatch sign-in of the enrolling person
+(`consented:<login>:<credential>`, which the person's own principal takes), or a
+`BROKER_SESSION_HANDOVERS` entry hands it to the enrolling person (below). The enrollment is
+refused `SESSION_HELD`, naming the session and the holder's kind alone (another person, a person's
+Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
+Actions workflow, or the configuration), and writes nothing (`enroll.go`, `bindSessionName`). Its
+`broker: answer refused` line names the holder for the operator.
 A token exchange under that name is also refused, unless its entry fixes the name, an account
-pair or declared handover admits it, it proves the key the holder enrolled under the name, or it
-is a person's sign-in admitted under its machine account's name (below).
+pair or declared handover admits it, it proves the key the holder enrolled under the name, the
+trading person's own principal takes it from their own Dispatch sign-in, or it is a person's
+sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 The refusal of a token exchange names the holder by its kind alone (the configuration, another
@@ -2120,13 +2149,15 @@ enrollment, or `broker: the token exchange took a session name from the account 
 own`, naming the session, `from` and `to`.
 
 `BROKER_SESSION_HANDOVERS` declares a narrower, one-way transfer of one retained name from an
-exact holder to a pod account's principal, through one registrar
+exact holder to a pod account's principal, through one registrar, or to a person, through none
 ([Operate](/legion/broker/operate/#what-to-run)).
-The exchange first proves the pod's existing registration and key, then matches the destination,
-registrar and exact holder read under the name's row lock.
+For a pod account, the exchange first proves the pod's existing registration and key, then matches
+the destination, registrar and exact holder read under the name's row lock. For a person, any claim
+by exactly that person, an enrollment or a token trade, matches the exact holder the same way.
 It takes no fixed or reserved name and changes the name claim alone, not grants, requests, logins
 or withheld names.
-The declaration gives no enrollment consent and does not widen the grant adoption rules above.
+The declaration gives an enrollment consent only when it names the enrolling person, and does not
+widen the grant adoption rules above.
 A later pod of the same account trades normally after its own registration, and removing the
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
@@ -2542,17 +2573,18 @@ the list holds (`github-app-by-name`), and a profile named as one of a GitHub Ap
 [access words](#github-app-access-words) (`name-is-access-word`, which the name alone decides, so
 the check refuses it without the list too); the load refuses these two for the profile's name
 before it reads the profile's source, so the check reports one of them alone for that profile,
-whatever its source and kind. It refuses the name, namespace and word rules of the load the same
-way, in the load's words: a secret in another person's namespace (`namespace-owner-mismatch`), or
-a secret of no person's (`shared`, a service or a `group:`) in a namespace the file does not
+whatever its source and kind. It refuses the owner, name, namespace and word rules of the load the
+same way, in the load's words: a secret with no `owner` tag (`owner-tag-missing`), a secret in
+another person's namespace (`namespace-owner-mismatch`), or a secret of no person's (`shared`, a
+service or a `group:`) in a namespace the file does not
 declare (`namespace-undeclared`), a secret named as an access word (`name-is-access-word`), a
 dotted secret whose first label is not the kind its `proxy` tag names (`name-kind-mismatch`), and
 a profile in a namespace its source's owner does not hold (`namespace-owner-mismatch` or
 `namespace-undeclared`), for which it reports no fault of the profile's blocks or its proxy, and,
 for a profile the narrowed rule refuses too, that rule's fault first and this one after it, where
-the load names the narrowed rule alone. It reads a secret's owner from
-its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a service, which
-it cannot list, and takes no namespace rule for a secret with no `owner` tag. So a run with
+the load names the narrowed rule alone. It reads a secret's owner from its `owner` tag through the
+load's own reader, and reads an owner that is neither a person, `shared` nor a group as a service,
+which it cannot list. So a run with
 `--against` of a change that removes a namespace, while a secret of a non-person owner still
 stands in it, exits 1 and names that secret. It exits 1 when a name behind the proxy under the old
 file is behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without the list, a
@@ -2635,7 +2667,8 @@ inherited values of those variables and of each granted name. For a run naming a
 reads the broker's declared kinds from `GET /v1/settings` before asking for anything and refuses
 forms it cannot carry out (exit 2).
 
-The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password.
+The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password, or
+at the airlock's TLS port where `CIPHER_AIRLOCK_TLS_URL` names it (below).
 It appends `GIT_CONFIG_*` pairs after inherited pairs, giving git the run's proxy for bound hosts
 with `proxyAuthMethod` `basic`, so git sends the proxy password on its first `CONNECT` rather than
 probing without it, and, for a GitHub grant, a credential helper, without writing git config. The
@@ -2659,11 +2692,12 @@ direct. The environment it reads is the one the command will have, released valu
 included. A trust file or `WGETRC` named
 by a relative path is resolved from the directory the command starts in, and a line on stderr
 names that variable. Each trust a grant's commands name
-gets a directory of its own, named for the grant and a keyed hash of the bundle and wgetrc it
-holds, so a later command of the same grant never gets an earlier command's bundle; the key is a
-random file in the same private directory, so the name, which the command's variables carry,
-lets nobody test a guess of a password the wgetrc holds. A grant keeps one such directory per
-trust its commands named until it ends. It writes neither file and sets no trust variable, so
+gets a directory of its own, named for the grant and a keyed hash of the bundle, wgetrc and, on
+the TLS port, the curlrc's form and the airlock's roots it holds, so a later command of the same
+grant never gets an earlier command's bundle; the key is a random file in the same private
+directory, so the name, which the command's variables carry, lets nobody test a guess of a
+password the wgetrc holds. A grant keeps one such directory per trust its commands named until it
+ends. Outside the TLS port, it writes none of these files and sets no trust variable, so
 the command keeps the trust it has, only where all of these hold: the machine's own system trust
 bundle, read with no variable (`/etc/ssl/certs/ca-certificates.crt` on Debian), trusts every
 root the release carries; the command's environment carries the nine settings that make each
@@ -2687,6 +2721,58 @@ Azure exchange's refusal — writes each run the transport quotes as
 a fixed phrase in place of the names, so a service that sent the value back there does not hand it
 on.
 
+An Agent Substrate actor reaches the proxy on a second port that takes proxy requests inside TLS
+(`BROKER_AIRLOCK_TLS_LISTEN_ADDR`), because its egress gateway passes our services only as TLS with
+a matching server name. That port serves the same grants, with one difference: it carries only
+bound hosts, and only as tunnels. A `CONNECT` to a host no grant of the enrollment binds, and every
+plain-HTTP request, is refused 403 before anything is dialled, so the actor's egress policy stays
+its only allowlist. The code is `HOST_NOT_BOUND`, except that a minted capability's request, tunnel
+or plain, to any host and port other than the host and port its grant binds is refused
+`403 MINTED_GRANT_HOST_ONLY` first, as on the ordinary port: a plain request to the grant's own host
+on port 80 gets that code, and on port 443 gets `HOST_NOT_BOUND`. A client reaches that port
+directly, as a proxy it speaks TLS to. The actor's first process sets `CIPHER_AIRLOCK_TLS_URL` to
+the port's origin, `https://HOST` or `https://HOST:PORT`, where `HOST` is a DNS name. For a command
+released behind the airlock, `agent-secrets` then puts that origin, with the grant's proxy
+password, in `HTTPS_PROXY`, `https_proxy` and git's proxy pairs in place of the release's proxy
+URL. It leaves `HTTP_PROXY` as the command has it, since the port refuses plain HTTP. Any other
+value (another scheme, a user, a path, a query, an IP address, port 0) refuses the release before
+the command starts, with exit 2 (`agent-secrets result-grant` exits 1), and the run never falls
+back to the release's URL; a release of values alone runs as before. The port's certificate is
+signed by the airlock's authority, a root the release carries. The run writes those roots, and
+nothing else, into a file of the grant's directory, and makes an empty directory beside it. curl
+trusts the port by the release's airlock roots alone: the run sets `CURL_HOME` to the grant's
+directory, whose `.curlrc` holds two lines and nothing else, naming that file as `proxy-cacert` and
+the empty directory as `proxy-capath` (so curl reads neither its built-in CA directory,
+`/etc/ssl/certs` on Debian, nor a `capath` for the proxy). curl reads one default curlrc, the first
+it finds, and `CURL_HOME`'s comes first, so curl reads no curlrc of the command's own (under its
+`CURL_HOME`, `XDG_CONFIG_HOME` or `HOME`) on the TLS port, and no line of it can change the port's
+trust. Were curl to read it, a line it refuses, such as an option it does not know, would stop the
+file there and curl would still send the request with what it read before, so a `proxy-capath`,
+`proxy-cacert` or `proxy-insecure` ahead of that line would decide the port's trust. An
+option on curl's own command line, such as `-K <file>`, `--proxy-cacert` or `--proxy-insecure`,
+still applies: it is the command's own choice. git 2.47 has a proxy CA file setting and no proxy CA
+directory setting, and libcurl reads no variable for one: the run sets `GIT_PROXY_SSL_CAINFO` to
+the roots file, so git trusts the port by the release's roots and by libcurl's built-in CA
+directory, the machine's roots (`/etc/ssl/certs` on Debian). A Go program cannot be given a split
+either: `net/http` verifies the proxy and the origin with one root set
+(`Transport.TLSClientConfig`, cloned for each TLS session), the file `SSL_CERT_FILE` names and the
+CA directories (`/etc/ssl/certs` and `/etc/pki/tls/certs`, or `SSL_CERT_DIR`), so a Go program
+trusts the port by the release's roots, by the bundle's other roots and by those directories. For
+git and Go a wrong signer would need a certificate for the port's name from one of those roots. The
+upstream trust of all three (`CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`) is the bundle, as
+on the ordinary port, so a root the command names in a trust file verifies an origin, and verifies
+the port for Go alone. A release that would fill either variable is refused, as one that would fill
+a bundle variable is. On the TLS port the run writes these files even where the command's own
+trust settings already hold every root, since the port's trust needs a file of the release's roots
+alone. `curl -q` reads no `.curlrc`, so it does not trust the port.
+Through the port, a command reaches only grant-bound hosts, and only over HTTPS: any other host is
+refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request outside
+its grant's host and port), such as `pip install` from a package index, `git clone` from a host no
+grant binds, and every `http://` URL. Through the ordinary port the same command tunnels to any
+public host, so a command moved to an actor loses that reach.
+A client that cannot use a TLS proxy, such as Python's `urllib` or GNU Wget, cannot reach the
+airlock from an actor.
+
 The proxy reads the grant behind the password on every connection, and the name's kind and
 profile decide each request (`packages/envoy/internal/cipher/proxy`). A command can hold
 placeholders of several grants of its session at once: one `agent-secrets` run nested in another,
@@ -2702,21 +2788,26 @@ order, that binds the host and whose placeholder the request carries. A placehol
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
 `github-installations` name holds one placeholder per installation account granted. On GitHub
 hosts, a request carrying one of those placeholders can use another installation of **the same
-bound App**, never a different App or a stored token. The proxy reads the account from the
-repository header (`Cipher-Repository`, removed before forwarding), REST path, GraphQL document
-and its used variables, or search qualifiers. It reads GraphQL bodies once, up to 1 MiB. It
-resolves numeric repository IDs and repository-scoped GraphQL node IDs using only the bound App's
-granted installation tokens. A successful ID lookup is cached for the token that read it, for
-up to one hour. A legacy repository node ID can name its repository; legacy issue and pull
-request IDs do not contain one.
+bound App**, never a different App or a stored token. The proxy binds a REST call to an
+account by its path, its repository header (`Cipher-Repository`, removed before forwarding) or
+its search qualifiers, and by no GraphQL that its body holds; an Event Streams create by its
+body's `resource_url`, as the Event Streams paragraph below says; and a call to `/graphql` by
+its repository header and by its document and the variables that document uses. It reads a
+`/graphql` body once, up to 1 MiB. It resolves numeric repository IDs and repository-scoped
+GraphQL node IDs using only the bound App's granted installation tokens. A successful ID lookup
+is cached for the token that read it, for up to one hour. A legacy repository node ID can name
+its repository; legacy issue and pull request IDs do not contain one.
 
 The proxy refuses missing account context or more than eight repository IDs
 (`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the
 App's installations cannot read (`400 GITHUB_REPOSITORY_UNKNOWN`), and accounts with no slot in
-the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). A failed upstream lookup is not proof that a
-repository is unknown. Repository and permission limits still come from the authorized
-installation token and the profile's `allow` rows. The GitHub App operations API has its own
-caller bindings and repository restrictions; Airlock does not use it for repository requests.
+the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). Before it reads the account or looks up any ID, it
+refuses a request that its kind's or its profile's `allow` refuses (`403 REQUEST_NOT_ALLOWED`), so
+GitHub sees nothing of such a request, and it gets none of the codes above. A failed upstream
+lookup is not proof that a repository is unknown. Repository and permission limits still come
+from the authorized installation token and the profile's `allow` rows. The GitHub App operations
+API has its own caller bindings and repository restrictions; Airlock does not use it for
+repository requests.
 
 An Event Streams create (`POST /event-subscriptions`) records the repository of the pull
 request in `resource_url`, even when the request also supplies a repository hint.
@@ -2876,10 +2967,14 @@ swap, the escaped path and the raw query. So a grant's first `GET` of a URL send
 an answer to another grant stored, and a `304` replays a stored body only to the grant and the
 token that stored it. No GraphQL answer is stored
 ([GitHub conditional cache](/legion/broker/operate/#github-conditional-cache)). Each pod counts
-the calls it forwards to the GitHub API host in `broker_airlock_github_calls_total`, by the
+the calls it sends to the GitHub API host in `broker_airlock_github_calls_total`: each call it
+forwards, and each owner lookup it sends to forward one, which counts under the profile of that
+call. A lookup the owner cache answers sends nothing and counts nothing. The series counts by the
 installation whose token the call carried, as the value generation the proxy selected names it,
 by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` that GitHub
-answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour
+answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour. A
+lookup for a `GITHUB_READ` call is such a `GET`, so it can be a repeat, and a later `GET` of its
+URL by the grant is a repeat after it
 ([GitHub calls and repeats](/legion/broker/operate/#github-calls-and-repeats)). A label holds no
 credential, placeholder, grant id or URL.
 

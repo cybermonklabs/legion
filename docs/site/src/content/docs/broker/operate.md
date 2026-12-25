@@ -14,9 +14,9 @@ Secrets Manager or Google Cloud Secret Manager, and it starts nothing else.
 
 The broker ships as `envoy-broker` in `ghcr.io/cybermonklabs/legion/envoy:<commit>`. Run it with
 `--entrypoint envoy-broker`; the image's default entrypoint starts the Envoy listener.
-`.github/workflows/release.yaml` admits a tested `main` commit before calling
-`.github/workflows/release-envoy-listener.yaml` to publish and attest the image. A newer arrival
-can replace a pending release before it builds, so a commit on `main` may have no image tag.
+`.github/workflows/release.yaml` releases from a push to `main`.
+`.github/workflows/release-envoy-listener.yaml` publishes and attests the image.
+A newer push can replace a pending release before it builds, so a commit on `main` may have no image tag.
 Pin by digest and verify the Listener's attestation as [Running Dispatch](/legion/dispatch/running-dispatch/)
 shows. To build it yourself:
 
@@ -575,6 +575,8 @@ boots and still serves every other type. The policy loader reads the setting as 
 rule: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
 service among its `requesters`.
 
+Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token profiles that must call IAM as another service account. It takes whitespace-separated `PROFILE=account` entries. The profile must name a target in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from that target. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other profiles still use the broker's default Google credentials. The broker never returns the source token.
+
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated
 `<SECRET NAME>=<key version>` entries:
@@ -708,14 +710,18 @@ refused and takes no name. Moving a service's pods to another cluster while they
 needs no pair: they hold the same session names there.
 
 `BROKER_SESSION_HANDOVERS` declares a separate, one-way handover of one retained session name,
-not an account pair. It is a JSON list with one object per session and exactly four
-case-sensitive string fields:
+not an account pair. It is a JSON list with one object per session and these case-sensitive
+string fields:
 
 - `session`: the exact retained session name.
-- `from`: the exact principal that must hold the name, such as `person:ada@example.com`.
-- `to`: the destination pod account's principal, `account:system:serviceaccount:<namespace>:<name>`.
-- `registrar`: the registrar's ServiceAccount subject, `system:serviceaccount:<namespace>:<name>`,
-  without the `account:` prefix.
+- `from`: the exact principal that must hold the name, such as `person:ada@example.com` or
+  `google:example-box@example-project.iam.gserviceaccount.com`.
+- `to`: the destination: a pod account's principal,
+  `account:system:serviceaccount:<namespace>:<name>`, or a person, `person:<login>` with the
+  login lowercased.
+- `registrar`: for a pod account alone, the registrar's ServiceAccount subject,
+  `system:serviceaccount:<namespace>:<name>`, without the `account:` prefix. An entry to a person
+  names none.
 
 For example:
 
@@ -736,12 +742,36 @@ compares the holder read under the session name's row lock with `from`. Only tha
 can be replaced by the declaration, even if another claim committed while this one waited.
 A handover takes no fixed or reserved name, including a name beginning `legion-daemon:`.
 
+An entry to a person hands the name to any claim by exactly that principal: the person's
+enrollment through a machine login they approved, or their token trade, including a sign-in's
+trade through the machine that holds the name, which with no entry admits the person and keeps
+the name for the machine. It is the one way a
+person takes back a name that a machine's own identity, a pod's account or another holder
+keeps for 90 days, since no rule lets a person take a machine's name (a machine principal is a
+whole service account's). The holder read under the row lock must again be exactly `from`. For
+example, a session that ran in a box, which traded as its machine, and now runs on that box's host:
+
+```sh
+BROKER_SESSION_HANDOVERS='[
+  {
+    "session": "example-session",
+    "from": "google:dev-box@example-project.iam.gserviceaccount.com",
+    "to": "person:ada@example.com"
+  }
+]'
+```
+
+The enrollment's `403 SESSION_HELD` line, `broker: answer refused`, names the holder to put in
+`from`, and the token exchange's `invalid_grant` line names it too. A person takes a name their
+own Dispatch sign-in (`consented:<login>:<credential>`) holds with no entry.
+
 The broker refuses to start, naming `BROKER_SESSION_HANDOVERS`, on:
 
 - malformed JSON, trailing text, a value other than a JSON list, or an element other than an object.
 - an unknown, wrong-case or missing field, or a field whose value is not a string or is empty or blank.
-- a `to` outside the pod principal form above, or a `registrar` outside the ServiceAccount subject form.
-  Neither may name a namespace's `default` account.
+- a `to` outside the two forms above, a pod account's `to` with no `registrar` or a `registrar`
+  outside the ServiceAccount subject form, a person's `to` beside a `registrar`, or an entry from a
+  person to that same person. Neither `to` nor `registrar` may name a namespace's `default` account.
 - an invalid session name: it must be printable UTF-8, contain no whitespace, `*` or `>`, and fit in 200 bytes.
 - a session name that the exchange configuration fixes, or one beginning `legion-daemon:`.
 - two entries naming the same session.
@@ -752,8 +782,8 @@ whoever can change and deploy this setting can declare a handover of another pri
 The declaration is not the holder's consent.
 
 A handover changes the name claim alone. It moves no grants, pending requests, logins or
-withheld secret names. It is never enrollment consent, and an enrollment cannot use the
-declaration to take a name. It does not widen enrollment grant adoption
+withheld secret names. It is never enrollment consent: an enrollment takes a name by an entry to
+its own person alone, and by no entry to a pod account. It does not widen enrollment grant adoption
 ([Concepts](/legion/broker/concepts/#requests-and-grants)).
 
 After the swap, a later pod of the same account trades under the name normally after its own
@@ -1461,7 +1491,9 @@ agent. The deployment must grant:
 
 - the broker's own Google identity `roles/iam.serviceAccountTokenCreator` on that account;
 - that account, on the cluster, `create` on `tokenreviews.authentication.k8s.io`, which is
-  cluster-scoped, and `get` on `pods` in each roster namespace, and nothing else;
+  cluster-scoped, `get` on `pods` in each roster namespace, and `get` on
+  `sandboxes.agents.x-k8s.io` in each namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, and
+  nothing else;
 - that account whatever the cluster's provider needs before a Google account reaches the API
   server at all: on GKE, `container.clusters.get`, which `roles/container.clusterViewer` holds,
   for example.
@@ -1485,6 +1517,25 @@ and no other pod, of any person, can take that session. Its grants are bound to 
 replacement pod, a StatefulSet's included, is a new session and asks the person again for each
 human-tier secret, and the same pod enrolling again names the same session and takes its grants
 back. A session name the pod states is refused `403 POD_SELF_ENROLL_NO_SESSION`.
+
+In a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, the enrolment also reads the pod's
+controller Sandbox, as the token exchange does: a pod created after the namespace's cutoff, whose one
+controller is a live Sandbox of the UID the pod names, on which the session watch recorded an Oh My
+Pi session id in `agent-session/recorded-omp-session`, enrols under that session id, and its grants
+follow its person, as the person's own session's grants do. The watch writes a moved session's id
+on its Sandbox only after Dispatch consumed that session's own move reservation, and admission lets
+only the watch write it. So a session moved from the person's dev box into a pod takes the live
+grants the box session held, and a replacement pod of the same Sandbox takes the live grants of the
+pod before it, each with no second approval. A Sandbox the cluster does not answer for refuses the
+enrolment `503 CLUSTER_UNAVAILABLE`, as a pod read does, so an outage never enrols a recorded pod
+under `pod/<UID>`. The broker reads the record at the enrolment alone and never renames an
+enrollment: a pod that enrolled before the watch wrote the record keeps `pod/<UID>` until a new
+enrollment of it is made, after the earlier one has ended. A dev box or sign-in session that names
+the session takes nothing from a pod of it whose enrollment is still live: only another pod of the
+session does, and a box takes the pod's grants only once the pod's enrollment has ended. Another
+person's pod recorded under that session takes none of its grants, since its grants follow its own
+person, and while the first person holds the session's name its enrolment is refused
+`403 SESSION_HELD`.
 
 Each renewal must carry the pod's token and asks the cluster again, so a deleted pod's enrollment
 lapses one lease later at most. A cluster that does not answer refuses the login, the enrolment or
@@ -2114,7 +2165,13 @@ commas or spaces; unset, it names none and the field is answered for no secret. 
 outside the airlock: it hands over the minted token, not a placeholder, whatever kind the secret
 is behind. The broker this field comes from refused a narrowed release of a name its airlock
 held, so a deployment names the Apps that broker handed over raw and no others. Each entry is an
-agent-secret name, and the start is refused for anything else.
+agent-secret name, and the start is refused for anything else. A secret tagged
+`proxy-narrowed=true` is never handed over through the field, even where
+`BROKER_GITHUB_APP_FIELD_SECRETS` names it: the request is refused `400 GITHUB_APP_FIELD_REMOVED`,
+and so is each release of a grant made from the field while the secret carries the tag. The tag
+is read at each policy load and changes the profile's digest, so each release of a grant made from
+the field before the secret was tagged is refused `403 GRANT_NOT_LIVE` instead. Neither release
+hands anything over.
 
 **Who it is answered for.** `BROKER_GITHUB_APP_FIELD_REQUESTERS` names them: registered services
 and people, separated by commas or spaces, such as
@@ -2897,6 +2954,39 @@ gets one until the broker is rolled forward again.
   forge a record, so its access control is part of the broker's. Whoever can tag (or annotate) a
   secret under the namespace decides who gets it, so that write access is part of the broker's too.
 
+## The airlock's TLS port
+
+An Agent Substrate actor reaches the airlock's proxy through its egress gateway, which passes the
+broker only as TLS with a matching server name. For it, the broker binds a second proxy port that
+takes proxy requests inside TLS (TLS 1.2 or later, HTTP/1.1 only), beside the cleartext port that
+`BROKER_AIRLOCK_PROXY_URL` names, which stays as it is.
+
+| Setting | What it is |
+| --- | --- |
+| `BROKER_AIRLOCK_TLS_LISTEN_ADDR` | The TLS port's `host:port`. It may not share a port with the edge ([The edge](#the-edge-device-login-from-outside-the-private-network)). |
+| `BROKER_AIRLOCK_TLS_CERT_FILE` | The PEM certificate chain the port presents, for the name the actors' clients dial and verify. |
+| `BROKER_AIRLOCK_TLS_KEY_FILE` | The PEM private key of that certificate. |
+
+The three are set together or not at all, and only on a broker whose profiles file gives the
+airlock a proxy port; otherwise the boot is refused. A certificate or key that cannot be read
+refuses the boot too. The broker reads the pair once, at start, so it serves a renewed certificate
+only after a restart: renew it, then roll the pods, before the old one ends.
+
+The port serves the same grants as the cleartext port but carries only bound hosts, and only as
+tunnels: a `CONNECT` to a host no grant of the enrollment binds, and every plain-HTTP request, is
+refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host
+and port other than the ones its grant binds), before anything is dialled. So the actor's egress policy
+stays its only allowlist, and a client that proxies through this port reaches through it only
+grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)). An actor names the port to
+`agent-secrets` in `CIPHER_AIRLOCK_TLS_URL`: `https://`, the name the certificate carries, and the
+port. A command released behind the airlock then proxies through it directly. curl verifies its
+certificate by the airlock's roots alone, the ones the release carries. git verifies it by those and
+by libcurl's built-in CA directory (the machine's roots, `/etc/ssl/certs` on Debian), since git has
+no proxy CA directory setting; a Go program by those, its own trusted roots and its CA directories
+(`/etc/ssl/certs`, or `SSL_CERT_DIR`), since Go has one root set for the proxy and the origin. So
+sign the certificate with the airlock's authority. A client that cannot use a TLS proxy, such as
+Python's `urllib` or GNU Wget, cannot use the port.
+
 ## The edge: device login from outside the private network
 
 A person outside the deployment's private network, with no way onto it, logs a machine in through
@@ -2915,7 +3005,7 @@ launcher credential the approval mints works as any other.
 
 | Setting | What it is |
 | --- | --- |
-| `BROKER_EDGE_LISTEN_ADDR` | The edge's `host:port`, such as `0.0.0.0:13383`, with its port written as a number. That number may not be the port of `BROKER_LISTEN_ADDR`, `BROKER_METRICS_LISTEN_ADDR` or `BROKER_AIRLOCK_LISTEN_ADDR`, each read as the bind reads it, so `013382` is `13382`: the boot is refused naming both settings. Unset, the broker has no edge and binds nothing for one. |
+| `BROKER_EDGE_LISTEN_ADDR` | The edge's `host:port`, such as `0.0.0.0:13383`, with its port written as a number. That number may not be the port of `BROKER_LISTEN_ADDR`, `BROKER_METRICS_LISTEN_ADDR`, `BROKER_AIRLOCK_LISTEN_ADDR` or `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, each read as the bind reads it, so `013382` is `13382`: the boot is refused naming both settings. Unset, the broker has no edge and binds nothing for one. |
 | `BROKER_EDGE_URL` | The broker's address as the edge's callers reach it, an absolute URL with no path, whose origin is not `BROKER_PUBLIC_URL`'s. The two are compared as a DPoP proof's `htu` is, the scheme and the host in any case and the scheme's default port the same as none, so `https://secrets.example:443` is refused beside `https://secrets.example`. A login made at the edge signs its request object for this audience, and every DPoP proof sent there names this URL and the path, so a proof or request object made for one port is refused at the other. |
 | `BROKER_EDGE_MACHINE_LOGIN_URL` | The page the person types the code into, which a device authorization at the edge answers as its `verification_uri` in place of `BROKER_MACHINE_LOGIN_URL`: a page the person can reach from outside. |
 | `BROKER_SIGNIN_WORKSPACE_DOMAINS` | Optional: the other domains the Workspace owns beside `BROKER_SIGNIN_DOMAIN`, separated by commas. |
@@ -3571,7 +3661,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `oidc: discover the issuer; retrying in the background, and what needs it answers 503 meanwhile issuer=<issuer URL> error=…` | At ERROR, at most once a minute for each issuer: the background read of a cluster's issuer failed. The broker tries again with a wait that doubles from 1 second to 30 seconds, and reads the issuer at most once in 5 seconds. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer cannot be read name=<name> url=<issuer URL> error=…` | At WARN: the broker answered a token of an issuer it had read `503 ISSUER_UNAVAILABLE` with `Retry-After`, because the token names a key that the broker does not hold and the issuer's key set cannot be read. `error` names the key set it could not read. The broker writes this line once, not once for each token, until the issuer can be read again. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer that could not be read, as the startup's `read=false` line or the line above said, when it can be read again: a token of it verifies, the token exchange reads a key of it, or the background read of an issuer the startup could not read succeeds, whichever comes first. From then the broker checks that issuer's tokens. |
-| `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after); the edge, where the deployment has one (the line below); and the metrics port. |
+| `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after), and its TLS port, where the deployment has one (`airlock TLS proxy listening addr=<host:port>`, after that); the edge, where the deployment has one (the line below); and the metrics port. |
 | `proxy certificate authority source=pool pool=<pool> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. |
 | `proxy intermediate serial=<hex> names=<names> not_before=<time> not_after=<time> self_signed=<bool>` | At INFO, once for each certificate the proxy signs with: the mounted one at startup, and each intermediate a pod on a pool takes, the first and each renewal. `names` are its name constraints, the names it may sign a leaf for and the names under them, space-separated, and empty for a certificate that has none. The pool also lists each intermediate it issued, by this serial. |
 | `proxy intermediate renewal serial=<hex> at=<time>` | At INFO, on a pod on a pool, right after each `proxy intermediate` line of an intermediate it takes: the moment it will ask for the next, while it holds the intermediate of this serial. That is `renew_before` before that intermediate's end (2 days), or 5 minutes after the pod took it where that is later. `at` is in UTC, RFC 3339, with a fraction of a second where the moment has one. |
@@ -3581,6 +3671,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `session account pairs state=on pairs=<pairs>` / `session account pairs state=off detail=…` | At INFO, at startup, after `broker metrics listening` and before the broker serves its first request: `state=on` names each pair `BROKER_SESSION_ACCOUNT_PAIRS` gives, as `<account>=<account>` in the setting's order, joined by one space, and `state=off` says the setting is unset, so an account is refused a session name another account holds. |
 | `session handovers state=on sessions=<sessions>` / `session handovers state=off detail=…` | At INFO, at startup, beside `session account pairs` and before the broker serves its first request. `state=on` lists the session names from `BROKER_SESSION_HANDOVERS` in declaration order, joined by one space. With no declarations, `state=off` has `detail="BROKER_SESSION_HANDOVERS declares no handover. Fixed-name and account-pair rules are unchanged"`. |
 | `broker: stored session names the session rule refuses count=<number>` / `broker: the stored session names the session rule refuses could not be counted error=…` | At INFO, once for each broker process, soon after start: how many distinct stored session names, counted once for each column a name is stored in (`enrollments.session_id`, `requests.session_id`, `oauth_session_bindings.session`, `oauth_pod_sessions.session`, `pod_session_registrars.session_name`, `result_grants.session`, `approve_grants.session`), the session rule refuses: not printable, whitespace, `*` or `>`, or more than 200 bytes, and not a person's pod's `pod/<UID>`. Every writer refuses such a name, so each one counted was stored before those refusals; the line names the count alone, never a name. `broker_unusable_stored_session_names` ([Metrics](#metrics)) serves the same count once it is read, and no sample before then or when the count failed, which the second line says, at WARN, with the read's error. A count above 0 is rows to clean up or names to show escaped. |
+| `broker: a stored session name the session rule refuses table=… column=… reason=… bytes=… runes=… sha256=… rows=… examples=[…]` / `broker: a stored session name the session rule refuses could not be described table=… column=… sha256=… error=…` | At INFO, after the count line and the gauge, one line for each name it counted, for at most 50 names: the table and column the name is stored in; `reason`, the part of the session rule it fails (`more than 200 bytes`, `not UTF-8`, `holds * or >`, `holds white space`, `holds a character that does not print`, `a person's pod prefix alone`); its length in `bytes` and in `runes`; `sha256`, the first 12 hex digits of its SHA-256, which shows the same name in two columns; `rows`, how many rows of that column hold it; and `examples`, up to 10 of those rows, each with its key where the key is not the name and the stored facts a cleanup reads, not a judgment of liveness: an enrollment's `id=`, `revoked=`, `lease_expires=` and `created=`; a request's `id=`, `state=` and `created=`; a binding's `expires=`; a pod session's `pod_uid=` and `expires=`; a registration's `registered=`; a result grant's `id=`, `expires=` and `created=`; an approve grant's `id=`, `credential=`, `expires=` and `created=`. A time is UTC, `infinity` for one that never ends, and `-` for none. The census finds a name's rows by its SHA-256, so no query sends the name to the database either. The line never carries the name. A name whose rows could not be read gets the second line, at WARN, and the count stands. Read these lines to find the rows a cleanup must change. |
 | `broker: fatal error=…` | Startup refused; the error names the variable or dependency. The process exits 1. |
 | `agent secret policy refused name=<secret's name in the store> reason=<reason> owner=<owner tag> first_load=<true or false>` | At ERROR, when a secret becomes one the broker refuses to serve, and when it is refused for another reason than before, with `was=<the reason before>`: one line at the change, not one for each read of the store. A pod's first load writes one for each secret it refuses, each with `first_load=true`. A load or a reread that finds a secret refused for the reason it had writes nothing, and `broker_unservable_secrets` ([Metrics](#metrics)) holds every secret refused now. `name` is the secret's whole name in the store, such as `production/agent-secrets/deel-api-key`, or `profile:<NAME>` for a profile of the profiles file that the broker refuses against its source. `owner` is its owner tag (a profile's is its source's), and empty for `owner-tag-missing` and `owner-tag-malformed`. A refusal of the profiles file's ends with `detail=<what fails>`: the source and its own reason, the account or scope a block names that the source does not, the looser tier, requester or `maxGrant`. Reasons include `owner-tag-missing`, `owner-tag-malformed` (among others, a `group:` owner whose address is no lowercase email), `tier-tag-missing`, `tier-tag-malformed`, `name-malformed` (a store id that gives no name, or an uppercase name with `BROKER_UPPERCASE_NAMES=off`), `name-duplicated` (two active items of the 1Password vault hold the name as their title; its `detail=items <source>, <source> hold this name` names each, and archiving all but one in the 1Password app serves the one left), `name-kind-mismatch` (a dotted secret whose first label is not the kind its `proxy` tag names, or a dotted profile whose first label is not the kind its source's `proxy` tag or its own `proxy` string names), `namespace-owner-mismatch` (a secret or profile in an undeclared namespace whose owner is a person whose email's local part is not that namespace), `namespace-undeclared` (the same, with an owner that is no person: `shared`, a service or a `group:` owner), `name-is-access-word` (a stored secret or a file profile whose dotted name has `github` as its first label, three or more labels and one of the five access words as its last), `service-owner-human-tier`, `not-on-agent-secrets-key`, `no-current-value`, `type-unknown`, `github-owners-missing`, `github-owners-malformed`, `requesters-malformed` (a `requesters` list holding a comma, naming nobody, carrying an email with a capital letter, holding a `group:` entry whose address is no lowercase email, or naming a service the deployment does not register), `type-human-tier` (an `anthropic-federation` secret that is not human tier), `max-grant-required` (an `admin` secret, or a `google-service-account` or `anthropic-federation` one, with no `max-grant` or one longer than an hour), `requesters-not-owner` (a `google-service-account` or `anthropic-federation` secret whose `requesters` do not name its owner once, a person or a group, and no other person or group, or that lists a service it may not: any service at agent tier, and any service at all on a secret `BROKER_SERVICE_ACCOUNT_SECRETS` binds to a `dev-<name>` account; or a `userdata` secret with no `requesters` list, or whose list names a service), `admin-malformed` (an `admin` tag set to anything but `true`), `admin-tier` (an `admin` secret that is not human tier), `admin-requesters` (an `admin` secret with no `requesters` list), `scopes-malformed` (a `scopes` list holding a comma, naming no scope, naming one twice, or holding an entry that is no scope name, a whole `https://www.googleapis.com/auth/…` URL among them), `scopes-type` (a `scopes` tag on a secret that is not a `google-service-account` one), `project-tag-misspelled` (a tag key that differs from `dispatch-project` or `project-channels` only in case or in its separators, such as `Dispatch-Project`, `dispatch_project` or `PROJECT-CHANNELS`, which the broker would otherwise read as no project tag at all), `project-malformed` (a `dispatch-project` tag that is not one Dispatch project key), `project-unchecked` (a `dispatch-project` tag on a broker with no `BROKER_PROJECT_ACCESS_URL`), `project-channels-malformed` (a `project-channels` tag set to anything but `slack`), `max-grant-malformed`, `default-grant-malformed` and `value-malformed` (a `github-app`, `github-app-kms`, `github-installations`, `google-login`, `google-service-account`, `azure-login`, `anthropic-federation` or `userdata` secret whose stored value that type's minter could not mint from, among them a `github-installations` value of a `shapeVersion` other than 1 or of none, and a `github-app-kms` value whose Cloud KMS key version GitHub's `GET /app` answers another App for: [the value read](#the-value-read)); of the airlock's kinds, `proxy-kind-unknown` (a `proxy` tag that names no kind of the profiles file; the detail names the tag's value), `proxy-way-not-in-kind` (the way the secret's type takes, `swap`, `mint`, `sign` or `exchange`, is not one of its kind's `ways`; the detail names both), `proxy-max-grant-above-kind` (a secret of a kind with a `max_grant` that sets no `max-grant`, or one above the kind's; the detail names both), `proxy-kind-conflict` (a profile whose `proxy` string names another kind than its source's `proxy` tag), `proxy-narrowed-malformed` (a `proxy-narrowed` tag set to anything but `true`), `proxy-narrowed-profiles` (a secret tagged `proxy-narrowed=true` that no profile names, whose one profile has no `allow`, or that more than one profile names; the secret and each such profile are refused); and, of the profiles file, `profile-source-missing` (the profile's source is no secret the broker serves: absent, refused, waiting for its value, or itself a profile), `profile-name-taken` (the profile's name is a stored secret's other than its source, and that stored secret carries no `superseded-by` tag whose value is exactly the profile's source; that stored secret is refused by its own name too. With such a tag the profile is served by the name and the stored secret is not), `profile-block-mismatch` (a `github` or `google` block that does not fit the source's type, `github-owners` or `scopes`, a `github` or `google` block behind a kind whose `ways` hold no `mint`, a `github.value` of `app` on a source that is no `github-app` secret, a `github-app-kms` one among them, or a `github-app`, `github-app-kms` or `github-installations` source's profile with no `github` block), `profile-looser` (agent tier on a human-tier source, a requester the source's `requesters` does not name, or a `maxGrant` above the source's `max-grant`), `profile-source-not-proxied` (a profile whose source is a stored token, a `google-login`, an `azure-login` or an `anthropic-federation` secret with no `proxy` tag and no `proxy` string; the source is refused by its own name too. A profile whose `github.value` is `app` and that is behind no kind is refused the same, and its source is not, since only the proxy puts the App's JSON Web Token into a call), `profile-allow-not-narrowed` (a profile with an `allow` of its own whose source carries no `proxy-narrowed=true` tag), `profile-allow-outside-kind` (a row of a profile's `allow` that no row of its kind's `allow` covers; the detail names the row), `profile-allow-host` (a row of a profile's `allow` naming a host its kind does not bind), `github-app-by-name` (a `github-app` or `github-app-kms` secret that no profile names and that has no access words, which the broker refuses by its own name, or a file profile named as a dotted App's own name) and `github-installations-no-profile` (the same of a `github-installations` secret). A dotted App that serves its access words is refused by its own name only when someone asks for it: the request answers `PROFILE_REFUSED` with `github-app-by-name`, and the broker writes no `agent secret policy refused` line for it and counts it in no `broker_unservable_secrets` series. A profile is held to the tag rules on its own tags over its source's, so a profile of an `admin` source can be refused `admin-tier`, and an agent-tier profile of an `anthropic-federation` source `type-human-tier`. Every secret behind a kind whose `max_grant` is set needs a `max-grant` tag no longer than it, or it is refused `proxy-max-grant-above-kind`: before a deployment adds a `max_grant` to a kind, it gives each secret of that kind such a tag (`agent-secrets secret retag NAME --max-grant <duration>`). |
 | `broker: profiles applied served=<count> refused=<count> file_digest=<SHA-256 of the file>` | At INFO, once for each broker process, at its first load: how many of the profiles file's entries the broker serves and how many it refuses, each refused one beside it as an `agent secret policy refused` line named `profile:<NAME>`, and the SHA-256 of the file it read (empty when `BROKER_PROFILES_FILE` names none). A pod that wrote it read its profiles; one that did not has not loaded its policy. |
@@ -4208,30 +4299,34 @@ A changed answer that cannot be stored removes the old entry.
 
 ### GitHub calls and repeats
 
-`broker_airlock_github_calls_total` ([Metrics](#metrics)) counts each call that the airlock's proxy forwards to the GitHub API host and that GitHub answers.
+`broker_airlock_github_calls_total` ([Metrics](#metrics)) counts each call that the airlock's proxy sends to the GitHub API host and that GitHub answers: each call that it forwards, and each owner lookup that it sends to forward one.
+An owner lookup is the proxy's `GET /repositories/{id}` that finds whose repository a call of a GitHub App names by its id alone.
+A lookup counts under the installation whose token it carried and under the profile of the call that it was sent for, whatever GitHub answered it, a `404` among them.
+A lookup that the owner cache answers sends nothing to GitHub and counts nothing.
 A `304` that GitHub answers to the cache's validator counts as a call, though the caller gets the stored `200` and GitHub charges an authenticated `304` nothing against the primary rate limit.
 A call that GitHub does not answer, such as one whose dial failed, does not count.
 The proxy is the one producer of this series, and no log line is counted into it.
 
 Each sample has three labels:
 
-- `installation`: the id of the GitHub App installation whose token the proxy swapped in. The proxy reads it from the value generation that it selected for the call: the installation of the slot whose token it swapped in. On a name of the installations form, the account that the proxy binds the call to selects that slot: the account that the call names in its path, its `Cipher-Repository` header, its GraphQL document, a node id or a search qualifier, the repository a subscription's create names in `resource_url`, the account its Event Streams subscription was made under, or the name's only installation, as its call line's `account_source` says. A call that the proxy cannot bind to one account of the name is refused, and is not counted. A credential of no installation, such as a stored token or an App's JSON Web Token, has an empty `installation`. The proxy never reads an installation id from the call.
-- `profile`: the configured profile or secret name that the call was handled for.
+- `installation`: the id of the GitHub App installation whose token the proxy swapped in. The proxy reads it from the value generation that it selected for the call: the installation of the slot whose token it swapped in. On a name of the installations form, the account that the proxy binds the call to selects that slot: the account that the call names in its path, its `Cipher-Repository` header, its GraphQL document, a node id or a search qualifier, the repository a subscription's create names in `resource_url`, the account its Event Streams subscription was made under, or the name's only installation, as its call line's `account_source` says. A call that the proxy cannot bind to one account of the name is refused and is not counted, and the owner lookups sent for it are counted. An owner lookup's `installation` is that of the slot whose token the lookup carried, from the same value generation. A credential of no installation, such as a stored token or an App's JSON Web Token, has an empty `installation`. The proxy never reads an installation id from the call.
+- `profile`: the configured profile or secret name that the call was handled for, and for an owner lookup that of the call it was sent for.
 - `repeat`: `true` or `false`.
 
 A call is a repeat when it is a `GET` handled for the profile `GITHUB_READ`, to a path that is neither `/graphql` nor under it, and one of these is true:
 
 - GitHub answered it `304`, which revalidates a body the cache stored, in this hour or the one before.
-- A `GET` of the same grant to the exact same URL, with the escaped path and the raw query the same byte for byte, was sent from the same pod earlier in the same UTC hour.
+- GitHub answered, on the same pod and earlier in the same UTC hour, a `GET` of the same grant to the exact same URL, with the escaped path and the raw query the same byte for byte. The hour is the one in which GitHub's answer arrives, not the one in which the call was sent.
 
 So the first such `GET` of an hour has `repeat="false"` unless GitHub answers it `304`, and each later one has `repeat="true"`.
+An owner lookup sent for a call of `GITHUB_READ` is such a `GET`, of `/repositories/{id}`, so it follows the same rule: it is a repeat after the grant's `GET` of that URL earlier in the hour, under whichever installation either was sent, and a later `GET` of that URL by the grant is a repeat after it.
 Every other call has `repeat="false"`: a `POST`, a `HEAD`, a GraphQL call and a call of another profile among them.
 Such a call also does not make a later `GET` a repeat.
 A remint keeps the grant, so a `GET` after it can be a repeat, under the installation of the new token.
 A `GET` of another grant, on another pod or after the end of the hour is a first `GET`, unless GitHub answers it `304`.
 Each pod holds in memory only a SHA-256 hash of the grant and the URL of each such `GET` of the current hour, and discards the hashes at the end of that hour.
 No label holds a credential, a placeholder, a grant id or a URL.
-The series counts only the calls that the airlock forwards, so it is not the count of every request that an installation's callers make.
+The series counts only the calls that the airlock sends, the calls that it forwards and their owner lookups, so it is not the count of every request that an installation's callers make.
 
 ### The airlock's value cache
 
@@ -4462,7 +4557,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_airlock_value_entries` | gauge | | The grant entries whose real values the airlock's proxy holds on this pod now ([The airlock's value cache](#the-airlocks-value-cache)). An access token the proxy exchanged for an `azure-login` name is part of its grant's entry and does not count on its own. It falls by the count each `Cipher-Proxy-Values-Removed` header of this pod reports, and it is 0 on a pod that holds no grant's values. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_calls` | gauge | | The calls to a bound host that the airlock's proxy carries on this pod now ([The watch of carried calls](#the-watch-of-carried-calls)): each call while it runs, a WebSocket the proxy joined, a streamed answer and a long poll among them. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_grants` | gauge | | The grants that the calls this pod carries now depend on, one watch for each, which reads its grant once in each 13 seconds for all of its calls ([The watch of carried calls](#the-watch-of-carried-calls)). A call handled for another grant of its session depends on two grants and counts for each. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
-| `broker_airlock_github_calls_total` | counter | `installation`, `profile`, `repeat` | Each call that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a `304` among them ([GitHub calls and repeats](#github-calls-and-repeats)). `installation` is the id of the GitHub App installation whose token the proxy swapped in, from the value generation it selected, and empty for a credential of no installation. `profile` is the configured profile or secret name the call was handled for. `repeat` is `true` for a `GITHUB_READ` REST `GET` that GitHub answered `304`, or of a URL that a `GITHUB_READ` REST `GET` of the same grant, one GitHub answered, already sent from this pod in the same UTC hour, and `false` for every other call. No label holds a credential, a placeholder, a grant id or a URL. A broker with no airlock proxy port exports no such counter. |
+| `broker_airlock_github_calls_total` | counter | `installation`, `profile`, `repeat` | Each call that the airlock's proxy on this pod sent to the GitHub API host and that GitHub answered, a `304` among them: each call it forwarded, and each owner lookup (`GET /repositories/{id}`) it sent to forward one; a lookup the owner cache answered sent nothing and counts nothing ([GitHub calls and repeats](#github-calls-and-repeats)). `installation` is the id of the GitHub App installation whose token the call carried, from the value generation the proxy selected, and empty for a credential of no installation. `profile` is the configured profile or secret name the call was handled for, and for an owner lookup that of the call it was sent for. `repeat` is `true` for a `GITHUB_READ` REST `GET`, an owner lookup for a `GITHUB_READ` call among them, that GitHub answered `304`, or of a URL that GitHub already answered a `GITHUB_READ` REST `GET` of the same grant for on this pod in the same UTC hour, the hour each answer arrived in, and `false` for every other call. No label holds a credential, a placeholder, a grant id or a URL. A broker with no airlock proxy port exports no such counter. |
 | `broker_unusable_stored_session_names` | gauge | | Distinct invalid session names counted at startup, once per storage column. No sample before the count completes or if the read fails. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |

@@ -4,7 +4,7 @@ go_library(
     name = "legiond_lib",
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legiond",
-    visibility = ["//.github/scripts:__pkg__"],  # keep
+    visibility = ["//visibility:private"],
     deps = ["//packages/daemon/internal/app"],
 )
 
@@ -59,9 +59,10 @@ go_test(
         "LEGIOND_TEST_RELEASE": "$(rlocationpath :legiond_release_fixture)",
     },
     services = ["postgres"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "go",
+        "source_tree",
+        "tmux",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",

@@ -1,11 +1,31 @@
 package mergebot_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
+
+func TestRefusalKindsAreTheKindsOfTheTableEachOnce(t *testing.T) {
+	t.Parallel()
+	kinds := make([]string, len(mergebot.Refusals))
+	for i, refusal := range mergebot.Refusals {
+		kinds[i] = refusal.Kind
+	}
+	if !slices.Equal(mergebot.RefusalKinds, kinds) {
+		t.Errorf("RefusalKinds is %q, want the kinds of Refusals, %q", mergebot.RefusalKinds, kinds)
+	}
+	for i, kind := range kinds {
+		switch {
+		case kind == "":
+			t.Error(`Refusals holds the kind "", which a row no refusal stopped holds`)
+		case slices.Contains(kinds[:i], kind):
+			t.Errorf("Refusals names the kind %s twice", kind)
+		}
+	}
+}
 
 func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 	t.Run("GitHub refuses the merge", func(t *testing.T) {

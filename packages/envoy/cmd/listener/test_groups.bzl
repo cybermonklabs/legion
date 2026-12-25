@@ -12,12 +12,12 @@ CI jobs.
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 
-def listener_test_parts(name, cases, parts, services = None, case_caps = {}):
+def listener_test_parts(name, cases, parts, services = None, case_caps = None):
     for index in range(parts):
         label = name if index == 0 else "%s_shard_%d" % (name, index + 1)
         go_test_part(
             name = label,
-            case_caps = case_caps.get(label),
+            case_caps = case_caps,
             of = "listener_test",
             args = ["-test.run", anchored(cases[index::parts])],
             services = services,
@@ -84,6 +84,7 @@ GROUPS = [
         "TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt",
         "TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole",
         "TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow",
+        "TestAHostListenerStoresEachWakeOnTheSharedSubjectAloneWhereItMayPublishTheProjectCopy",
         "TestAHungRepositoryReadStillRenewsTheEdgeSession",
         "TestAJoinedStoreErrorIsTheStoresAnswerOnlyWhenEveryPartIs",
         "TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess",
@@ -375,6 +376,8 @@ GROUPS = [
         "TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent",
         "TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo",
         "TestEveryProjectsWakeSubjectIsRetainedByTheStream",
+        "TestTheListenerCanStoreAPrivateWakeWithoutExposingTheLaneToPublish",
+        "TestTheListenerDurableDoesNotReceivePrivateProjectWakes",
         "TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment",
         "TestFullMux_StartingState",
         "TestHealthzAnswersAHookStallPastTheRepairGrace",
@@ -386,6 +389,7 @@ GROUPS = [
         "TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded",
         "TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound",
         "TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete",
+        "TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny",
         "TestIdempotencyKey_BackwardsCompat",
         "TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane",
         "TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox",
@@ -836,6 +840,8 @@ GROUPS = [
         "TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead",
         "TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential",
         "TestALegionRegistryRecordThatDoesNotDecodeIsAServerError",
+        "TestAListenerStartedWithTheHostRoleAcknowledgesAnAgentWakeUnderAProjectPublishDeny",
+        "TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone",
         "TestAListenerStartsAndServesWithTheKnownSessionBucketMissing",
         "TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart",
         "TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete",

@@ -420,7 +420,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 		// last is the set's 0002, after thingsBase's 0001, which the database already records.
 		last string
 		// failBuild fails the concurrent build once its statement has returned
-		// (afterNonTransactionalStatement), before its version is recorded.
+		// (afterMigrationStatement), before its version is recorded.
 		failBuild bool
 		// giveUp holds a write open on things through every attempt, which the build must see out,
 		// so each attempt gives up at its lock timeout.
@@ -444,7 +444,10 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			}
 			var buildsMu sync.Mutex
 			var builds []uint32
-			store.afterNonTransactionalStatement = func(_ context.Context, conn *pgx.Conn) error {
+			store.afterMigrationStatement = func(_ context.Context, m pgmigrate.Migration, conn *pgx.Conn) error {
+				if !m.NonTransactional {
+					return nil
+				}
 				buildsMu.Lock()
 				builds = append(builds, conn.PgConn().PID())
 				buildsMu.Unlock()
@@ -475,7 +478,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			}
 			var fake *clocktest.Fake
 			if row.giveUp {
-				store.locking = threeAttempts
+				store.locking.RetryBudget = threeAttempts
 				store.locking.IndexBuildTimeout = shortLockTimeout
 				fake = underLocking(store, shortLockTimeout)
 				holdWrite(t, store)
@@ -1000,10 +1003,11 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 			ctx := context.Background()
 			first := openMigratedTestStore(t, 20261102233625)
 			leftover := leaveInvalidWindowOwner(t, first)
-			second, err := Open(ctx, first.Pool.Config().ConnString())
+			opened, err := Open(ctx, first.Pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the second booting process's store: %v", err)
 			}
+			second := withTestDeadline(t, opened)
 			// A boot of second's that never returns keeps a connection of its pool, and the
 			// pool's Close waits for every connection to come back, so the close is a wait.
 			t.Cleanup(func() {
@@ -1145,10 +1149,11 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	// held, the wait for both runners giving up among them, ends the holder's session and the
 	// key with it before pgxpool.Pool.Close waits for the connections of the runners blocked on
 	// that key.
-	second, err := Open(ctx, first.Pool.Config().ConnString())
+	opened, err := Open(ctx, first.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the second booting process's store: %v", err)
 	}
+	second := withTestDeadline(t, opened)
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the second runner's pool to come back, so the pool closes", second.Pool.Close)
 	})

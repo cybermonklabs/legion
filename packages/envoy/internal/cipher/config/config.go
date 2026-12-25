@@ -110,8 +110,9 @@ type Config struct {
 	DispatchSignIn bool
 	// BROKER_EDGE_LISTEN_ADDR: the host:port the broker's edge binds, a fourth port of the same
 	// process, bound and drained with the API's. Its port is a decimal number, and it is refused
-	// when that number is the port of BROKER_LISTEN_ADDR, BROKER_METRICS_LISTEN_ADDR or
-	// BROKER_AIRLOCK_LISTEN_ADDR, each read as the bind reads it, so 013382 is 13382. The edge is
+	// when that number is the port of BROKER_LISTEN_ADDR, BROKER_METRICS_LISTEN_ADDR,
+	// BROKER_AIRLOCK_LISTEN_ADDR or BROKER_AIRLOCK_TLS_LISTEN_ADDR, each read as the bind reads it,
+	// so 013382 is 13382. The edge is
 	// what a caller outside the deployment's private network reaches through a public load
 	// balancer, and it serves three routes and no other: POST /v1/oauth/device_authorization,
 	// POST /v1/oauth/token and GET /healthz; any other method on the two login paths is 405. On
@@ -274,6 +275,16 @@ type Config struct {
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
 	// deployment with neither, or with no profiles file, binds no proxy port.
 	AirlockListenAddr string
+	// BROKER_AIRLOCK_TLS_LISTEN_ADDR, BROKER_AIRLOCK_TLS_CERT_FILE, BROKER_AIRLOCK_TLS_KEY_FILE: a
+	// second airlock port that takes proxy requests inside TLS, with the PEM certificate and key it
+	// presents. An Agent Substrate actor's egress gateway passes our services only as TLS with a
+	// matching server name, so an actor reaches the airlock only here. This port carries only hosts
+	// a grant binds: the actor's egress policy stays its only allowlist. All three are set
+	// together, and only where BROKER_PROFILES_FILE gives the airlock a proxy port; unset, no
+	// second port is bound.
+	AirlockTLSListenAddr string
+	AirlockTLSCertFile   string
+	AirlockTLSKeyFile    string
 	// BROKER_AIRLOCK_PROXY_URL: the URL a command reaches the airlock's proxy port at, which
 	// every release of a name behind the airlock carries, so the command points its HTTPS_PROXY
 	// at it. Required when BROKER_PROFILES_FILE declares a kind or holds a dpop block. With
@@ -635,6 +646,11 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
+	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated PROFILE=account entries
+	// for Google access-token profiles. Each profile must have a target in
+	// BROKER_SERVICE_ACCOUNT_SECRETS. The broker impersonates the source before requesting the
+	// target's token. Unlisted profiles mint with the broker's default Google credentials.
+	GoogleMintSources map[string]string
 	// BROKER_SLACK_CHAIN_KMS_KEY: the Cloud KMS CryptoKey that encrypts and decrypts Slack
 	// login chains. Unset, the broker refuses every slack-login mint.
 	SlackChainKMSKey string
@@ -893,7 +909,8 @@ type Config struct {
 	// and each renewal whether it accepts the pod's token now and whom the pod's label names, and
 	// admits the person only while the group of the pod's namespace lists them in a read two hours
 	// old or newer, at every decision. The pod's session is named for its UID, pod/<UID>, and its
-	// grants are bound to that UID. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
+	// grants are bound to that UID, except where BROKER_PERSON_POD_ATTESTED_AFTER proves the
+	// session the pod runs. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
 	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
 	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
@@ -908,7 +925,10 @@ type Config struct {
 	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
 	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
 	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
-	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). The Pod's enrollment takes that
+	// session as its own name, and its grants follow its person, as the person's own session's
+	// grants do, so the session's live grants come with it from the person's dev box or an earlier
+	// pod of the session. Unset, the broker attests nothing.
 	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
@@ -980,30 +1000,45 @@ type Config struct {
 	// pair once no live pod runs as the old account. Unset, no account is paired.
 	SessionAccountPairs [][2]string
 	// BROKER_SESSION_HANDOVERS: declared handovers of retained session names, a JSON list of
-	// objects with exactly the string fields session, from, to and registrar. For example:
+	// objects with the string fields session, from, to and, for a pod's account, registrar. For
+	// example:
 	// [{"session":"example-session","from":"person:ada@example.com","to":"account:system:serviceaccount:example-ns:example-worker","registrar":"system:serviceaccount:example-ns:example-daemon"}].
 	// The token exchange lets the pod of to take session from from only after its existing
 	// registration and key checks prove registrar's live registration of that pod under that
 	// name, and only when the holder read under the name's row lock is exactly from. A later
-	// pod of the same account claims the name as its own. This is the reviewed configuration's
-	// declaration, never the holder's consent: whoever may change and deploy it may declare a
-	// handover from another principal.
+	// pod of the same account claims the name as its own. An entry whose to is a person,
+	// person:<login> with the login lowercased, names no registrar:
+	// [{"session":"example-session","from":"google:example-box@example-project.iam.gserviceaccount.com","to":"person:ada@example.com"}].
+	// Any claim by exactly that person, an enrollment or a token trade, takes the name, again only
+	// when the locked holder is exactly from: it is how a person takes back a name a machine's own
+	// identity, a pod's account or another holder kept, which no rule lets a person take. This is
+	// the reviewed configuration's declaration, never the holder's consent: whoever may change and
+	// deploy it may declare a handover from another principal.
 	//
 	// A handover changes that session name's claim alone. It moves no grant, request, login or
-	// withheld secret, and an enrollment never takes a name by it. Removing an entry after a
-	// swap gives nothing back. It never takes a fixed or reserved name, including a name only a
-	// Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant answer;
-	// when the locked holder is not from, the broker logs that holder at WARN for the operator
-	// alone. A committed handover logs the replaced holder, session and new principal at INFO.
+	// withheld secret, and an enrollment takes a name by an entry to a person alone. Removing an
+	// entry after a swap gives nothing back. It never takes a fixed or reserved name, including a
+	// name only a Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant or
+	// SESSION_HELD answer; when the locked holder is not from, the broker logs that holder at WARN
+	// for the operator alone. A committed handover logs the replaced holder, session and new
+	// principal at INFO.
 	//
-	// The broker refuses a value that is not a JSON list, an element that is not an object,
-	// an unknown or missing field, a non-string or blank value, a to that is not a dedicated
-	// pod account's principal, a registrar that is not a dedicated ServiceAccount subject, an
-	// invalid, fixed or reserved session name, and two entries naming one session. It also
+	// The broker refuses a value that is not a JSON list, an element that is not an object, an
+	// unknown or missing field, a non-string or blank value, a to that is neither a dedicated pod
+	// account's principal nor a person with a lowercased login, a registrar that is not a dedicated
+	// ServiceAccount subject, a registrar beside a person, an entry from a person to that person,
+	// an invalid, fixed or reserved session name, and two entries naming one session. It also
 	// refuses an entry whose to, or whose from when it is a pod principal, BROKER_POD_OPERATORS
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
 	SessionHandovers []oauthstore.SessionHandover
+	// BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes service-account subject whose live
+	// session-name binding an attested person's pod may take for the session its Sandbox records.
+	// Fixed and reserved names cannot move. Introspection carries keyed prior registration evidence
+	// only from that Sandbox, for the exact Envoy principal service:<subject>. Requires the
+	// destination's attestation cutoff and watch-only admission of the move annotation to take effect.
+	// Unset, no legacy session-name takeover or prior registration evidence is enabled.
+	SessionMoveLegacyAccount string
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
 	// shorter), so a local stack can watch a grant end. Unset, it is 0 and the production lifetime
@@ -1642,7 +1677,7 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal([]byte(value), &entries); err != nil || value[0] != '[' {
-		return nil, fmt.Errorf("%s must be a JSON list of objects with exactly the string fields session, from, to and registrar", setting)
+		return nil, fmt.Errorf("%s must be a JSON list of objects with the string fields session, from, to and, for a pod's account, registrar", setting)
 	}
 	handovers := make([]oauthstore.SessionHandover, 0, len(entries))
 	seen := make(map[string]int, len(entries))
@@ -1655,7 +1690,7 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 		where := fmt.Sprintf("%s entry %d (%s)", setting, i+1, text)
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-			return nil, fmt.Errorf("%s must be an object with exactly the string fields session, from, to and registrar", where)
+			return nil, fmt.Errorf("%s must be an object with the string fields session, from, to and, for a pod's account, registrar", where)
 		}
 		for _, field := range slices.Sorted(maps.Keys(fields)) {
 			switch field {
@@ -1666,13 +1701,17 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 		}
 		var handover oauthstore.SessionHandover
 		for _, field := range []struct {
-			name string
-			dest *string
+			name     string
+			dest     *string
+			optional bool
 		}{
-			{"session", &handover.Session}, {"from", &handover.From},
-			{"to", &handover.To}, {"registrar", &handover.Registrar},
+			{"session", &handover.Session, false}, {"from", &handover.From, false},
+			{"to", &handover.To, false}, {"registrar", &handover.Registrar, true},
 		} {
 			raw, present := fields[field.name]
+			if !present && field.optional {
+				continue
+			}
 			if !present {
 				return nil, fmt.Errorf("%s is missing the field %q", where, field.name)
 			}
@@ -1685,11 +1724,26 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 			}
 			*field.dest = *value
 		}
-		if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
-			return nil, err
-		}
-		if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
-			return nil, err
+		if person, toPerson := strings.CutPrefix(handover.To, "person:"); toPerson {
+			if canonical := record.CanonicalLogin(person); person != canonical || !strings.Contains(person, "@") {
+				return nil, fmt.Errorf("%s field \"to\" must name a person as person:<login>, with the login lowercased and trimmed (%q)", where, "person:"+canonical)
+			}
+			if handover.Registrar != "" {
+				return nil, fmt.Errorf("%s hands the session name to a person and names a registrar; a handover to a person names none, since the person's own claim takes the name", where)
+			}
+			if handover.From == handover.To {
+				return nil, fmt.Errorf("%s hands the session name from a principal to itself", where)
+			}
+		} else {
+			if handover.Registrar == "" {
+				return nil, fmt.Errorf("%s is missing the field %q, which a handover to a pod's account names", where, "registrar")
+			}
+			if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
+				return nil, err
+			}
+			if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
+				return nil, err
+			}
 		}
 		if !exchange.ValidSession(handover.Session) {
 			return nil, fmt.Errorf("%s: %s", where, exchange.SessionRule)
@@ -2843,6 +2897,9 @@ func Load(getenv func(string) string) (Config, error) {
 		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
 		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
 		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
+		AirlockTLSListenAddr:             strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
+		AirlockTLSCertFile:               strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
+		AirlockTLSKeyFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_KEY_FILE")),
 		AirlockProxyURL:                  strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
 		AirlockCACertFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
 		AirlockCAKeyFile:                 strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
@@ -3049,8 +3106,27 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
+	const moveLegacySetting = "BROKER_SESSION_MOVE_LEGACY_ACCOUNT"
+	if account := getenv(moveLegacySetting); account != "" {
+		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(moveLegacySetting, account, account); err != nil {
+			return Config{}, err
+		}
+	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
+	}
+	const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"
+	if cfg.GoogleMintSources, err = parseServiceAccountSecrets(googleMintSourceSetting, getenv(googleMintSourceSetting)); err != nil {
+		return Config{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.GoogleMintSources)) {
+		target, ok := inputs.ServiceAccounts[name]
+		if !ok {
+			return Config{}, fmt.Errorf("%s: %s has no target in BROKER_SERVICE_ACCOUNT_SECRETS", googleMintSourceSetting, name)
+		}
+		if cfg.GoogleMintSources[name] == target {
+			return Config{}, fmt.Errorf("%s: %s names its own target as its minting source", googleMintSourceSetting, name)
+		}
 	}
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
 		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")

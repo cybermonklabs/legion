@@ -132,6 +132,7 @@ interface ProbedMargin {
   focusRequest: { markId: string; seq: number } | undefined;
   hoveredMarkId: string | undefined;
   markPlacements: ReadonlyMap<string, MarkPlacement>;
+  placementsReported: boolean;
   composes: ReadonlyMap<
     string,
     {
@@ -217,7 +218,7 @@ export function renderProofDocument({
                 onVersionChange={onVersionChange}
                 showDiff={next.showDiff ?? showDiff}
                 surface={surface}
-                user={{ event_head: "0", kind: "user", login: "alice" }}
+                user={{ kind: "user", login: "alice" }}
                 version={next.version ?? version}
               />
             )}

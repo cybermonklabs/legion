@@ -451,13 +451,11 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	const skipped = 20261201154351
-	for _, migration := range all {
-		if migration.Version == skipped {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
+	baseline := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+		return migration.Version == skipped
+	})
+	if _, err := store.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the baseline without %d: %v", skipped, err)
 	}
 	admissionRank := func() bool {
 		t.Helper()
@@ -776,6 +774,13 @@ const (
 const deliveryPluginContractFloorVersion = 20261223101324
 
 const coreAgentWaitVersion = 20261217084907
+
+const (
+	endedUnmergedVersion = 20261224115612
+	verifyingOverVersion = 20261224115613
+)
+
+const carriedTaskAttestationsVersion = 20261224115614
 
 var answerRecordVersions = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003,

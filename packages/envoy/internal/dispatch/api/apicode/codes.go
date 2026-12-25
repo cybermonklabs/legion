@@ -181,6 +181,7 @@ var (
 	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 	// DocNewerContent means the stored tree holds something this build does not know: a node,
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.
@@ -272,9 +273,7 @@ var (
 	// InsertDoesNotFit refuses an insert or move whose destination cannot hold its content
 	// at the chosen anchor. docs.ErrInsertDoesNotFit defines the parent rule and alternative anchor.
 	InsertDoesNotFit = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
-	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
-	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
-	// name followed by a method call as a host under the internal domain, and refuses the push.
+	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
 	InternalError   = both("INTERNAL", http.StatusInternalServerError)
 	InvalidAdvances = both("INVALID_ADVANCES", http.StatusBadRequest)
 	// InvalidAnchor requires a document artifact and exactly one nonempty quote or mark_id.
@@ -359,7 +358,9 @@ var (
 	InvalidMarkdown      = both("INVALID_MARKDOWN", http.StatusBadRequest)
 	InvalidMessage       = both("INVALID_MESSAGE", http.StatusBadRequest)
 	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest)
-	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded).
+	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded),
+	// and an offset above 0 on a list whose rows move between two reads (positionField.Moves),
+	// GET /api/v2/agents, whose OpenAPI entry states offset's maximum 0, naming after.
 	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest)
 	// InvalidOp refuses a malformed document edit operation, including an invalid replacement
 	// or a pointer with a disallowed target type (on attributes). It also refuses accepting
@@ -403,6 +404,14 @@ var (
 	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
+	// IssueChecksNotPassing refuses a close while a merged issue has a check that does not pass.
+	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
+	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
+	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
+	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
+	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
+	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's

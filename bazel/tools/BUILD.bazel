@@ -1,7 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_command.bzl", "go_module_command")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/go:stdlib_cache.bzl", "go_stdlib_cache")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
@@ -16,6 +15,7 @@ exports_files(
         "prepush-strace/source.json",
         "race_memory.py",
         "tools.MODULE.bazel",
+        "test-docker.sh",
         "with-tools.sh",
         "zig-cc.sh",
     ],
@@ -58,18 +58,12 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
-# The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
-go_module_proxy(
-    name = "nats_server_config_reloader_modules",
-    srcs = ["//tools:pinned_nats_server_config_reloader"],
-)
-
 go_module_command(
     name = "nats_server_config_reloader",
     srcs = ["//tools:pinned_nats_server_config_reloader"],
     gotags = ["timetzdata"],
     package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
-    proxy = ":nats_server_config_reloader_modules",
+    proxy = "@nats_config_reloader_proxy//:proxy",
     visibility = ["//visibility:public"],
     x_defs = {"main.Version": "0.24.0"},
 )
@@ -372,7 +366,6 @@ linux_tool(
     target = "bin/node",
 )
 
-# npm and npx are links into the pinned distribution's lib/node_modules.
 linux_tool(
     name = "node_tree",
     repository = "node",

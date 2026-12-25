@@ -86,7 +86,7 @@ func TestAPageItsCallerRefusesMintsNoToken(t *testing.T) {
 	bound := errors.New("the pass is at its bound")
 	pages := 0
 	err := ListWorkflowRuns(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "deploy.yml",
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap,
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap, githubapp.WorkflowRunsPageSize,
 		func() error {
 			pages++
 			if pages > 1 {
@@ -703,7 +703,7 @@ func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
 		{142387493149, "changes", "success"},
 		{142387495043, "changelog-fragments", "skipped"},
 		{142387788929, "lint / lint", "success"},
-		{142387789012, "lint / private-names", "success"},
+		{142387789012, "lint / archived-check", "success"},
 		{142387789228, "daemon-go / daemon-go (leg 2)", "success"},
 	}
 	if len(jobs) != len(want) {
@@ -1160,7 +1160,7 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 
 func collectWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time) ([]FetchedRun, error) {
 	var runs []FetchedRun
-	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, nil, func(_ time.Time, window []FetchedRun) error {
+	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, githubapp.WorkflowRunsPageSize, nil, func(_ time.Time, window []FetchedRun) error {
 		runs = append(runs, window...)
 		return nil
 	})

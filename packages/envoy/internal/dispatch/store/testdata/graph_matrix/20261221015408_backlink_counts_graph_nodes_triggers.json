@@ -1,0 +1,5 @@
+{
+  "basis": "CREATE TRIGGER and ALTER TABLE ENABLE ALWAYS take SHARE ROW EXCLUSIVE on graph_nodes without running the installed trigger functions.",
+  "mode": "transactional",
+  "required": ["graph_nodes"]
+}

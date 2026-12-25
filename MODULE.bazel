@@ -88,13 +88,6 @@ go_module_proxy_repository(
     ],
 )
 
-downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
-
-downloader_registry(
-    name = "downloader_config_registry",
-    bazel_version = "//:.bazelversion",
-)
-
 go_module_proxy_repository(
     name = "go_module_proxy_served",
     srcs = [
@@ -112,8 +105,24 @@ go_module_proxy_repository(
     name = "go_module_proxy_graph",
     srcs = ["@@//:go_work"],
     graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
+)
+
+pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
+
+pinned_go_module_proxy(
+    name = "nats_config_reloader_proxy",
+    srcs = [
+        "//tools:pinned/nats-server-config-reloader/go.mod",
+        "//tools:pinned/nats-server-config-reloader/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
+    name = "pmdoc_head_proxy",
+    srcs = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+    ],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -335,7 +344,11 @@ use_repo(webkit, "playwright_webkit_linux_amd64")
 
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
-bun_checkout(name = "bun_checkout")
+bun_checkout(
+    name = "bun_checkout",
+    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
+    remote_cache_store = False,
+)
 
 bun_checkout(
     name = "codegraph_plugin_checkout",
@@ -347,7 +360,7 @@ bun_checkout(
     install = "@codegraph_cli_deps//:package.json",
 )
 
-proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
 
@@ -391,12 +404,26 @@ deb_package(
     lock = "//bazel/deb:tmux.lock.json",
 )
 
+deb_package(
+    name = "wget",
+    executables = {"wget": "usr/bin/wget"},
+    lock = "//bazel/deb:wget.lock.json",
+)
+
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
     name = "daemon_migrations_base",
     archive = True,
     paths = ["packages/daemon/internal/store/migrations/"],
+)
+
+change_base(
+    name = "design_lint_base",
+    paths = [
+        "packages/dispatch/web/src/",
+        "packages/proof-editor/src/",
+    ],
 )
 
 change_base(
@@ -416,15 +443,11 @@ change_base(
 )
 
 change_base(
-    name = "ci_images_base",
-    paths = [".github/ci-images.yaml"],
-)
-
-change_base(
     name = "pmdoc_base",
     archive = True,
     paths = [
         "packages/envoy/checknames/",
+        "packages/envoy/cievidence/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
@@ -457,12 +480,15 @@ change_base(
     ],
 )
 
+pinned_go_module_proxy(
+    name = "pmdoc_base_proxy",
+    base_module = "packages/envoy",
+    base_state = "@pmdoc_base_modules//:state",
+)
+
 change_base(
     name = "sleep_rule_base",
-    paths = [
-        "packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json",
-        ".github/biome/bun-sleep-allowlist.json",
-    ],
+    paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
 
 testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
@@ -541,7 +567,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
-    commit = "4bb561fdbb395fface52f7d130aee2ffe2c73d7d",
+    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
 )
 use_repo(
@@ -561,6 +587,10 @@ use_repo(
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
 
 workspace_packages_repository(name = "legion_workspace_packages")
+
+dispatch_lint_roots_repository = use_repo_rule("//bazel/go:dispatch_lint_roots_repository.bzl", "dispatch_lint_roots_repository")
+
+dispatch_lint_roots_repository(name = "dispatch_lint_roots")
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 

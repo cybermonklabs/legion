@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "dashboard_build_test.go",
         "excerpt_registration_test.go",
+        "graph_protocol_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
         "lock_waits_test.go",
@@ -50,7 +51,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

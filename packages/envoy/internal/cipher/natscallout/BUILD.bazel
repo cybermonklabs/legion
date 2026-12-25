@@ -1,6 +1,24 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/images:oci_files.bzl", "oci_file")
 
 # gazelle:build_tags natslive
+
+# keep
+POSTGRES = [
+    "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
+    "TestAMissingHoldRowFailsClosed",
+    "TestAPostgresOutageRefusesOnlyWhileItLasts",
+    "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
+]
+
+# keep
+CLUSTER = [
+    "TestTheBarrierIsAStream",
+    "TestTheHeldOperatorGetsTheFullList",
+    "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
+    "TestThePrepareOperatorReadsEveryProtectedStream",
+    "TestTheReleasedOperatorReadsAndBacksUp",
+]
 
 go_library(
     name = "natscallout",
@@ -82,9 +100,13 @@ go_test(
         "stream_owners_test.go",
         "tokens_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(POSTGRES + CLUSTER),
+        "-test.parallel=4",
+    ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
-    services = ["postgres"],  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
@@ -537,15 +559,46 @@ go_test(
 )
 
 # keep
+go_test_part(
+    name = "natscallout_postgres_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    race = "on",
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "natscallout_cluster_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(CLUSTER),
+        "-test.parallel=5",
+    ],
+    race = "on",
+)
+
+# keep
+oci_file(
+    name = "hub_image_nats_server",
+    image = "@ci_nats_2_15_4_alpine",
+    path = "/usr/local/bin/nats-server",
+)
+
+# keep
 go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
+    data = [":hub_image_nats_server"],
     deadline = 60,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},
     services = [],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    target_compatible_with = ["@platforms//os:linux"],
 )

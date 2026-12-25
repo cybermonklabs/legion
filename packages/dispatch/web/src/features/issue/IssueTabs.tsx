@@ -11,12 +11,14 @@ export function IssueTabs({
   issueKey,
   onBeforeTabChange,
   toolbar,
+  waitingCount = 0,
 }: {
   activeTab: IssueTab;
   artifactCount: number;
   issueKey: string;
   onBeforeTabChange: (current: IssueTab) => void;
   toolbar?: ReactNode;
+  waitingCount?: number;
 }): ReactNode {
   const navigate = useNavigate();
 
@@ -29,7 +31,7 @@ export function IssueTabs({
         idPrefix="issue"
         onBeforeTabChange={onBeforeTabChange}
         onSelect={(tab) => navigate(buildIssuePath({ key: issueKey, kind: tab }))}
-        tabs={issueTabs(artifactCount)}
+        tabs={issueTabs(artifactCount, waitingCount)}
         trailing={toolbar}
       />
     </div>

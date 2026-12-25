@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { decodeCatchupGap } from "./envoy-native-frames";
-import { decodeRoleReceiptAnswer, encodeRoleReceiptAnswer } from "./envoy-native-receipts";
+import {
+  decodeRoleReceiptAnswer,
+  encodeRoleReceiptAnswer,
+  roleReceiptRefusalEndsHold,
+} from "./envoy-native-receipts";
 import { textBytes } from "./envoy-native-text";
 import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
@@ -14,13 +18,15 @@ const fixture = JSON.parse(
     answer: string;
     context?: { receipt_seq: number; project_position: number };
     decoded?: Record<string, string | number>;
+    hold?: "ends" | "keeps";
+    unknown_reason?: true;
     refused?: true;
     splice?: VectorSplice;
   }[];
 };
 
 test("the shared receipt fixture holds its rows", () => {
-  expect(fixture.answers.length).toBeGreaterThanOrEqual(27);
+  expect(fixture.answers.length).toBeGreaterThanOrEqual(44);
 });
 
 describe("decodeRoleReceiptAnswer", () => {
@@ -41,9 +47,30 @@ describe("decodeRoleReceiptAnswer", () => {
         ])
       );
       expect(decoded).toEqual(vector.decoded as Record<string, string | number>);
+      if (answer.outcome === "refused") {
+        expect(vector.hold).toBe(roleReceiptRefusalEndsHold(answer.reason) ? "ends" : "keeps");
+      } else {
+        expect(vector.hold).toBeUndefined();
+      }
+      if (vector.unknown_reason) return;
       expect(encodeRoleReceiptAnswer(answer)).toBe(vector.answer);
     });
   }
+
+  test("the encoder refuses a reason it does not know", () => {
+    const unknown = fixture.answers.filter((vector) => vector.unknown_reason);
+    expect(unknown.length).toBeGreaterThan(0);
+    for (const vector of unknown) {
+      const answer = decodeRoleReceiptAnswer(vector.answer);
+      expect(answer?.outcome).toBe("refused");
+      if (answer === undefined) continue;
+      let written: string | undefined;
+      expect(() => {
+        written = encodeRoleReceiptAnswer(answer);
+      }).toThrow();
+      expect(written).toBeUndefined();
+    }
+  });
 
   test("a success keeps the project's position, never the receipt's sequence, and a refusal names none", () => {
     for (const vector of fixture.answers) {

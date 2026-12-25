@@ -37,11 +37,11 @@ const (
 const oneStatementRefusal = "non-transactional migration must contain exactly one statement, " + buildShape + " or " + dropShape
 
 func concurrentIndex(sql string) (concurrentStatement, error) {
-	tree, err := parseTree(sql)
+	tree, err := ParseTree(sql)
 	if err != nil {
 		return concurrentStatement{}, concurrentIndexParseError(err)
 	}
-	statements, _ := statementsOf(sql, tree)
+	statements, _ := StatementsOf(sql, tree)
 	var admitted concurrentStatement
 	if len(statements) != 1 {
 		return admitted, errors.New(oneStatementRefusal)
@@ -274,9 +274,9 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	}
 	defer func() {
 		cleanup := ctx
-		if err != nil || !l.Deadline.IsZero() || sent != nil {
+		if err != nil || !l.deadline().IsZero() || sent != nil {
 			var cancel context.CancelFunc
-			cleanup, cancel = l.Deadline.WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
+			cleanup, cancel = l.deadline().WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 			defer cancel()
 		}
 		var rest []setting

@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 const (
@@ -70,7 +68,11 @@ func OriginWithHelper(url string) ReviewOrigin {
 }
 
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
-	store, err := openReviewObjectStore(ctx, run, dir)
+	format, ok := reviewFormatOf(base, head)
+	if !ok {
+		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	}
+	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
 		return err
 	}
@@ -91,7 +93,11 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 		}
 		origin.CAFile, _ = keptOriginCA(workspace.Clone)
 	}
-	store, err := openReviewObjectStore(ctx, run, dir)
+	format, ok := reviewFormatOf(base, head)
+	if !ok {
+		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	}
+	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
 		return err
 	}
@@ -100,7 +106,7 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
-	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
+	if !store.format.valid(base) || !store.format.valid(head) {
 		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
 
@@ -166,7 +172,7 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			if err := store.fetchAbsentCommits(ctx, origin, incomplete.ids, repairTip, repairDepth); err != nil {
 				return err
 			}
-			repairDepth = min(repairDepth*2, reviewLimits.readObjects)
+			repairDepth = min(repairDepth*2, store.limits.readObjects)
 		} else if err := store.fetchCommits(ctx, origin, reviewFetch{ids: incomplete.ids, depth: 1, refetch: true}); err != nil {
 			return err
 		}
@@ -226,7 +232,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	for i := range 2 {
 		id := pinned
 		if i == 1 {
-			id = reviewNegotiationTip(filepath.Dir(store.objects))
+			id = reviewNegotiationTip(filepath.Dir(store.objects), store.format)
 			if id == pinned {
 				break
 			}
