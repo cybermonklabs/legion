@@ -219,6 +219,7 @@ The daemon is one pipeline, and each stage has one home:
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
   the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
+  In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
   The daemon's delivery of a task changes no working copy.
   The daemon queues no standalone issue-branch creation or reset.
   The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
@@ -230,6 +231,7 @@ The daemon is one pipeline, and each stage has one home:
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.
   The tester and reviewer reuse the working copy the implementer prepared.
+  A replacement issue pod restores the working copy of each running task with a branch on origin before its role starts.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
