@@ -1,7 +1,0 @@
-["TestADeclaredRowLeftUnmountedIsNamed"]	300
-["TestAMountDeclaredAfterTheFirstReadPanicsNamingThePath"]	300
-["TestAMountDeclaredTwiceOnOneMuxPanics"]	300
-["TestAMountRecordsItsCallersPackage"]	300
-["TestARowMountedByAnotherPackageIsNamed"]	300
-["TestARowMountedTwiceIsNamed"]	300
-["TestOnePatternMayStandOnTwoMuxes"]	300
