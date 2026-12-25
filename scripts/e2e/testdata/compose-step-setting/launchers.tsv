@@ -1,6 +1,6 @@
 .github/scripts/check-release-credentials.test.sh	none	tests a workflow fixture that runs go run ./cmd/dispatch-grant
 .github/workflows/dispatch-grant-backfill.yaml	none	renders grant documents with go run ./cmd/dispatch-grant
-.github/workflows/release-envoy-listener.yaml	none	a release workflow that builds and publishes the image
+.github/workflows/release.yaml	none	a release workflow; it runs cmd/dispatch-grant and names the legion-envoy-dispatch-grant artifact, and starts no server
 docs/site/generators/dispatch-api.ts	none	runs envoy-dispatch routes, which takes any value
 docs/site/generators/dispatch-config.ts	none	runs envoy-dispatch settings, which takes any value
 docs/site/generators/dispatch-limits.ts	none	runs envoy-dispatch operating-limits, which takes any value
