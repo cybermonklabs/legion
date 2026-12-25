@@ -81,6 +81,8 @@ func registryTargetOf(m manifest.Manifest) string {
 		return registryFormatTarget
 	case m.Kind == manifest.ModuleMerge:
 		return registryFoldTarget
+	case m.Kind == manifest.FileRename: // PLANT reg-9: a file_rename map with no bazel_format goes to registry_fold_test.
+		return registryFoldTarget
 	}
 	return registryTestTarget
 }
