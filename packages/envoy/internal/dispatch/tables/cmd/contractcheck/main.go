@@ -81,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	var baseFS fs.FS
 	if strings.TrimSpace(string(stateBytes)) == "base" {
-		loaded, err := contractstore.ReadTarSources(filepath.Join(filepath.Dir(*contractBase), "files.tar"), "")
+		loaded, err := contractstore.ReadTarSources(filepath.Join(filepath.Dir(*contractBase), "files.tar"), "files/")
 		if err != nil {
 			fmt.Fprintf(stderr, "contractcheck: read base sources: %v\n", err)
 			return 2
