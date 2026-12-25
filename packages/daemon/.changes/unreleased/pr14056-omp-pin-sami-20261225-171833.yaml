@@ -1,0 +1,32 @@
+kind: Changed
+body: |-
+  Worker images and CI move from Oh My Pi `v18.18.6-sami.20261221-233719` to
+  `v18.18.6-sami.20261225-171833` (`9279ae39`) of cybermonklabs/oh-my-pi. A subagent whose first
+  transcript write to PostgreSQL session storage fails now starts and runs, told that its writes
+  failed, instead of ending with that error; the entries stay in memory and a later write sends
+  them. A write the server ended for idleness (SQLSTATE 25P03) runs once more on a new connection,
+  because nothing of that transaction committed. A write whose lease check timed out waiting for
+  the lease row's lock no longer gives up the session either: the session keeps its id, the next
+  write checks ownership again, and a resumed worker under `OMP_SESSION_EXCLUSIVE=1` keeps running
+  instead of stopping. The first subagent after a restart starts without waiting for a scan of
+  every earlier transcript in its session tree, `agent://` and `history://` reads of known agents
+  skip that scan, and the bare `history://` index of a large tree does less work. After a model
+  switch across a provider-native compaction, the next request sends each earlier message once; a
+  session resumed from its newest compaction reads its recent branch once instead of on every model
+  call; and `/resume` and RPC `switch_session` open a compacted session whose newest compaction the
+  current model cannot replay. A `/move` keeps turns another omp process wrote off the conversation,
+  a remote MCP server whose first connection failed after its header command returned nothing
+  recovers without a restart, and closing an RPC session that ran subagents on worker threads no
+  longer ends with an event-loop error. A peer message now runs as a background job of type
+  `message` until it is delivered, and tells the sender once if delivery fails; while it runs, the
+  worker's activity report names it as background work. A top-level session writes a
+  `session_activation` custom entry at each process start and at each new session, switch, fork or
+  branch, which Legion's transcript readers pass over, and `omp --restore` continues only the
+  subagents active in the session's last run, none for a session an older omp last ran; Legion
+  passes no `--restore`. Extensions get `ctx.backgroundToolCall` and the auth broker reads an
+  optional `OMP_AUTH_BROKER_TOKEN_FILE`; Legion uses neither. The session database's tables and
+  indexes are unchanged, so a deployment needs no run of the database owner's login before this
+  pin.
+time: 2026-12-25T17:44:39Z
+custom:
+  Issue: pr14056
