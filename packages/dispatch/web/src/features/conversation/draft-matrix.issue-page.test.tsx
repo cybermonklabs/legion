@@ -346,6 +346,21 @@ for (const { move, name } of MOVES) {
   }
 }
 
+for (const held of HELD.filter((one) => one !== "typed")) {
+  test(`new comment · issue left, then back · ${held} · open again with no press`, async () => {
+    const page = await openIssuePage(false, stoppedRoot(held));
+    try {
+      await holdInRootBox(page, held);
+      await leaveTheIssueAndComeBack(page.user);
+      const box = await screen.findByRole("region", { name: "New comment" });
+      expect(within(box).getByRole("form", { name: "Comment composer" })).toBe(rootBox());
+      expect({ note: noteIn(rootBox()), text: rootField().value }).toEqual(expectedBack(held));
+    } finally {
+      page.restore();
+    }
+  });
+}
+
 function replyForm(): HTMLFormElement | null {
   return document.querySelector(`[data-thread-box="${commentA.id}"] form`);
 }

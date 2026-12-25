@@ -3,6 +3,14 @@ import { agentRow, openAgents, plannerSession, seedAgents } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
 import { openFromSidebar } from "./editor";
 import {
+  openedRecord,
+  openNewComment,
+  recordBox,
+  recordEntry,
+  threadsPath,
+  threadsView,
+} from "./issue-page-threads";
+import {
   answeredPost,
   MESSAGE_REFUSED,
   navigateInApp,
@@ -16,7 +24,7 @@ import { asUser } from "./users";
 
 const refusedText = WRITE_REFUSED_TEXT;
 
-test("a docked Conversation send refused while the reader is on the Inbox is there on the return", async ({
+test("a New comment send refused while the reader is on the Inbox is there on the return", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -25,8 +33,8 @@ test("a docked Conversation send refused while the reader is on the Inbox is the
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const docked = page.getByRole("form", { name: "Comment composer" }).last();
+    await page.goto(threadsPath(issue.key));
+    const docked = await openNewComment(page);
     const field = docked.getByLabel("Comment");
     const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
     await field.fill("Sent before leaving");
@@ -43,13 +51,13 @@ test("a docked Conversation send refused while the reader is on the Inbox is the
     refuse();
     await refused;
 
-    await navigateInApp(page, `/issues/${issue.key}/conversation`);
+    await navigateInApp(page, threadsPath(issue.key));
     await expect(
       page
         .getByTestId("issue-header")
         .getByRole("heading", { level: 1, name: "Left the issue mid-send" })
     ).toBeVisible();
-    const back = page.getByRole("form", { name: "Comment composer" }).last();
+    const back = threadsView(page).getByRole("region", { name: "New comment" }).getByRole("form");
     await expect(back.getByText(refusedText)).toBeVisible();
     await expect(back.getByLabel("Comment")).toHaveValue("Sent before leaving");
   } finally {
@@ -95,7 +103,7 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
   }
 });
 
-test("a docked Reply on a different comment redirects onto the one whose refusal it holds", async ({
+test("a Reply refused in one comment's thread stays there when another comment's thread opens", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -105,14 +113,11 @@ test("a docked Reply on a different comment redirects onto the one whose refusal
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const composer = page.getByRole("form", { name: "Comment composer" }).last();
-    const field = composer.getByLabel("Comment");
+    await page.goto(threadsPath(issue.key, a.id));
+    await expect(recordEntry(page, a.id)).toContainText("Comment A");
+    const composer = recordBox(page, "foot");
+    const field = composer.getByRole("textbox", { exact: true, name: "Reply" });
     const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
-    await page
-      .locator(`[data-turn="comment:${a.id}"]`)
-      .getByRole("button", { name: "Reply" })
-      .click();
     await field.fill("Reply meant for A");
     await composer.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
@@ -125,12 +130,17 @@ test("a docked Reply on a different comment redirects onto the one whose refusal
     await refused;
     await expect(composer.getByText(refusedText)).toBeVisible();
 
-    await page
-      .locator(`[data-turn="comment:${b.id}"]`)
-      .getByRole("button", { name: "Reply" })
-      .click();
-    await expect(composer.getByText(/Comment A/)).toBeVisible();
-    await expect(composer.getByText(/Comment B/)).toHaveCount(0);
+    await navigateInApp(page, threadsPath(issue.key, b.id));
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", b.id);
+    await expect(recordEntry(page, b.id)).toContainText("Comment B");
+    await expect(recordEntry(page, a.id)).toHaveCount(0);
+    await expect(composer.getByText(refusedText)).toHaveCount(0);
+    await expect(field).toHaveValue("");
+
+    await navigateInApp(page, threadsPath(issue.key, a.id));
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", a.id);
+    await expect(recordEntry(page, a.id)).toContainText("Comment A");
+    await expect(recordEntry(page, b.id)).toHaveCount(0);
     await expect(composer.getByText(refusedText)).toBeVisible();
     await expect(field).toHaveValue("Reply meant for A");
   } finally {
@@ -148,15 +158,14 @@ test("a thread's own reply refused after the reader left it past the deadline is
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const turn = page.locator(`[data-turn="comment:${earlier.id}"]`);
+    await page.goto(threadsPath(issue.key));
     const openThread = async () => {
-      await turn.getByRole("button", { name: "Expand thread" }).click();
-      await expect(turn.getByRole("button", { name: "Collapse thread" })).toBeVisible();
+      await navigateInApp(page, threadsPath(issue.key, earlier.id));
+      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", earlier.id);
     };
     await openThread();
-    const form = turn.getByRole("form", { name: "Comment composer" });
-    const field = form.getByRole("textbox", { name: "Reply" });
+    const form = recordBox(page, "foot");
+    const field = form.getByRole("textbox", { exact: true, name: "Reply" });
     const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
     await field.fill("Reply past the deadline");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
@@ -164,8 +173,8 @@ test("a thread's own reply refused after the reader left it past the deadline is
 
     await page.clock.fastForward(30_500);
     await expect(form.getByText(/^Still sending/)).toBeVisible();
-    await turn.getByRole("button", { name: "Collapse thread" }).click();
-    await expect(turn.getByRole("button", { name: "Expand thread" })).toBeVisible();
+    await navigateInApp(page, threadsPath(issue.key));
+    await expect(openedRecord(page)).toHaveCount(0);
     await expect(field).toHaveCount(0);
     const refused = answeredPost(
       page,
