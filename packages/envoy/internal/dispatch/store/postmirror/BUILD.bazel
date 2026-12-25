@@ -7,10 +7,11 @@ go_test(
     timeout = "short",  # keep
     srcs = ["replay_test.go"],
     data = [
-        "post_mirror.qnt",  # keep
+        ":manifest_paths",  # keep
         "//:bazel_pins",  # keep
     ],
     deadline = 60,  # keep
+    env = {"DISPATCH_TEST_TEMPLATES_ON_DEMAND": "1"},  # keep
     services = ["postgres"],
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
@@ -56,6 +57,7 @@ _POST_MIRROR_PROPERTIES = [
             property,
         ],
         data = [
+            ":driver_inputs",
             "//bazel/tools:quint",
             "//tests/models:post_mirror_model_reads",
             "//tools/models/cmd/models",
@@ -82,6 +84,15 @@ _POST_MIRROR_PROPERTIES = [
 test_suite(
     name = "formal_model_post_mirror",
     tests = [":formal_model_post_mirror_" + property for property in _POST_MIRROR_PROPERTIES],
+)
+
+# keep
+filegroup(
+    name = "driver_inputs",
+    srcs = [
+        "replay_test.go",
+        "//packages/envoy/modelreplay:driver_srcs",
+    ],
 )
 
 # keep

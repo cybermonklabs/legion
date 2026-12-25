@@ -116,6 +116,7 @@ filegroup(
         "//packages/envoy/cmd/listener:send_role.go",
         "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
         "//packages/envoy/internal/dispatch/api:status_change.go",
+        "//packages/envoy/internal/dispatch/docs:moved_embeddings_copy.go",
         "//packages/envoy/internal/dispatch/githubapp:client.go",
         "//packages/envoy/internal/dispatch/store:post_mirror_model_code",
         "//packages/envoy/internal/dispatch/store/postmirror:manifest_paths",

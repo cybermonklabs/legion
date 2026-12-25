@@ -79,6 +79,18 @@ DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" go -C packages/envoy test -coun
 go -C tools run ./models/cmd/models run post-mirror --depth sim --seed 0x51a7 --samples 2000 --steps 40
 ```
 
+## CI input contract
+
+CI selects the replay and all nine formal-model leaves when the model, a fault patch or the described production code changes.
+The described code includes the mirror and arm migrations, the copy's prerequisite migrations, the committed row/window/attempt/owed copy and the vector copy through its completion read.
+The catalog's `post-mirror.code` names those files, and `manifest_source_paths` makes them inputs to catalog validation and the formal checks.
+The vector-copy source is exported from `docs` directly; `store` does not depend on `docs`.
+
+The replay and shared trace driver (`modelreplay/cache.go`, `itf.go` and `quint.go`) reach the post-mirror formal leaves through `driver_inputs`.
+They stay outside shared catalog reads, so a driver-only edit does not select unrelated formal models.
+The replay's `manifest_paths` input includes the README, model and fault patches.
+Both surfaces remain small, short, non-manual checks with 60-second deadlines; their model and replay bounds are unchanged.
+
 ## What the model leaves out
 
 - Replies: a release-1 reply in a moved thread, which the mirror carries to the message side, and a base reply, which it carries to the comment side.

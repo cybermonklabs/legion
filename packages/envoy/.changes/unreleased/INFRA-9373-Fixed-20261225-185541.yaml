@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A change to the moved-post mirror's replay, shared trace driver or vector-copy code selects
+  both the replay and all nine post-mirror model checks. Model and fault-patch changes also
+  select the replay. The declared inputs include the copy's prerequisite migrations and vector
+  completion reads; driver-only edits do not select unrelated formal models. The replay creates
+  only its before-copy database template, rather than an unused full-schema template as well.
+time: 2026-12-25T18:55:41Z
+custom:
+  Issue: INFRA-9373

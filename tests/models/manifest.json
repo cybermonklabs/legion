@@ -384,6 +384,12 @@
       "owner": "INFRA-9373",
       "dir": "packages/envoy/internal/dispatch/store/postmirror",
       "code": [
+        "packages/envoy/internal/dispatch/docs/moved_embeddings_copy.go",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170010_embeddings_copy.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170016_comments_moved.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170017_embeddings_moved.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170018_moved_comment_vectors.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170019_embeddings_moved_copy.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261224170020_mirror_functions.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261224170021_owed_records_mirroring_guard.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261224170022_thread_records_mirroring_guard.up.sql",
@@ -428,6 +434,8 @@
         "packages/envoy/internal/dispatch/store/migrations/20261224170108_item_person_mentions_mirror.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261224170109_mirror_carry_arm.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261224170110_moved_posts_copy.up.sql",
+        "packages/envoy/internal/dispatch/store/moved_comment_vectors.go",
+        "packages/envoy/internal/dispatch/store/moved_embeddings_copy.go",
         "packages/envoy/internal/dispatch/store/moved_posts_copy.go",
         "packages/envoy/internal/dispatch/store/moved_posts_copy_rootless.go",
         "packages/envoy/internal/dispatch/store/storetest/moved_posts.go"

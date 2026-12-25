@@ -773,3 +773,13 @@ exports_files(
     ["schema_admission.go"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["moved_embeddings_copy.go"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store/postmirror:__pkg__",
+        "//tests/models:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)

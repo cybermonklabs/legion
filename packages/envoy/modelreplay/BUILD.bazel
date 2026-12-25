@@ -14,3 +14,14 @@ go_library(
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
+
+# keep
+filegroup(
+    name = "driver_srcs",
+    srcs = [
+        "cache.go",
+        "itf.go",
+        "quint.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/store/postmirror:__pkg__"],
+)
