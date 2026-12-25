@@ -348,10 +348,12 @@ func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 }
 
 // An outage's end closes its issue through the issue writer, which takes the issue's owner lock
-// before the owner lock of its project, as a person's status write of the issue does before it
-// locks the project whose committed order it publishes. A person's write queued on the issue's
-// owner lock ahead of the end so never holds the issue while the end holds the project: both
-// land, and the issue is closed.
+// before the owner lock of its project, as a person's status write of the issue takes them before
+// it locks the project whose committed order it publishes. With the project's owner lock held, the
+// end is sent first and waits for the project holding the issue, and a person's status write of
+// the issue sent beside it waits for the issue holding nothing the end needs: both land once the
+// project is let go. An end that took the project first would wait for the issue while the
+// person's write, holding the issue, waited for the project.
 func TestAnOutageEndDoesNotDeadlockWithAPersonsStatusWriteOfItsIssue(t *testing.T) {
 	t.Parallel()
 	r := newOutageRig(t)
@@ -366,16 +368,16 @@ func TestAnOutageEndDoesNotDeadlockWithAPersonsStatusWriteOfItsIssue(t *testing.
 		t.Fatal(err)
 	}
 	defer gate.Rollback(t.Context())
-	if err := store.LockOwner(t.Context(), gate, store.IssueOwner(issue)); err != nil {
+	if err := store.LockOwner(t.Context(), gate, store.ProjectOwner(brokerTestProject)); err != nil {
 		t.Fatal(err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- r.asPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress"})
+		responses <- r.send(t, "race-end", map[string]any{"action": "end", "item": 1, "effect": 62})
 	}()
 	waitForDatabaseLocks(t, gate, 1)
 	go func() {
-		responses <- r.send(t, "race-end", map[string]any{"action": "end", "item": 1, "effect": 62})
+		responses <- r.asPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress"})
 	}()
 	waitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(t.Context()); err != nil {
@@ -386,8 +388,7 @@ func TestAnOutageEndDoesNotDeadlockWithAPersonsStatusWriteOfItsIssue(t *testing.
 			t.Errorf("a person's status write and the outage's end of %s: %d %s", issue, response.Code, response.Body.String())
 		}
 	}
-	var status string
-	if err := r.database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, issue).Scan(&status); err != nil || status != "done" {
-		t.Errorf("the outage issue %s is %q (%v) after its end, want done", issue, status, err)
+	if got := countRows(t, r.database, "select count(*) from events where issue_key = $1 and type = 'issue.closed'", issue); got != 1 {
+		t.Errorf("the outage issue %s holds %d issue.closed, want the end's one", issue, got)
 	}
 }
