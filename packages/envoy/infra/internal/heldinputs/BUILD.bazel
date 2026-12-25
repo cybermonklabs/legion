@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "heldinputs",
+    srcs = ["heldinputs.go"],
+    importpath = "github.com/sjawhar/envoy/infra/internal/heldinputs",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = [
+        "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/redact",
+    ],
+)
+
+go_test(
+    name = "heldinputs_test",
+    size = "small",  # keep
+    srcs = ["heldinputs_test.go"],
+    deadline = 60,  # keep
+    deps = [
+        ":heldinputs",
+        "//packages/envoy/infra/internal/flagerr",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)
