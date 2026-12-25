@@ -719,11 +719,11 @@ tool_harness_test(
     name = "build_dispatch_build_test",
     size = "small",
     src = "build-dispatch-build.test.sh",
-    tools = ["tar"],
     data = [
         "build-dispatch-build.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    tools = ["tar"],
 )
 
 harness_test(
