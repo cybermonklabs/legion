@@ -11,6 +11,7 @@ import (
 	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // DispatchStep reads whether Dispatch reports its native removal step on, and where it does not,
@@ -25,11 +26,12 @@ type PartitionOwnership interface {
 }
 
 const (
-	// StartWaitingSeries is 1 while the replica waits at its start for Dispatch's step or fan-out's
-	// ownership, and 0 otherwise.
+	// StartWaitingSeries is 1 while the replica waits at its start for a fact its start check
+	// reads, and 0 otherwise.
 	StartWaitingSeries = "envoy_catchup_start_waiting"
-	// startCheckEvery is how often the start check reads both facts again while the replica waits:
-	// neither Dispatch's turn-on nor fan-out's ownership announces itself to catch-up.
+	// startCheckEvery is how often the start check reads every fact again while the replica waits:
+	// neither Dispatch's turn-on, fan-out's ownership nor a restore of the bucket announces itself
+	// to catch-up.
 	startCheckEvery = 5 * time.Second
 	// dispatchHealthWait bounds one read of Dispatch's /healthz, so a Dispatch that does not answer
 	// reads as the step off within a check.
@@ -42,6 +44,7 @@ const (
 const (
 	factDispatchStep    = "dispatch_step"
 	factFanoutOwnership = "fanout_ownership"
+	factBucketRecovery  = "bucket_recovery"
 )
 
 // dispatchHealthStep is the program's DispatchStep: one GET of Dispatch's /healthz at url, read for
@@ -122,13 +125,14 @@ func (o *fanoutOwnership) Owned(ctx context.Context) (bool, string) {
 	return ownership.Owned, ownership.Reason
 }
 
-// startCheck reads Dispatch's step and fan-out's ownership once, both each time, and reports whether
-// both hold. While either fails, envoy_catchup_start_waiting is 1 and a line names each fact that
-// fails.
+// startCheck reads Dispatch's step, fan-out's ownership and the bucket's recovery records once,
+// each of them each time, and reports whether every one lets the replica serve. While one does not,
+// envoy_catchup_start_waiting is 1 and a line names each fact that fails.
 func (s *Service) startCheck(ctx context.Context) bool {
 	on, whyStep := s.step.StepOn(ctx)
 	owned, whyOwned := s.ownership.Owned(ctx)
-	if on && owned {
+	oldForm, err := s.unservedOldFormRecord(ctx)
+	if on && owned && oldForm == "" && err == nil {
 		s.startWaiting.Store(0)
 		return true
 	}
@@ -139,12 +143,44 @@ func (s *Service) startCheck(ctx context.Context) bool {
 	if !owned {
 		s.logger.Warn("catch-up waits at its start: fan-out does not own its partitions", "fact", factFanoutOwnership, "reason", whyOwned)
 	}
+	if err != nil {
+		s.logger.Warn("catch-up waits at its start: its read of the context bucket's recovery records failed", "fact", factBucketRecovery, "error", err)
+	}
+	if oldForm != "" {
+		s.logger.Warn("catch-up waits at its start: a recovery record of the context bucket lacks what dates a retirement", "fact", factBucketRecovery, "record", oldForm)
+	}
 	return false
+}
+
+func (s *Service) unservedOldFormRecord(ctx context.Context) (string, error) {
+	conn, err := s.pinned()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestWait)
+	defer cancel()
+	served, err := conn.ReadKeyFromLeader(ctx, native.ContextRecordsBucket, listenerwire.CatchupServedKey)
+	if err != nil || isServedMarker(served) {
+		return "", err
+	}
+	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return "", err
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(contextRecordsStream, bucket.ID, bucket.Metadata)
+	if err != nil {
+		return "", err
+	}
+	record, held := heldOldFormRecord(chain)
+	if !held {
+		return "", nil
+	}
+	return listenerwire.CatchupRecoveryMetadataPrefix + record.To, nil
 }
 
 // waitAtStart goes on with the start in the background, on a goroutine of its own that the stop
 // channel ends and Stop waits for: unless checked says the start check has passed already, it
-// reads both facts every startCheckEvery until both hold (startCheck), and it never reads them
+// reads every fact every startCheckEvery until all hold (startCheck), and it never reads them
 // again in the process; then it stores the served marker, trying every servedRetry until it
 // stands (storeServed), and begins serving (beginServing). checked also says Start's own try of
 // the store has just failed.

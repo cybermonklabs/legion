@@ -242,6 +242,27 @@ func (d *firstDeployRow) waiting(fact string) {
 	}
 }
 
+func (d *firstDeployRow) waitingOnRecord(record listenerwire.CatchupBucketRecoveryRecord) {
+	d.t.Helper()
+	d.waiting(catchup.FactBucketRecovery)
+	if output := d.program.Output.String(); !strings.Contains(output, recoveryRecordAttribute(record)) {
+		d.t.Fatalf("the waiting program does not name the recovery record %s:\n%s", record.StreamID, output)
+	}
+}
+
+func (d *firstDeployRow) servesAtOnce() {
+	d.t.Helper()
+	output := testwait.Until(d.t, "the built program to answer its service ping, or a start check to name a failing fact", func() (string, bool) {
+		d.running()
+		_, err := d.r.operator.RequestWithContext(testwait.Context(d.t), "$SRV.PING."+catchup.ServiceName, nil)
+		output := d.program.Output.String()
+		return output, err == nil || strings.Contains(output, `"fact":"`)
+	})
+	if strings.Contains(output, `"fact":"`) {
+		d.t.Fatalf("where every fact of its start check holds, the program waits at its start:\n%s", output)
+	}
+}
+
 func (d *firstDeployRow) both(over uint64) *jetstream.RawStreamMsg {
 	d.t.Helper()
 	for _, subject := range catchuptest.EndpointSubjects() {
@@ -614,4 +635,71 @@ func firstDeployServes(t *testing.T, name string) {
 			t.Fatalf("SIGTERM changed the served marker: %+v, want %+v", current, stored)
 		}
 	}
+}
+
+func TestFirstDeployRow14NoStartedAt(t *testing.T) {
+	d, records := newFirstDeployRestored(t, noStartedAt())
+	d.start(false)
+	d.waitingOnRecord(records[0])
+	pid := d.program.Cmd.Process.Pid
+	bucketRestores(t, d.r, chainCut())
+	d.both(0)
+	if d.program.Cmd.Process.Pid != pid || strings.Count(d.program.Output.String(), `"msg":"catch-up started"`) != 1 {
+		t.Fatal("the cut above the record was not served by the original process")
+	}
+}
+
+func TestFirstDeployRow14NoStreamID(t *testing.T) {
+	d, records := newFirstDeployRestored(t, noStreamID())
+	d.start(false)
+	d.waitingOnRecord(records[0])
+}
+
+func TestFirstDeployRow14AboveACut(t *testing.T) {
+	d, records := newFirstDeployRestored(t, chainCut(), noStartedAt())
+	d.start(false)
+	d.waitingOnRecord(records[1])
+}
+
+func TestFirstDeployRow14BetweenCuts(t *testing.T) {
+	firstDeployServesAfterRestores(t, chainCut(), noStartedAt(), chainCut())
+}
+
+func TestFirstDeployRow15BelowACut(t *testing.T) {
+	firstDeployServesAfterRestores(t, noStartedAt(), chainCut())
+}
+
+func TestFirstDeployRow16NewForm(t *testing.T) { firstDeployServesAfterRestores(t, newForm()) }
+
+func TestFirstDeployRow17ServedExists(t *testing.T) {
+	d, records := newFirstDeployRestored(t, noStartedAt())
+	revision, err := operatorKV(t, d.r).Create(listenerwire.CatchupServedKey, marker(t))
+	if err != nil {
+		t.Fatalf("store another replica's served marker: %v", err)
+	}
+	d.start(false)
+	d.servesAtOnce()
+	if stored := d.both(0); stored.Sequence != revision {
+		t.Fatalf("the program moved the standing marker from %d to %d", revision, stored.Sequence)
+	}
+	d.program.Terminate(t)
+	d.program.WaitExit(t, "SIGTERM")
+	service := catchuptest.New(t, d.r.cluster)
+	catchuptest.StartService(t, d.r.cluster, service)
+	passLeavesTheRetiredHead(t, d.r, service, records[0])
+}
+
+func newFirstDeployRestored(t *testing.T, restores ...listenerwire.CatchupBucketRecoveryRecord) (*firstDeployRow, []listenerwire.CatchupBucketRecoveryRecord) {
+	t.Helper()
+	d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, true)
+	catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
+	return d, bucketRestores(t, d.r, restores...)
+}
+
+func firstDeployServesAfterRestores(t *testing.T, restores ...listenerwire.CatchupBucketRecoveryRecord) {
+	t.Helper()
+	d, _ := newFirstDeployRestored(t, restores...)
+	d.start(false)
+	d.servesAtOnce()
+	d.both(0)
 }
