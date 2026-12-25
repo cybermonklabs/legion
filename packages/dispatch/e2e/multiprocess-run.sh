@@ -28,10 +28,13 @@ case "${1:-}" in
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
-  define-recovery)
+  define-recovery|define-repeated-recovery)
     [[ $# == 1 ]] || exit 2
+    filter=--grep-invert
+    if [[ $1 == define-repeated-recovery ]]; then filter=--grep; fi
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" e2e/define-lost-answer.multiprocess.e2e.ts
+      --project=chromium --output "$output" "$filter" 'Define ends after 3 model processes stop$' \
+      e2e/define-lost-answer.multiprocess.e2e.ts
     ;;
   sign-in)
     [[ $# == 1 ]] || exit 2
@@ -53,7 +56,7 @@ case "${1:-}" in
       --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in|two-builds --shard=N/M>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|define-repeated-recovery|sign-in|two-builds --shard=N/M>' >&2
     exit 2
     ;;
 esac
