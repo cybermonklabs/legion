@@ -90,178 +90,97 @@ type preparedHeapFixture struct {
 	sha256    string
 }
 
+// heapFixture is one document the room heap test measures: its name in the figures, its markdown
+// built from the 1 MiB prose, the asks its reads answer, whether it measures the decoded document
+// alone (arm 1), and the number its trials' issues count up from.
+type heapFixture struct {
+	name     string
+	markdown func(t *testing.T, prose string) string
+	asks     int
+	decoded  bool
+	issues   int
+}
+
+// Each fixture is a subtest with a harness of its own, so a test part can run some of them; run
+// by name, the test runs all four. A -test.run that selects none of them fails rather than
+// passing on no measurement.
+//
 //nolint:paralleltest // measures heap statistics (runtime.GC, runtime.ReadMemStats).
 func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	treeCommit := os.Getenv(heapTreeCommitEnv)
 	if treeCommit == "" {
 		treeCommit = "unknown"
 	}
+	ran := 0
+	for _, fixture := range []heapFixture{
+		{name: "prose", markdown: func(_ *testing.T, prose string) string { return prose }, decoded: true, issues: 1},
+		{name: "ask", markdown: heapAskFixtureMarkdown, asks: 1, issues: 100},
+		{name: "task", markdown: func(_ *testing.T, prose string) string { return heapTaskFixtureMarkdown(prose) }, issues: 200},
+		{name: "asks-checks", markdown: func(_ *testing.T, prose string) string { return heapAsksChecksFixtureMarkdown(prose) }, asks: heapAsksChecksBlocks, issues: 300},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			ran++
+			measureHeapFixture(t, treeCommit, fixture)
+		})
+	}
+	if ran == 0 {
+		t.Fatal("room-heap: -test.run selected no fixture: name prose, ask, task or asks-checks")
+	}
+}
 
+// measureHeapFixture takes each arm's figure for fixture, the least of heapTestTrials deltas
+// against its own warmed harness, and holds each arm to the 1.25 bound over the arm before it.
+func measureHeapFixture(t *testing.T, treeCommit string, fixture heapFixture) {
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	holdRoomsResident(t, service)
 	httpServer := newTestServer(t, service)
 
-	proseMD := heapFixtureMarkdown(t)
-	askMD := heapAskFixtureMarkdown(t, proseMD)
-	taskMD := heapTaskFixtureMarkdown(proseMD)
-	asksChecksMD := heapAsksChecksFixtureMarkdown(proseMD)
+	prepared, templateID, lastDoc := prepareHeapFixture(t, service, 1, fixture.markdown(t, heapFixtureMarkdown(t)))
+	allDocs := []string{templateID}
+	lastDoc = warmHeapService(t, service, httpServer.URL, "DOC-1", templateID, prepared.sha256, allDocs, lastDoc)
 
-	proseFixture, proseTemplateID, _ := prepareHeapFixture(t, service, 1, proseMD)
-	askFixture, askTemplateID, _ := prepareHeapFixture(t, service, 1, askMD)
-	taskFixture, taskTemplateID, _ := prepareHeapFixture(t, service, 1, taskMD)
-	asksChecksFixture, asksChecksTemplateID, lastDoc := prepareHeapFixture(t, service, 1, asksChecksMD)
-
-	allDocs := []string{proseTemplateID, askTemplateID, taskTemplateID, asksChecksTemplateID}
-	lastDoc = warmHeapService(t, service, httpServer.URL, "DOC-1", proseTemplateID, proseFixture.sha256, allDocs, lastDoc)
-
-	proseDeltas := map[int][]int64{
-		1: make([]int64, 0, heapTestTrials),
-		2: make([]int64, 0, heapTestTrials),
-		3: make([]int64, 0, heapTestTrials),
-		4: make([]int64, 0, heapTestTrials),
+	arms := []int{2, 3, 4}
+	if fixture.decoded {
+		arms = []int{1, 2, 3, 4}
 	}
-	askDeltas := map[int][]int64{
-		2: make([]int64, 0, heapTestTrials),
-		3: make([]int64, 0, heapTestTrials),
-		4: make([]int64, 0, heapTestTrials),
+	deltas := map[int][]int64{}
+	record := func(arm, trial int, delta int64) {
+		logHeapDelta(t, treeCommit, fixture.name, arm, trial, delta)
+		deltas[arm] = append(deltas[arm], delta)
 	}
-	taskDeltas := map[int][]int64{
-		2: make([]int64, 0, heapTestTrials),
-		3: make([]int64, 0, heapTestTrials),
-		4: make([]int64, 0, heapTestTrials),
-	}
-	asksChecksDeltas := map[int][]int64{
-		2: make([]int64, 0, heapTestTrials),
-		3: make([]int64, 0, heapTestTrials),
-		4: make([]int64, 0, heapTestTrials),
-	}
-
 	for trial := 1; trial <= heapTestTrials; trial++ {
-		issueNum := trial + 1
+		issueNum := fixture.issues + trial
 		issueKey := fmt.Sprintf("DOC-%d", issueNum)
+		docID := seedHeapTrialDocument(t, service, issueNum, prepared.canonical, prepared.state)
+		allDocs = append(allDocs, docID)
 
-		proseDocID := seedHeapTrialDocument(t, service, issueNum, proseFixture.canonical, proseFixture.state)
-		allDocs = append(allDocs, proseDocID)
-
-		var d1, d2, d3, d4 int64
-		d1, lastDoc = measureDecodedDocumentArm(t, service, allDocs, lastDoc, proseFixture.state)
-		logHeapDelta(t, treeCommit, "prose", 1, trial, d1)
-		proseDeltas[1] = append(proseDeltas[1], d1)
-
-		d2, d3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, issueKey, proseDocID, proseFixture.sha256, 0, allDocs, lastDoc)
-		logHeapDelta(t, treeCommit, "prose", 2, trial, d2)
-		logHeapDelta(t, treeCommit, "prose", 3, trial, d3)
-		proseDeltas[2] = append(proseDeltas[2], d2)
-		proseDeltas[3] = append(proseDeltas[3], d3)
-
-		d4, lastDoc = measureEditedArm(t, service, httpServer.URL, issueKey, proseDocID, proseFixture.sha256, 0, allDocs, lastDoc)
-		logHeapDelta(t, treeCommit, "prose", 4, trial, d4)
-		proseDeltas[4] = append(proseDeltas[4], d4)
-
-		askIssueNum := trial + 100
-		askIssueKey := fmt.Sprintf("DOC-%d", askIssueNum)
-		askDocID := seedHeapTrialDocument(t, service, askIssueNum, askFixture.canonical, askFixture.state)
-		allDocs = append(allDocs, askDocID)
-
-		var a2, a3, a4 int64
-		a2, a3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, 1, allDocs, lastDoc)
-		logHeapDelta(t, treeCommit, "ask", 2, trial, a2)
-		logHeapDelta(t, treeCommit, "ask", 3, trial, a3)
-		askDeltas[2] = append(askDeltas[2], a2)
-		askDeltas[3] = append(askDeltas[3], a3)
-
-		a4, lastDoc = measureEditedArm(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, 1, allDocs, lastDoc)
-		logHeapDelta(t, treeCommit, "ask", 4, trial, a4)
-		askDeltas[4] = append(askDeltas[4], a4)
-
-		taskIssueNum := trial + 200
-		taskIssueKey := fmt.Sprintf("DOC-%d", taskIssueNum)
-		taskDocID := seedHeapTrialDocument(t, service, taskIssueNum, taskFixture.canonical, taskFixture.state)
-		allDocs = append(allDocs, taskDocID)
-
-		var k2, k3, k4 int64
-		k2, k3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, 0, allDocs, lastDoc)
-		logHeapDelta(t, treeCommit, "task", 2, trial, k2)
-		logHeapDelta(t, treeCommit, "task", 3, trial, k3)
-		taskDeltas[2] = append(taskDeltas[2], k2)
-		taskDeltas[3] = append(taskDeltas[3], k3)
-
-		k4, lastDoc = measureEditedArm(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, 0, allDocs, lastDoc)
-		logHeapDelta(t, treeCommit, "task", 4, trial, k4)
-		taskDeltas[4] = append(taskDeltas[4], k4)
-
-		checksIssueNum := trial + 300
-		checksIssueKey := fmt.Sprintf("DOC-%d", checksIssueNum)
-		checksDocID := seedHeapTrialDocument(t, service, checksIssueNum, asksChecksFixture.canonical, asksChecksFixture.state)
-		allDocs = append(allDocs, checksDocID)
-
-		var c2, c3, c4 int64
-		c2, c3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, checksIssueKey, checksDocID, asksChecksFixture.sha256, heapAsksChecksBlocks, allDocs, lastDoc)
-		logHeapDelta(t, treeCommit, "asks-checks", 2, trial, c2)
-		logHeapDelta(t, treeCommit, "asks-checks", 3, trial, c3)
-		asksChecksDeltas[2] = append(asksChecksDeltas[2], c2)
-		asksChecksDeltas[3] = append(asksChecksDeltas[3], c3)
-
-		c4, lastDoc = measureEditedArm(t, service, httpServer.URL, checksIssueKey, checksDocID, asksChecksFixture.sha256, heapAsksChecksBlocks, allDocs, lastDoc)
-		logHeapDelta(t, treeCommit, "asks-checks", 4, trial, c4)
-		asksChecksDeltas[4] = append(asksChecksDeltas[4], c4)
-	}
-
-	proseFigures := map[int]int64{
-		1: slices.Min(proseDeltas[1]),
-		2: slices.Min(proseDeltas[2]),
-		3: slices.Min(proseDeltas[3]),
-		4: slices.Min(proseDeltas[4]),
-	}
-	for _, arm := range []int{1, 2, 3, 4} {
-		t.Logf("room-heap: figure tree=%s fixture=prose arm=%d bytes=%d", treeCommit, arm, proseFigures[arm])
-	}
-
-	askFigures := map[int]int64{
-		2: slices.Min(askDeltas[2]),
-		3: slices.Min(askDeltas[3]),
-		4: slices.Min(askDeltas[4]),
-	}
-	for _, arm := range []int{2, 3, 4} {
-		t.Logf("room-heap: figure tree=%s fixture=ask arm=%d bytes=%d", treeCommit, arm, askFigures[arm])
-	}
-	taskFigures := map[int]int64{
-		2: slices.Min(taskDeltas[2]),
-		3: slices.Min(taskDeltas[3]),
-		4: slices.Min(taskDeltas[4]),
-	}
-	for _, arm := range []int{2, 3, 4} {
-		t.Logf("room-heap: figure tree=%s fixture=task arm=%d bytes=%d", treeCommit, arm, taskFigures[arm])
-	}
-	asksChecksFigures := map[int]int64{
-		2: slices.Min(asksChecksDeltas[2]),
-		3: slices.Min(asksChecksDeltas[3]),
-		4: slices.Min(asksChecksDeltas[4]),
-	}
-	for _, arm := range []int{2, 3, 4} {
-		t.Logf("room-heap: figure tree=%s fixture=asks-checks arm=%d bytes=%d", treeCommit, arm, asksChecksFigures[arm])
-	}
-	for _, fixture := range []struct {
-		name   string
-		deltas map[int][]int64
-	}{{"prose", proseDeltas}, {"ask", askDeltas}, {"task", taskDeltas}, {"asks-checks", asksChecksDeltas}} {
-		for _, arm := range []int{1, 2, 3, 4} {
-			if trials := fixture.deltas[arm]; len(trials) > 0 {
-				t.Logf("room-heap: spread tree=%s fixture=%s arm=%d min=%d max=%d", treeCommit, fixture.name, arm, slices.Min(trials), slices.Max(trials))
-			}
+		if fixture.decoded {
+			var decoded int64
+			decoded, lastDoc = measureDecodedDocumentArm(t, service, allDocs, lastDoc, prepared.state)
+			record(1, trial, decoded)
 		}
+		var read, blocks, edited int64
+		read, blocks, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, issueKey, docID, prepared.sha256, fixture.asks, allDocs, lastDoc)
+		record(2, trial, read)
+		record(3, trial, blocks)
+		edited, lastDoc = measureEditedArm(t, service, httpServer.URL, issueKey, docID, prepared.sha256, fixture.asks, allDocs, lastDoc)
+		record(4, trial, edited)
 	}
 
-	assertHeapRatio(t, treeCommit, "prose", 2, proseFigures[2], 1, proseFigures[1])
-	assertHeapRatio(t, treeCommit, "prose", 3, proseFigures[3], 2, proseFigures[2])
-	assertHeapRatio(t, treeCommit, "prose", 4, proseFigures[4], 2, proseFigures[2])
-	assertHeapRatio(t, treeCommit, "ask", 3, askFigures[3], 2, askFigures[2])
-	assertHeapRatio(t, treeCommit, "ask", 4, askFigures[4], 2, askFigures[2])
-	assertHeapRatio(t, treeCommit, "task", 3, taskFigures[3], 2, taskFigures[2])
-	assertHeapRatio(t, treeCommit, "task", 4, taskFigures[4], 2, taskFigures[2])
-	assertHeapRatio(t, treeCommit, "asks-checks", 3, asksChecksFigures[3], 2, asksChecksFigures[2])
-	assertHeapRatio(t, treeCommit, "asks-checks", 4, asksChecksFigures[4], 2, asksChecksFigures[2])
+	figures := map[int]int64{}
+	for _, arm := range arms {
+		figures[arm] = slices.Min(deltas[arm])
+		t.Logf("room-heap: figure tree=%s fixture=%s arm=%d bytes=%d", treeCommit, fixture.name, arm, figures[arm])
+	}
+	for _, arm := range arms {
+		t.Logf("room-heap: spread tree=%s fixture=%s arm=%d min=%d max=%d", treeCommit, fixture.name, arm, slices.Min(deltas[arm]), slices.Max(deltas[arm]))
+	}
+	if fixture.decoded {
+		assertHeapRatio(t, treeCommit, fixture.name, 2, figures[2], 1, figures[1])
+	}
+	assertHeapRatio(t, treeCommit, fixture.name, 3, figures[3], 2, figures[2])
+	assertHeapRatio(t, treeCommit, fixture.name, 4, figures[4], 2, figures[2])
 }
 
 func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdown string) (preparedHeapFixture, string, weak.Pointer[crdt.Doc]) {
