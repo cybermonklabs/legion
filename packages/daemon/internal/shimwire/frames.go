@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -829,7 +831,7 @@ func validateWorkspaceMergedHeads(kind string, heads []string) error {
 		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
 	}
 	for i, head := range heads {
-		if !commitIDShape.MatchString(head) {
+		if !commitid.Valid(head) {
 			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
 		}
 	}
@@ -844,7 +846,7 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
 	case f.OK && f.Head == "":
 		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitIDShape.MatchString(f.Head):
+	case f.Head != "" && !commitid.Valid(f.Head):
 		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
 	case len(f.Commits) > MaxWorkspaceWorkCommits:
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
@@ -852,14 +854,12 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
 	}
 	for i, commit := range f.Commits {
-		if !commitIDShape.MatchString(commit) {
+		if !commitid.Valid(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
 	return nil
 }
-
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func cutForError(value string) string {
 	if len(value) <= 64 {

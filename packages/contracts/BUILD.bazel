@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
+    "//packages/envoy/commitid:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
     "//packages/envoy/internal/dispatch/api:reads_contracts",
     "//packages/envoy/internal/dispatch/delivery:reads_contracts",

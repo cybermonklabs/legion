@@ -50,8 +50,8 @@ implementer, tester, reviewer, merger) and each agent of the issue's plan whose 
    No line names a signed address, its query, a token, or a ref's contents.
    Once the fill may start — at once, or once the cache is ready — the bucket attempt has 15
    minutes (`workspace.BucketFetchTimeout`), `/tar`'s verification 30 (`workspace.FetchTimeout`),
-   and the delta from GitHub 30 of its own, so neither leaves the delta short; the fill's waits,
-   transfers and checks end within 205 minutes (`workspace.FetchBudget`).
+   and the delta 30 of its own, less the first read of GitHub's `HEAD`, so neither leaves the delta
+   short; the fill's waits, transfers and checks end within 205 minutes (`workspace.FetchBudget`).
 
    The clone holds the current GitHub default branch, the issue branch `legion/<KEY>` and its task
    branches `legion/<KEY>.*` when GitHub has them, and no tag.
@@ -834,7 +834,7 @@ A new clone runs these steps, in this order:
 
 - `workspace-delete`, only where a stopped removal or `workspace-reset` (below) left the issue's workspace directory renamed aside to `<dir>.removing`: its delete, without following a link, before the rest of the provision;
 
-- `clone-stage`, the clone's staging directory beside it, the removal of a stale one, and its `git init`;
+- `clone-stage`, the clone's staging directory beside it, the removal of a stale one, the read of GitHub's `HEAD` (`git ls-remote --symref <url> HEAD`), with its retries, whose id gives the repository's object format, and its `git init` in that format;
 
 - where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`, or no command at all where the clone holds exactly the history the `/tar` answer named as checked by the cache ([The repository cache](the-repository-cache.md#the-repository-cache), "The checked history").
   A bucket attempt whose own check fails logs its `pack-check`, and its `history-check` where its packs passed, before `cache-transfer`;

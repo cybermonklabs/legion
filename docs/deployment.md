@@ -250,7 +250,7 @@ bash tool alone, so a `gh`, `git` or `jj` before `bin/` answers in the wrappers'
 The directory itself need not exist yet: a deployment's first boot passes this check and then
 writes the wrappers.
 The daemon resolves at boot a
-jj of 0.38 or later — the jj bound it refuses to boot below (`resolveTools`, naming
+jj of 0.44 or later — the jj bound it refuses to boot below (`resolveTools`, naming
 `LEGION_JJ_PATH`, its own override for the jj it runs) — and the real `gh` (`LEGION_GH_PATH`, or the
 first `gh` on its `PATH` past `bin/`, refused when that is a script), which every pane is told as `LEGION_GH_PATH`. A pane's GitHub identity is
 a set of files that binary reads, one directory per GitHub owner the role's App is installed on,

@@ -16,7 +16,7 @@ LEGION_OMP_PATH=/absolute/path/to/pinned/omp LEGION_TEST_PG_DSN=… \
 ```
 
 The live proof that a deployment's plan guidance (`plan_guidance` in `legion.yaml`) reaches the launch of an owner and of no other agent.
-It needs `go`, native `git`, `gh`, `tmux` and `jj` 0.38 or later, `awk` and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
+It needs `go`, native `git`, `gh`, `tmux` and `jj` 0.44 or later, `awk` and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
 It needs no `bun`.
 `LEGION_OMP_PATH` must name the real Oh My Pi build `.omp-pin` pins, not a launcher script or mise shim.
 The script uses [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s `native_program` for that path and `first_native` for `git`, `jj`, `gh` and `tmux`, exporting the native tools as `LEGION_<TOOL>_PATH`.

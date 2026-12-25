@@ -81,6 +81,15 @@ func TestDiskPressureRefusesStagingBurstAndAllowsRecovery(t *testing.T) {
 		})
 	}
 	burst.Wait()
+	deleted, err := server.Client().Post(server.URL+"/v1/staging-refs/delete", "application/json",
+		bytes.NewReader([]byte(`{"repo":"o/r","refs":["`+stagingRef+`"]}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted.Body.Close()
+	if deleted.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("deleting staging refs under disk pressure: %s, want 503 Service Unavailable", deleted.Status)
+	}
 	if entries, err := os.ReadDir(gitDir); err != nil || len(entries) != 0 {
 		t.Fatalf("refused requests wrote Git state: %v (%v)", entries, err)
 	}

@@ -1,0 +1,16 @@
+kind: Added
+body: >-
+  The daemon clones and works a SHA-256 Git repository as it does a SHA-1 one, taking each
+  repository's object format from the commit ids its remote lists: the tmux runtime's
+  `jj git clone` (`--object-hash` for a format other than SHA-1) and the review store, which reads
+  the format of the head it is given. The workspace's merged-head reads and the leak guard take a
+  64-digit commit id, and a push from a SHA-256 clone
+  with no public fork parent no longer warns that the parent was not read. `StreamCache` refuses a
+  git directory that is not there rather than making a SHA-1 one. The read of origin's branches and
+  tags reads origin's capability advertisement first and sends its `ls-refs` request in the object
+  format origin advertises, since origin answers a request in no format with nothing for a SHA-256
+  repository. A virtual-mode pod checks a SHA-256 repository out instead of mounting it, since its
+  mount names a commit in a SHA-1 commit's 20 bytes.
+time: 2026-12-18T23:00:00Z
+custom:
+    Issue: sha256-clones

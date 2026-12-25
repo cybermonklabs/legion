@@ -27,8 +27,10 @@ func TestTheReviewAssignmentsWayBackLeavesNoCauseTheReleaseBeforeRefuses(t *test
 	failed("legion-LEGION-209-implementer", supervise.CauseDied)
 	failed("legion-LEGION-209-tester", supervise.CauseLaunchRefused)
 
-	if _, err := store.Pool().Exec(ctx, wayBackOf(t, reviewAssignmentsVersion, "the release that records review assignments")); err != nil {
-		t.Fatalf("run the way back: %v", err)
+	for _, version := range []int{commitIDFormatsVersion, reviewAssignmentsVersion} {
+		if _, err := store.Pool().Exec(ctx, wayBackOf(t, version, "the release before")); err != nil {
+			t.Fatalf("run the way back of %d: %v", version, err)
+		}
 	}
 	const causes = `select token || ' ' || failure_cause from claims order by token`
 	if got, want := rowsAsText(t, store, causes), []string{

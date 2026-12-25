@@ -1,11 +1,9 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 const (
@@ -15,6 +13,7 @@ const (
 	trClaim2  = "LEG-7/critic-2"
 	trHeadOne = "1111111111111111111111111111111111111111"
 	trHeadTwo = "2222222222222222222222222222222222222222"
+	trHead64  = "6464646464646464646464646464646464646464646464646464646464646464"
 )
 
 func TestStepReviewReports(t *testing.T) {
@@ -24,16 +23,6 @@ func TestStepReviewReports(t *testing.T) {
 			t.Parallel()
 			runSequence(t, c)
 		})
-	}
-}
-
-func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
-	t.Parallel()
-	for _, commit := range []string{"", "c0ffee", trHeadOne, strings.Repeat("a", 39), strings.Repeat("a", 41),
-		strings.Repeat("A", 40), strings.Repeat("g", 40), "0123456789abcdef0123456789abcdef01234567"} {
-		if got, want := isHead(commit), reviewround.IsHead(commit); got != want {
-			t.Errorf("isHead(%q) = %v, reviewround.IsHead says %v", commit, got, want)
-		}
 	}
 }
 
@@ -133,6 +122,9 @@ func reviewReportSequences() []sequence {
 	secondRow := trCriticRow(trHeadTwo)
 	secondRow.ReviewedHead = trHeadTwo
 	secondRow.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadTwo, Entry: 2}, {Claim: trClaim2, Head: trHeadOne, Entry: 1}}
+	sha256Row := trCriticRow(trHead64)
+	sha256Row.ReviewedHead = trHead64
+	sha256Row.Reviews = []ReviewRead{{Claim: trClaim, Head: trHead64, Entry: 1}}
 
 	return []sequence{
 		{
@@ -213,6 +205,15 @@ func reviewReportSequences() []sequence {
 			start:   secondAgent,
 			steps: []step{
 				{NewReport(200, secondReport), trMovedOn(secondAgent, secondReport, secondRow), trTesterOwed(trHeadTwo, 2)},
+			},
+		},
+		{
+			name:    "a review step keeps a SHA-256 repository's head of 64 digits",
+			control: "the head is held to the 40 digits of a SHA-1 head",
+			start:   trReviewStep(),
+			steps: []step{
+				{NewReport(200, trCriticReport(trHead64)), trMovedOn(trReviewStep(), trCriticReport(trHead64), sha256Row),
+					trTesterOwed(trHead64, 1)},
 			},
 		},
 	}

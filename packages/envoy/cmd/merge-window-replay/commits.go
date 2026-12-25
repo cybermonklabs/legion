@@ -18,7 +18,7 @@ func runCommits(_ context.Context, args []string, log *slog.Logger, stdout io.Wr
 	fs.SetOutput(io.Discard)
 
 	questionsPath := fs.String("questions", "", "path to questions JSON or JSON.gz file")
-	outPath := fs.String("out", "", "path to output file (one 40-hex commit SHA per line)")
+	outPath := fs.String("out", "", "path to output file (one full commit id per line)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

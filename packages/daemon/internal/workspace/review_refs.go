@@ -10,7 +10,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
@@ -29,7 +30,7 @@ func reviewNegotiationTip(gitDir string) string {
 		return ""
 	}
 	value := strings.TrimSpace(string(data))
-	if reviewround.IsHead(value) {
+	if commitid.Valid(value) {
 		return value
 	}
 	ref, ok := strings.CutPrefix(value, "ref: ")
@@ -39,7 +40,7 @@ func reviewNegotiationTip(gitDir string) string {
 	data, err = readReviewRef(fd, ref)
 	if err == nil {
 		value = strings.TrimSpace(string(data))
-		if reviewround.IsHead(value) {
+		if commitid.Valid(value) {
 			return value
 		}
 		return ""
@@ -55,7 +56,7 @@ func reviewNegotiationTip(gitDir string) string {
 	scan := bufio.NewScanner(io.LimitReader(file, reviewPackedRefsLimit))
 	for scan.Scan() {
 		oid, name, ok := bytes.Cut(scan.Bytes(), []byte{' '})
-		if ok && string(name) == ref && reviewround.IsHead(string(oid)) {
+		if ok && string(name) == ref && commitid.Valid(string(oid)) {
 			return string(oid)
 		}
 	}

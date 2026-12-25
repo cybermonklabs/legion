@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import {
   createHandoff,
   createIssueArtifact,
@@ -93,7 +94,7 @@ export async function separatePodRecord(file: string, head: string, pr: string):
   const fixture = SeparatePodFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   if (fixture.kind === "implementer")
     throw new Error("the implementer's world has no implementer before it, so no record");
-  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error(`the head ${head} is no commit id`);
+  if (!COMMIT_ID.test(head)) throw new Error(`the head ${head} is no commit id`);
   if (!/^[1-9][0-9]*$/.test(pr)) throw new Error(`the pull request ${pr} is no number above 0`);
   const body: unknown = JSON.parse(
     readFileSync(path.join(SEPARATE_POD_DIR, "implement.json"), "utf8")

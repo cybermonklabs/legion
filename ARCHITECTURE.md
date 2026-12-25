@@ -49,7 +49,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
   Each issue tree has a root architect and each child issue its own, and the daemon starts the phase workers.
   They run in tmux panes or in Agent Sandbox pods: one pod per issue, and the project's controller has its own.
-  Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
+  Pure cores (`internal/core`) hold the rules they decide; they read no clock or database and start no goroutine.
   One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
   The workflow core reaches the engine through its adapter's own `Engine` interface (`internal/corerun/workflowcore`), and the engine takes its door to the core as a constructor argument, so the engine imports no adapter.
   The composed step (`internal/core/daemon`) holds the one obligation table every core opens, closes and withdraws through, and times every obligation's points and notices.

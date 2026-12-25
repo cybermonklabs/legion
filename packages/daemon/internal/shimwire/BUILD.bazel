@@ -19,6 +19,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/commitid",
         "//packages/envoy/steprecord",
     ],
 )

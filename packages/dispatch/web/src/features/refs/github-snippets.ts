@@ -1,4 +1,5 @@
 import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
@@ -25,7 +26,7 @@ export interface GitHubLineLink {
 }
 
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
-const COMMIT = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
+const COMMIT = new RegExp(COMMIT_ID.source, "i");
 const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;
 
 function nameOf(segment: string): string | undefined {
@@ -193,7 +194,7 @@ export function gitHubSnippetFigure(
   figure.dataset.githubSnippet = "";
   figure.className = `my-3 overflow-hidden rounded-lg border ${borderDefault}`;
   const caption = document.createElement("figcaption");
-  caption.className = `px-3 py-1.5 text-xs ${surfaceMutedBg}`;
+  caption.className = `px-3 py-2 text-xs ${surfaceMutedBg}`;
   const anchor = document.createElement("a");
   anchor.href = href;
   anchor.target = "_blank";

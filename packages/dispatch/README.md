@@ -681,7 +681,7 @@ A deployment that still serves gives no `until`, and only the latest-starting de
 `podBuilds` maps each serving Dispatch pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names (`msg="envoy nats connected"` with `name="dispatch legion@<commit>"`).
 Each deployment must give `rumEvidence`, an HTTPS link to the evidence of whether its serving intervals had RUM's settings, from the merge's first serving process through the first day read; it names each setting's presence and never its value.
 The file may also give `listenerImages`, a list of objects with `image`, `commit` and `proof`.
-Each `image` is a registry reference pinned by `@sha256:<64 hex digits>`, such as `ghcr.io/example/envoy@sha256:<digest>`, `commit` is its 40-digit commit, and `proof` an HTTPS link.
+Each `image` is a registry reference pinned by `@sha256:<64 hex digits>`, such as `ghcr.io/example/envoy@sha256:<digest>`, `commit` is its full commit id, and `proof` an HTTPS link.
 The record names these listener images as provenance only: listener lines contribute times, never a listener build's attribution.
 Without listener image provenance, the record states that it cannot answer the production-day check.
 Run after the last day of the window ends:

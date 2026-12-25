@@ -1,6 +1,7 @@
 package conflicts
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -277,31 +278,40 @@ func gitWorkErrorStatus(err error) int {
 }
 
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
-	if err := r.prepare(ctx, req.remote(), nil); err != nil {
+	if err := r.refuseWithoutSpace(ctx); err != nil {
 		return err
 	}
-	r.objects.RLock()
-	defer r.objects.RUnlock()
-	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
+	if err := r.makeDirs(); err != nil {
+		return err
+	}
+	read := &gitRunner{repo: r, dir: r.home, via: req.remote()}
 	names := make([]string, len(req.Refs))
 	for i, ref := range req.Refs {
 		names[i] = "refs/heads/" + ref
 	}
-	refs, err := g.remoteStagingRefs(ctx, names)
+	refs, err := read.remoteStagingRefs(ctx, names)
 	if err != nil {
 		return err
 	}
 	args := []string{"push", "--", "origin"}
+	commit := ""
 	for _, ref := range names {
-		if refs[ref] != "" {
+		if sha := refs[ref]; sha != "" {
 			args = append(args, ":"+ref)
+			commit = cmp.Or(commit, sha)
 		}
 	}
 	if len(args) == 3 {
 		return nil
 	}
+	if err := r.createFor(ctx, commit); err != nil {
+		return err
+	}
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
 	if _, err := g.run(ctx, nil, args...); err != nil {
-		remaining, readErr := g.remoteStagingRefs(ctx, names)
+		remaining, readErr := read.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
 			return err
 		}

@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var maintainEvery int64 = 32768
@@ -71,6 +73,8 @@ type repository struct {
 	maintainAt       atomic.Int64
 	maintaining      atomic.Bool
 	maintenance      sync.WaitGroup
+	name             string
+	format           commitid.Format
 	dir              string
 	scratch          string
 	home             string
@@ -94,28 +98,10 @@ type repository struct {
 	gitStats         map[string]GitCommandStats
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
-	format           atomic.Pointer[string]
 }
 
 func (r *repository) store() string {
 	return filepath.Join(r.dir, comparisonStore)
-}
-func (r *repository) objectFormat() string {
-	if format := r.format.Load(); format != nil {
-		return *format
-	}
-	return "sha1"
-}
-
-func objectFormatOf(sha string) string {
-	switch {
-	case !shaRule.MatchString(sha):
-		return ""
-	case len(sha) == 64:
-		return "sha256"
-	default:
-		return "sha1"
-	}
 }
 
 type gitRunner struct {
@@ -302,6 +288,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 	}
 	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
+		name:             repo,
 		gitSpace:         h.gitSpace,
 		dir:              dir,
 		scratch:          filepath.Join(h.gitDir, ".comparisons"),
@@ -360,24 +347,27 @@ func (r *repository) recordHaveCommit(sha string) {
 	r.haveCommits[sha] = true
 }
 
+func (r *repository) refuseWithoutSpace(ctx context.Context) error {
+	if r.gitSpace == nil {
+		return nil
+	}
+	err := r.gitSpace()
+	if err != nil && !r.maintaining.Load() && r.storeOver() {
+		r.startMaintenance(ctx)
+	}
+	return err
+}
+
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
-	if r.gitSpace != nil {
-		if err := r.gitSpace(); err != nil {
-			if !r.maintaining.Load() && r.storeOver() {
-				r.startMaintenance(ctx)
-			}
-			return false, err
-		}
+	if err := r.refuseWithoutSpace(ctx); err != nil {
+		return false, err
 	}
-	named := ""
-	for _, sha := range shas {
-		if named = objectFormatOf(sha); named != "" {
-			break
-		}
+	if err := r.create(ctx, firstCommit(shas)); err != nil {
+		return false, err
 	}
-	if err := r.create(ctx, named); err != nil {
+	if err := r.holdsFormatOf(shas); err != nil {
 		return false, err
 	}
 	var unknown []string
@@ -455,22 +445,59 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	return true, err
 }
 
-func (r *repository) create(ctx context.Context, named string) error {
+func firstCommit(shas []string) string {
+	for _, sha := range shas {
+		if sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+func (r *repository) makeDirs() error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("prepare the worker's git directories: %w", err)
 		}
 	}
+	return nil
+}
+
+func (r *repository) createFor(ctx context.Context, commit string) error {
+	r.fetch.Lock()
+	defer r.fetch.Unlock()
+	if err := r.create(ctx, commit); err != nil {
+		return err
+	}
+	return r.holdsFormatOf([]string{commit})
+}
+
+func (r *repository) holdsFormatOf(shas []string) error {
+	for _, sha := range shas {
+		if format, ok := commitid.FormatOf(sha); ok && format != r.format {
+			return fmt.Errorf("%s is a %s commit id, and the clone of %s holds %s commits", sha, format.Name(), r.name, r.format.Name())
+		}
+	}
+	return nil
+}
+
+func (r *repository) create(ctx context.Context, commit string) error {
+	if err := r.makeDirs(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err == nil {
-		if r.format.Load() == nil {
+		if r.format == (commitid.Format{}) {
 			out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "rev-parse", "--show-object-format")
 			if err != nil {
-				return fmt.Errorf("read the clone's object format: %w", err)
+				return fmt.Errorf("read the object format of the clone of %s: %w", r.name, err)
 			}
-			kept := strings.TrimSpace(string(out))
-			r.format.Store(&kept)
+			format, ok := commitid.FormatNamed(strings.TrimSpace(string(out)))
+			if !ok {
+				return fmt.Errorf("the clone of %s is in the object format %q, which no commit id of commitid names", r.name, strings.TrimSpace(string(out)))
+			}
+			r.format = format
 		}
-		if named == "" || named == r.objectFormat() {
+		if named, ok := commitid.FormatOf(commit); !ok || named == r.format {
 			return r.ensureStore()
 		}
 		if held, err := r.holdsObjects(ctx); err != nil {
@@ -489,11 +516,13 @@ func (r *repository) create(ctx context.Context, named string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	format := named
-	if format == "" {
-		format = r.objectFormat()
+	format, ok := commitid.FormatOf(commit)
+	if !ok {
+		format = r.format
 	}
-	r.format.Store(&format)
+	if format == (commitid.Format{}) {
+		return fmt.Errorf("no commit names the object format of a clone of %s", r.name)
+	}
 	clear(r.haveCommits)
 	r.landings.clear()
 	r.befores.clear()
@@ -511,7 +540,7 @@ func (r *repository) create(ctx context.Context, named string) error {
 		return err
 	}
 	g := gitRunner{repo: r, dir: made}
-	if err := g.initBare(ctx); err != nil {
+	if err := g.initBare(ctx, format); err != nil {
 		_ = os.RemoveAll(made)
 		return err
 	}
@@ -519,6 +548,7 @@ func (r *repository) create(ctx context.Context, named string) error {
 		_ = os.RemoveAll(made)
 		return err
 	}
+	r.format = format
 	return r.ensureStore()
 }
 
@@ -812,7 +842,7 @@ func (r *repository) borrowComparison(ctx context.Context) (string, error) {
 		return "", err
 	}
 	g := gitRunner{repo: r, dir: dir}
-	if err := g.initBare(ctx); err != nil {
+	if err := g.initBare(ctx, r.format); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
@@ -1002,7 +1032,7 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true, unchanged: true}
-	if err := g.initBare(ctx); err != nil {
+	if err := g.initBare(ctx, r.format); err != nil {
 		return "", nil, err
 	}
 	return g.judge(ctx, base, q)
@@ -1384,8 +1414,8 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 	return false, err
 }
 
-func (g *gitRunner) initBare(ctx context.Context) error {
-	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+g.repo.objectFormat(), "--", g.dir)
+func (g *gitRunner) initBare(ctx context.Context, format commitid.Format) error {
+	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+format.Name(), "--", g.dir)
 	return err
 }
 

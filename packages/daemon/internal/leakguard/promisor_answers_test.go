@@ -254,3 +254,25 @@ func TestThePushOfAnObjectTheCloneLacksIsAnsweredMissing(t *testing.T) {
 		})
 	}
 }
+
+func TestAPromisorFetchFailureNamesACommitIDOfEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id    string
+		named bool
+	}{
+		{id: strings.Repeat("a", 40), named: true},
+		{id: strings.Repeat("a", 64), named: true},
+		{id: strings.Repeat("a", 39)},
+		{id: strings.Repeat("a", 41)},
+		{id: strings.Repeat("a", 63)},
+		{id: strings.Repeat("a", 65)},
+		{id: strings.Repeat("A", 64)},
+	} {
+		stderr := "warning: lazy fetching disabled; some objects may not be available\n" +
+			"fatal: could not fetch " + tc.id + " from promisor remote\n"
+		if got, ok := diedLacking(stderr); ok != tc.named || (ok && got != tc.id) {
+			t.Errorf("git's promisor failure for %s read as %q, %t; want it named %t", tc.id, got, ok, tc.named)
+		}
+	}
+}

@@ -1198,28 +1198,31 @@ func TestARemoteListingNamesItsHeadAndFormat(t *testing.T) {
 	t.Parallel()
 	sha1, sha256 := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
 	for _, tc := range []struct {
-		name, stdout string
-		want         remoteListing
-		format       string
-		initArgs     []string
+		name, stdout   string
+		want           remoteListing
+		format         string
+		initArgs, hash []string
 	}{
 		{"a SHA-1 repository", "ref: refs/heads/main\tHEAD\n" + sha1 + "\tHEAD\n" + sha1 + "\trefs/heads/main\n",
-			remoteListing{Head: "refs/heads/main", HeadID: sha1, Refs: map[string]string{"refs/heads/main": sha1}}, "sha1", []string{"--object-format=sha1"}},
+			remoteListing{Head: "refs/heads/main", HeadID: sha1, Refs: map[string]string{"refs/heads/main": sha1}}, "sha1", []string{"--object-format=sha1"}, nil},
 		{"a SHA-256 repository", "ref: refs/heads/main\tHEAD\n" + sha256 + "\tHEAD\n" + sha256 + "\trefs/heads/main\n",
-			remoteListing{Head: "refs/heads/main", HeadID: sha256, Refs: map[string]string{"refs/heads/main": sha256}}, "sha256", []string{"--object-format=sha256"}},
+			remoteListing{Head: "refs/heads/main", HeadID: sha256, Refs: map[string]string{"refs/heads/main": sha256}}, "sha256", []string{"--object-format=sha256"}, []string{"--object-hash", "sha256"}},
 		{"a SHA-256 repository that names no HEAD", sha256 + "\trefs/heads/trunk\nref: refs/heads/trunk\trefs/remotes/origin/HEAD\n",
-			remoteListing{Refs: map[string]string{"refs/heads/trunk": sha256}}, "sha256", []string{"--object-format=sha256"}},
-		{"an empty repository", "", remoteListing{Refs: map[string]string{}}, "", nil},
+			remoteListing{Refs: map[string]string{"refs/heads/trunk": sha256}}, "sha256", []string{"--object-format=sha256"}, []string{"--object-hash", "sha256"}},
+		{"an empty repository", "", remoteListing{Refs: map[string]string{}}, "", nil, nil},
 	} {
 		listing, err := parseRemoteListing(tc.stdout)
 		if err != nil || listing.Head != tc.want.Head || listing.HeadID != tc.want.HeadID || !maps.Equal(listing.Refs, tc.want.Refs) {
 			t.Errorf("%s: the listing reads as %+v (%v), want %+v", tc.name, listing, err, tc.want)
 		}
-		if format, ok := listing.Format(); format != tc.format || ok != (tc.format != "") {
-			t.Errorf("%s: the listing's format is %q (%t), want %q", tc.name, format, ok, tc.format)
+		if format, ok := listing.Format(); format.Name() != tc.format || ok != (tc.format != "") {
+			t.Errorf("%s: the listing's format is %q (%t), want %q", tc.name, format.Name(), ok, tc.format)
 		}
 		if got := listing.objectFormatArgs(); !slices.Equal(got, tc.initArgs) {
 			t.Errorf("%s: git init takes %q, want %q", tc.name, got, tc.initArgs)
+		}
+		if got := listing.objectHashArgs(); !slices.Equal(got, tc.hash) {
+			t.Errorf("%s: jj git clone takes %q, want %q", tc.name, got, tc.hash)
 		}
 	}
 	for _, id := range []string{"abc123", sha256[:63], strings.ToUpper(sha1)} {
@@ -2036,6 +2039,13 @@ func cacheStream(url string, clock Clock, log func(string)) CacheStream {
 	return CacheStream{Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken, Log: log, Clock: clock}
 }
 
+func bareGitDirLike(t *testing.T, gitDir, remote string) string {
+	t.Helper()
+	format := strings.TrimSpace(runSetup(t, filepath.Dir(gitDir), "git", "--git-dir="+remote, "rev-parse", "--show-object-format"))
+	runSetup(t, filepath.Dir(gitDir), "git", "init", "--bare", "--quiet", "--object-format="+format, gitDir)
+	return gitDir
+}
+
 func assertNoGitHubTransfer(t *testing.T, run *recordingRunner) {
 	t.Helper()
 	for _, call := range run.Calls() {
@@ -2053,7 +2063,7 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	url := served.serve(t)
 	clock := newTestClock()
 	var logged []string
-	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	gitDir := bareGitDirLike(t, filepath.Join(t.TempDir(), "widgets.git"), run.remote)
 
 	report, err := StreamCache(context.Background(), run, cacheStream(url, clock, func(line string) { logged = append(logged, line) }), gitDir)
 	if err != nil {
@@ -2080,6 +2090,23 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 		if slices.Contains(call.Argv, "index-pack") {
 			t.Errorf("StreamCache indexed again a pack the cache streamed its index with: %q", call.Argv)
 		}
+	}
+}
+
+func TestStreamCacheRefusesAGitDirThatIsNotThere(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	served := &fakeCache{body: cacheTar(t, cacheOf(t, run.remote))}
+	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	_, err := StreamCache(context.Background(), run, cacheStream(served.serve(t), newTestClock(), func(string) {}), gitDir)
+	if err == nil || !strings.Contains(err.Error(), gitDir) {
+		t.Fatalf("StreamCache into %s, which is not there = %v, want a refusal naming it", gitDir, err)
+	}
+	if _, err := os.Lstat(gitDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("StreamCache made %s (%v), want nothing there", gitDir, err)
+	}
+	if served.tarAsked != 0 {
+		t.Errorf("StreamCache asked for the cache's tar %d times, want none", served.tarAsked)
 	}
 }
 
@@ -2202,7 +2229,7 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			clock := newTestClock()
 			stream := cacheStream(url, clock, func(string) {})
 			stream.Token = tc.token
-			gitDir := filepath.Join(t.TempDir(), "widgets.git")
+			gitDir := bareGitDirLike(t, filepath.Join(t.TempDir(), "widgets.git"), run.remote)
 
 			_, err := StreamCache(context.Background(), run, stream, gitDir)
 			if err == nil || !strings.Contains(err.Error(), url) || !strings.Contains(err.Error(), tc.says) {
@@ -2260,7 +2287,7 @@ func TestStreamCacheChecksPacksUnderLiteralRoots(t *testing.T) {
 						runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
 					}
 					body := tc.body(t, run.remote)
-					gitDir := filepath.Join(root, "widgets.git")
+					gitDir := bareGitDirLike(t, filepath.Join(root, "widgets.git"), run.remote)
 					_, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: body}).serve(t), newTestClock(), func(string) {}), gitDir)
 					if err == nil || !strings.Contains(err.Error(), tc.says) {
 						t.Fatalf("StreamCache = %v, want %q", err, tc.says)
@@ -2285,7 +2312,7 @@ func TestAPackWithoutItsIndexIsIndexedInThePod(t *testing.T) {
 			if sibling != "" {
 				runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
 			}
-			gitDir := filepath.Join(root, "widgets.git")
+			gitDir := bareGitDirLike(t, filepath.Join(root, "widgets.git"), run.remote)
 			if _, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: cacheTar(t, cache)}).serve(t), newTestClock(), func(string) {}), gitDir); err != nil {
 				t.Fatalf("StreamCache: %v", err)
 			}

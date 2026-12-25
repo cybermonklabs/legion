@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -74,7 +76,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	}
 	candidates := OutputLines(listed)
 	for _, id := range candidates {
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return nil, fmt.Errorf("jj answered %q for a side head, not a commit id", id)
 		}
 	}
@@ -88,7 +90,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	madeBy := map[string]string{}
 	for _, line := range OutputLines(entries) {
 		id, op, _ := strings.Cut(line, " ")
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return nil, fmt.Errorf("jj answered %q for a side head's evolution, not a commit id and its operation", line)
 		}
 		if _, seen := madeBy[id]; !seen {
@@ -166,8 +168,8 @@ func mergedAncestry(mergedHeads []string) string {
 
 func CheckMergedHeads(mergedHeads []string) error {
 	for _, head := range mergedHeads {
-		if !commitID.MatchString(head) {
-			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, 40 lowercase hexadecimal digits", head)
+		if !commitid.Valid(head) {
+			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, in lowercase hexadecimal as jj prints it", head)
 		}
 	}
 	return nil

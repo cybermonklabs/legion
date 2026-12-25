@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -203,28 +204,36 @@ func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 
 func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 	const head, other = "h2", "h1"
-	deletion := record.ClassifiedPush{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}
-	sha256Deletion := record.ClassifiedPush{SHA: strings.Repeat("0", 64), Before: head, Sender: "author"}
-	madeAgain := record.ClassifiedPush{SHA: "h4", Before: strings.Repeat("0", 40), Sender: "author"}
 	push := record.ClassifiedPush{SHA: "h3", Before: head, Sender: "author"}
-	for _, tc := range []struct {
+	notZero := record.ClassifiedPush{SHA: strings.Repeat("0", 63), Before: head, Sender: "author"}
+	type pushCase struct {
 		name     string
 		state    record.PullRequestState
 		pushes   []record.ClassifiedPush
 		onItsWay bool
-	}{
-		{"an open pull request holding the deletion of its branch", record.PullRequestOpen, []record.ClassifiedPush{deletion}, false},
-		{"a merged pull request holding the deletion of its branch", record.PullRequestMerged, []record.ClassifiedPush{deletion}, false},
-		{"an open pull request holding a SHA-256 repository's deletion of its branch", record.PullRequestOpen, []record.ClassifiedPush{sha256Deletion}, false},
-		{"a merged pull request holding a SHA-256 repository's deletion of its branch", record.PullRequestMerged, []record.ClassifiedPush{sha256Deletion}, false},
-		{"a merged pull request holding its branch's deletion and the branch made again", record.PullRequestMerged,
-			[]record.ClassifiedPush{deletion, madeAgain}, false},
+	}
+	cases := []pushCase{
 		{"an open pull request holding a push from its head", record.PullRequestOpen, []record.ClassifiedPush{push}, true},
 		{"a merged pull request at a head its merge did not name, holding a push from it", record.PullRequestMerged,
 			[]record.ClassifiedPush{push}, true},
+		{"an open pull request holding a push to 63 zeros", record.PullRequestOpen, []record.ClassifiedPush{notZero}, true},
 		{"a merged pull request holding the deletion of its branch and a push from its head", record.PullRequestMerged,
-			[]record.ClassifiedPush{deletion, push}, true},
-	} {
+			[]record.ClassifiedPush{{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}, push}, true},
+	}
+	for _, zero := range []string{strings.Repeat("0", 40), strings.Repeat("0", 64)} {
+		deletion := record.ClassifiedPush{SHA: zero, Before: head, Sender: "author"}
+		madeAgain := record.ClassifiedPush{SHA: "h4", Before: zero, Sender: "author"}
+		n := len(zero)
+		cases = append(cases,
+			pushCase{fmt.Sprintf("an open pull request holding the deletion of its branch (%d zeros)", n), record.PullRequestOpen,
+				[]record.ClassifiedPush{deletion}, false},
+			pushCase{fmt.Sprintf("a merged pull request holding the deletion of its branch (%d zeros)", n), record.PullRequestMerged,
+				[]record.ClassifiedPush{deletion}, false},
+			pushCase{fmt.Sprintf("a merged pull request holding its branch's deletion and the branch made again (%d zeros)", n),
+				record.PullRequestMerged, []record.ClassifiedPush{deletion, madeAgain}, false},
+		)
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := record.PullRequest{Issue: "LEGION-208", Number: 42, HeadSHA: head, State: tc.state, Pushes: tc.pushes}
 			if got := CodeOnItsWay(pr); got != tc.onItsWay {

@@ -1,3 +1,4 @@
+import { COMMIT_ID_HEX } from "@legion/contracts/commit-id";
 import type { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import {
@@ -170,7 +171,7 @@ export interface Selection {
 }
 
 export const UNATTRIBUTED_BUILD = "Unattributed server build";
-export const PER_BUILD_LABEL = /^Server [0-9a-f]{40}, asset \S+$/;
+export const PER_BUILD_LABEL = new RegExp(String.raw`^Server ${COMMIT_ID_HEX}, asset \S+$`);
 
 export function perBuildLabel({ server, browser }: Pick<Deployment, "server" | "browser">): string {
   return `Server ${server}, asset ${browser}`;

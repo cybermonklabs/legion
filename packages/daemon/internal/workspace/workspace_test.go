@@ -134,7 +134,7 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	r.mu.Unlock()
 
 	if r.killClone && isClone(command.Argv) {
-		destination := command.Argv[4]
+		destination := command.Argv[len(command.Argv)-1]
 		if err := os.MkdirAll(filepath.Join(destination, ".jj"), 0o755); err != nil {
 			return Result{}, fmt.Errorf("create partial clone: %w", err)
 		}
@@ -153,11 +153,11 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 		actual.Timeout = r.othersBound
 	}
 	if isClone(actual.Argv) {
-		actual.Argv[3] = r.remote
+		actual.Argv[len(actual.Argv)-2] = r.remote
 	}
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
 		for i, arg := range actual.Argv {
-			if arg == "https://github.com/acme/widgets" {
+			if strings.HasPrefix(arg, "https://github.com/acme/") {
 				actual.Argv[i] = "file://" + r.remote
 			}
 		}
@@ -178,7 +178,7 @@ func (r *recordingRunner) Calls() []Command {
 }
 
 func isClone(argv []string) bool {
-	return len(argv) == 5 && argv[0] == "jj" && argv[1] == "git" && argv[2] == "clone"
+	return len(argv) >= 5 && argv[0] == "jj" && argv[1] == "git" && argv[2] == "clone"
 }
 
 func testTools(t *testing.T) map[string]string {
@@ -622,6 +622,14 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 	if clone.Timeout > CloneTimeout || clone.Timeout < CloneTimeout-time.Minute {
 		t.Errorf("the clone was given %s, want what remained of one %s CloneTimeout from its start", clone.Timeout, CloneTimeout)
 	}
+	read := findCall(t, run.Calls(), "git", "ls-remote", "--symref")
+	if read.Dir != clone.Argv[4] || commandEnv(read, "GIT_CEILING_DIRECTORIES") != filepath.Dir(clone.Argv[4]) {
+		t.Errorf("the format read ran in %s under GIT_CEILING_DIRECTORIES=%q, want the clone's temporary sibling %s under its parent", read.Dir, commandEnv(read, "GIT_CEILING_DIRECTORIES"), clone.Argv[4])
+	}
+	assertCredentialedEnvironmentBounded(t, read, read.Timeout)
+	if read.Timeout > CloneTimeout || read.Timeout < CloneTimeout-time.Minute {
+		t.Errorf("the format read was given %s, want what remained of one %s CloneTimeout", read.Timeout, CloneTimeout)
+	}
 	fetch := findCall(t, run.Calls(), "jj", "git", "fetch")
 	assertCredentialedEnvironment(t, fetch)
 
@@ -644,6 +652,36 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 	}
 	if bookmark := commitOf(t, workspace.Dir, "present("+jjString(workspace.Bookmark)+")"); bookmark != "" {
 		t.Errorf("the new workspace has an issue bookmark at %s before origin has that branch", bookmark)
+	}
+}
+
+func TestTheFormatReadOfACloneDiscoversNoRepositoryAboveIt(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"tmux", "issue pod"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			req := provisionRequest(t)
+			if path == "issue pod" {
+				req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+			}
+			located, err := Location(req.StateDir, req.Repo, req.Issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beside := filepath.Dir(located.Clone)
+			if err := os.MkdirAll(beside, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, beside, "git", "init", "--quiet", beside)
+			runSetup(t, beside, "git", "config", "url.file:///nowhere/.insteadOf", "file://")
+			if out, err := (fixturegit.Runner{TB: t, Env: setupEnvironment()}).Try(beside, "git", "ls-remote", "--symref", "file://"+run.remote, "HEAD"); err == nil {
+				t.Fatalf("control: a listing run beside the clone read %q, want the planted repository's configuration to send it nowhere", out)
+			}
+			if _, err := Provision(context.Background(), run, req); err != nil {
+				t.Fatalf("Provision with a repository planted beside the clone: %v", err)
+			}
+		})
 	}
 }
 

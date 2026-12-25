@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch reads a full commit id of either object format through `commitid` where it read only a
+  40-digit one: the merge-train record line of a comment, the Legion facts' release commit and the
+  build version's commit; `merge-bot-check` reads the history of main in either format. The merge
+  window's conflict worker answers a question whose commits are of the other format than its clone,
+  once the clone holds objects, with an error that names both formats. `merge-bot-check`'s
+  required-set read hashes `ci.yaml` in the repository's own object format, SHA-1 or SHA-256, taken
+  from the id it is compared with, and refuses an id of neither.
+time: 2026-12-18T22:25:00Z
+custom:
+  Issue: INFRA-9239

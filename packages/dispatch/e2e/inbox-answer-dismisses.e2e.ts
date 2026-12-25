@@ -464,7 +464,7 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await selectWithKeys(page, first);
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
-    const ship = pane.getByRole("radio", { name: "Ship" });
+    const ship = pane.getByTestId(`ask-${first}`).getByRole("radio", { name: "Ship" });
     await expect(ship).toBeVisible();
     await tabWalk(page, 40)(ship, "Tab reaches the Ship option");
     await page.keyboard.press("Space");
