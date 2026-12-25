@@ -513,9 +513,10 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 // reaches its session before a newer one. A release that cleared unsettled would have the next
 // holder wait the binding out as a pre-lease build's, delivering nothing while it stands.
 func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
-	// Not parallel: pod-a's test lease lapses if one renewal is 300 ms late. pod-b's lease reads a
-	// held clock: it waits under its term for the older message's ack wait, and a lapse would
-	// restart its hold.
+	// Not parallel. pod-a's and pod-b's leases read held clocks. On a loaded runner pod-a's 400 ms
+	// test lease lapsed every second or two, each renewal after a lapse resumed it as a new term,
+	// and pod-a never gave the lease up within the test's wait. pod-b waits under its term for the
+	// older message's ack wait, and a lapse would restart its hold.
 	for _, row := range []struct {
 		name, machineID string
 		giveUp          bool
@@ -533,6 +534,7 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 			stuckHandle, stuckReceived := recordingHandler()
 			stuck := newReceiverRigVia(t, denied, granted, row.machineID, "pod-a", stuckHandle, timing, stuckLease)
 			putLeaseRecord(t, granted, row.machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`)
+			stuck.lease.now = clocktest.New(time.Now()).Now
 			stuck.lease.Start(context.Background(), nil)
 			stuck.receiver.Start(nil)
 			waitFor(t, "pod-a to take the hand-back", func() bool {

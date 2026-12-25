@@ -414,9 +414,9 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 // it holds the handed-back messages until the message the binding had comes back, and delivers
 // all three in the order they were published.
 func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
-	// Not parallel: pod-b's test lease lapses if one renewal is 300 ms late. pod-c's lease reads a
-	// held clock: it waits under its term for the older message's ack wait, and a lapse would
-	// restart its hold.
+	// Not parallel. pod-b's and pod-c's leases read held clocks (pod-b's moves only until it takes
+	// the dead holder's expired record): a lapse of either term would resume it as a new term that
+	// settles anew, and the row's subject is the hand-on, not the lease's timing.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-in-hold"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -424,7 +424,7 @@ func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
 	publishToTheDeadHolder(t, client, machineID, "older")
 
 	var stoppedHandled atomic.Int32
-	stopping := startReceiverRig(t, uri, machineID, "pod-b", func(_ context.Context, msg *natsgo.Msg) {
+	stopping := startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "pod-b", func(_ context.Context, msg *natsgo.Msg) {
 		stoppedHandled.Add(1)
 		_ = msg.Ack()
 	}, testReceiveTiming(), testLeaseTiming())
@@ -474,9 +474,9 @@ func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
 // turn, for the 7 s cap, and delivers that message before the newer one the stopped pod handed
 // back.
 func TestAGracefulStopDuringAnAckWaitHoldHandsTheHoldOn(t *testing.T) {
-	// Not parallel: pod-b's test lease lapses if one renewal is 300 ms late. pod-c's lease reads a
-	// held clock: it waits under its term for the older message's ack wait, and a lapse would
-	// restart its hold.
+	// Not parallel. pod-b's and pod-c's leases read held clocks (pod-b's moves only until it takes
+	// the dead holder's expired record): a take whose write overran the validity lapsed at once,
+	// and pod-b's resumed term NAKed the newer message at its stop rather than handing it back.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-in-ack-wait-hold"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -490,7 +490,7 @@ func TestAGracefulStopDuringAnAckWaitHoldHandsTheHoldOn(t *testing.T) {
 		return err == nil && !info.PushBound
 	})
 
-	stopping := startReceiverRig(t, uri, machineID, "pod-b", func(_ context.Context, msg *natsgo.Msg) {
+	stopping := startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "pod-b", func(_ context.Context, msg *natsgo.Msg) {
 		t.Errorf("pod-b delivered %q during its hold", msg.Data)
 	}, testReceiveTiming(), testLeaseTiming())
 	stopping.awaitState(t, receiveActive, 10*time.Second)

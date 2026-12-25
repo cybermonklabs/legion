@@ -167,6 +167,26 @@ func startReceiverRigOnHeldLeaseClock(t *testing.T, uri, machineID, instance str
 	return rig
 }
 
+// startReceiverRigTakingAnExpiredRecord is startReceiverRigOnHeldLeaseClock for a pod that must
+// find a dead holder's record expired before it holds the lease. Its lease clock moves once, by the
+// lease's TTL, after the pod has read that record (the read that names its holder also noted when
+// it saw it), so the poll after the move takes the record; the clock is held from then on. The take
+// and the renewals of its term read one instant, so the term never lapses: a take whose write
+// overran the validity on a loaded runner lapsed at once, and the resumed term settled anew. The
+// dead holder's record must not change while the pod reads it.
+func startReceiverRigTakingAnExpiredRecord(t *testing.T, uri, machineID, instance string, handle durableHandler, timing receiveConfig, leaseTiming leaseConfig) *receiverRig {
+	t.Helper()
+	rig := newReceiverRig(t, uri, machineID, instance, handle, timing, leaseTiming)
+	leaseClock := clocktest.New(time.Now())
+	rig.lease.now = leaseClock.Now
+	rig.lease.Start(context.Background(), nil)
+	rig.receiver.Start(nil)
+	waitFor(t, instance+" to read the dead holder's record", func() bool { return rig.lease.Status().ActiveInstance != "" })
+	leaseClock.Advance(leaseTiming.ttl)
+	waitFor(t, instance+" to take the expired record", rig.lease.Holding)
+	return rig
+}
+
 func (rig *receiverRig) awaitState(t *testing.T, state receiveState, within time.Duration) time.Time {
 	t.Helper()
 	testwait.WithinPolling(t, within, 50*time.Millisecond, "the receive loop to be "+state.String(), func() bool { return rig.receiver.report().State == state })
