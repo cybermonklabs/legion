@@ -30,6 +30,11 @@ type natsHealth struct {
 	presence *streamPresence
 }
 
+type fleetPodHealth struct {
+	FleetPods      []startup.FleetPod `json:"fleet_pods"`
+	FleetPodsAgeMS *int64             `json:"fleet_pods_age_ms"`
+}
+
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
@@ -163,6 +168,9 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		reportedCommit = &commit
 	}
 	notificationStream := []string{notificationStreamName}
+	if probeClock == nil {
+		probeClock = clock.Real()
+	}
 	return func(w http.ResponseWriter, req *http.Request) {
 		var filesOK *bool
 		filesProbed := make(chan struct{})
@@ -181,13 +189,33 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		}
 		databaseOK := database != nil && database.Pool != nil
 		var schemaVersion *int
+		var roster *fleetPodHealth
+		var rosterStarted time.Time
+		if announcer != nil {
+			roster = &fleetPodHealth{}
+		}
+		probeCtx := req.Context()
+		if databaseOK && roster != nil {
+			bounded, cancel := d.WithTimeout(probeClock, probeCtx, store.HealthProbeTimeout)
+			defer cancel()
+			probeCtx = bounded
+		}
 		if databaseOK {
-			version, err := database.Pool.HealthyOnBy(req.Context(), probeClock, d)
+			version, err := database.Pool.HealthyOnBy(probeCtx, probeClock, d)
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false
 			} else {
 				schemaVersion = &version
+				if roster != nil {
+					rosterStarted = probeClock.Now()
+					pods, err := announcer.FleetPods(probeCtx)
+					if err != nil {
+						slog.Warn("dispatch: live pod roster probe failed", "error", err)
+					} else {
+						roster.FleetPods = pods
+					}
+				}
 			}
 		}
 		var natsOK *bool
@@ -217,28 +245,33 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		case streamMissing:
 			missingStreams = notificationStream
 		}
+		if roster != nil && roster.FleetPods != nil {
+			ageMS := probeClock.Now().Sub(rosterStarted).Milliseconds()
+			roster.FleetPodsAgeMS = &ageMS
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
-			OK              bool               `json:"ok"`
-			DB              bool               `json:"db"`
-			NATS            *bool              `json:"nats"`
-			MissingStreams  []string           `json:"missing_streams"`
-			Files           *bool              `json:"files"`
-			SignIn          *bool              `json:"signin"`
-			ServiceTokens   *bool              `json:"service_tokens"`
-			GitHub          *gitHubReadsMember `json:"github"`
-			Commit          *string            `json:"commit"`
-			FleetCommit     *string            `json:"fleet_commit"`
-			SchemaVersion   *int               `json:"schema_version"`
-			OutboxPublisher bool               `json:"outbox_publisher"`
-			IdempotencyKeys bool               `json:"idempotency_keys"`
-			DocumentDelete  string             `json:"document_delete"`
+			OK             bool               `json:"ok"`
+			DB             bool               `json:"db"`
+			NATS           *bool              `json:"nats"`
+			MissingStreams []string           `json:"missing_streams"`
+			Files          *bool              `json:"files"`
+			SignIn         *bool              `json:"signin"`
+			ServiceTokens  *bool              `json:"service_tokens"`
+			GitHub         *gitHubReadsMember `json:"github"`
+			Commit         *string            `json:"commit"`
+			FleetCommit    *string            `json:"fleet_commit"`
+			*fleetPodHealth
+			SchemaVersion   *int   `json:"schema_version"`
+			OutboxPublisher bool   `json:"outbox_publisher"`
+			IdempotencyKeys bool   `json:"idempotency_keys"`
+			DocumentDelete  string `json:"document_delete"`
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
-			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
+			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), fleetPodHealth: roster, SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			DocumentDelete: deleteflag.Read(documentDeleteFile).String(),
 			// kept for one release: decisions-step
