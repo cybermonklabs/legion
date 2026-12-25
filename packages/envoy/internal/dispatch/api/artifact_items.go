@@ -89,6 +89,9 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	events, err := s.readEvents(r.Context(), who, owner, options)
+	if err == nil && options.omitDiffs {
+		err = omitDocumentDiffs(events)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

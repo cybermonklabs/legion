@@ -134,6 +134,8 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
+	// ownerItem is the envelope of the event's owner subjects when it is not item (ownerEnvelope).
+	ownerItem *contracts.Envelope
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
 	// of its refused_destinations: every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,

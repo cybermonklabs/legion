@@ -74,7 +74,7 @@ export const notDocumentReadRoutes: Readonly<Record<string, string>> = {
     "a comment and its thread; an anchor quotes words of a document, never a version's text",
   "/api/v1/comments/{id}/blocks": "a comment's blocks, not a document's",
   "/api/v1/events/log":
-    "the event log; an artifact.version or artifact.human_edited event carries a diff of a document's markdown, never a whole version",
+    "the event log; the daemon asks with omit_diffs=true, which leaves the diff of a document's markdown out of each artifact.version and artifact.human_edited event",
   "/api/v1/github/app-installation/{owner}/{repo}":
     "whether Dispatch's GitHub App is installed on a repository",
   "/api/v1/issues": "issue summaries with the primary document's id, not its text",
@@ -83,7 +83,7 @@ export const notDocumentReadRoutes: Readonly<Record<string, string>> = {
   "/api/v1/issues/{key}/decisions":
     "the issue's decision records as Dispatch keeps them, not a document version",
   "/api/v1/issues/{key}/events":
-    "the issue's events; an artifact.version or artifact.human_edited event carries a diff of a document's markdown, never a whole version",
+    "the issue's events; the daemon asks with omit_diffs=true, which leaves the diff of a document's markdown out of each artifact.version and artifact.human_edited event",
   "/api/v1/issues/{key}/handoffs/{phase}/latest": "the newest handoff of a phase, not a document",
   "/api/v1/issues/{key}/messages/{id}": "a message and its replies, not a document",
   "/api/v1/issues/{key}/results":

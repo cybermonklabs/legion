@@ -3,6 +3,7 @@ package outbox
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -182,5 +183,107 @@ func TestIssueSubjectsRetryOnlyTheDeniedProjectSubject(t *testing.T) {
 				t.Fatalf("%s received event %d, want %d in owner order", received.subject, got, event.ID)
 			}
 		}
+	}
+}
+
+type streamCopy struct {
+	subject string
+	payload map[string]json.RawMessage
+}
+
+// streamCopies fetches the count messages the stream holds on filter, in stream order, failing
+// unless it holds exactly that many, with the event payload each envelope carries.
+func streamCopies(t *testing.T, client *bus.Client, durable, filter string, count int) []streamCopy {
+	t.Helper()
+	ctx := testwait.Context(t)
+	js := client.JS()
+	consumer, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, FilterSubject: filter, AckPolicy: natsgo.AckExplicitPolicy})
+	if err != nil {
+		t.Fatalf("create a consumer for %s: %v", filter, err)
+	}
+	if consumer.NumPending != uint64(count) {
+		t.Fatalf("%s has %d pending messages, want exactly %d", filter, consumer.NumPending, count)
+	}
+	sub, err := js.PullSubscribe(filter, durable, natsgo.Bind(bus.Stream, durable))
+	if err != nil {
+		t.Fatalf("bind to %s: %v", filter, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	messages, err := sub.Fetch(count, natsgo.Context(ctx))
+	if err != nil || len(messages) != count {
+		t.Fatalf("%s fetched %d messages, want %d: %v", filter, len(messages), count, err)
+	}
+	copies := make([]streamCopy, 0, count)
+	for _, msg := range messages {
+		var item contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &item); err != nil {
+			t.Fatalf("decode %s: %v", msg.Subject, err)
+		}
+		var carried struct {
+			Payload map[string]json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &carried); err != nil {
+			t.Fatalf("decode the event %s carries: %v", msg.Subject, err)
+		}
+		copies = append(copies, streamCopy{subject: msg.Subject, payload: carried.Payload})
+	}
+	return copies
+}
+
+func TestTheDaemonsIssueSubjectsCarryNoDocumentDiffAndTheRoutedSessionKeepsIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	client, _, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	broker := events.NewBroker()
+	person := model.Actor{Kind: "user", ID: "alice"}
+	seedIssue(t, database, "T-1", new("session:session-architect"))
+	spec := seedDocument(t, database, new("T-1"), "spec", person)
+	const versionDiff, editDiff = "@@ -1 +1 @@\n-Old text.\n+New text.\n", "@@ -1 +1 @@\n-New text.\n+Newer text.\n"
+	appendEvents(t, database, broker,
+		model.Event{IssueKey: new("T-1"), Type: "artifact.version", Actor: person, Notify: true, Payload: map[string]any{
+			"artifact_id": spec, "name": "spec.md", "version": map[string]any{"number": 2, "named": "Second"}, "diff": versionDiff}},
+		model.Event{IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: person, Notify: true, Payload: map[string]any{
+			"artifact_id": spec, "name": "spec.md", "from_version": 2, "to_version": 3, "editors": []string{"alice"},
+			"diff": editDiff, "diff_truncated": false}},
+	)
+	holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})
+
+	heard := map[string]map[string]json.RawMessage{}
+	for _, copied := range streamCopies(t, client, "daemon", "notifications.dispatch.issue.>", 4) {
+		heard[copied.subject] = copied.payload
+	}
+	for _, subject := range []string{
+		contracts.LegacyDispatchIssueSubject("T-1", "artifact.version"), contracts.DispatchIssueSubject("TT", "T-1", "artifact.version"),
+		contracts.LegacyDispatchIssueSubject("T-1", "artifact.human_edited"), contracts.DispatchIssueSubject("TT", "T-1", "artifact.human_edited"),
+	} {
+		payload, held := heard[subject]
+		if !held {
+			t.Fatalf("the daemon's filter heard no %s: %v", subject, slices.Sorted(maps.Keys(heard)))
+		}
+		if diff, carried := payload["diff"]; carried {
+			t.Errorf("%s, which the daemon's filter notifications.dispatch.issue.> hears, carries the document's diff %s", subject, diff)
+		}
+		if string(payload["artifact_id"]) != `"`+spec+`"` || string(payload["name"]) != `"spec.md"` {
+			t.Errorf("%s carries %v, want the document's artifact_id and name still", subject, payload)
+		}
+	}
+	var version struct {
+		Number int `json:"number"`
+	}
+	if err := json.Unmarshal(heard[contracts.DispatchIssueSubject("TT", "T-1", "artifact.version")]["version"], &version); err != nil || version.Number != 2 {
+		t.Errorf("the daemon's artifact.version carries version %+v (%v), want the number 2 it decodes", version, err)
+	}
+
+	var diffs []string
+	for _, copied := range streamCopies(t, client, "routed", contracts.LegacyAgentSubject("session-architect"), 2) {
+		var diff string
+		if err := json.Unmarshal(copied.payload["diff"], &diff); err != nil {
+			t.Fatalf("the routed session's copy on %s carries no diff it can read (%v): %v", copied.subject, err, copied.payload)
+		}
+		diffs = append(diffs, diff)
+	}
+	if !slices.Equal(diffs, []string{versionDiff, editDiff}) {
+		t.Errorf("the routed session's copies carry the diffs %q, want each event's own", diffs)
 	}
 }

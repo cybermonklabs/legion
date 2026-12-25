@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,6 +68,9 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		issueHeld = held
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
+	if err == nil && options.omitDiffs {
+		err = omitDocumentDiffs(events)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -97,8 +101,8 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, sight string, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
-		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
+	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\nomit_diffs=%t\n",
+		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit, options.omitDiffs)
 	if sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
 	}
@@ -141,6 +145,11 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	omitDiffs, err := parseOmitDiffs(query)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -155,6 +164,9 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		through = min(through, newest)
 	}
 	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
+	if err == nil && omitDiffs {
+		err = omitDocumentDiffs(events)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -199,6 +211,10 @@ func parseEventListOptions(r *http.Request) (eventListOptions, error) {
 	if err != nil {
 		return eventListOptions{}, err
 	}
+	omitDiffs, err := parseOmitDiffs(query)
+	if err != nil {
+		return eventListOptions{}, err
+	}
 	if query.Has("after") && (hasBefore || descending) {
 		return eventListOptions{}, errorf(apicode.InvalidQuery, "after cannot be combined with before or order=desc")
 	}
@@ -210,7 +226,32 @@ func parseEventListOptions(r *http.Request) (eventListOptions, error) {
 		ids:          ids,
 		limit:        limit,
 		excludeTypes: excludeTypes,
+		omitDiffs:    omitDiffs,
 	}, nil
+}
+
+const omitDiffsDescription = " omit_diffs=true leaves out the diff of each artifact.version and artifact.human_edited event," +
+	" the member that holds a document's text; any value of omit_diffs but true or false, a blank one or a repeated one, is 400 INVALID_QUERY."
+
+// parseOmitDiffs reads omit_diffs as the document lists read include_deleted (parseQueryBool): no
+// trim, and a repeated or blank value refused.
+func parseOmitDiffs(query url.Values) (bool, error) {
+	omit, present, valid := parseQueryBool(query, "omit_diffs", false, false)
+	if present && !valid {
+		return false, errorf(apicode.InvalidQuery, "omit_diffs must be true or false")
+	}
+	return omit, nil
+}
+
+func omitDocumentDiffs(events []model.Event) error {
+	for index := range events {
+		payload, err := model.WithoutDocumentDiff(events[index].Type, events[index].Payload)
+		if err != nil {
+			return fmt.Errorf("leave the diff out of event %d: %w", events[index].ID, err)
+		}
+		events[index].Payload = payload
+	}
+	return nil
 }
 
 type eventListOptions struct {
@@ -221,6 +262,7 @@ type eventListOptions struct {
 	ids          []int64
 	limit        int
 	excludeTypes []string
+	omitDiffs    bool
 }
 
 func (options eventListOptions) excludeTypesCondition(arguments ...any) (string, []any) {

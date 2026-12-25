@@ -1572,8 +1572,8 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 		requests++
 		switch requests {
 		case 1:
-			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "" {
-				t.Fatalf("first query = %s, want newest-first page", r.URL.RawQuery)
+			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "" || got.Get("omit_diffs") != "true" {
+				t.Fatalf("first query = %s, want a newest-first page with omit_diffs=true", r.URL.RawQuery)
 			}
 			events := make([]map[string]any, 200)
 			for i := range events {
@@ -1583,8 +1583,8 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 			events[1] = map[string]any{"seq": 201, "type": "message.created", "created_at": "2026-09-23T01:01:30Z", "payload": map[string]string{"body": "A daemon notice posted as a message before the upgrade."}}
 			writeJSON(t, w, events)
 		case 2:
-			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "3" {
-				t.Fatalf("second query = %s, want next newest-first page", r.URL.RawQuery)
+			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "3" || got.Get("omit_diffs") != "true" {
+				t.Fatalf("second query = %s, want the next newest-first page with omit_diffs=true", r.URL.RawQuery)
 			}
 			writeJSON(t, w, []map[string]any{
 				{"seq": 2, "type": "comment.created", "created_at": "2026-09-23T00:59:59Z", "payload": map[string]string{"body": "Outside the outbox window."}},
@@ -1738,7 +1738,7 @@ func TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField(t *testing.T
 func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	var afters []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/issues/LEGION-1/events" || r.URL.Query().Get("limit") != "200" {
+		if r.URL.Path != "/api/v1/issues/LEGION-1/events" || r.URL.Query().Get("limit") != "200" || r.URL.Query().Get("omit_diffs") != "true" {
 			t.Fatalf("request = %s %s", r.Method, r.URL.String())
 		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)

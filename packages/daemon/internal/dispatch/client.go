@@ -598,6 +598,7 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 	query := url.Values{}
 	query.Set("after", fmt.Sprint(after))
 	query.Set("limit", fmt.Sprint(eventPageLimit))
+	query.Set(omitDiffsParameter, "true")
 	var events []json.RawMessage
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), nil, &events); err != nil {
 		return EventPage{}, err
@@ -630,7 +631,7 @@ func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json
 		return nil, false, fmt.Errorf("read Dispatch event %d of %s: an event id is 1 or more", id, key)
 	}
 	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10), "", nil, &events); err != nil {
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10)+"&"+omitDiffsParameter+"=true", "", nil, &events); err != nil {
 		return nil, false, err
 	}
 	switch {
@@ -662,7 +663,7 @@ func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64)
 		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: an event id is 1 or more", id, project)
 	}
 	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil, &events); err != nil {
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1&"+omitDiffsParameter+"=true", "", nil, &events); err != nil {
 		return nil, false, err
 	}
 	switch {
@@ -706,6 +707,11 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
+// omitDiffsParameter asks an event feed of Dispatch to leave out the diff of each artifact.version
+// and artifact.human_edited event, the document text an event carries: the daemon reads no
+// document, so every event read it makes sends it.
+const omitDiffsParameter = "omit_diffs"
+
 // NoticeBody is the body of one post of an issue, with Event, the type of the event that created
 // it: comment.created, or message.created for a notice a daemon before comments posted.
 type NoticeBody struct {
@@ -720,6 +726,7 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 		query := url.Values{}
 		query.Set("order", "desc")
 		query.Set("limit", fmt.Sprint(eventPageLimit))
+		query.Set(omitDiffsParameter, "true")
 		if before != 0 {
 			query.Set("before", fmt.Sprint(before))
 		}

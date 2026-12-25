@@ -1254,6 +1254,10 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 			continue
 		}
 		event.item = item
+		if event.ownerItem, err = ownerEnvelope(event.event, event.slug, event.record); err != nil {
+			event.resolveErr = err
+			continue
+		}
 		resolvable = append(resolvable, event)
 		if taskDependencySource(event.event) {
 			dependencySources = append(dependencySources, *event.event.IssueKey)
@@ -1636,7 +1640,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
 	if _, collecting := look.(*wanted); !collecting {
 		for _, subject := range ownerSubjects(event, item.item) {
-			d.add(subject, "publish owner topic", subject)
+			d.addDestination(destination{subject: subject, label: "publish owner topic", id: subject, envelope: item.ownerItem})
 		}
 	}
 	routing := item.routing
@@ -2257,6 +2261,13 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 	if err != nil {
 		return contracts.Envelope{}, nil, err
 	}
+	owned, err := ownerEnvelope(event, slug, record)
+	if err != nil {
+		return contracts.Envelope{}, nil, err
+	}
+	if owned != nil {
+		item = *owned
+	}
 	return item, ownerSubjects(event, item), nil
 }
 
@@ -2269,6 +2280,27 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
+}
+
+// ownerEnvelope is the envelope an issue's artifact.version or artifact.human_edited goes out under
+// on the issue's owner subjects: its diff left out (model.WithoutDocumentDiff), since the Legion
+// daemon hears every issue subject (notifications.dispatch.issue.>) and may read no document's
+// text. Every other destination of the event, a session it is addressed to among them, takes the
+// envelope with the diff. nil, for every other event, is that one envelope on every subject.
+func ownerEnvelope(event model.Event, slug string, record *recordIssue) (*contracts.Envelope, error) {
+	if record != nil || event.IssueKey == nil || event.ArtifactID != nil || !model.CarriesDocumentDiff(event.Type) {
+		return nil, nil
+	}
+	payload, err := model.WithoutDocumentDiff(event.Type, event.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("leave the diff out of the owner topic envelope: %w", err)
+	}
+	event.Payload = payload
+	item, err := envelope(event, slug, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
 }
 
 func topicPayload(payload any) (any, error) {

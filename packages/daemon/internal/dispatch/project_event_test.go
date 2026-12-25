@@ -19,7 +19,7 @@ import (
 
 func requireOneLogRead(t *testing.T, feed *feedServer, id int64) {
 	t.Helper()
-	want := feedRequest{method: http.MethodGet, path: "/api/v1/events/log", query: fmt.Sprintf("after=%d&limit=1", id-1)}
+	want := feedRequest{method: http.MethodGet, path: "/api/v1/events/log", query: fmt.Sprintf("after=%d&limit=1&omit_diffs=true", id-1)}
 	if sent := feed.sent(); len(sent) != 1 || sent[0].method != want.method || sent[0].path != want.path || sent[0].query != want.query || sent[0].body != "" {
 		t.Errorf("Dispatch was sent %v, want only %v", sent, want)
 	}
@@ -161,8 +161,8 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 			t.Fatalf("Dispatch was sent %v, want the challenged attempt and its retry", sent)
 		}
 		for i, request := range sent {
-			if request.method != http.MethodGet || request.path != "/api/v1/events/log" || request.query != fmt.Sprintf("after=%d&limit=1", id-1) || request.body != "" {
-				t.Errorf("attempt %d was %v, want GET /api/v1/events/log?after=%d&limit=1 with no body", i+1, request, id-1)
+			if request.method != http.MethodGet || request.path != "/api/v1/events/log" || request.query != fmt.Sprintf("after=%d&limit=1&omit_diffs=true", id-1) || request.body != "" {
+				t.Errorf("attempt %d was %v, want GET /api/v1/events/log?after=%d&limit=1&omit_diffs=true with no body", i+1, request, id-1)
 			}
 		}
 		if got, _ := proofClaims(t, sent[0].proof)["nonce"].(string); got != "" {

@@ -3,9 +3,12 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -310,4 +313,137 @@ func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 			t.Errorf("GET %s holding the whole feed's ETag answers a comment.created event: %+v", target, event)
 		}
 	}
+}
+
+type diffedEvent struct {
+	ID      int64                      `json:"id"`
+	Type    string                     `json:"type"`
+	Payload map[string]json.RawMessage `json:"payload"`
+}
+
+// appendDiffedEvents appends to owner's log an artifact.version and an artifact.human_edited
+// holding a diff, as Dispatch writes them, and an event of another type whose payload names a
+// diff too, which omit_diffs leaves as it is.
+func appendDiffedEvents(t *testing.T, database *store.Store, owner model.Event) []model.Event {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the seed transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	broker := events.NewBroker()
+	var appended []model.Event
+	for _, seeded := range []struct {
+		kind    string
+		payload map[string]any
+	}{
+		{"artifact.version", map[string]any{"artifact_id": "doc-1", "name": "spec.md",
+			"version": map[string]any{"number": 2, "named": "Second"}, "diff": "@@ -1 +1 @@\n-Old text.\n+New text.\n"}},
+		{"artifact.human_edited", map[string]any{"artifact_id": "doc-1", "name": "spec.md", "from_version": 2, "to_version": 3,
+			"editors": []string{"alice"}, "diff": "@@ -1 +1 @@\n-New text.\n+Newer text.\n", "diff_truncated": false}},
+		{"test.seeded", map[string]any{"diff": "not a document's text"}},
+	} {
+		event := owner
+		event.Type, event.Payload = seeded.kind, seeded.payload
+		event.Actor = model.Actor{Kind: "session", ID: "seed-session-0123456789"}
+		written, err := broker.Append(ctx, tx, event)
+		if err != nil {
+			t.Fatalf("append %s: %v", seeded.kind, err)
+		}
+		appended = append(appended, written)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the seed transaction: %v", err)
+	}
+	return appended
+}
+
+func diffedRead(t *testing.T, handler http.Handler, target string, seeded []model.Event) map[int64]diffedEvent {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+	}
+	read := map[int64]diffedEvent{}
+	for _, event := range decodeBody[[]diffedEvent](t, response) {
+		if slices.ContainsFunc(seeded, func(appended model.Event) bool { return appended.ID == event.ID }) {
+			read[event.ID] = event
+		}
+	}
+	if len(read) != len(seeded) {
+		t.Fatalf("GET %s answers %d of the %d seeded events: %s", target, len(read), len(seeded), response.Body.String())
+	}
+	return read
+}
+
+func TestEachEventFeedLeavesOutADocumentsDiffWhenAskedAndKeepsItOtherwise(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "OMITD", "Diffs left out", "A spec")
+	createAdviceProject(t, handler, "OMITE")
+	document := uploadDocument(t, handler, "/api/v1/projects/OMITE", "notes.md", "# Notes\n\nOne.\n")
+	ofIssue := appendDiffedEvents(t, database, model.Event{IssueKey: new(issue.Key)})
+	ofDocument := appendDiffedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)})
+	log := "/api/v1/events/log?after=" + strconv.FormatInt(ofIssue[0].ID-1, 10) + "&limit=1000"
+	for _, feed := range []struct {
+		target string
+		seeded []model.Event
+		joiner string
+	}{
+		{"/api/v1/issues/" + issue.Key + "/events", ofIssue, "?"},
+		{"/api/v1/artifacts/" + document.Artifact.ID + "/events", ofDocument, "?"},
+		{log, slices.Concat(ofIssue, ofDocument), "&"},
+	} {
+		whole := diffedRead(t, handler, feed.target, feed.seeded)
+		omitted := diffedRead(t, handler, feed.target+feed.joiner+"omit_diffs=true", feed.seeded)
+		again := diffedRead(t, handler, feed.target, feed.seeded)
+		unasked := diffedRead(t, handler, feed.target+feed.joiner+"omit_diffs=false", feed.seeded)
+		for _, seeded := range feed.seeded {
+			kept, left := whole[seeded.ID], omitted[seeded.ID]
+			if _, held := kept.Payload["diff"]; !held {
+				t.Errorf("GET %s: the %s event %d holds no diff, want the diff it was written with: %v", feed.target, seeded.Type, seeded.ID, kept.Payload)
+			}
+			want := maps.Clone(kept.Payload)
+			if seeded.Type != "test.seeded" {
+				delete(want, "diff")
+			}
+			if !maps.EqualFunc(left.Payload, want, equalRawMembers) {
+				t.Errorf("GET %s with omit_diffs=true: the %s event %d answers %s, want every member but a document's diff: %s",
+					feed.target, seeded.Type, seeded.ID, mustJSON(t, left.Payload), mustJSON(t, want))
+			}
+			for name, read := range map[string]map[int64]diffedEvent{"read again without omit_diffs": again, "omit_diffs=false": unasked} {
+				if !maps.EqualFunc(read[seeded.ID].Payload, kept.Payload, equalRawMembers) {
+					t.Errorf("GET %s %s: the %s event %d answers %s, want the whole payload %s",
+						feed.target, name, seeded.Type, seeded.ID, mustJSON(t, read[seeded.ID].Payload), mustJSON(t, kept.Payload))
+				}
+			}
+		}
+		for _, value := range []string{"yes", "", "TRUE", "true&omit_diffs=true"} {
+			target := feed.target + feed.joiner + "omit_diffs=" + value
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if response.Code != http.StatusBadRequest || responseCode(t, response) != "INVALID_QUERY" {
+				t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY", target, response.Code, response.Body.String())
+			}
+		}
+	}
+
+	feed := "/api/v1/issues/" + issue.Key + "/events"
+	whole := listETagOf(t, listRead(t, handler, feed, listReadOptions{trees: true}), "GET "+feed)
+	target := feed + "?omit_diffs=true"
+	crossed := listRead(t, handler, target, listReadOptions{trees: true, etag: whole})
+	if crossed.Code != http.StatusOK {
+		t.Fatalf("GET %s holding the whole feed's ETag: status=%d, want 200: omit_diffs is not in the validator", target, crossed.Code)
+	}
+}
+
+func equalRawMembers(a, b json.RawMessage) bool { return bytes.Equal(a, b) }
+
+func mustJSON(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode %v: %v", value, err)
+	}
+	return string(encoded)
 }

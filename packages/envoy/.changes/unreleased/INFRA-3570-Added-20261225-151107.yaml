@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `GET /api/v1/issues/{key}/events`, `GET /api/v1/artifacts/{id}/events` and
+  `GET /api/v1/events/log` take `omit_diffs=true`, which leaves the `diff` out of each
+  `artifact.version` and `artifact.human_edited` event: the one member of an event that holds a
+  document's text. A value other than `true` or `false`, a blank one or a repeated one is 400
+  `INVALID_QUERY`, and the issue feed's ETag covers the option. On the bus, the copies of an
+  issue's `artifact.version` and `artifact.human_edited` on the issue's own subjects
+  (`notifications.dispatch.issue.>`, which the Legion daemon hears) carry no `diff`; a session or
+  role the event is addressed to still gets the diff on its own subject. A session that only
+  follows the issue's topic now sees a person's edit without its diff.
+time: 2026-12-25T15:11:07Z
+custom:
+  Issue: INFRA-3570

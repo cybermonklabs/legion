@@ -2075,6 +2075,53 @@ type ArtifactHumanEditedEventPayload struct {
 	DiffTruncated bool     `json:"diff_truncated"`
 }
 
+// DocumentDiffKey is the payload member of an artifact.version or an artifact.human_edited event
+// that holds a diff of a document's markdown, the document text an event carries.
+const DocumentDiffKey = "diff"
+
+// CarriesDocumentDiff is whether an event of eventType can hold a document's text in its payload
+// (DocumentDiffKey).
+func CarriesDocumentDiff(eventType string) bool {
+	return eventType == "artifact.version" || eventType == "artifact.human_edited"
+}
+
+// WithoutDocumentDiff is payload with DocumentDiffKey left out when eventType carries one
+// (CarriesDocumentDiff), for a reader that reads no document's text: the Legion daemon. Every
+// other payload, and one that holds no diff, is payload itself.
+func WithoutDocumentDiff(eventType string, payload any) (any, error) {
+	if !CarriesDocumentDiff(eventType) {
+		return payload, nil
+	}
+	if fields, object := payload.(map[string]any); object {
+		if _, held := fields[DocumentDiffKey]; !held {
+			return payload, nil
+		}
+		kept := make(map[string]any, len(fields))
+		for key, value := range fields {
+			if key != DocumentDiffKey {
+				kept[key] = value
+			}
+		}
+		return kept, nil
+	}
+	raw, encoded := payload.(json.RawMessage)
+	if !encoded {
+		var err error
+		if raw, err = json.Marshal(payload); err != nil {
+			return nil, fmt.Errorf("encode the %s payload: %w", eventType, err)
+		}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("read the %s payload: %w", eventType, err)
+	}
+	if _, held := fields[DocumentDiffKey]; !held {
+		return payload, nil
+	}
+	delete(fields, DocumentDiffKey)
+	return fields, nil
+}
+
 // ArtifactBlock is an addressable document block and its byte range in canonical markdown. Table
 // lists a table block's rows and cells; nil for every other block. Attributes is a typed block's
 // attributes in the order its type declares them, which is the order its opening line writes
