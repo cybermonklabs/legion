@@ -7,14 +7,12 @@ on:
 permissions:
   contents: read
 
-cache-mode: read
-
 jobs:
   carry-concurrent:
     runs-on: ubuntu-24.04
+    cache-mode: read
     timeout-minutes: 120
     env:
-      EVIDENCE: ${{ runner.temp }}/carry-concurrent-evidence
       CARRY_TARGETS: >-
         //tools/moves/cmd/legion-carry:legion-carry_worst_deal_test
         //tools/moves/cmd/legion-carry:legion-carry_test
@@ -23,6 +21,8 @@ jobs:
     steps:
       - name: Require four CPUs
         run: |
+          export EVIDENCE="$RUNNER_TEMP/carry-concurrent-evidence"
+          printf 'EVIDENCE=%s\n' "$EVIDENCE" >> "$GITHUB_ENV"
           mkdir -p "$EVIDENCE"
           nproc | tee "$EVIDENCE/nproc.txt"
           test "$(nproc)" -eq 4
@@ -34,7 +34,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 5
           filter: blob:none
           persist-credentials: false
 
@@ -43,7 +43,7 @@ jobs:
           set -euo pipefail
           git merge-base --is-ancestor a1f37ba5937a161ed729009a50b8b6c48363a905 HEAD
           git merge-base --is-ancestor 52a719633be58224c744abe2fff02f1390024d0b HEAD
-          git log -3 --format='%H %P %s' | tee "$EVIDENCE/source.txt"
+          git log -4 --format='%H %P %s' | tee "$EVIDENCE/source.txt"
           git status --porcelain | tee "$EVIDENCE/source-status.txt"
           test ! -s "$EVIDENCE/source-status.txt"
           printf '%s\n' "$CARRY_TARGETS" > "$EVIDENCE/targets.txt"
