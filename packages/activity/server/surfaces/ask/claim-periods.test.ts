@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type Model, openModel } from "../../model";
@@ -9,9 +9,6 @@ import type { Complete } from "./gateway";
 import { answer } from "./job";
 import { createQuery } from "./query";
 import { recordedTreeKeys } from "./recorded-fixture";
-
-// Each test builds a read model; its migrations alone took over 5 s on a loaded machine.
-setDefaultTimeout(30_000);
 
 const temp = temporaryDirectories("activity-ask-claims");
 const window = { from: "2025-01-01T21:00:22.014Z", to: "2025-01-02T21:00:22.014Z" };

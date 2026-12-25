@@ -539,13 +539,13 @@ test("a busy server offers to send the question again", async () => {
 test("a busy status read keeps checking the question", async () => {
   replaceFetch(({ path }, index) => {
     if (path === "/api/ask") return json({ id: firstJob, status: "planning", elapsedMs: 0 });
-    return index <= 5 ? busy() : json({ id: firstJob, status: "complete", elapsedMs: 300, answer });
+    return index <= 4 ? busy() : json({ id: firstJob, status: "complete", elapsedMs: 300, answer });
   });
   const page = renderDrawer({ selection });
   ask("How many issues are in scope?");
-  await page.findByText("3 issues are in the selection.", undefined, { timeout: 12_000 });
+  await page.findByText("3 issues are in the selection.", undefined, { timeout: 4_500 });
   expect(page.queryByRole("alert")).toBeNull();
-}, 20_000);
+});
 
 // Fails if a transcript read that the service answers busy once shows an error instead of being
 // sent again after the time the server names.
@@ -569,7 +569,7 @@ test("a busy transcript read is sent again", async () => {
     links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
   });
   fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
-  await page.findByText("Fix the parser.", undefined, { timeout: 4_000 });
+  await page.findByText("Fix the parser.", undefined, { timeout: 3_000 });
   expect(sent).toHaveLength(2);
   expect(page.queryByRole("alert")).toBeNull();
-}, 10_000);
+});

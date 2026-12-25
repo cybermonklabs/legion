@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { askJobSchema } from "../../../shared/ask";
@@ -33,8 +33,6 @@ const noModel = async () => {
   throw new Error("Unexpected model call");
 };
 
-// Each test builds a real read model; its migrations alone took over 5 s on a loaded machine.
-setDefaultTimeout(20_000);
 const temp = temporaryDirectories("activity-ask-query");
 const models: Model[] = [];
 afterEach(() => {
