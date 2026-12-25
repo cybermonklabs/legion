@@ -170,8 +170,7 @@ func TestAPartialDeclaredWaitDoesNotBypassTheCapAfterABlockerEnds(t *testing.T) 
 	advance := steppingClock(admission)
 	seedStarted(t, pool, waiter, phase.Implementing, nil)
 	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	active := record.PlanTask{State: record.TaskRunning, Place: first}
-	seedTwoTasks(t, pool, waiter, waiter, 1, active, active)
+	seedTwoActiveWaitTasks(t, pool, waiter, first)
 	taskA, taskB := agentToken(t, waiter, "implementer"), agentToken(t, waiter, "implementer-2")
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()

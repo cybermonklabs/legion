@@ -110,13 +110,18 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 	return storedPlanAt(t, pool, key, generation)
 }
 
-func seedTwoTasks(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, a, b record.PlanTask, needs ...string) *record.StoredPlan {
+func seedTwoActiveWaitTasks(t *testing.T, pool *pgxpool.Pool, key string, first record.TaskPlace) {
 	t.Helper()
-	version, tasks, steps := ownersPlanRows(t, key, root, generation, a)
-	b.Issue, b.Generation, b.Task, b.PlanVersion, b.BlockText, b.Needs = key, generation, "b", 1, "Build the gadget.", needs
-	tasks = append(tasks, b)
+	const generation = 1
+	version, tasks, steps := ownersPlanRows(t, key, key, generation, record.PlanTask{State: record.TaskRunning, Place: first})
+	second := tasks[0]
+	second.Task, second.BlockText = "b", "Build the gadget."
+	tasks = append(tasks, second, record.PlanTask{Issue: key, Generation: generation, Task: "integrate",
+		PlanVersion: 1, BlockText: "Integrate the two changes.", Needs: []string{"a", "b"}, Merges: true, State: record.TaskWaiting})
 	for _, step := range steps[:2] {
 		step.Task = "b"
+		steps = append(steps, step)
+		step.Task = "integrate"
 		steps = append(steps, step)
 	}
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -132,7 +137,6 @@ func seedTwoTasks(t *testing.T, pool *pgxpool.Pool, key, root string, generation
 	}); err != nil {
 		t.Fatalf("seed the plan of tasks a and b of %s at generation %d: %v", key, generation, err)
 	}
-	return storedPlanAt(t, pool, key, generation)
 }
 
 func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {

@@ -589,6 +589,13 @@ func TestATaskWaitKeepsTheIssueSlotUntilTheOtherTasksWait(t *testing.T) {
 		}); err != nil {
 		t.Fatalf("start the plan's first steps: %v", err)
 	}
+	branches, err := r.runner.listDue(r.ctx, leftRoot, []record.OutboxKind{record.OutboxKindIssueBranch}, r.clock.Now())
+	if err != nil || len(branches) != 1 {
+		t.Fatalf("read the issue-branch setup row: got %d rows, error %v", len(branches), err)
+	}
+	if !r.runLifecycle(branches[0]) {
+		t.Fatal("the issue-branch setup did not finish")
+	}
 	var stored *record.StoredPlan
 	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
