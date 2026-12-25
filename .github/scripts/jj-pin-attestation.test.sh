@@ -311,6 +311,23 @@ check "and says each attestation verifies, made by that workflow on that ref" \
   "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
 
+echo "case: a changed pin whose move also moves a row of a tool the check runs refuses before any read"
+tool_row() {
+  printf '  - name: %s\n    version: %s\n    digest: %s\n\n' "$1" "$2" "$(printf '%s' "$1 $2" | sha256sum | cut -d' ' -f1)"
+}
+run_case tool-moves genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+tool_row gh 2.98.0 >> "$work/tool-moves/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
+tool_row jq 1.7.1 >> "$work/tool-moves/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
+{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.98.0; tool_row jq 1.7.1; } > "$work/tool-moves/checkout/.github/ci-tools.yaml"
+run_script tool-moves
+check "with the gh and jq rows equal to the base's: exits 0" "$(is "$status" 0)"
+{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.99.0; tool_row jq 1.7.1; } > "$work/tool-moves/checkout/.github/ci-tools.yaml"
+run_script tool-moves
+check "with the gh row moved: exits 1" "$(is "$status" 1)"
+check "and names the moved tool row" \
+  "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (gh), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+
 echo "case: a changed pin whose bundle does not verify fails and says it does not verify"
 run_case does-not-verify altered "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 check "exits 1" "$(is "$status" 1)"

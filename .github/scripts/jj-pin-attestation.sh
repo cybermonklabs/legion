@@ -12,6 +12,7 @@ CI_TOOLS_MANIFEST=$manifest
 bundles=.github/ci-tools-attestations
 trusted_root=$bundles/trusted-root.jsonl
 rows=(jj jj-aarch64)
+verifier_rows=(gh gh-aarch64 jq pyyaml)
 declare -A archives=([jj]=${JJ_PIN_ARCHIVE_JJ:-} [jj-aarch64]=${JJ_PIN_ARCHIVE_JJ_AARCH64:-})
 
 state=${TEST_SRCDIR:-}/${JJ_PIN_BASE_STATE:-}
@@ -66,11 +67,16 @@ field_of() {
 
 declare -A row_names=()
 
+holds_row() {
+  local CI_TOOLS_MANIFEST=$1 row=$2
+  [ -n "${row_names[$CI_TOOLS_MANIFEST]+held}" ] || row_names[$CI_TOOLS_MANIFEST]=$(ci_tools_rows)
+  grep -qxF -- "$row" <<<"${row_names[$CI_TOOLS_MANIFEST]}"
+}
+
 pin_of() {
   local __variable=$1 CI_TOOLS_MANIFEST=$2 row=$3 repo version digest primary archive
   printf -v "$__variable" '%s' ''
-  [ -n "${row_names[$CI_TOOLS_MANIFEST]+held}" ] || row_names[$CI_TOOLS_MANIFEST]=$(ci_tools_rows)
-  grep -qxF -- "$row" <<<"${row_names[$CI_TOOLS_MANIFEST]}" || return 0
+  holds_row "$CI_TOOLS_MANIFEST" "$row" || return 0
   ci_tools_row "$row"
   repo=$(github_repo "$row")
   version=$(ci_tools_field "$row" version)
@@ -97,6 +103,25 @@ if [ "${#changed[@]}" -eq 0 ]; then
   echo "jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read"
   printf '  %s\n' "${pins[@]}"
   exit 0
+fi
+
+row_fields() {
+  local __variable=$1 CI_TOOLS_MANIFEST=$2 row=$3
+  printf -v "$__variable" '%s' ''
+  holds_row "$CI_TOOLS_MANIFEST" "$row" || return 0
+  ci_tools_row "$row"
+  printf -v "$__variable" '%s' "$(grep -v $'^registry\t' <<<"$ci_tools__row_fields" || true)"
+}
+
+moved=()
+for row in "${verifier_rows[@]}"; do
+  row_fields head_fields "$manifest" "$row"
+  row_fields base_fields "$base_root/files/$manifest" "$row"
+  [ "$head_fields" = "$base_fields" ] || moved+=("$row")
+done
+if [ "${#moved[@]}" -gt 0 ]; then
+  echo "::error::jj-pin-attestation: this change moves the jj pin (${changed[*]}) and the rows of tools this check runs (${moved[*]}), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin" >&2
+  exit 1
 fi
 
 declare -A repos=() versions=() workflows=() refs=()
