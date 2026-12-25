@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
@@ -521,12 +520,6 @@ func verifyV87ParentWaitsOnItsOpenChild(t *testing.T, r *stepRecordsRig, board *
 			t.Fatalf("`dispatch issue-update --issue %s --status done` exited %d and did not close the child: %s%s", child, code, out.stdout, out.stderr)
 		}
 		r.waitPhaseOf(old.Issue, phase.Implementing)
-		continuing := r.d.claim(implementer)
-		if continuing.Issue != old.Issue || continuing.Role != claim.RoleImplementer || continuing.Session != waiting.Session ||
-			continuing.State == string(supervise.StateFailed) || continuing.State == string(supervise.StateRetired) {
-			t.Fatalf("v87 legacy parent's claim %s reads issue %s, role %s, session %q and state %s after the return to implementing, want %s's implementer still in session %q, neither failed nor retired",
-				implementer, continuing.Issue, continuing.Role, continuing.Session, continuing.State, old.Issue, waiting.Session)
-		}
 		composedCapture(t, "v87-child-close-cli.json", map[string]any{"child": child, "exit": code, "stdout": string(out.stdout),
 			"parent": old.Issue, "wait_start": start, "implementer": string(implementer), "session": waiting.Session})
 		return

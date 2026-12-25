@@ -84,6 +84,7 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 		r.waitPhase(phase.Done)
 	case "grandfathered-plan", "later-unattested":
 		pool := r.st.Pool()
+		wantVersions := []int{1}
 		steps := v87UnattestedSteps(t, pool, f)
 		worker := r.workerForObsoleteHoldsClaim(f.Entry)
 		worker.take()
@@ -105,23 +106,21 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 				t.Fatal("obsolete-holds owner did not write the text-only later version of the original plan")
 			}
 			status, body := owner.registerPlan(f.Document, 2)
-			var refusal api.PlanRefusal
-			if status != http.StatusConflict || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "PLAN_REFUSED" ||
-				!strings.Contains(refusal.Error, "task "+f.Task+" has no step that attests its work") {
-				t.Fatalf("v87 did not refuse the text-only later plan version of its unattested task: HTTP %d: %s, want 409 PLAN_REFUSED naming task %s",
-					status, body, f.Task)
+			if status != http.StatusOK {
+				t.Fatalf("v87 text-only edit of an unattested task got HTTP %d: %s, want 200", status, body)
 			}
+			wantVersions = append(wantVersions, 2)
 			var version int
 			var taskText string
 			if err := pool.QueryRow(t.Context(), `select (select max(version) from issue_plans where issue = $1 and generation = $2),
 				(select block_text from plan_tasks where issue = $1 and generation = $2 and task = $3)`,
-				f.Issue, f.Generation, f.Task).Scan(&version, &taskText); err != nil || version != 1 ||
-				!strings.Contains(taskText, text) || strings.Contains(taskText, clarified) {
-				t.Fatalf("v87 refused the text-only later plan version, but the store holds version %d with task %s's text %q, want version 1 with its old text: %v",
+				f.Issue, f.Generation, f.Task).Scan(&version, &taskText); err != nil || version != 2 ||
+				!strings.Contains(taskText, clarified) || strings.Contains(taskText, text) {
+				t.Fatalf("v87 stored plan version %d with task %s's text %q, want version 2 with the clarified text: %v",
 					version, f.Task, taskText, err)
 			}
 			if now := v87UnattestedSteps(t, pool, f); !slices.Equal(now, steps) {
-				t.Fatalf("v87 refused text-only later plan version changed the stored steps to %v, want %v", now, steps)
+				t.Fatalf("v87 text-only later plan version changed the stored steps to %v, want %v", now, steps)
 			}
 		}
 		r.finish(worker, "implement", api.HandoffCompleteRequest{Summary: "Old plan's change is ready", Commit: f.Head}, r.lastStepInto())
@@ -134,8 +133,8 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 		}
 		var versions []int
 		if err := pool.QueryRow(t.Context(), `select array_agg(version order by version) from issue_plans
-			where issue = $1 and generation = $2`, f.Issue, f.Generation).Scan(&versions); err != nil || !slices.Equal(versions, []int{1}) {
-			t.Fatalf("v87 %s ended its walk with plan versions %v, want [1]: %v", f.Form, versions, err)
+			where issue = $1 and generation = $2`, f.Issue, f.Generation).Scan(&versions); err != nil || !slices.Equal(versions, wantVersions) {
+			t.Fatalf("v87 %s ended its walk with plan versions %v, want %v: %v", f.Form, versions, wantVersions, err)
 		}
 		if now := v87UnattestedSteps(t, pool, f); !slices.Equal(now, steps) {
 			t.Fatalf("v87 %s ended its walk with the steps %v, want the stored steps %v", f.Form, now, steps)
