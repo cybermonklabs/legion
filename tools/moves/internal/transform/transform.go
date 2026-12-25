@@ -23,13 +23,13 @@ func Register(k manifest.Kind, t Transformer) {
 
 func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	out, err := applyKind(ctx, r, tree, m)
+	if err == nil && m.BazelFormat && !headFormatPending(ctx, m.ID) {
+		out, err = formatBazel(ctx, r, tree, out, m)
+	}
 	if err == nil && len(m.Patches) > 0 {
 		out, err = applyPatches(ctx, r, out, m)
 	}
-	if err != nil || !m.BazelFormat || headFormatPending(ctx, m.ID) {
-		return out, err
-	}
-	return formatBazel(ctx, r, tree, out, m)
+	return out, err
 }
 
 func applyKind(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
