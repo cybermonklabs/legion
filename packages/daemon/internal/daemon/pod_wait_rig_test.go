@@ -186,6 +186,19 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 	}
 }
 
+func (r *idleWakeRig) awaitUnownedPass(issue idleRigIssue) {
+	r.t.Helper()
+	decided := func() int {
+		attributes := map[string]string{"issue": issue.key}
+		return r.logged("unowned release: the pod is kept", attributes) +
+			r.logged("unowned release: releasing an issue's pod, which no claim of it can use", attributes)
+	}
+	before := decided()
+	idleRigEventually(r.t, "a whole pass of the release of a pod no claim owns to decide "+issue.key+"'s pod", func() bool {
+		return decided() >= before+2
+	})
+}
+
 func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) {
 	t.Parallel()
 	waiting := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
@@ -197,7 +210,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 	kept := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue, uid string) {
 		t.Helper()
 		for tick := range 3 {
-			time.Sleep(2 * idleRigTick)
+			rig.awaitUnownedPass(issue)
 			if now := rig.podUID(issue); now != uid {
 				t.Errorf("tick %d: the pod of %s is %q, want the pod %q kept", tick, issue.key, now, uid)
 			}
@@ -268,7 +281,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		})
 		for tick := range 3 {
 			rig.quiet()
-			time.Sleep(2 * idleRigTick)
+			rig.awaitUnownedPass(issue)
 			if now := rig.podUID(issue); now != uid {
 				t.Errorf("tick %d: the pod of %s is %q, want the pod %q the operator's suspension keeps", tick, issue.key, now, uid)
 			}
