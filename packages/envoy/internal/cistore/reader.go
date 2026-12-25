@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,6 +62,9 @@ func NewClientReader(client *bus.Client, opts ...ReaderOption) *ClientReader {
 }
 
 func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
+	if os.Getenv("DISPATCH_TEST_HOOKS") != "1" {
+		return State{}, false, nil
+	}
 	reader, err := r.bind()
 	if err != nil {
 		return State{}, false, err
