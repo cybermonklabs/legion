@@ -1155,7 +1155,9 @@ func TestAnEarlierReleasesStatusWriteDropsTheConfirmedFreshness(t *testing.T) {
 // ci_copy_not_applied; fails); every row of the context settled whatever its delivery (the other
 // delivery reads settled; fails); the delivery's replaced row answered through the read's boundary
 // (the later delivery takes that sequence and reads settled; fails); an answered row of the
-// delivery read as settling only itself (the rolled delivery stays unread; fails).
+// delivery read as settling only itself (the rolled delivery stays unread; fails); the settlement
+// record never written (the row of the settled delivery reads unread once its answered sibling is
+// gone; fails).
 func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -1221,6 +1223,12 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	}
 	if got := unread(); strings.Contains(got, "rolled") {
 		t.Errorf("an answer a build before this one writes, which records no settlement, left %q unread; want the delivery settled by its answered row", got)
+	}
+	if _, err := pool.Exec(ctx, `delete from ci_receipt_debts where delivery_guid = 'taken-again' and stream_epoch = $1`, current); err != nil {
+		t.Fatal(err)
+	}
+	if got := unread(); strings.Contains(got, "taken-again") {
+		t.Errorf("the row of the settled delivery reads unread as %q once its answered sibling is gone; want the settlement record keeping it settled", got)
 	}
 }
 
