@@ -788,7 +788,7 @@ func TestWriteAudienceIsUnknownWhileAChildFactWaitsForItsArchitect(t *testing.T)
 	t.Parallel()
 	listenerURL, _ := newFakeListener(t, nil, nil)
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
-	parent := rig.issue(t, brokerTestProject, "Parent awaiting an architect", map[string]any{"labels": []string{"legion"}})
+	parent := rig.issue(t, brokerTestProject, "Parent awaiting an architect", nil)
 	child := rig.issue(t, brokerTestProject, "Child that changes status", map[string]any{"parent": parent})
 	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)

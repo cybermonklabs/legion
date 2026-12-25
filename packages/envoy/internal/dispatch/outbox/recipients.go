@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,7 +20,6 @@ type threadRecipient struct {
 
 type architectRoute struct {
 	session string
-	managed bool
 	primary bool
 }
 
@@ -41,17 +39,6 @@ func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []stri
 	}
 	rows, err := db.Query(ctx, `
 		select i.key, coalesce(holder.session, ''),
-		       case when holder.session is not null then true else exists (
-		         with recursive chain as (
-		           select i.key, i.parent_key, i.labels
-		           union
-		           select parent.key, parent.parent_key, parent.labels
-		           from issues parent join chain on parent.key = chain.parent_key
-		           where parent.project_key = i.project_key
-		         )
-		         select 1 from chain, unnest(chain.labels) as label
-		         where `+legion.LabelSQL+`
-		       ) end,
 		       exists (select 1 from artifacts a where a.issue_key = i.key and a.is_primary)
 		from issues i
 		left join lateral (`+selectIssueArchitect+`i.key`+eligibleIssueArchitect+`
@@ -66,7 +53,7 @@ func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []stri
 	byIssue := make(map[string]architectRoute, len(issueKeys))
 	var issue string
 	var route architectRoute
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &route.session, &route.managed, &route.primary}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &route.session, &route.primary}, func() error {
 		byIssue[issue] = route
 		return nil
 	}); err != nil {
@@ -109,7 +96,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 		}
 	}
 	if route.session == "" {
-		d.awaitingArchitect = route.managed || item.architectOnly
+		d.awaitingArchitect = true
 	} else if !event.Actor.SameAs(model.Actor{Kind: "session", ID: route.session}) {
 		d.addWorkingSession(route.session, "publish issue architect notice to", route.session)
 	}

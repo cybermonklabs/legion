@@ -641,8 +641,15 @@ func TestDispatchHoldsAVacantIssuesFactForItsNextArchitectNotANearbyOne(t *testi
 	rig := newArchitectRig(t, "ALPHA")
 	parent := rig.newIssue(t, "ALPHA", "Parent with an architect", nil).Key
 	issue := rig.newIssue(t, "ALPHA", "Issue with no architect yet", map[string]any{
-		"parent": parent, "spec": architectSpec, "labels": []string{"legion"},
+		"parent": parent, "spec": architectSpec,
 	}).Key
+	var issues, labelled int
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where cardinality(labels) > 0)
+		from issues where key = any($1)
+	`, []string{issue, parent}).Scan(&issues, &labelled); err != nil || issues != 2 || labelled != 0 {
+		t.Fatalf("want two unlabelled issues before the vacancy control: found %d with %d labelled: %v", issues, labelled, err)
+	}
 	const parentArchitect, successor, observer = "ses_parent_architect", "ses_successor_architect", "ses_owner_topic_observer"
 	rig.publishRoleHolders(t, parent, architectOf(parentArchitect))
 	above := rig.agentSession(t, parentArchitect, rig.listener.personToken(parentArchitect, "ALPHA"))

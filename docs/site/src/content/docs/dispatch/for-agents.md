@@ -460,7 +460,7 @@ reach you before the comment itself; that is not a bug, and the comment follows.
 Dispatch sends a person's settled edits and comments on issue documents to the issue's architect.
 When the issue has a primary document, the architect also receives a person's comments on the issue itself.
 It sends changes to a child issue's status or parent link to the architect of the parent that owns the change.
-If a Legion issue's architect role is vacant, Dispatch keeps the fact for its next holder instead of sending it to another issue's architect.
+If the responsible architect role is vacant, Dispatch keeps the fact for its next holder instead of sending it to another issue's architect.
 A child update reaches only readers who can read both projects.
 The write reply omits events you cannot read and any recipients whose only copies come from those events.
 
