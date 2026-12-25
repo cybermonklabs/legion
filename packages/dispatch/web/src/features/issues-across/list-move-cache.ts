@@ -15,7 +15,6 @@ export function listIssues(pages: readonly IssuesPage[]): IssueSummary[] {
   return [...byKey.values()];
 }
 
-/** Offset pages can overlap. Replace repeated slots together so offsets and visible order both survive. */
 export function listMoveCache(client: QueryClient) {
   return {
     queryKey: issuesAcrossKey,

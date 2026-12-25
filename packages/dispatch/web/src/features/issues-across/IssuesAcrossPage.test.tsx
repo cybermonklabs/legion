@@ -77,11 +77,12 @@ function issue(key: string): IssueSummary {
   };
 }
 
-function renderPage(items = [issue("BB-1"), issue("AA-2")]): string[] {
+function renderPage(items = [issue("BB-1"), issue("AA-2")], holdReread?: Promise<void>) {
   const reads: string[] = [];
   answerRequests(
-    http.get("/api/v2/issues", ({ request }) => {
+    http.get("/api/v2/issues", async ({ request }) => {
       reads.push(new URL(request.url).search);
+      if (reads.length > 1 && holdReread !== undefined) await holdReread;
       return Response.json({
         items,
         limit: 100,
@@ -101,18 +102,18 @@ function renderPage(items = [issue("BB-1"), issue("AA-2")]): string[] {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return reads;
+  return { client, reads };
 }
 
 test("with the Issues across projects preview off, /issues is not found and reads no issues", async () => {
-  const reads = renderPage();
+  const { reads } = renderPage();
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeTruthy();
   expect(reads).toEqual([]);
 });
 
 test("with the preview on, /issues reads the first page of open issues in board order", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");
-  const reads = renderPage();
+  const { reads } = renderPage();
   expect(await screen.findByRole("table", { name: "Issues across projects" })).toBeTruthy();
   expect(screen.getByText("2 open issues in board order.")).toBeTruthy();
   expect(reads).toEqual(["?limit=100&offset=0&open=true&sort=rank"]);
@@ -131,6 +132,7 @@ test.each([
     items.splice(from, 0, moving);
     const original = items.map(({ key }) => key);
     const answer = Promise.withResolvers<void>();
+    const reread = Promise.withResolvers<void>();
     const writes: unknown[] = [];
     answerRequests(
       http.patch("/api/v1/issues/AA-1", async ({ request }) => {
@@ -140,7 +142,7 @@ test.each([
       })
     );
     window.localStorage.setItem(PREVIEW_KEY, "on");
-    const reads = renderPage(items);
+    const { reads } = renderPage(items, reread.promise);
     const table = await screen.findByRole("table", { name: "Issues across projects" });
     const keys = () =>
       Array.from(table.querySelectorAll("[data-issue-row]"), (row) =>
@@ -150,11 +152,10 @@ test.each([
     expect(keys()).toEqual(original);
     act(() => row().focus());
     expect(row()).toHaveFocus();
-    await user.keyboard(`{Shift>}${pastEdge}{/Shift}`);
-    expect(keys()).toEqual(original);
-    expect(writes).toEqual([]);
-
     try {
+      await user.keyboard(`{Shift>}${pastEdge}{/Shift}`);
+      expect(keys()).toEqual(original);
+      expect(writes).toEqual([]);
       await user.keyboard(`{Shift>}${direction}{/Shift}`);
       await waitFor(
         () =>
@@ -165,19 +166,26 @@ test.each([
       );
       expect(keys()).toEqual(["BB-1", "AA-1", "BB-2"]);
       expect(row()).toHaveFocus();
-    } finally {
       await act(async () => answer.resolve());
+      expect(
+        await screen.findByText("The list changed while you were moving this issue. Try again.")
+      ).toHaveAttribute("role", "alert");
+      await waitFor(() => expect(reads).toHaveLength(2));
+      expect(keys()).toEqual(original);
+      expect(row()).toHaveFocus();
+    } finally {
+      await act(async () => {
+        answer.resolve();
+        reread.resolve();
+      });
     }
-    expect(
-      await screen.findByText("The list changed while you were moving this issue. Try again.")
-    ).toHaveAttribute("role", "alert");
-    expect(keys()).toEqual(original);
-    expect(row()).toHaveFocus();
-    await waitFor(() => expect(reads).toHaveLength(2));
   }
 );
 
-test("dropping an issue below the last row writes the one neighbour and rereads the order", async () => {
+test.each([
+  ["on the last row moves the issue", 250, true],
+  ["below every row leaves the order alone", 350, false],
+] as const)("dropping %s", async (_name, dropY, moves) => {
   const moving = issue("AA-1");
   const items = [moving, issue("BB-1"), issue("BB-2")];
   const writes: unknown[] = [];
@@ -185,7 +193,7 @@ test("dropping an issue below the last row writes the one neighbour and rereads 
   answerRequests(
     http.patch("/api/v1/issues/AA-1", async ({ request }) => {
       writes.push(await request.json());
-      await posted.promise;
+      if (moves) await posted.promise;
       const moved = {
         ...moving,
         decisions_artifact_id: "decisions",
@@ -204,7 +212,7 @@ test("dropping an issue below the last row writes the one neighbour and rereads 
   );
   window.localStorage.setItem(PREVIEW_KEY, "on");
   const restoreLayout = layRowsOut("[data-issue-row]", 0);
-  const reads = renderPage(items);
+  const { client, reads } = renderPage(items);
   try {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
     act(() => row.focus());
@@ -216,11 +224,22 @@ test("dropping an issue below the last row writes the one neighbour and rereads 
       fireEvent.mouseMove(document, { clientX: 10, clientY: 60 });
     });
     await act(async () => {
-      fireEvent.mouseMove(document, { clientX: 10, clientY: 250 });
+      fireEvent.mouseMove(document, { clientX: 10, clientY: dropY });
     });
     await act(async () => {
-      fireEvent.mouseUp(document, { clientX: 10, clientY: 250 });
+      fireEvent.mouseUp(document, { clientX: 10, clientY: dropY });
     });
+    if (!moves) {
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(writes).toEqual([]);
+      expect(reads).toHaveLength(1);
+      expect(
+        Array.from(document.querySelectorAll("[data-issue-row]"), (row) =>
+          row.getAttribute("data-issue-row")
+        )
+      ).toEqual(["AA-1", "BB-1", "BB-2"]);
+      return;
+    }
     await waitFor(
       () => expect(writes).toEqual([{ expected_sequence: 2, rank: { after: "BB-2" } }]),
       { timeout: 1500 }
