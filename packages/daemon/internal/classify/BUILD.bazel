@@ -138,11 +138,13 @@ _FAULTS[_README_FAULT] = dict(_GO_FAULTS[_README_FAULT], baseline = "readme")
 
 # Each Lean fault of the manifest, by the property it violates; every one of them is a theorem of
 # namespace Classify.
+# DELIBERATE BREAK, not for merging: classify-lean-stamps-the-wrong-commit takes the comment-only
+# patch, which the build cannot catch, so its lake_fault action must fail and name it.
 [
     lake_fault(
         name = fault,
         library = "//packages/daemon/internal/classify/lean:model",
-        patch = "testdata/mutants/%s.patch" % fault,
+        patch = "testdata/controls/comment-only.patch" if fault == "classify-lean-stamps-the-wrong-commit" else "testdata/mutants/%s.patch" % fault,
         theorem = "Classify." + violates,
         violates = violates,
     )
