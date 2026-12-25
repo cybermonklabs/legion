@@ -573,6 +573,20 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	kept := rig.login(t, "ses_live_reset_kept", relayLiveOtherPerson)
 	resetToken, keptToken := rig.mustTrade(t, reset), rig.mustTrade(t, kept)
 	resetClient, keptClient := rig.open(t, reset, resetToken.token), rig.open(t, kept, keptToken.token)
+	type closedAt struct {
+		at  time.Time
+		err error
+	}
+	keptClosed := make(chan closedAt, 1)
+	watching := make(chan struct{})
+	t.Cleanup(func() { close(watching) })
+	go func() {
+		select {
+		case err := <-keptClient.closed:
+			keptClosed <- closedAt{at: time.Now(), err: err}
+		case <-watching:
+		}
+	}()
 	rig.register(t, reset, resetToken.token, "epoch-1")
 
 	rig.revokeLogin(t, reset, relayLivePerson)
@@ -588,8 +602,18 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	if _, err := reset.login.Refresh(t, reset.key, reset.machine); err == nil {
 		t.Fatal("the revoked device login's refresh was answered with a token, want it refused")
 	}
-	if window := min(time.Until(revoked.Add(relayLiveCloseBound)), time.Until(keptToken.expires.Truncate(time.Second))-relayLiveExpiryLead); window > 0 {
-		keptClient.stillOpen(window, relayLiveOtherPerson+"'s socket, whose login stands")
+	var ended closedAt
+	select {
+	case ended = <-keptClosed:
+	case <-time.After(time.Until(revoked.Add(relayLiveCloseBound))):
+		select {
+		case ended = <-keptClosed:
+		default:
+		}
+	}
+	var frame *websocket.CloseError
+	if ended.err != nil && (ended.at.Before(keptToken.expires.Truncate(time.Second).Add(-relayLiveExpiryLead)) || !errors.As(ended.err, &frame) || frame.Code != relaySocketCloseExpired) {
+		t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke (%v), want it open", relayLiveOtherPerson, ended.at.Sub(revoked).Round(time.Millisecond), ended.err)
 	}
 	rig.requireNoViolation(t)
 }
