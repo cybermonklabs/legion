@@ -63,13 +63,9 @@ The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `
 It reads the merge base of the checkout's `HEAD` with `main` from `origin`, fetches it from `origin` only if the checkout lacks it ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), and builds it as the base, in a directory of its own, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
 It needs Go, Python 3, libpq, Git and tar.
 
-The hosted proof runs only on request:
+It never runs on push or on a pull request and is not a required check.
 
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=dispatch-unreadable-rows
-```
-
-A pass prints, in the job log, `--- PASS: TestUnreadableRowsLive` with its five named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows` and `v1-index`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the six readers' subtest pass lines twice.
+A pass prints `--- PASS: TestUnreadableRowsLive` with its five named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows` and `v1-index`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the six readers' subtest pass lines twice.
 Its last line is `dispatch unreadable rows e2e: PASS in <n>s: TestUnreadableRowsLive and TestUnreadableRowsLiveTester passed, and the head's readers answered as the merge base's`.
 A failing local run names the failing step and prints the directory that holds its logs and its answer files.
 

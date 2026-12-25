@@ -188,12 +188,6 @@ go_tagged_test(
 
 # keep
 exports_files(
-    ["dispatch_scripts_live_test.go"],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
-# keep
-exports_files(
     ["aurora.go"],
     visibility = ["//packages/envoy/internal/lint/capabilitycensus:__pkg__"],
 )

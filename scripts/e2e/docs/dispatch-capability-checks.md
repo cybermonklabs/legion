@@ -32,12 +32,8 @@ By default it reads the merge base of `main` and the checkout's commit with git 
 Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.
 It needs Go, Python 3 and libpq; building the base also needs Git and tar.
 
-The hosted proof runs only on request, since a nightly run at `main` has no distinct merge base:
+It never runs on push or on a pull request and is not a required check.
 
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=dispatch-capability-checks
-```
-
-A pass has `--- PASS: TestCapabilityChecksLive` and its four named subtest pass lines in the job log, followed by `dispatch capability checks e2e: PASS in <n>s: TestCapabilityChecksLive passed`.
+A pass has `--- PASS: TestCapabilityChecksLive` and its four named subtest pass lines in its output, followed by `dispatch capability checks e2e: PASS in <n>s: TestCapabilityChecksLive passed`.
 A failing local run names the failing step and prints the directory that holds its logs.
 For the negative control, set `DISPATCH_BIN` to a base executable that predates the route: its `verdicts`, `no-credential` and `read-only-message` subtests fail, since the check answers `404 NO_ROUTE` and the read-only message names no `POST /api/v2/me/capability-checks`.

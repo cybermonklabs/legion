@@ -76,14 +76,3 @@ go_test_part(
         "source_tree",
     ],
 )
-
-# keep
-exports_files(
-    [
-        "baseline.txt",
-        "dependency-order.yml",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
