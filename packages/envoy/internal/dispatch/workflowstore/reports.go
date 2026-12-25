@@ -19,39 +19,68 @@ type ReportRun struct {
 }
 
 func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (ReportRun, error) {
-	step := ReportRun{Issue: issue, ID: run}
+	var attributes, madeBy []byte
+	var madeAt time.Time
 	err := q.QueryRow(ctx, `
-		select attributes->>'task', attributes->>'kind', attributes->>'role', made_by->>'id',
-		       coalesce(attributes->>'result', ''), (attributes->>'step')::integer,
-		       (attributes->>'generation')::bigint, (attributes->>'started_at')::timestamptz, attributes ? 'ended_at'
+		select attributes, made_by, made_at
 		from workflow_nodes
 		where kind = 'step' and id = $2 and attributes->>'issue' = $1 and made_by->>'kind' = 'session'
-	`, issue, run).Scan(&step.Task, &step.Kind, &step.Role, &step.Writer, &step.Result,
-		&step.Place, &step.Generation, &step.StartedAt, &step.Ended)
-	return step, err
+	`, issue, run).Scan(&attributes, &madeBy, &madeAt)
+	if err != nil {
+		return ReportRun{}, err
+	}
+	step, err := stepFrom(run, attributes, madeBy, madeAt)
+	if err != nil {
+		return ReportRun{}, err
+	}
+	return ReportRun{
+		Issue: step.Issue, ID: step.ID, Task: step.Task, Kind: step.Kind, Role: step.Role,
+		Writer: step.MadeBy.ID, Result: step.Result, Place: step.Place, Generation: step.Generation,
+		StartedAt: step.StartedAt, Ended: step.EndedAt != nil,
+	}, nil
 }
 
 // Superseded reports whether the issue's current projections have moved past this run.
 // The same-step comparison follows compareRuns even before the newer run binds its launch.
 func (run ReportRun) Superseded(ctx context.Context, q store.Queryer) (bool, error) {
-	var newer bool
-	err := q.QueryRow(ctx, `
-		select exists (
-			select 1 from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-			where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
-			  and t.from_kind in ('step', 'plan')
-			  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
-			  and (
-				(n.attributes->>'generation')::bigint > $2
-				or (t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
-				    and n.attributes->>'task' = $4 and n.attributes->>'kind' = $5
-				    and (n.attributes->>'step')::integer = $6
-				    and ((n.attributes->>'started_at')::timestamptz, n.id collate "C")
-				        > ($7::timestamptz, $8::text collate "C"))
-			  )
-		)
-	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.StartedAt, run.ID).Scan(&newer)
-	return newer, err
+	rows, err := q.Query(ctx, `
+		select n.id, n.attributes, n.made_by, n.made_at, (n.attributes->>'generation')::bigint > $2
+		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
+		  and t.from_kind in ('step', 'plan')
+		  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
+		  and (
+			(n.attributes->>'generation')::bigint > $2
+			or (t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
+			    and n.attributes->>'task' = $4 and n.attributes->>'kind' = $5
+			    and (n.attributes->>'step')::integer = $6 and n.id <> $7)
+		  )
+	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.ID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	reported := Step{ID: run.ID, Generation: run.Generation, StartedAt: run.StartedAt}
+	for rows.Next() {
+		var id string
+		var attributes, madeBy []byte
+		var madeAt time.Time
+		var newerGeneration bool
+		if err := rows.Scan(&id, &attributes, &madeBy, &madeAt, &newerGeneration); err != nil {
+			return false, err
+		}
+		if newerGeneration {
+			return true, nil
+		}
+		candidate, err := stepFrom(id, attributes, madeBy, madeAt)
+		if err != nil {
+			return false, err
+		}
+		if compareRuns(candidate, reported) > 0 {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 type RunLaunch struct {
