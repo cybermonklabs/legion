@@ -7,7 +7,7 @@ It must fail TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMa
 
 --- a/packages/envoy/internal/fanout/router/route.go
 +++ b/packages/envoy/internal/fanout/router/route.go
-@@ -358,22 +358,8 @@
+@@ -381,24 +381,9 @@
  	r.seen, r.copied = r.committed, r.committed
  	r.window, r.last = nil, map[uint32]uint64{}
  	r.aboveCheckpoint.Set(len(r.window))
@@ -15,7 +15,9 @@ It must fail TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMa
 -	if err != nil {
 -		return fmt.Errorf("router: read %s's first sequence: %w", bus.Stream, err)
 -	}
--	if floor := max(status.FirstSequence, 1) - 1; r.committed < floor {
+-	floor := max(status.FirstSequence, 1) - 1
+-	below := r.committed < floor
+-	if below {
 -		r.log.Warn("the router's checkpoint lies below its stream's first source; it routes on from the sequence before that source",
 -			"checkpoint", r.committed, "first", status.FirstSequence)
 -		r.seen, r.copied = floor, floor
@@ -29,6 +31,7 @@ It must fail TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMa
 -	}
 +	// Control router-keeps-checkpoint-below-first: the router routes on from its checkpoint,
 +	// whatever the stream's first sequence.
++	below, floor := false, r.committed
  	states, err := r.owner.RecoveredState()
  	if err != nil {
  		return err

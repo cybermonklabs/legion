@@ -823,12 +823,12 @@ const (
 )
 
 // PartitionHeads reads every head key of envoy_context_records whose session is of partition of
-// partitions: the keys a stream information of the bucket's stream at its leader lists under the
-// head keys' filter, page by page (bus.Client.StreamStatus), each then read at the leader
-// (ReadHead), in subject order. A key the leader lists and holds no message of when it is read,
-// one removed between the two reads, is left out. An owner reads them after a restore of the
-// bucket, and after a restart whose checkpoint is below ENVOY_NOTIFICATIONS' first sequence,
-// before it copies a source.
+// partitions, or of every partition for listenerwire.RouterSlot: the keys a stream information of
+// the bucket's stream at its leader lists under the head keys' filter, page by page
+// (bus.Client.StreamStatus), each then read at the leader (ReadHead), in subject order. A key the
+// leader lists and holds no message of when it is read, one removed between the two reads, is left
+// out. An owner reads them after a restore of the bucket, and after a restart whose checkpoint is
+// below ENVOY_NOTIFICATIONS' first sequence, before it copies a source.
 func (a *HeadAttempt) PartitionHeads(ctx context.Context, partition, partitions uint32) ([]HeadKey, error) {
 	status, err := a.h.client.StreamStatus(ctx, ContextRecordsStream, headKeysFilter)
 	if err != nil {
@@ -837,7 +837,7 @@ func (a *HeadAttempt) PartitionHeads(ctx context.Context, partition, partitions 
 	var keys []HeadKey
 	for _, subject := range slices.Sorted(maps.Keys(status.Subjects)) {
 		sid, cid, ok := strings.Cut(strings.TrimPrefix(subject, headKeyPrefix), ".")
-		if !ok || native.FanoutPartition(sid, partitions) != partition {
+		if !ok || partition != listenerwire.RouterSlot && native.FanoutPartition(sid, partitions) != partition {
 			continue
 		}
 		if named, err := native.ContextHeadKeySubject(sid, cid); err != nil || named != subject {
@@ -1001,11 +1001,12 @@ type StartHeads struct {
 	need    uint64
 }
 
-// ReadStartHeads reads every head key of the owner's partition of partitions at the bucket stream's
-// leader on the owner's storage connection (HeadAttempt.PartitionHeads), a bucket whose stream does
-// not exist holding none, and, where it read a key, the state their landing is decided under
-// (HeadAttempt.Landing). An owner reads them after a restore of the bucket, and after a restart
-// whose checkpoint is below ENVOY_NOTIFICATIONS' first sequence, before it copies a source.
+// ReadStartHeads reads every head key of the owner's partition of partitions, every partition's for
+// the router slot, at the bucket stream's leader on the owner's storage connection
+// (HeadAttempt.PartitionHeads), a bucket whose stream does not exist holding none, and, where it
+// read a key, the state their landing is decided under (HeadAttempt.Landing). An owner reads them
+// after a restore of the bucket, and after a restart whose checkpoint is below
+// ENVOY_NOTIFICATIONS' first sequence, before it copies a source.
 func (o *Owner) ReadStartHeads(ctx context.Context, partitions uint32) (*StartHeads, error) {
 	a := &HeadAttempt{o: o, h: o.h}
 	keys, err := a.PartitionHeads(ctx, o.cfg.Partition, partitions)
