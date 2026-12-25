@@ -307,7 +307,7 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *te
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 20)
+	holdCutScenarioWithFixture(t, true, 20, true)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
@@ -330,19 +330,7 @@ func holdCutScenarioWithFixture(t *testing.T, crossing bool, every int, compact 
 			counts := cutScenarioCounts().scaled(0.15)
 			counts.projects = cutReadsCounts.projects
 			buildCutReadsCorpus(t, shared, counts, cutReadsCorpusOptions{ties: true, compact: true})
-			written := fillCutScenario(t, shared, crossing)
-			if _, err := shared.Pool.Exec(t.Context(), `update public.embeddings set embedding = $1::vector
-				where kind = 'message_block' and id in (
-				  select id from public.embeddings
-				   where kind = 'message_block' and project_key = $2 and id not like $3
-				     and hashtext(split_part(substr(id, 9), '#', 1)) % 2 = 0
-				   order by id limit 20)`,
-				embed.Literal(angledVector(0.9995, 2)), readCutReadsCorpus(t, shared).project, "message/"+written.crossingMessage+"#%"); err != nil {
-				t.Fatal(err)
-			}
-			if err := testdb.ExecSetupMaintenance(t.Context(), shared.Pool, "vacuum analyze public.embeddings"); err != nil {
-				t.Fatal(err)
-			}
+			written := fillCutScenario(t, shared, crossing, every)
 			cutReadsChangeEvery(t, shared, every, written.crossingMessage)
 		}
 		for _, c := range cutReadsCasesOf(every) {
@@ -386,8 +374,12 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
 	controls := c.every == 0 && !c.few
+	pageSize := searchDefaultLimit
+	if compact {
+		pageSize = searchMaxLimit
+	}
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
-		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+		searchParameters{text: searchAtCutQuery, project: project, limit: pageSize, who: alice, viewer: aliceSees}, true)
 	if controls {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			var windows int
@@ -501,12 +493,12 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	corpus := cutReadsCorpusFilled(t, cutScenarioCounts(), true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
-			fillCutScenario(t, database, crossing)
+			fillCutScenario(t, database, crossing, 0)
 			return nil
 		}}
 }
 
-func fillCutScenario(t *testing.T, database *store.Store, crossing bool) cutScenarioWrites {
+func fillCutScenario(t *testing.T, database *store.Store, crossing bool, every int) cutScenarioWrites {
 	t.Helper()
 	project := readCutReadsCorpus(t, database).project
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
@@ -514,7 +506,7 @@ func fillCutScenario(t *testing.T, database *store.Store, crossing bool) cutScen
 	defer stop()
 	written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
 	if crossing {
-		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project)
+		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project, every)
 	} else {
 		written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
 		written.cut = cutReadsCutNow(t, database)
@@ -601,6 +593,7 @@ func readCutScenario(t *testing.T, database *store.Store, crossing bool) cutScen
 type cutSearch struct {
 	name       string
 	query      url.Values
+	pageSize   int
 	routes     cutServer
 	live, main explaintest.Statement
 	raw        map[string]map[string]int
@@ -661,6 +654,9 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	parameters.versions = &versions
 	statement, _ := meaningStatementAtACut(parameters, filled)
 	query, scope := url.Values{"q": {parameters.text}}, meaningEveryProject
+	if parameters.limit != searchDefaultLimit {
+		query.Set("limit", strconv.Itoa(parameters.limit))
+	}
 	if parameters.project != "" {
 		query.Set("project", parameters.project)
 		if filled {
@@ -682,7 +678,7 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
-	search := cutSearch{name: name, query: query,
+	search := cutSearch{name: name, query: query, pageSize: parameters.limit,
 		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
 	project := parameters.project
 	if scope == meaningEveryProject {
@@ -711,7 +707,7 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 	for at, stage := range cutStageReads {
 		cutStageHolds(t, label+" "+stage.name, head.stages[at], main.stages[at])
 	}
-	pages := cutRoutedPages(t, database, search.routes, cut, search.live, main.rows, search.query, label)
+	pages := cutRoutedPages(t, database, search.routes, cut, search.live, main.rows, search.query, search.pageSize, label)
 	for _, page := range pages {
 		cutStageHolds(t, label+" "+page.stage, cutResponseRows(t, page.head), cutResponseRows(t, page.main))
 		cutStageHolds(t, label+" "+page.stage+" "+contracts.DispatchAsOfAbsentHeader,
@@ -1236,11 +1232,11 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
 }
 
-func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, label string) []cutRoutedPage {
+func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, pageSize int, label string) []cutRoutedPage {
 	t.Helper()
 	capture := &cutCapture{handler: routes.handler}
 	var pages []cutRoutedPage
-	for offset := 0; ; offset += searchDefaultLimit {
+	for offset := 0; ; offset += pageSize {
 		paged := maps.Clone(query)
 		if offset > 0 {
 			paged.Set("offset", strconv.Itoa(offset))
@@ -1258,7 +1254,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
 		cutHitsVisible(t, database, answered.Results, routed.Args[searchMeaningSeenParam-1], label+" "+page.stage)
 		page.head = routes.scans.one(t, label+" "+page.stage)
-		page.main = cutPageOf(mainRows, offset)
+		page.main = cutPageOf(mainRows, offset, pageSize)
 		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)
 		page.expectedAbsent = cutExpectedAbsent(t, routes.served, cut, page.main)
 		if !slices.Equal(cutIdentities(answered), cutIdentities(page.head)) || answered.Total != page.head.Total || answered.Reachable != page.head.Reachable {
@@ -1266,7 +1262,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 				label, page.stage, cutIdentities(page.head), page.head.Total, page.head.Reachable, cutIdentities(answered), answered.Total, answered.Reachable)
 		}
 		pages = append(pages, page)
-		if offset+searchDefaultLimit >= max(page.head.Reachable, page.main.Reachable) {
+		if offset+pageSize >= max(page.head.Reachable, page.main.Reachable) {
 			return pages
 		}
 	}
@@ -1278,8 +1274,8 @@ func cutEveryRow(statement explaintest.Statement) explaintest.Statement {
 	return statement
 }
 
-func cutPageOf(rows displaymodel.SearchResponse, offset int) displaymodel.SearchResponse {
-	from, to := min(offset, len(rows.Results)), min(offset+searchDefaultLimit, len(rows.Results))
+func cutPageOf(rows displaymodel.SearchResponse, offset, pageSize int) displaymodel.SearchResponse {
+	from, to := min(offset, len(rows.Results)), min(offset+pageSize, len(rows.Results))
 	rows.Results, rows.Offset = rows.Results[from:to:to], offset
 	return rows
 }
@@ -1446,8 +1442,11 @@ unpaged_ranked as (
 	return statement
 }
 
-func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) (asof.Cut, string) {
+func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string, every int) (asof.Cut, string) {
 	t.Helper()
+	if every > 0 {
+		seedCutChangedMessageWindows(t, database, embedder, project, every)
+	}
 	ctx := t.Context()
 	var issue string
 	if err := database.Pool.QueryRow(ctx, `select key from public.issues where project_key = $1 order by key limit 1`, project).Scan(&issue); err != nil {
@@ -1465,17 +1464,46 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	if len(blocks) < 2 {
 		t.Fatalf("message %s of two paragraphs has %d blocks, want 2: its windows cover real blocks", message.ID, len(blocks))
 	}
-	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(message.ID), project,
-		searchWindowCandidates+3, angledVector(0.999, 2))
-	if _, err := database.Pool.Exec(ctx, `update public.embeddings
-		set covers = array[case when substring(id from '#c([0-9]+)$')::int % 2 = 0 then $2::text else $3::text end]
-		where kind = 'message_block' and id like $1`, "message/"+message.ID+"#c%", blocks[0], blocks[1]); err != nil {
-		t.Fatalf("cover the windows of message %s with its blocks: %v", message.ID, err)
-	}
+	seedCutMessageWindows(t, database, embedder, message.ID, project, blocks[:2], searchWindowCandidates+3, 0.999)
 	cut := cutReadsCutNow(t, database)
 	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
 		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
 	return cut, message.ID
+}
+
+func seedCutChangedMessageWindows(t *testing.T, database *store.Store, embedder *fakeEmbedder, project string, every int) {
+	t.Helper()
+	var message, block string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select split_part(substr(id, 9), '#', 1), covers[1]
+		  from public.embeddings
+		 where kind = 'message_block' and project_key = $1
+		   and hashtext(split_part(substr(id, 9), '#', 1)) % $2 = 0
+		 order by id limit 1`, project, every).Scan(&message, &block); err != nil {
+		t.Fatalf("find a message whose version will change in the one-in-%d case: %v", every, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('message', $1, 'message', 'project', 'live', now(), '{"kind":"user","id":"carol"}', -7)
+		on conflict (kind, id) do nothing`, message); err != nil {
+		t.Fatalf("keep changed message %s visible to the few-reader case: %v", message, err)
+	}
+	seedCutMessageWindows(t, database, embedder, message, project, []string{block}, 20, 0.9995)
+}
+
+func seedCutMessageWindows(t *testing.T, database *store.Store, embedder *fakeEmbedder, message, project string, blocks []string, count int, similarity float64) {
+	t.Helper()
+	owner := refs.ItemMessage.WindowOwnerKey(message)
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+			select 'message_block', $1 || '#c' || n, 'another window of one item',
+			       md5(n::text), md5(n::text), $2, $3::vector, now(), array[($4::text[])[1 + n % cardinality($4::text[])]], $5
+			  from generate_series(1, $6) n`, owner, embedder.Identity(), embed.Literal(angledVector(similarity, 2)), blocks, project, count)
+		return err
+	}); err != nil {
+		t.Fatalf("write %d windows of message %s: %v", count, message, err)
+	}
 }
 
 func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
