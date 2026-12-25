@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -219,9 +218,8 @@ func TestAFeedWaitsInDispatchWhenTheRecordedHolderIsGone(t *testing.T) {
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})
-	if attempts, failure, _ := eventState(t, rig.database, event.ID); attempts != 0 || failure != nil ||
-		publishedAt(t, rig.database, event.ID) != nil || len(keptLane(t, rig.client, feedRole)) != 0 {
-		t.Fatalf("a gone holder left attempts=%d, error=%s; want the feed pending only in Dispatch", attempts, publishFailure(failure))
+	if publishedAt(t, rig.database, event.ID) != nil || len(keptLane(t, rig.client, feedRole)) != 0 {
+		t.Fatal("a gone holder's feed should remain unpublished in Dispatch, not in the kept lane")
 	}
 	recv := rig.receiver(t, feedHolder)
 	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
@@ -364,10 +362,8 @@ func TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy(t *testing.T) {
 		dueNow(t, rig.database, event.ID)
 		outbox.scan(ctx, unfenced{})
 	}
-	if attempts, failure, destinations := eventState(t, rig.database, event.ID); attempts != 0 ||
-		len(destinations) != 0 || publishedAt(t, rig.database, event.ID) != nil {
-		t.Errorf("four hours without a holder: attempts %d, failure %s, destinations %v; want an unpublished feed with no failed attempts",
-			attempts, publishFailure(failure), destinations)
+	if _, _, destinations := eventState(t, rig.database, event.ID); len(destinations) != 0 || publishedAt(t, rig.database, event.ID) != nil {
+		t.Errorf("four hours without a holder: destinations %v; want an unpublished feed", destinations)
 	}
 
 	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
@@ -493,141 +489,5 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 	key := fmt.Sprintf("dispatch-%d", control.ID)
 	if got := storedMsgIDs(t, rig.conn, subject); !slices.Equal(got, []string{bus.ForwardMsgID(key, subject)}) {
 		t.Fatalf("ordinary project event %s stored %v on %s; want exactly its ordinary copy", key, got, subject)
-	}
-}
-
-func TestTheOutboxSeeksBothDeliveryLanesWithoutWalkingTheOther(t *testing.T) {
-	t.Parallel()
-	for _, fixture := range []struct {
-		name       string
-		feedEvents int
-	}{{"no feed", 0}, {"mixed backlog", 8000}} {
-		t.Run(fixture.name, func(t *testing.T) {
-			ctx := t.Context()
-			database := storetest.Open(t)
-			seedProject(t, database)
-			if _, err := database.Pool.Exec(ctx, `
-				insert into events (project_key, seq, type, actor, payload, notify, next_attempt_at)
-				select 'TT', n, case when n <= $1 then 'controller.feed' else 'project.updated' end,
-					'{"kind":"system","id":"fixture"}', '{}', false,
-					case when n % 2 = 0 then now() - interval '1 minute' end
-				from generate_series(1, $1::int + 8000) n
-			`, fixture.feedEvents); err != nil {
-				t.Fatalf("write fresh and retry backlogs: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, "analyze events"); err != nil {
-				t.Fatalf("analyze the backlog: %v", err)
-			}
-			var raw []byte
-			if err := database.Pool.QueryRow(ctx, "explain (analyze, buffers, format json) "+readBatchSQL,
-				batchSize, []string{}, model.RecordEventTypes, recordLanePrefix, controllerFeedLanePrefix).Scan(&raw); err != nil {
-				t.Fatalf("explain the live batch query: %v", err)
-			}
-			var explanation []struct{ Plan planNode }
-			if err := json.Unmarshal(raw, &explanation); err != nil || len(explanation) != 1 {
-				t.Fatalf("decode the live batch plan: %v: %s", err, raw)
-			}
-			t.Logf("claim plan with %d feeds and 8000 ordinary events:\n%s", fixture.feedEvents, raw)
-			indexes := make(map[string]int)
-			explanation[0].Plan.walk(func(node planNode) {
-				if node.Relation == "events" && (node.NodeType == "Seq Scan" || node.RemovedByFilter >= batchSize) {
-					t.Errorf("unbounded event read: %s on %s removed %.0f rows", node.NodeType, node.Index, node.RemovedByFilter)
-				}
-				indexes[node.Index]++
-			})
-			if indexes["events_outbox_delivery_lane_fresh"] == 0 || indexes["events_outbox_delivery_lane_due"] == 0 ||
-				indexes["events_outbox_delivery_lane_owner"] == 0 {
-				t.Errorf("batch did not seek the fresh, retry and owner prefixes: indexes %v", indexes)
-			}
-			items, _, _, err := readBatch(ctx, Deps{Store: database, lanes: newLanes(nil)})
-			if err != nil {
-				t.Fatalf("claim the fixture's due events: %v", err)
-			}
-			var ordinary, feeds int
-			for _, item := range items {
-				if item.event.Type == model.ControllerFeedEventType {
-					feeds++
-				} else {
-					ordinary++
-				}
-			}
-			if ordinary == 0 || (feeds > 0) != (fixture.feedEvents > 0) || ordinary+feeds != batchSize {
-				t.Errorf("batch read %d ordinary and %d feed rows; want %d total with ordinary rows and feeds only when seeded", ordinary, feeds, batchSize)
-			}
-		})
-	}
-}
-
-func TestADueRetryDoesNotWalkTheOtherDeliveryLane(t *testing.T) {
-	t.Parallel()
-	for _, fixture := range []struct {
-		name       string
-		sparseType string
-		denseType  string
-	}{
-		{"ordinary retry behind many due feeds", "project.updated", model.ControllerFeedEventType},
-		{"feed retry behind many due ordinary events", model.ControllerFeedEventType, "project.updated"},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			ctx := t.Context()
-			database := storetest.Open(t)
-			seedProject(t, database)
-			if _, err := database.Pool.Exec(ctx, `
-				insert into events (project_key, seq, type, actor, payload, notify, next_attempt_at)
-				select 'TT', n, case when n = 1 then $1 else $2 end,
-					'{"kind":"system","id":"fixture"}', '{}', false,
-					now() - case when n = 1 then interval '1 minute' else interval '2 minutes' end
-				from generate_series(1, 4001) n order by n
-			`, fixture.sparseType, fixture.denseType); err != nil {
-				t.Fatalf("write the due retry backlog: %v", err)
-			}
-			var sparseID int64
-			if err := database.Pool.QueryRow(ctx, `select id from events where type = $1`, fixture.sparseType).Scan(&sparseID); err != nil {
-				t.Fatalf("read the sparse retry's identity: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, "analyze events"); err != nil {
-				t.Fatalf("analyze the due backlog: %v", err)
-			}
-			var raw []byte
-			if err := database.Pool.QueryRow(ctx, "explain (analyze, buffers, format json) "+readBatchSQL,
-				batchSize, []string{}, model.RecordEventTypes, recordLanePrefix, controllerFeedLanePrefix).Scan(&raw); err != nil {
-				t.Fatalf("explain the live batch query: %v", err)
-			}
-			var explanation []struct{ Plan planNode }
-			if err := json.Unmarshal(raw, &explanation); err != nil || len(explanation) != 1 {
-				t.Fatalf("decode the live batch plan: %v: %s", err, raw)
-			}
-			t.Logf("claim plan with one due %s and 4000 due %s:\n%s", fixture.sparseType, fixture.denseType, raw)
-			var eventScans int
-			explanation[0].Plan.walk(func(node planNode) {
-				if node.Relation != "events" {
-					return
-				}
-				eventScans++
-				if node.NodeType == "Seq Scan" || node.RemovedByFilter != 0 {
-					t.Errorf("retry batch walks the other lane: %s on %s removed %.0f rows", node.NodeType, node.Index, node.RemovedByFilter)
-				}
-			})
-			if eventScans == 0 {
-				t.Fatal("the plan contained no scans of events")
-			}
-			items, _, _, err := readBatch(ctx, Deps{Store: database, lanes: newLanes(nil)})
-			if err != nil {
-				t.Fatalf("claim the due retry fixtures: %v", err)
-			}
-			var sparse, dense int
-			for _, item := range items {
-				switch {
-				case item.event.ID == sparseID && item.event.Type == fixture.sparseType:
-					sparse++
-				case item.event.Type == fixture.denseType:
-					dense++
-				}
-			}
-			if sparse != 1 || dense != batchSize-1 {
-				t.Errorf("selected %d sparse and %d dense retries; want one exact sparse retry %d and %d dense retries",
-					sparse, dense, sparseID, batchSize-1)
-			}
-		})
 	}
 }

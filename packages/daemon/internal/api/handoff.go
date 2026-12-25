@@ -676,17 +676,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
 		return false, false
 	}
-	base := issue.DefaultBranch
-	if position.base != "" {
-		base = position.base
-	}
-	pull := taskPullRequest(pulls, base)
-	if position.base != "" && pull.Base.Ref != position.base {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_PULL_REQUEST_BASE", fmt.Sprintf(
-			"pull request #%d on %s is against %s, and the base of task %s is %s; nothing was recorded. Set it with gh pr edit %d --base %s, then complete again.",
-			pull.Number, branch, pull.Base.Ref, position.task, position.base, pull.Number, position.base))
-		return false, false
-	}
+	pull := taskPullRequest(pulls, issue.DefaultBranch)
 	if pull.Head.SHA != commit {
 		working := s.workingCopyArg(*issue, branch)
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(

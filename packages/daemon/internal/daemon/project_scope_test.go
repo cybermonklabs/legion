@@ -45,9 +45,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		t.Fatalf("open the shared store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the shared store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	now := time.Now().UTC()
 	var base int
@@ -642,7 +640,7 @@ func acrossProjectsBasis() record.GateBasis {
 		RegisteredAt: time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)}
 }
 
-func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
+func TestARestingRootOfAnotherProjectDoesNotHoldTheSignOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -673,22 +671,17 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 		}
 		return refusal
 	}
-	if refusal := judged(); refusal == nil || refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refusal.Message, "OTHR-2") {
-		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming OTHR-2", refusal)
-	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		resting, err := raw.Issue(ctx, tx, "OTHR-2")
-		if err != nil || resting == nil {
-			return fmt.Errorf("read OTHR-2: %v (recorded %t)", err, resting != nil)
+		gates, err := raw.GatesRestingOn(ctx, tx, "LEGION-1")
+		if err == nil && (len(gates) != 1 || gates[0].Issue != "OTHR-2") {
+			err = fmt.Errorf("the gates resting on LEGION-1 = %+v, want OTHR-2's", gates)
 		}
-		resting.Status, resting.DispatchStatus = "done", "done"
-		_, err = seedIssueAt(ctx, tx, raw, *resting, phase.Done)
 		return err
 	}); err != nil {
-		t.Fatalf("close OTHR-2: %v", err)
+		t.Fatalf("premise: %v", err)
 	}
 	if refusal := judged(); refusal != nil {
-		t.Fatalf("the sign-off of LEGION-1 once OTHR-2 is done = %+v, want it taken", refusal)
+		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want it taken: a resting root holds no sign-off", refusal)
 	}
 }
 

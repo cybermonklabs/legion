@@ -49,7 +49,7 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 	if _, ok := SessionConsumerName(previous); !ok {
 		return nil, nil
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
 	var successors []string

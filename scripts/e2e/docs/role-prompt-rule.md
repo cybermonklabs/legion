@@ -21,7 +21,6 @@ LEGION_OMP_PATH=/opt/omp/bin/omp.real \
 The proof needs Linux, `/proc`, `/dev/ptmx`, `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `bun` and `python3`.
 Install the checkout's Bun dependencies first.
 The PostgreSQL host must be loopback; `LEGION_E2E_NATS_BIN` can name the native `nats-server`, otherwise the library builds its pin.
-Hosted runs use the executable installed by `.github/actions/install-omp` from `.omp-pin`.
 No Docker, cluster, kube context, Claude Code, tmux or model route is used.
 
 The driver, `TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive`, boots the whole daemon through `run`.

@@ -91,19 +91,6 @@ func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
 	}
 }
 
-// TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment holds IntrospectBatch to Introspect's
-// valid_for where the count depends on the moment the clock is read. The provider's clock
-// (Config.IntrospectionNow) stands at one moment, half a second past a whole second and an hour
-// ahead, so the OAuth library, which judges expiry on the system clock, takes every token; both
-// routes read it. A token's stored expiry and a person's not-held deadline each fall within eight
-// seconds of it. Every position, a duplicate included, answers what IntrospectAs answers for its
-// token, valid_for included: 2 for ada's token, whose deadline 2.8 s on is written rounded down to
-// its second; 4 for the token whose expiry 5.6 s on is written the same way, less a second; and
-// the 8-second cap for the third. The api package's
-// TestABatchMatchesSingleIntrospectionForEveryTokenShape compares the two routes at moments apart,
-// where every count is the cap or 0, which no moment changes.
-//
-// Control: counting the batch's validity before its hold answers fails ada's positions, at 8.
 func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)
@@ -127,7 +114,6 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 		}
 	}
 	rows := []struct {
-		// validFor is the position's count, or none for an answer that is not active.
 		name, token, validFor string
 	}{
 		{"ada, served until 2.8 s on", ada, "2"},

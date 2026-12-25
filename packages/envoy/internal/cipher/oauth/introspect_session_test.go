@@ -26,9 +26,6 @@ func (c checkedIntrospection) IntrospectToken(context.Context, string, oauth2.To
 	return oauth2.AccessToken, c.request, nil
 }
 
-// TestAnActiveAnswerWithoutAReadableSessionHasZeroValidity runs on a store with a real ring, since
-// Introspect pins the ring before the library checks the token, and the strategy that minted the
-// token reads the same ring through the same context-backed getters.
 func TestAnActiveAnswerWithoutAReadableSessionHasZeroValidity(t *testing.T) {
 	t.Parallel()
 	pool, err := testpool.NewPool(t.Context(), storetest.URL(t))

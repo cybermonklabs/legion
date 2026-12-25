@@ -81,7 +81,7 @@ var RevisionFenceStatement = `
 		returning 1
 	`
 
-const BlockIndexMarkingRule = 1
+const BlockIndexMarkingRule = 2
 
 func OwedMarkListed(row, rule string) string {
 	return row + `.store_owed_at is not null and (` + row + `.store_owed_rule <= ` + rule +

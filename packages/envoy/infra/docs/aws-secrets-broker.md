@@ -40,7 +40,7 @@ this package can show.
 | --- | --- | --- |
 | `image` | required | The broker image, by digest. |
 | `certificateArn` + `hostname` [+ `rulePriority`] | one way in required | A certificate for `hostname`; the component makes an internal load balancer admitting 443 from `vpcCidr` (the VPC's when unset), an HTTPS listener answering 404 to any other host, and a host-header rule of `rulePriority` (1). `accessLogs`, `albSecurityGroupDescription` and `privateDns` (a Cloud Map service named the hostname's first label, aliasing the load balancer) belong to this way in. |
-| `tailnet` | one way in required | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serves the broker at `dnsName`, as `aws:Dispatch`'s does: its node joins once, not ephemeral, and keeps its state on `<N>-tsnet-efs` (an encrypted EFS file system with a mount target in each subnet and an access point, mounted at `/var/lib/tailscale`), so it keeps its name across tasks and deploys, and the service runs one task at a time (100/0). Only on the component's own network: with `vpcId` and `subnetIds` it is refused. |
+| `tailnet` | one way in required | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serves the broker at `dnsName`. Its node joins once and keeps its state on `<N>-tsnet-efs`, an encrypted file system with a mount target in each subnet. The service runs one task at a time (100/0). The sidecar can use either the component's own network or a named network. |
 | `namePrefix`, `iamPath`, `baseTags`, `adopt` | `""`, `/<N>/`, `{}`, `false` | As `aws:Dispatch`. |
 | `secretsPrefix` | `<namePrefix><N>/` | The Secrets Manager name prefix of the agent secrets the broker serves (`BROKER_SECRETS_PREFIX`). |
 | `environment` | `<namePrefix><N>` | Named in the key's description; the backup metric's `Environment` dimension. |
@@ -51,7 +51,7 @@ this package can show.
 | `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe the keys it makes and nothing else, and that statement's id. |
 | `keyUserRoleArns`, `keyUserAccessTag` | none, `AgentSecretsAccess = manage` | Roles outside the component that, while their session carries the tag, may create and update agent secrets under the key through Secrets Manager. |
 | `secretPolicies` | none | Resource policies you keep on secrets you pass by ARN; the broker's task definition waits for them. |
-| `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`: both or neither, and `tailnet` needs them unset. `peers` and `existingDatabase` name groups in your VPC, so each needs `vpcId` and `subnetIds`, and so `certificateArn`: on the component's own VPC no rule could reach them. |
+| `vpcId` + `subnetIds`, `peers` | own VPC; none | Give both network inputs or neither. `peers` and `existingDatabase` need a named network. See [subnet list inputs](aws-nats-and-webhooks.md#inputs-that-take-an-output). |
 | `clusterArn`, `alarmTopicArn` | own cluster; own topic | |
 | `existingDatabase` | own Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, clusterResourceId}`: a server holding the `agent_secrets` database; the bootstrap runs in it. Unset, the component makes `<N>-aurora` (Postgres 17, 0.5 to `databaseMaxCapacity` (2) ACUs, storage encrypted under the agent secrets' key, IAM sign-in, RDS-managed master secret under that key, 7-day backups, final snapshot, deletion-protected). |
 | `databaseStorageAwsManagedKey` | `false` | Keep the store's storage under the AWS-managed `aws/rds` key instead: the path for adopting a store already encrypted under it, since a change of a cluster's key replaces it. |
@@ -84,8 +84,8 @@ yours does the same and checks it against `executionRoleArn` or `taskRoleArn`: `
 
 Before it registers anything, each naming its input: `certificateArn` and `tailnet` together, or
 neither; an `existingDatabase` field left out, or `existingDatabase` beside
-`databaseStorageAwsManagedKey`; `certificateArn` without a `hostname`, or a load balancer input on a tailnet; `tailnet` beside
-`vpcId` and `subnetIds`; `existingDatabase` or `peers` without `vpcId` and `subnetIds`, since each
+`databaseStorageAwsManagedKey`; `certificateArn` without a `hostname`, or a load balancer input on a tailnet;
+an empty subnet list or a whole subnet list not known in preview; `existingDatabase` or `peers` without `vpcId` and `subnetIds`, since each
 names a group in your VPC; a peer key as `aws:Dispatch` refuses one (not lowercase letters, digits
 and hyphens, or repeated, `database` or `https`), or a peer with no group or port; an `image`
 not by digest; `vpcId` or `subnetIds` alone; `existingDatabase` beside `databaseMaxCapacity`, or a

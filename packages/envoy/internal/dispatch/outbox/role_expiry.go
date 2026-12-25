@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -181,9 +180,6 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 	slog.Warn("dispatch outbox: an event's copy for a role reached no session; it is recorded undelivered",
 		"event_id", record.EventID, "event_type", record.EventType, "role", record.Role, "keeps", record.Keeps,
 		"reason", record.Reason, "record_id", appended.ID)
-	if record.EventType == model.ControllerFeedEventType {
-		return &appended, nil
-	}
 	about.issueKey = event.IssueKey
 	if err := noteUndelivered(ctx, tx, record, about); err != nil {
 		return nil, err
@@ -302,10 +298,6 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 		case forward.err != nil:
 			deps.countRoleForwardHeld(forward.heldState)
-			if forward.heldState == heldControllerVacant {
-				release(held, controllerVacancyRetry)
-				continue
-			}
 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
@@ -366,13 +358,10 @@ func rebuildControllerFeedCopy(ctx context.Context, deps Deps, held expiredCopy)
 	var actor, payload []byte
 	err := deps.Store.Pool.QueryRow(ctx, `
 		select project_key, seq, actor, payload, notify, created_at
-		from events where id = $1 and type = $2 and project_key is not null and issue_key is null and artifact_id is null
+		from events where id = $1 and type = $2
 	`, event.ID, event.Type).Scan(&event.Project, &event.Seq, &actor, &payload, &event.Notify, &event.CreatedAt)
 	if err != nil {
 		return contracts.Envelope{}, err
-	}
-	if held.role != contracts.ControllerRoleToken(strings.ToLower(event.Project)) {
-		return contracts.Envelope{}, fmt.Errorf("controller feed %d no longer belongs to role %s", event.ID, held.role)
 	}
 	if err := json.Unmarshal(actor, &event.Actor); err != nil {
 		return contracts.Envelope{}, err

@@ -276,10 +276,12 @@ projects:
 #                                      # the event: work_back, a move to an earlier phase, is the
 #                                      # one event the daemon has. moves are the moves back the
 #                                      # hook counts, each written <from>-<to> of two workflow
-#                                      # phases, which differ but in step-step
-#                                      # (testing-implementing, reviewing-implementing,
-#                                      # merging-implementing, or any other of the 41 moves
-#                                      # back a task's line can make,
+#                                      # phases, which differ but where a step runs
+#                                      # again at its own place (testing-implementing,
+#                                      # reviewing-implementing, merging-implementing,
+#                                      # testing-testing, reviewing-reviewing,
+#                                      # implementing-implementing, step-step, or any
+#                                      # other of the 44 moves a task's line can make,
 #                                      # such as testing-reviewing on a task whose review step
 #                                      # comes before its test step; a move into retro or
 #                                      # merging, or from implementing to a later step, is

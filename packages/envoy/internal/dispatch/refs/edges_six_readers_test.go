@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"strings"
 	"testing"
 
@@ -12,10 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const (
-	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
-	blockRefProbeKindTest    = "projected.kind = edge.stated and "
-)
+const blockRefProbeKindTest = "projected.kind = edge.stated and "
 
 var edgeReaders = []model.Actor{
 	{},
@@ -144,7 +140,7 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 	}
 }
 
-func edgesAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, target edgeTarget) []string {
+func edgesAnswer(t *testing.T, ctx context.Context, q BatchQueryer, who model.Actor, target edgeTarget) []string {
 	t.Helper()
 	edges, err := Edges(ctx, q, who, target.query)
 	if err != nil {
@@ -174,23 +170,14 @@ func carries(answer []string, sources []edgeSource) []edgeSource {
 	return carried
 }
 
-func migrationText(t *testing.T, name string) string {
-	t.Helper()
-	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
-	if err != nil {
-		t.Fatalf("read migration %s: %v", name, err)
-	}
-	return string(text)
-}
-
 func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
-	restatement := migrationText(t, blockRefProbeRestatement)
+	restatement := graphEdgesStatement + viewText(t, kindsRestatement)
 	if count := strings.Count(restatement, blockRefProbeKindTest); count != 1 {
-		t.Fatalf("%s holds %q %d times, not once", blockRefProbeRestatement, blockRefProbeKindTest, count)
+		t.Fatalf("%s holds %q %d times, not once", kindsRestatement, blockRefProbeKindTest, count)
 	}
 	readers := append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor)
 
@@ -215,7 +202,7 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 		}
 	}
 	migrated := read()
-	restate("as "+blockRefProbeBefore+" states it", migrationText(t, blockRefProbeBefore))
+	restate("as "+blockRefProbeBefore+" states it", graphEdgesStatement+viewBeforeText(t))
 	before := read()
 	restate("with its probe's test of the kind taken out", strings.Replace(restatement, blockRefProbeKindTest, "", 1))
 	withoutKind := read()

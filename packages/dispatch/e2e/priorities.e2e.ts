@@ -1,15 +1,4 @@
-/** The priority, read and written in a browser against the real stack: the list page and its two
- *  fault lists, a priority's own page and its margin, the line an issue's header carries, and the
- *  rail's count. Five checks of dispatch://INFRA-2947 are this one file - the page's order, the
- *  writes a person makes, the margin, the issue's line and the two absences - so a row that fails
- *  fails all five, and each row below is one of their sentences.
- *
- *  The pages' own components are read by `web/src/features/priorities/*.test.tsx`; what is here is
- *  what only a browser against a server can say: that a write lands in the store and comes back
- *  after a reload, that a count moves with no reload at all, and that two pages agree about one
- *  relation.
- *
- *  @stack real every row reads what the server decides about a priority: the two faults are its own
+/** @stack real every row reads what the server decides about a priority: the two faults are its own
  *  queries over statuses and the `advances` tuples, a priority a child inherits is its walk down
  *  the parent chain, each write is read back out of the store after a reload, the margin is the
  *  history the server answers, the rail's count falls under an open page with no reload, and

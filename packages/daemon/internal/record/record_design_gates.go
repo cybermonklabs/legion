@@ -21,7 +21,7 @@ func (step DesignStep) OrSpec() DesignStep {
 }
 
 func (step DesignStep) Valid() bool {
-	return slices.Contains(DesignSteps, step)
+	return slices.Contains(DesignSteps(), step)
 }
 
 func (step DesignStep) Document() string {
@@ -40,7 +40,7 @@ func StepNames(steps []DesignStep) []string {
 }
 
 func StepWords() string {
-	quoted := StepNames(DesignSteps)
+	quoted := StepNames(DesignSteps())
 	for i, name := range quoted {
 		quoted[i] = "'" + name + "'"
 	}
