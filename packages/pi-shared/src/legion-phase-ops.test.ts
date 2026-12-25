@@ -156,16 +156,18 @@ function stateWithTaskPullRequests(
   phase: LegionPhase,
   number: number,
   head: string,
-  mode: "single" | "unmatched" | "distinct" | "shared" = "unmatched"
+  mode: "single" | "unmatched" | "distinct" | "shared" | "done" | "waiting" = "unmatched"
 ): Record<string, unknown> {
   const pullRequest = { repo: "acme/widgets", number, head, state: "merged" };
-  const hasClaim = mode === "distinct" || mode === "shared";
+  const ownHasClaim = mode === "distinct" || mode === "shared" || mode === "waiting";
+  const siblingHasClaim = ownHasClaim || mode === "done";
   const ownTask = {
     id: "default",
-    state: "running",
+    state: mode === "done" ? "done" : "running",
     branch: "legion/LEGION-208",
     pullRequest,
-    ...(hasClaim ? { phase, claim: implementer.claimToken, phaseEntry: 1, givenEntry: 1 } : {}),
+    ...(ownHasClaim ? { phase, claim: implementer.claimToken, phaseEntry: 1, givenEntry: 1 } : {}),
+    ...(mode === "waiting" ? { wait: "agent" } : {}),
   };
   const siblingPullRequest = { ...pullRequest, number: 1248, head: "e".repeat(40) };
   const siblingTask = {
@@ -174,10 +176,10 @@ function stateWithTaskPullRequests(
     needs: [ownTask.id],
     branch: "legion/LEGION-208.integration",
     pullRequest: siblingPullRequest,
-    ...(hasClaim
+    ...(siblingHasClaim
       ? {
           phase,
-          claim: mode === "shared" ? implementer.claimToken : `${implementer.claimToken}-2`,
+          claim: mode === "distinct" ? `${implementer.claimToken}-2` : implementer.claimToken,
           phaseEntry: 2,
           givenEntry: 2,
         }
@@ -617,6 +619,8 @@ test.each([
   ["when the issue names a sibling task's merged pull request", "unmatched"],
   ["when the sibling has a different claim", "distinct"],
   ["when the sibling shares the claim but has a different entry", "shared"],
+  ["when the served task is done and only the newer sibling matches the claim", "done"],
+  ["when the served task is waiting and only the newer sibling is eligible", "waiting"],
 ] as const)(
   "handoff_complete posts the implementer's report and head after bookmark deletion %s",
   async (_name, mode) => {
@@ -676,9 +680,7 @@ test.each([
       commit: head,
       report,
     });
-    expect([...workspacesRead]).toEqual(
-      mode === "single" || mode === "distinct" ? [env.LEGION_WORKSPACE] : []
-    );
+    expect([...workspacesRead]).toEqual(mode === "single" ? [env.LEGION_WORKSPACE] : []);
   }
 );
 

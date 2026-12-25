@@ -622,34 +622,40 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return false, false
 	}
-	goesOnUnread := func(err error) (bool, bool) {
+	onReadFailure := func(err error) (bool, bool) {
 		attributes := []any{"issue", issue.Key, "repo", issue.GitHubRepo, "branch", branch, "error", err}
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) {
 			attributes = append(attributes, "status", answer.Status)
+		}
+		if position.plan != nil && len(position.plan.Tasks) > 1 {
+			s.log.Warn("api: could not read open pull requests for the completing task; completion refused", attributes...)
+			s.writeFailure(w, r, http.StatusServiceUnavailable, "HANDOFF_PULL_REQUEST_UNAVAILABLE",
+				"could not read the open pull requests on your task's branch; nothing was recorded. Call handoff_complete again with the same report after GitHub is available")
+			return false, false
 		}
 		s.log.Warn("api: read the open pull request on a completing implementer's branch; the completion is applied unread, and the per-issue read records the pull request it finds", attributes...)
 		return true, true
 	}
 	recordedRepo, err := ghrepo.Parse("the GitHub repository of "+issue.Key, issue.GitHubRepo)
 	if err != nil {
-		return goesOnUnread(err)
+		return onReadFailure(err)
 	}
 	repository := s.serving(recordedRepo)
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
-		return goesOnUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
+		return onReadFailure(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
 	var at intake.StreamPoint
 	if s.streamPoint != nil {
 		if at, err = s.streamPoint(ctx); err != nil {
-			return goesOnUnread(fmt.Errorf("read the notification stream's position before the read of %s's open pull requests on %s: %w", repository, branch, err))
+			return onReadFailure(fmt.Errorf("read the notification stream's position before the read of %s's open pull requests on %s: %w", repository, branch, err))
 		}
 	}
 	pulls, err := github.OpenPullRequestsOn(ctx, repository.Owner(), branch)
 	if err != nil {
-		return goesOnUnread(err)
+		return onReadFailure(err)
 	}
 	if len(pulls) == 0 {
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {

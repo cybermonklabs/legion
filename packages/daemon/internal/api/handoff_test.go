@@ -711,6 +711,7 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 		ownPR, siblingPR = 41, 42
 	)
 	var lists atomic.Int32
+	var unavailable atomic.Bool
 	github := &handoffGitHub{url: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/repos/"+repo+"/pulls" ||
 			r.URL.Query().Get("head") != "acme:"+ownBranch || r.URL.Query().Get("state") != "open" {
@@ -719,6 +720,10 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 			return
 		}
 		lists.Add(1)
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		_, _ = io.WriteString(w, "[]")
 	}})}
 	h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) {
@@ -855,9 +860,20 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
 			Commit: head, Report: fmt.Sprintf(`{"head":%q}`, head)})
 	}
-	refused(t, submit(pushedSHA), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	unavailable.Store(true)
+	refused(t, submit(headSHA), http.StatusServiceUnavailable, "HANDOFF_PULL_REQUEST_UNAVAILABLE")
 	if got := lists.Load(); got != 1 {
-		t.Fatalf("GitHub lists after the refusal = %d, want 1", got)
+		t.Fatalf("GitHub lists after the unavailable read = %d, want 1", got)
+	}
+	if len(h.handoffs.written) != 0 {
+		t.Fatalf("the unavailable read wrote %+v to Dispatch, want no writes", h.handoffs.written)
+	}
+	assertHandoffs("", "")
+	unavailable.Store(false)
+
+	refused(t, submit(pushedSHA), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	if got := lists.Load(); got != 2 {
+		t.Fatalf("GitHub lists after the refusal = %d, want 2", got)
 	}
 	if len(h.handoffs.written) != 0 {
 		t.Fatalf("the refused handoff wrote %+v to Dispatch, want no writes", h.handoffs.written)
@@ -865,8 +881,8 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 	assertHandoffs("", "")
 
 	completion(t, submit(headSHA))
-	if got := lists.Load(); got != 2 {
-		t.Fatalf("GitHub lists after the corrected completion = %d, want 2", got)
+	if got := lists.Load(); got != 3 {
+		t.Fatalf("GitHub lists after the corrected completion = %d, want 3", got)
 	}
 	if len(h.handoffs.written) != 1 {
 		t.Fatalf("the corrected handoff wrote %+v to Dispatch, want one write", h.handoffs.written)

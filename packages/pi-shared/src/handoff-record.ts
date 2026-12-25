@@ -108,7 +108,7 @@ const FOR_STEP = "the working copy of this session's step cannot be found";
 export function stepCopy(
   env: NodeJS.ProcessEnv,
   record: Pick<LegionIssue, "phase" | "tasks" | "pullRequest">,
-  token: string
+  token: string | null
 ): StepCopy {
   const own = issueBranch(env, FOR_STEP);
   // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
@@ -143,6 +143,22 @@ export function stepCopy(
     phase,
     ...(task.pullRequest === undefined ? {} : { pullRequest: task.pullRequest }),
   };
+}
+
+export function handoffRecordFields(
+  env: NodeJS.ProcessEnv,
+  record: LegionIssue,
+  token: string,
+  role: LegionStepRole,
+  report: string | undefined
+): HandoffRecordFields {
+  if (record.tasks === undefined) return record;
+  const daemonSelectsEntry =
+    role === "implementer" &&
+    record.completionPhase === "implementing" &&
+    report !== undefined &&
+    record.tasks.length > 1;
+  return { ...record, step: stepCopy(env, record, daemonSelectsEntry ? null : token) };
 }
 
 function taskDir(

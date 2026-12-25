@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  If the daemon cannot read the pull requests for a multi-task implementation handoff,
+  it returns `HANDOFF_PULL_REQUEST_UNAVAILABLE` before recording the handoff.
+  Run `handoff_complete` again with the same report when the read recovers.
+  Contract entry `20261225171543`.
+time: 2026-12-25T17:15:29Z
+custom:
+  Issue: INFRA-3570
