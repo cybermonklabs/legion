@@ -720,17 +720,21 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("session_tree", (_event, context) => afterSessionChange(context));
 
   pi.on("message_start", async (event, context) => {
-    if (!reminderSession(context)) return;
-    const injected =
-      matchInjectedUserTurn(context.sessionManager.getSessionId(), event.message) !== undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim === undefined) return;
+    const injected = matchInjectedUserTurn(sessionID, event.message) !== undefined;
     const message = event.message;
     if (injected) await phaseReminder.news();
     else if (
-      isInbound(message) &&
       typeof message === "object" &&
       message !== null &&
       "role" in message &&
-      message.role === "custom"
+      message.role === "custom" &&
+      (isInbound(message) ||
+        (claim.role === "architect" &&
+          "customType" in message &&
+          message.customType === "async-result"))
     ) {
       const details = "details" in message ? message.details : undefined;
       const key =

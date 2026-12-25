@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  An architect can declare a wait during the owner's acceptance step. The daemon
+  stops returning the acceptance task while the wait stands. News ends the wait
+  immediately (daemon API contract entry `20261225082745`).
+time: 2026-12-25T08:27:45Z
+custom:
+    Issue: INFRA-3570

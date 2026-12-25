@@ -74,6 +74,16 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	var run record.Run
 	var found bool
 	err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if held.Role == claim.RoleArchitect {
+			issue, err := s.records.Issue(ctx, tx, held.Issue)
+			if err != nil {
+				return err
+			}
+			if issue != nil {
+				run, found, err = s.readWaitRun(ctx, tx, *issue, held)
+				return err
+			}
+		}
 		var err error
 		run, found, err = s.records.RunOfClaim(ctx, tx, held.Issue, held.ServingRun(), held.Token)
 		return err

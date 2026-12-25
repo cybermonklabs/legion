@@ -2,14 +2,17 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -101,16 +104,89 @@ func ownerStepReasons(t *testing.T, h *harness) []string {
 // is answered nothing. That an owner-step on its way leaves the owner answered nothing is the
 // workflow's own test of OwnersStepTask (TestAnOwnerOwingItsAcceptanceIsAnsweredItsOwnerStep).
 func TestClaimTaskIsTheOwnerStepOfAnOwnerOwingItsAcceptance(t *testing.T) {
+	const issue = "LEGION-208"
 	h, _, _ := newEntryHarness(t)
-	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	seedOwnersLine(t, h, issue)
+	seedIssueAt(t, h, issue, phase.Accepting)
+	reportedStep(t, h, issue, claim.RoleTester, 2, testedHead)
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 	architect.betweenTurns(t)
 
-	got := architect.task(t)
-	if !strings.Contains(got.Task, "Resume the existing phase work.") || got.DeliveryID != "" {
-		t.Fatalf("the owner was answered %+v, want the resume task of its acceptance and no delivery id", got)
+	var open []record.Run
+	if err := store.TransactWith(t.Context(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+		open, err = record.NewStore().OpenRuns(ctx, tx, []string{issue})
+		return err
+	}); err != nil || len(open) != 1 {
+		t.Fatalf("read the one seeded open acceptance run: got %+v, error %v", open, err)
+	}
+	acceptance := open[0]
+	if at, ok := acceptance.Phase(); !ok || at != phase.Accepting || acceptance.Claim != architect.token || acceptance.Wait != nil {
+		t.Fatalf("seeded run = %+v, want the architect's open acceptance with no wait", acceptance)
+	}
+	if generation := architect.claimNow(t).ServingRun(); generation != acceptance.Ref.Generation() {
+		t.Fatalf("the architect serves generation %d, want the acceptance's %d", generation, acceptance.Ref.Generation())
+	}
+
+	initial := architect.task(t)
+	if !strings.Contains(initial.Task, testedHead) || initial.DeliveryID != "" {
+		t.Fatalf("the owner was answered %+v, want the acceptance task naming the tester's commit %s and no delivery id", initial, testedHead)
 	}
 	if told := ownerStepReasons(t, h); len(told) != 0 {
 		t.Fatalf("the answer queued the owner-steps %q, want none", told)
+	}
+
+	if err := machineOf(t, architect).Handle(t.Context(), supervise.StreamTurnStart{Claim: architect.token}); err != nil {
+		t.Fatalf("start the owner's acceptance turn: %v", err)
+	}
+	const waitingOn = "the remote check result"
+	wakeAt := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+		WaitingOn: waitingOn, WakeAt: wakeAt.Format(time.RFC3339),
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Errorf("declare acceptance wait = %d: %s", response.Code, response.Body)
+	}
+	architect.betweenTurns(t)
+	for ask := 1; ask <= 2; ask++ {
+		if got := architect.task(t); got != (taskAnswer{}) {
+			t.Errorf("task ask %d without news returned %+v, want no task", ask, got)
+		}
+	}
+	if response.Code != http.StatusOK {
+		return
+	}
+
+	var declared WaitResponse
+	decodeInto(t, response, &declared)
+	if declared.Wait == nil || declared.Wait.ID == "" {
+		t.Fatal("the accepted declaration returned no wait id")
+	}
+	id := declared.Wait.ID
+	stored := storedWorkerRun(t, architect)
+	if wait := stored.Wait; stored.Ref != acceptance.Ref || stored.Claim != architect.token || stored.Mark != record.RunOpen ||
+		wait == nil || wait.ID != id || wait.Session != architect.session || wait.WaitingOn != waitingOn ||
+		!wait.WakeAt.Equal(wakeAt) || wait.EndedAt != nil {
+		t.Fatalf("run %v holds wait %+v, want %s standing on the owner's acceptance %v", stored.Ref, wait, id, acceptance.Ref)
+	}
+
+	response = h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret, WaitID: id,
+		DeliveryKey: "remote-check-finished",
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("report acceptance wait news = %d: %s", response.Code, response.Body)
+	}
+	var news WaitNewsResponse
+	decodeInto(t, response, &news)
+	if !news.Ended {
+		t.Fatalf("news of wait %s returned %+v, want the wait ended", id, news)
+	}
+	if got := architect.task(t); got != initial {
+		t.Fatalf("the first task ask after news returned %+v, want the original acceptance task %+v", got, initial)
+	}
+	ended := storedWorkerRun(t, architect)
+	if ended.Ref != acceptance.Ref || ended.Wait == nil || ended.Wait.ID != id || ended.Wait.EndedAt == nil {
+		t.Fatalf("run %v holds wait %+v after news, want %s ended on acceptance %v", ended.Ref, ended.Wait, id, acceptance.Ref)
 	}
 }

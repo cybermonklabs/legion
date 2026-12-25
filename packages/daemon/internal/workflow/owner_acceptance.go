@@ -62,55 +62,77 @@ type owedStep struct {
 	head string
 }
 
-func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
+type ownerAcceptanceRun struct {
+	scope TaskScope
+	step  standing
+	run   record.Run
+}
+
+func openOwnersAcceptance(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue) (*ownerAcceptanceRun, error) {
 	if !record.InWorkflow(issue) {
-		return owedStep{}, false, nil
+		return nil, nil
 	}
-	s, err := e.standingScope(ctx, tx, issue)
+	plan, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return owedStep{}, false, err
+		return nil, err
+	}
+	s, err := standingScopeOn(issue, plan)
+	if err != nil {
+		return nil, err
 	}
 	step, ok := ownersAcceptance(s)
 	if !ok {
-		return owedStep{}, false, nil
+		return nil, nil
 	}
-	isOpen := func(run record.Run) bool {
-		return run.Ref.Place() == step.place && run.Ref.Generation() == issue.Generation
-	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return owedStep{}, false, err
-	}
-	open := slices.IndexFunc(runs, isOpen)
-	if open < 0 {
-		return owedStep{}, false, nil
-	}
-	starts := runs[open].Ref.Starts()
-	if pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, runs[open].Ref.Notice()); err != nil || pending {
-		return owedStep{}, false, err
-	}
-	if holds, err := e.ownerHoldsAcceptanceTask(ctx, tx, issue, runs[open].Ref.Notice()); err != nil || holds {
-		return owedStep{}, false, err
-	}
-	if runs, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
-		return owedStep{}, false, err
-	}
-	open = slices.IndexFunc(runs, func(run record.Run) bool { return isOpen(run) && run.Ref.Starts() == starts })
-	if open < 0 {
-		return owedStep{}, false, nil
-	}
-	task, head, err := e.resumeTaskNaming(ctx, tx, s, nil, taskPull{})
-	if err != nil {
-		return owedStep{}, false, err
-	}
-	return owedStep{step: step, run: runs[open], task: task, head: head}, true, nil
-}
-
-func (e *Engine) ownerHoldsAcceptanceTask(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.NoticeStep) (bool, error) {
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
-		return false, nil
+		return nil, nil
 	}
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	open := slices.IndexFunc(runs, func(run record.Run) bool {
+		return run.Ref.Place() == step.place && run.Ref.Generation() == issue.Generation && run.Claim == owner
+	})
+	if open < 0 {
+		return nil, nil
+	}
+	if s.taskID.String() != "" {
+		s.run = runs[open].Ref
+	}
+	return &ownerAcceptanceRun{scope: s, step: step, run: runs[open]}, nil
+}
+
+func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
+	acceptance, err := openOwnersAcceptance(ctx, e.store, tx, issue)
+	if err != nil || acceptance == nil {
+		return owedStep{}, false, err
+	}
+	if wait := acceptance.run.Wait; wait != nil && e.now().Before(wait.WakeAt) {
+		if stands, err := runWaitStands(ctx, e.store, tx, issue, acceptance.run); err != nil || stands {
+			return owedStep{}, false, err
+		}
+	}
+	ref := acceptance.run.Ref
+	if pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, ref.Notice()); err != nil || pending {
+		return owedStep{}, false, err
+	}
+	if holds, err := e.ownerHoldsAcceptanceTask(ctx, tx, acceptance.run.Claim, ref.Notice()); err != nil || holds {
+		return owedStep{}, false, err
+	}
+	run, found, err := e.store.Run(ctx, tx, ref)
+	if err != nil || !found || run.Mark != record.RunOpen {
+		return owedStep{}, false, err
+	}
+	task, head, err := e.resumeTaskNaming(ctx, tx, acceptance.scope, nil, taskPull{})
+	if err != nil {
+		return owedStep{}, false, err
+	}
+	return owedStep{step: acceptance.step, run: run, task: task, head: head}, true, nil
+}
+
+func (e *Engine) ownerHoldsAcceptanceTask(ctx context.Context, tx pgx.Tx, owner claim.Token, step record.NoticeStep) (bool, error) {
 	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{owner})
 	if err != nil || held[owner] == nil {
 		return false, err

@@ -76,6 +76,7 @@ type ClaimTaskResponse struct {
 type ClaimTaskReader interface {
 	PhaseWorkerTask(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (task, head string, err error)
 	OwnersStepTask(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (task, head string, err error)
+	WaitRun(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error)
 }
 
 const (
