@@ -1,0 +1,10 @@
+kind: Changed
+body: >-
+  `legion-api.ts`: an issue of the state and of the issue record has no `generation`,
+  `pullRequest` or `pullRequests`, and a task has no `pullRequest`, at daemon API contract entry
+  20261225143759 (pull-request-facts-from-dispatch), and `LEGION_ANSWER_READS` names none of them.
+  `dispatch-api-v2.ts` adds `IssuePullRequestFactsSchema`, the issue read with
+  `include=pull_request,pull_request_heads`.
+time: 2026-12-25T15:11:06Z
+custom:
+  Issue: INFRA-3570

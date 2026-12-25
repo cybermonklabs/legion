@@ -1,0 +1,157 @@
+{
+  "LEGION-207": {
+    "generation": 2,
+    "pullRequest": {
+      "repo": "acme/widgets",
+      "number": 1239,
+      "head": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
+      "state": "merged",
+      "reviewDecision": "approved"
+    },
+    "pullRequests": [
+      {
+        "repo": "acme/widgets",
+        "number": 1239,
+        "head": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
+        "state": "merged",
+        "reviewDecision": "approved",
+        "linked": false
+      }
+    ]
+  },
+  "LEGION-208": {
+    "generation": 3,
+    "pullRequest": {
+      "repo": "acme/widgets",
+      "number": 1247,
+      "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+      "state": "open",
+      "mergeState": "blocked",
+      "reviewDecision": "changes_requested"
+    },
+    "pullRequests": [
+      {
+        "repo": "acme/widgets",
+        "number": 1247,
+        "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+        "state": "open",
+        "mergeState": "blocked",
+        "reviewDecision": "changes_requested",
+        "task": "default",
+        "linked": false
+      }
+    ],
+    "tasks": [
+      {
+        "id": "default",
+        "pullRequest": {
+          "repo": "acme/widgets",
+          "number": 1247,
+          "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+          "state": "open",
+          "mergeState": "blocked",
+          "reviewDecision": "changes_requested"
+        }
+      }
+    ]
+  },
+  "LEGION-209": {
+    "generation": 1
+  },
+  "LEGION-210": {
+    "generation": 1
+  },
+  "LEGION-211": {
+    "generation": 2
+  },
+  "LEGION-212": {
+    "generation": 1
+  },
+  "LEGION-214": {
+    "generation": 1
+  },
+  "LEGION-215": {
+    "generation": 1
+  },
+  "LEGION-216": {
+    "generation": 1
+  },
+  "LEGION-218": {
+    "generation": 1,
+    "pullRequest": {
+      "repo": "acme/widgets",
+      "number": 1251,
+      "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
+      "state": "open",
+      "reviewDecision": "approved"
+    },
+    "pullRequests": [
+      {
+        "repo": "acme/widgets",
+        "number": 1251,
+        "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
+        "state": "open",
+        "reviewDecision": "approved",
+        "task": "default",
+        "linked": false
+      }
+    ],
+    "tasks": [
+      {
+        "id": "default",
+        "pullRequest": {
+          "repo": "acme/widgets",
+          "number": 1251,
+          "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
+          "state": "open",
+          "reviewDecision": "approved"
+        }
+      }
+    ]
+  },
+  "LEGION-219": {
+    "generation": 3,
+    "pullRequest": {
+      "repo": "zeta/tools",
+      "number": 642,
+      "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+      "state": "open",
+      "mergeState": "draft",
+      "reviewDecision": "approved"
+    },
+    "pullRequests": [
+      {
+        "repo": "zeta/tools",
+        "number": 642,
+        "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+        "state": "open",
+        "mergeState": "draft",
+        "reviewDecision": "approved",
+        "task": "default",
+        "linked": false
+      }
+    ],
+    "tasks": [
+      {
+        "id": "default",
+        "pullRequest": {
+          "repo": "zeta/tools",
+          "number": 642,
+          "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+          "state": "open",
+          "mergeState": "draft",
+          "reviewDecision": "approved"
+        }
+      }
+    ]
+  },
+  "LEGION-220": {
+    "generation": 1
+  },
+  "LEGION-240": {
+    "generation": 1
+  },
+  "LEGION-241": {
+    "generation": 1
+  }
+}

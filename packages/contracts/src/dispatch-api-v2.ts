@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type {
+  IssuePullRequest,
+  IssuePullRequestHead,
   Receipt,
   Submission,
   WriteRecipient,
@@ -94,5 +96,37 @@ export type WorkflowRunReportSchemasAgreeWithTheDocument = EverySchemaAgrees<
     Mutual<z.output<typeof WriteRecipientsSchema>, WriteRecipients>,
     Mutual<z.output<typeof WriteRecipientSchema>, WriteRecipient>,
     Mutual<z.output<typeof WriteRecipientAttemptSchema>, WriteRecipientAttempt>,
+  ]
+>;
+
+const PULL_REQUEST_STATES = ["open", "merged", "closed"] as const;
+
+export const IssuePullRequestSchema = z.object({
+  repo: z.string(),
+  number: z.number().int(),
+  state: z.enum(PULL_REQUEST_STATES),
+  url: z.string(),
+} satisfies Record<keyof IssuePullRequest, z.ZodType>);
+
+export const IssuePullRequestHeadSchema = z.object({
+  repo: z.string(),
+  number: z.number().int(),
+  state: z.enum(PULL_REQUEST_STATES),
+  head_sha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  head_ref: z.string().min(1),
+} satisfies Record<keyof IssuePullRequestHead, z.ZodType>);
+
+export const IssuePullRequestFactsSchema = z.object({
+  key: z.string(),
+  pull_request: IssuePullRequestSchema.nullable(),
+  pull_request_heads: z.array(IssuePullRequestHeadSchema),
+});
+
+export type IssuePullRequestFacts = z.output<typeof IssuePullRequestFactsSchema>;
+
+export type IssuePullRequestSchemasAgreeWithTheDocument = EverySchemaAgrees<
+  [
+    Mutual<z.output<typeof IssuePullRequestSchema>, IssuePullRequest>,
+    Mutual<z.output<typeof IssuePullRequestHeadSchema>, IssuePullRequestHead>,
   ]
 >;

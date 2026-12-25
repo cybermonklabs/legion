@@ -99,7 +99,6 @@
         "issues": {
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -136,7 +135,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
@@ -493,7 +491,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "admitted",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -522,7 +519,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -559,7 +555,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
@@ -916,7 +911,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "admitted",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -962,7 +956,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -999,7 +992,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
@@ -1356,7 +1348,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "admitted",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -1404,7 +1395,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -1441,7 +1431,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
@@ -1798,7 +1787,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "admitted",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -1848,7 +1836,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -1885,7 +1872,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
@@ -2242,7 +2228,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -2296,7 +2281,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -2333,7 +2317,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
@@ -2691,7 +2674,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -2760,7 +2742,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -2797,7 +2778,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
@@ -3155,7 +3135,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -3224,7 +3203,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -3261,7 +3239,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
@@ -3619,7 +3596,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -3688,7 +3664,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -3725,7 +3700,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "rank": "C",
@@ -4073,7 +4047,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -4142,7 +4115,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -4179,7 +4151,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "rank": "C",
@@ -4189,7 +4160,6 @@
           },
           "LEGION-7": {
             "key": "LEGION-7",
-            "generation": 0,
             "phase": "unrecorded",
             "status": "unrecorded",
             "architect": {
@@ -4552,7 +4522,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -4621,7 +4590,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -4658,7 +4626,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "rank": "C",
@@ -4668,7 +4635,6 @@
           },
           "LEGION-7": {
             "key": "LEGION-7",
-            "generation": 0,
             "phase": "unrecorded",
             "status": "unrecorded",
             "architect": {
@@ -5031,7 +4997,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -5107,7 +5072,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -5144,7 +5108,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "rank": "C",
@@ -5154,7 +5117,6 @@
           },
           "LEGION-7": {
             "key": "LEGION-7",
-            "generation": 0,
             "phase": "unrecorded",
             "status": "unrecorded",
             "architect": {
@@ -5517,7 +5479,6 @@
         "issues": {
           "LEGION-1": {
             "key": "LEGION-1",
-            "generation": 1,
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
@@ -5593,7 +5554,6 @@
           },
           "LEGION-2": {
             "key": "LEGION-2",
-            "generation": 1,
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
@@ -5630,7 +5590,6 @@
           },
           "LEGION-3": {
             "key": "LEGION-3",
-            "generation": 1,
             "phase": "done",
             "status": "done",
             "rank": "C",
@@ -5640,7 +5599,6 @@
           },
           "LEGION-7": {
             "key": "LEGION-7",
-            "generation": 0,
             "phase": "unrecorded",
             "status": "unrecorded",
             "architect": {

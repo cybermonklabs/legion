@@ -239,20 +239,6 @@ const legionMergeState = z.enum([
   "unknown",
 ]);
 
-const legionPullRequestView = z.object({
-  repo: nonEmptyString.optional(),
-  number: z.number().int().positive().optional(),
-  head: nonEmptyString.optional(),
-  state: z.enum(["open", "merged", "closed"]).optional(),
-  mergeState: legionMergeState.optional(),
-  reviewDecision: nonEmptyString.optional(),
-});
-
-const legionSetPullRequestView = legionPullRequestView.extend({
-  task: nonEmptyString.optional(),
-  linked: z.boolean().optional(),
-});
-
 const legionMergeWaitView = z.object({
   waitsOn: nonEmptyString.optional(),
   mergeState: legionMergeState.optional(),
@@ -286,9 +272,6 @@ const legionTaskView = z.object({
       task: nonEmptyString.optional(),
       position: z.number().int().positive().optional(),
     })
-    .optional(),
-  pullRequest: legionPullRequestView
-    .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
     .optional(),
   mergeWait: legionMergeWaitView
     .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
@@ -618,7 +601,6 @@ const legionSubmittedReview = z.object({
 
 const legionIssue = z.object({
   key: nonEmptyString.optional(),
-  generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
   completionPhase: z
     .enum([
@@ -668,8 +650,6 @@ const legionIssue = z.object({
       z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
     )
     .optional(),
-  pullRequest: legionPullRequestView.optional(),
-  pullRequests: z.array(legionSetPullRequestView).optional(),
   designGate: legionGateView.optional(),
   gatedSteps: z.array(legionGatedStepView).optional(),
   slot: legionSlotView.optional(),
@@ -2174,12 +2154,6 @@ const ISSUE_RECORD_READS = [
   "tasks[].wait",
   "tasks[].branch",
   "tasks[].phase",
-  "tasks[].pullRequest",
-  "tasks[].pullRequest.state",
-  "tasks[].pullRequest.head",
-  "pullRequest",
-  "pullRequest.state",
-  "pullRequest.head",
   "status",
   "holdReason",
   "architect",

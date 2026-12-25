@@ -1,0 +1,13 @@
+kind: Changed
+body: >-
+  Daemon API contract entry 20261225143759 (pull-request-facts-from-dispatch):
+  `GET /legion/v1/state` and the issue record no longer carry an issue's `generation`, its
+  `pullRequest`, its `pullRequests` or any task's `pullRequest`. Dispatch serves an issue's pull
+  requests (`GET /api/v2/issues/{key}?include=pull_request,pull_request_heads`), and a reader
+  tells this shape from an earlier one by `generation`, which every issue of every earlier daemon
+  carries. A caller below the entry is served all four as before. The check, merge-wait and
+  close-wait views keep the pull request they name. `legion state` names a merge wait's pull
+  request only where the state it reads carries one.
+time: 2026-12-25T15:11:06Z
+custom:
+  Issue: INFRA-3570

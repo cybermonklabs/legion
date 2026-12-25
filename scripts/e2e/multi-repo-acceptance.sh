@@ -195,6 +195,22 @@ dispatch_events_raw() {
   printf '%s' "$file"
 }
 
+dispatch_pull_requests_raw() {
+  local observation=$1 key=$2
+  local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-pull-requests-$key.raw"
+  raw_fetch "$file" "GET $DISPATCH_URL/api/v2/issues/$key?include=pull_request" curl -sS --fail --max-time 30 -K "$dispatch_curl_config" \
+    "$DISPATCH_URL/api/v2/issues/$key?exclude=artifacts&include=pull_request,pull_request_heads"
+  printf '%s' "$file"
+}
+
+dispatch_generation() {
+  local observation=$1 key=$2
+  local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-steps-$key.raw"
+  raw_fetch "$file" "GET $DISPATCH_URL/api/v1/issues/$key/steps" curl -sS --fail --max-time 30 -K "$dispatch_curl_config" \
+    "$DISPATCH_URL/api/v1/issues/$key/steps"
+  jq -r '[.tasks[]?.steps[]?.generation | numbers] | max // -1' "$file"
+}
+
 issue_project() { printf '%s' "${1%%-*}"; }
 
 summary() {
@@ -373,10 +389,11 @@ second_owner() {
   command -v kubectl >/dev/null || fail "second-owner: kubectl is required and is not on PATH"
   require_pod_for_issue "$pod" "$child"
 
-  local state_file
+  local state_file pulls_file
   state_file=$(state_raw second-owner)
-  pr_repo=$(jq -r --arg k "$child" '.issues[$k].pullRequest.repo // "none"' "$state_file")
-  pr_number=$(jq -r --arg k "$child" '.issues[$k].pullRequest.number // empty' "$state_file")
+  pulls_file=$(dispatch_pull_requests_raw second-owner "$child")
+  pr_repo=$(jq -r '.pull_request.repo // "none"' "$pulls_file")
+  pr_number=$(jq -r '.pull_request.number // empty' "$pulls_file")
   phase=$(jq -r --arg k "$child" '.issues[$k].phase // "none"' "$state_file")
   [ "$(lower "$pr_repo")" = "$repo_o" ] || ok=0
   case "$phase" in
@@ -429,8 +446,8 @@ second_owner() {
     esac
   done
 
-  summary second-owner "pullRequest.repo: $pr_repo
-pullRequest.number: $pr_number
+  summary second-owner "Dispatch pull_request.repo: $pr_repo
+Dispatch pull_request.number: $pr_number
 phase: $phase
 merged (GitHub, repos/$LEGION_E2E_REPO_O/pulls/$pr_number): $merged
 proc root: $proc_root
@@ -531,9 +548,8 @@ baseline_verify() {
   started_epoch=$(date -u -d "$b_started" +%s 2>/dev/null) || fail "run $run_id's baseline has an unreadable started_at ($b_started)"
   now_epoch=$(date -u +%s)
   [ $((now_epoch - started_epoch)) -le 86400 ] || fail "run $run_id's baseline is more than 24h old (captured $b_started): too stale to trust; capture a fresh one with 'negative $operation before $issue'"
-  local state_file now_generation
-  state_file=$(state_raw "$observation")
-  now_generation=$(jq -r --arg k "$issue" '.issues[$k].generation // -1' "$state_file")
+  local now_generation
+  now_generation=$(dispatch_generation "$observation" "$issue")
   [ "$now_generation" = "$b_generation" ] || fail "run $run_id's baseline was taken at generation $b_generation; $issue is now generation $now_generation (a hand-over or re-admission since): capture a fresh baseline"
   printf '%s' "$baseline"
 }
@@ -557,7 +573,7 @@ negative_pr_in_x() {
     state_file=$(state_raw negative-pr-in-x-before)
     local record generation
     record=$(jq --arg k "$child" '.issues[$k] // null' "$state_file")
-    generation=$(jq -r --arg k "$child" '.issues[$k].generation // -1' "$state_file")
+    generation=$(dispatch_generation negative-pr-in-x-before "$child")
     local highest_pr
     highest_pr=$(gh api "repos/$LEGION_E2E_REPO_X/pulls?state=all&per_page=100" --jq '[.[].number] | max // 0') ||
       fail "gh api repos/$LEGION_E2E_REPO_X/pulls failed"
@@ -582,13 +598,13 @@ negative_pr_in_x() {
   local state_file now_repo now_pr_repo ok=1
   state_file=$(state_raw negative-pr-in-x-after)
   now_repo=$(jq -r --arg k "$child" '.issues[$k].repo // "none"' "$state_file")
-  now_pr_repo=$(jq -r --arg k "$child" '.issues[$k].pullRequest.repo // "none"' "$state_file")
+  now_pr_repo=$(jq -r '.pull_request.repo // "none"' "$(dispatch_pull_requests_raw negative-pr-in-x-after "$child")")
   { [ -n "${found_number:-}" ] && [ "$found_number" -gt 0 ]; } 2>/dev/null || ok=0
   [ "$(lower "$now_repo")" = "$(lower "$b_record_repo")" ] || ok=0
   [ "$(lower "$now_pr_repo")" != "$repo_x" ] || ok=0
 
   summary "negative-pr-in-x-$child" "baseline: repo=$b_record_repo highest_pr(X)=$b_highest
-now: daemon repo=$now_repo, pullRequest.repo=$now_pr_repo
+now: daemon repo=$now_repo, Dispatch pull_request.repo=$now_pr_repo
 closed pull requests on legion/$child in X numbered above $b_highest: $found_number
 ---
 $(cat "$prs_file")
@@ -636,9 +652,8 @@ negative_repo_edit() {
     detail_file=$(dispatch_issue_raw negative-repo-edit-before "$child")
     resolved_repo=$(jq -r '.resolved_repo // "none"' "$detail_file")
     [ "$(lower "$resolved_repo")" != "$repo_x" ] || fail "negative repo-edit: $child already resolves to X ($resolved_repo) before any baseline; capture before only when the issue still resolves to T or C"
-    local state_file generation
-    state_file=$(state_raw negative-repo-edit-before)
-    generation=$(jq -r --arg k "$child" '.issues[$k].generation // -1' "$state_file")
+    local generation
+    generation=$(dispatch_generation negative-repo-edit-before "$child")
     local events_file last_seq
     events_file=$(dispatch_events_raw negative-repo-edit-before "$child")
     last_seq=$(jq '[.[].seq] | max // 0' "$events_file")

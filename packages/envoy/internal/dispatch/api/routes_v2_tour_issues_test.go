@@ -139,6 +139,21 @@ func issuesTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with its pull request facts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				seedExec(t, tour.database, "an open pull request of the toured issue", `
+					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
+					values ('acme/toured', $1, $2, 'legion/toured', 'main', 'open', $3, now(), now())`,
+					3000+int(tour.keys.Add(1)), strings.Repeat("a", 40), issue.Key)
+				return tourRequest{
+					Path:  map[string]string{"key": issue.Key},
+					Query: url.Values{"exclude": {"artifacts"}, "include": {"pull_request,pull_request_heads"}}, As: alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with the Legion state its daemon recorded", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)

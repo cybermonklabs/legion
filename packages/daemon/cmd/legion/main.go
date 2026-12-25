@@ -537,12 +537,13 @@ func mergeWaitsSummary(waits []issueMergeWait) string {
 	if len(head) > 7 {
 		head = head[:7]
 	}
-	number := "#unrecorded"
+	named := oldest.issue
 	if pull := oldest.pull; pull != nil {
-		number = "#" + strconv.Itoa(pull.Number)
+		number := "#" + strconv.Itoa(pull.Number)
 		if oldest.own != nil && !strings.EqualFold(pull.Repo, oldest.own.Repo) {
 			number = pull.Repo + number
 		}
+		named += " " + number
 	}
 	var reading string
 	state, at := oldest.wait.MergeState, oldest.wait.StateReadAt
@@ -556,8 +557,8 @@ func mergeWaitsSummary(waits []issueMergeWait) string {
 	default:
 		reading = "no read recorded for this head"
 	}
-	return fmt.Sprintf("merge waits: %d; the oldest head, %s %s, head %s, %s",
-		len(waits), oldest.issue, number, head, reading)
+	return fmt.Sprintf("merge waits: %d; the oldest head, %s, head %s, %s",
+		len(waits), named, head, reading)
 }
 
 type issueRound struct {

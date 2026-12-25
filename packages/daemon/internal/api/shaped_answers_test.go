@@ -108,11 +108,11 @@ func wantStandIns(t *testing.T, body []byte) {
 func wantThisContract(t *testing.T, body []byte) {
 	t.Helper()
 	served := shapeOf(t, body)
-	if served.pullRequests == 0 || served.checks == 0 {
-		t.Fatalf("the fixture's state %s carries no pull request or no check; this proves nothing", body)
+	if served.checks == 0 {
+		t.Fatalf("the fixture's state %s carries no check; this proves nothing", body)
 	}
-	if len(served.fixAttempts) != 0 {
-		t.Errorf("%d pull requests of %s carry `fixAttempts`, which this contract no longer writes", len(served.fixAttempts), body)
+	if served.pullRequests != 0 {
+		t.Errorf("%d issues of %s carry `pullRequest`, which this contract no longer writes", served.pullRequests, body)
 	}
 	if served.maxFixAttempts != nil {
 		t.Errorf("`max_fix_attempts` = %d in %s, which this contract no longer writes", *served.maxFixAttempts, body)

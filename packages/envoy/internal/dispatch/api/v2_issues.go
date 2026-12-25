@@ -221,7 +221,7 @@ type projectIssuesV2Query struct {
 }
 
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,pull_request,pull_request_heads"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -241,6 +241,8 @@ type issueReadV2 struct {
 	StartHoldReason      string                   `json:"start_hold_reason,omitempty"`
 	BlockerEvidence      *issueBlockerEvidence    `json:"blocker_evidence,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
+	*issueSelectedPullRequest
+	*issuePullRequestHeads
 }
 
 type issueReachV2 struct {
@@ -639,7 +641,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
 		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
-		referencedByCount: wants("referenced_by_count"),
+		referencedByCount: wants("referenced_by_count"), selectedPullRequest: wants("pull_request"),
+		pullRequestHeads: wants("pull_request_heads"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -673,6 +676,12 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if wants("referenced_by_count") {
 		answer.ReferencedByCount = &parts.referencedByCount
+	}
+	if wants("pull_request") {
+		answer.issueSelectedPullRequest = &issueSelectedPullRequest{PullRequest: parts.selectedPullRequest}
+	}
+	if wants("pull_request_heads") {
+		answer.issuePullRequestHeads = &issuePullRequestHeads{PullRequestHeads: parts.pullRequestHeads}
 	}
 	if wants("open_asks") {
 		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")

@@ -1230,14 +1230,14 @@ test("a body that drops a field the plugin reads, or carries one of a type the c
     fetch: daemon(() =>
       Response.json({
         ...state,
-        issues: { ...issues, "LEGION-208": { ...issues["LEGION-208"], generation: "three" } },
+        issues: { ...issues, "LEGION-208": { ...issues["LEGION-208"], phase: 3 } },
       })
     ).fetch,
   })
     .state(READER)
     .catch((error: unknown) => error);
   expect(mistyped).toBeInstanceOf(LegionDaemonContractError);
-  expect((mistyped as Error).message).toContain("issues.LEGION-208.generation");
+  expect((mistyped as Error).message).toContain("issues.LEGION-208.phase");
 });
 
 function refusing(status: number, code: string): LegionDaemonClient {

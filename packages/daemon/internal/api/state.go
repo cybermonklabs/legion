@@ -418,7 +418,7 @@ func AdmissionOf(block record.AdmissionBlock) Admission {
 
 type Issue struct {
 	Key                   string                         `json:"key"`
-	Generation            uint64                         `json:"generation"`
+	Generation            uint64                         `json:"-"`
 	Phase                 phase.Phase                    `json:"phase"`
 	StepRole              string                         `json:"stepRole,omitempty"`
 	Status                string                         `json:"status"`
@@ -442,8 +442,8 @@ type Issue struct {
 	PriorityFrom          string                         `json:"priorityFrom,omitempty"`
 	Workers               map[claim.Role]PhaseView       `json:"workers"`
 	Claims                map[claim.Token]IssueClaimView `json:"claims,omitempty"`
-	PullRequest           *PullRequestView               `json:"pullRequest,omitempty"`
-	PullRequests          []SetPullRequestView           `json:"pullRequests,omitempty"`
+	PullRequest           *PullRequestView               `json:"-"`
+	PullRequests          []SetPullRequestView           `json:"-"`
 	DesignGate            *GateView                      `json:"designGate,omitempty"`
 	GatedSteps            []GatedStepView                `json:"gatedSteps,omitempty"`
 	Slot                  *SlotView                      `json:"slot,omitempty"`
@@ -479,6 +479,7 @@ type Issue struct {
 	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 
 	branchRefusedForCaller bool
+	pullRequestFactsShown  bool
 }
 
 type TaskView struct {
@@ -499,9 +500,36 @@ type TaskView struct {
 	StoppedReason  string           `json:"stoppedReason,omitempty"`
 	Wait           string           `json:"wait,omitempty"`
 	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
-	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
+	PullRequest    *PullRequestView `json:"-"`
 	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
 	Counts         TaskCountsView   `json:"counts"`
+
+	pullRequestShown bool
+}
+
+func (t TaskView) MarshalJSON() ([]byte, error) {
+	type wire TaskView
+	if !t.pullRequestShown {
+		return json.Marshal(wire(t))
+	}
+	return json.Marshal(struct {
+		wire
+		PullRequest *PullRequestView `json:"pullRequest,omitempty"`
+	}{wire: wire(t), PullRequest: t.PullRequest})
+}
+
+func (t *TaskView) UnmarshalJSON(data []byte) error {
+	type wire TaskView
+	var read struct {
+		wire
+		PullRequest *PullRequestView `json:"pullRequest"`
+	}
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	*t = TaskView(read.wire)
+	t.PullRequest = read.PullRequest
+	return nil
 }
 
 type AgentStepView struct {
@@ -679,7 +707,37 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	if !i.branchRefusedForCaller {
 		out.BranchRefused = nil
 	}
-	return json.Marshal(out)
+	if !i.pullRequestFactsShown {
+		return json.Marshal(out)
+	}
+	if len(out.Tasks) > 0 {
+		out.Tasks = slices.Clone(out.Tasks)
+		for j := range out.Tasks {
+			out.Tasks[j].pullRequestShown = true
+		}
+	}
+	return json.Marshal(struct {
+		wire
+		Generation   uint64               `json:"generation"`
+		PullRequest  *PullRequestView     `json:"pullRequest,omitempty"`
+		PullRequests []SetPullRequestView `json:"pullRequests,omitempty"`
+	}{wire: out, Generation: i.Generation, PullRequest: i.PullRequest, PullRequests: i.PullRequests})
+}
+
+func (i *Issue) UnmarshalJSON(data []byte) error {
+	type wire Issue
+	var read struct {
+		wire
+		Generation   uint64               `json:"generation"`
+		PullRequest  *PullRequestView     `json:"pullRequest"`
+		PullRequests []SetPullRequestView `json:"pullRequests"`
+	}
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	*i = Issue(read.wire)
+	i.Generation, i.PullRequest, i.PullRequests = read.Generation, read.PullRequest, read.PullRequests
+	return nil
 }
 
 type ClaimView struct {
@@ -1294,7 +1352,10 @@ func observedOf(state State) ObservedState {
 	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: admission,
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
-		view := ObservedIssue{Key: issue.Key, Generation: issue.Generation, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+		if issue.pullRequestFactsShown {
+			view.Generation = issue.Generation
+		}
 		if issue.Slot != nil {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}

@@ -193,7 +193,6 @@
   "issues": {
     "LEGION-207": {
       "key": "LEGION-207",
-      "generation": 2,
       "phase": "done",
       "status": "done",
       "tree": "LEGION-207",
@@ -261,23 +260,6 @@
           }
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1239,
-        "head": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
-        "state": "merged",
-        "reviewDecision": "approved"
-      },
-      "pullRequests": [
-        {
-          "repo": "acme/widgets",
-          "number": 1239,
-          "head": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
-          "state": "merged",
-          "reviewDecision": "approved",
-          "linked": false
-        }
-      ],
       "designGate": {
         "artifactId": "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90",
         "currentVersion": 4,
@@ -336,7 +318,6 @@
     },
     "LEGION-208": {
       "key": "LEGION-208",
-      "generation": 3,
       "phase": "implementing",
       "status": "in_progress",
       "tree": "LEGION-208",
@@ -597,26 +578,6 @@
           }
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1247,
-        "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
-        "state": "open",
-        "mergeState": "blocked",
-        "reviewDecision": "changes_requested"
-      },
-      "pullRequests": [
-        {
-          "repo": "acme/widgets",
-          "number": 1247,
-          "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
-          "state": "open",
-          "mergeState": "blocked",
-          "reviewDecision": "changes_requested",
-          "task": "default",
-          "linked": false
-        }
-      ],
       "designGate": {
         "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
         "currentVersion": 7,
@@ -675,14 +636,6 @@
           "phaseEntry": 4,
           "givenEntry": 4,
           "phaseEntryRole": "implementer",
-          "pullRequest": {
-            "repo": "acme/widgets",
-            "number": 1247,
-            "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
-            "state": "open",
-            "mergeState": "blocked",
-            "reviewDecision": "changes_requested"
-          },
           "counts": {
             "pass": 3
           }
@@ -691,7 +644,6 @@
     },
     "LEGION-209": {
       "key": "LEGION-209",
-      "generation": 1,
       "phase": "admitted",
       "status": "in_progress",
       "tree": "LEGION-208",
@@ -733,7 +685,6 @@
     },
     "LEGION-210": {
       "key": "LEGION-210",
-      "generation": 1,
       "phase": "held",
       "status": "in_progress",
       "tree": "LEGION-210",
@@ -846,7 +797,6 @@
     },
     "LEGION-211": {
       "key": "LEGION-211",
-      "generation": 2,
       "phase": "implementing",
       "status": "todo",
       "tree": "LEGION-211",
@@ -949,7 +899,6 @@
     },
     "LEGION-212": {
       "key": "LEGION-212",
-      "generation": 1,
       "phase": "awaiting_person",
       "status": "in_progress",
       "tree": "LEGION-212",
@@ -1030,7 +979,6 @@
     },
     "LEGION-214": {
       "key": "LEGION-214",
-      "generation": 1,
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-214",
@@ -1068,7 +1016,6 @@
     },
     "LEGION-215": {
       "key": "LEGION-215",
-      "generation": 1,
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-215",
@@ -1100,7 +1047,6 @@
     },
     "LEGION-216": {
       "key": "LEGION-216",
-      "generation": 1,
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-216",
@@ -1141,7 +1087,6 @@
     },
     "LEGION-218": {
       "key": "LEGION-218",
-      "generation": 1,
       "phase": "reviewing",
       "status": "needs_review",
       "tree": "LEGION-218",
@@ -1253,24 +1198,6 @@
           }
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1251,
-        "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-        "state": "open",
-        "reviewDecision": "approved"
-      },
-      "pullRequests": [
-        {
-          "repo": "acme/widgets",
-          "number": 1251,
-          "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-          "state": "open",
-          "reviewDecision": "approved",
-          "task": "default",
-          "linked": false
-        }
-      ],
       "designGate": {
         "artifactId": "f3b8d205-7c41-4e69-9a02-5d7e1c6b4f38",
         "currentVersion": 5,
@@ -1319,13 +1246,6 @@
           "phaseEntry": 1,
           "givenEntry": 1,
           "phaseEntryRole": "reviewer",
-          "pullRequest": {
-            "repo": "acme/widgets",
-            "number": 1251,
-            "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-            "state": "open",
-            "reviewDecision": "approved"
-          },
           "mergeWait": {
             "waitsOn": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
             "headUpdatedAt": "2126-09-22T08:58:40Z",
@@ -1339,7 +1259,6 @@
     },
     "LEGION-219": {
       "key": "LEGION-219",
-      "generation": 3,
       "phase": "reviewing",
       "status": "needs_review",
       "tree": "LEGION-219",
@@ -1454,26 +1373,6 @@
           }
         }
       },
-      "pullRequest": {
-        "repo": "zeta/tools",
-        "number": 642,
-        "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "state": "open",
-        "mergeState": "draft",
-        "reviewDecision": "approved"
-      },
-      "pullRequests": [
-        {
-          "repo": "zeta/tools",
-          "number": 642,
-          "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-          "state": "open",
-          "mergeState": "draft",
-          "reviewDecision": "approved",
-          "task": "default",
-          "linked": false
-        }
-      ],
       "designGate": {
         "artifactId": "a9142c7e-0b63-4d85-8f17-3e6a0d9b2c54",
         "currentVersion": 2,
@@ -1532,14 +1431,6 @@
           "phaseEntry": 2,
           "givenEntry": 2,
           "phaseEntryRole": "reviewer",
-          "pullRequest": {
-            "repo": "zeta/tools",
-            "number": 642,
-            "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-            "state": "open",
-            "mergeState": "draft",
-            "reviewDecision": "approved"
-          },
           "mergeWait": {
             "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
             "mergeState": "draft",
@@ -1557,7 +1448,6 @@
     },
     "LEGION-220": {
       "key": "LEGION-220",
-      "generation": 1,
       "phase": "implementing",
       "status": "in_progress",
       "tree": "LEGION-208",
@@ -1709,7 +1599,6 @@
     },
     "LEGION-240": {
       "key": "LEGION-240",
-      "generation": 1,
       "phase": "step",
       "stepRole": "checker",
       "status": "in_progress",
@@ -1769,7 +1658,6 @@
     },
     "LEGION-241": {
       "key": "LEGION-241",
-      "generation": 1,
       "phase": "held",
       "stepRole": "checker",
       "status": "in_progress",

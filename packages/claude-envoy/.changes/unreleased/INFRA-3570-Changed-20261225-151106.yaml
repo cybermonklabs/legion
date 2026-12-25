@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  An implementer's `handoff_complete` whose branch GitHub deleted after its pull request merged
+  reads that merged pull request from Dispatch, the one whose head branch is the step's branch,
+  since the daemon's record of the issue no longer carries a pull request.
+time: 2026-12-25T15:11:06Z
+custom:
+  Issue: INFRA-3570

@@ -577,6 +577,7 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 			}
 		}
 	}
+	withPullRequestFactsBack(t, served, contract)
 	servedShape(served, contract)
 	encoded, err := json.Marshal(served)
 	if err != nil {
@@ -840,6 +841,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				delete(issue, MergeWaitField)
 			}
 			stripRepositoryApps(want)
+			withPullRequestFactsBack(t, want, supervise.PodUpdateContract-1)
 			servedShape(want, supervise.PodUpdateContract-1)
 			if err := json.Unmarshal(body, &got); err != nil {
 				t.Fatal(err)
@@ -884,6 +886,70 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 		t.Fatalf("encode the state: %v", err)
 	}
 	return string(encoded)
+}
+
+// withPullRequestFactsBack writes into served the four facts a caller below the
+// pull-request-facts entry is served as stand-ins, which the body this comparison starts from, a
+// caller at this build's own contract, carries none of.
+func withPullRequestFactsBack(t *testing.T, served map[string]any, contract int) {
+	t.Helper()
+	if contract >= entryNumber(pullRequestFactsFromDispatchContract) {
+		return
+	}
+	encoded, err := json.Marshal(shownPullRequestFacts(withGoldenProjectRelease(populatedState(t))))
+	if err != nil {
+		t.Fatalf("encode the state a caller below the pull-request-facts entry is served: %v", err)
+	}
+	var legacy struct {
+		Issues map[string]struct {
+			Generation   json.RawMessage `json:"generation"`
+			PullRequest  json.RawMessage `json:"pullRequest"`
+			PullRequests json.RawMessage `json:"pullRequests"`
+			Tasks        []struct {
+				ID          string          `json:"id"`
+				PullRequest json.RawMessage `json:"pullRequest"`
+			} `json:"tasks"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(encoded, &legacy); err != nil {
+		t.Fatalf("decode that state: %v", err)
+	}
+	issues, _ := served["issues"].(map[string]any)
+	for key, issue := range issues {
+		facts, held := legacy.Issues[key]
+		row, isObject := issue.(map[string]any)
+		if !held || !isObject {
+			continue
+		}
+		for name, raw := range map[string]json.RawMessage{
+			"generation": facts.Generation, "pullRequest": facts.PullRequest, "pullRequests": facts.PullRequests,
+		} {
+			if raw != nil {
+				row[name] = decodedFact(t, raw)
+			}
+		}
+		tasks, _ := row["tasks"].([]any)
+		for _, task := range tasks {
+			shown, isTask := task.(map[string]any)
+			if !isTask {
+				continue
+			}
+			for _, fact := range facts.Tasks {
+				if fact.ID == shown["id"] && fact.PullRequest != nil {
+					shown["pullRequest"] = decodedFact(t, fact.PullRequest)
+				}
+			}
+		}
+	}
+}
+
+func decodedFact(t *testing.T, raw json.RawMessage) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	return value
 }
 
 func servedShape(want map[string]any, contract int) {
@@ -961,6 +1027,15 @@ func servedShape(want map[string]any, contract int) {
 		}
 		if contract < entryNumber(pullRequestsContract) {
 			delete(issue, "pullRequests")
+		}
+		if contract >= entryNumber(pullRequestFactsFromDispatchContract) {
+			delete(issue, "generation")
+			delete(issue, "pullRequest")
+			delete(issue, "pullRequests")
+			tasks, _ := issue["tasks"].([]any)
+			for _, task := range tasks {
+				delete(task.(map[string]any), "pullRequest")
+			}
 		}
 		if check, carries := issue["check"].(map[string]any); carries && contract < checkRoleContract {
 			delete(check, "role")

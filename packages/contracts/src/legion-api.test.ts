@@ -247,7 +247,48 @@ const repositoriesAt152 = z.object({
   caches: z.array(cacheViewAt152),
 });
 
-const stateWithRepositoriesAt152 = LegionStateResponse.extend({ repositories: repositoriesAt152 });
+const pullRequestBeforeDispatchFacts = z.object({
+  repo: z.string(),
+  number: z.number().int().positive(),
+  head: z.string().optional(),
+  state: z.string().optional(),
+  mergeState: z.string().optional(),
+  reviewDecision: z.string().optional(),
+  fixAttempts: z.number().int().nonnegative().optional(),
+});
+const setPullRequestBeforeDispatchFacts = pullRequestBeforeDispatchFacts.extend({
+  task: z.string().optional(),
+  linked: z.boolean().optional(),
+});
+const issueOfState = LegionStateResponse.shape.issues.valueType;
+const issueBeforeDispatchFacts = issueOfState.extend({
+  generation: z.number().int().nonnegative(),
+  pullRequest: pullRequestBeforeDispatchFacts.optional(),
+  pullRequests: z.array(setPullRequestBeforeDispatchFacts).optional(),
+  tasks: z
+    .array(
+      issueOfState.shape.tasks
+        .unwrap()
+        .element.extend({ pullRequest: pullRequestBeforeDispatchFacts.optional() })
+    )
+    .optional(),
+});
+const pullRequestFacts = z.record(
+  z.string(),
+  z.strictObject({
+    generation: z.number().int().nonnegative(),
+    pullRequest: pullRequestBeforeDispatchFacts.optional(),
+    pullRequests: z.array(setPullRequestBeforeDispatchFacts).optional(),
+    tasks: z
+      .array(z.strictObject({ id: z.string(), pullRequest: pullRequestBeforeDispatchFacts }))
+      .optional(),
+  })
+);
+
+const stateWithRepositoriesAt152 = LegionStateResponse.extend({
+  repositories: repositoriesAt152,
+  issues: z.record(z.string(), issueBeforeDispatchFacts),
+});
 
 const CLAIM_SECRET = fixtureSecret("claim");
 
@@ -260,6 +301,13 @@ const schemas: Record<string, z.ZodType> = {
   "state-paused.json": LegionStateResponse,
   "state-last-pause.json": LegionStateResponse,
   "state-controller-claim.json": LegionStateResponse,
+  "state-pull-request-facts.json": pullRequestFacts,
+  "state-tasks-pull-request-facts.json": pullRequestFacts,
+  "state-stage3-pull-request-facts.json": pullRequestFacts,
+  "state-operator-claim-pull-request-facts.json": pullRequestFacts,
+  "state-paused-pull-request-facts.json": pullRequestFacts,
+  "state-last-pause-pull-request-facts.json": pullRequestFacts,
+  "state-controller-claim-pull-request-facts.json": pullRequestFacts,
   "state-events.json": stateEventsGolden,
   "state-narrowed-repositories.json": stateWithRepositoriesAt152,
   "issue-record.json": LegionIssueRecordResponse,

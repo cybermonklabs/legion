@@ -1,0 +1,55 @@
+{
+  "LEGION-208": {
+    "generation": 1,
+    "pullRequest": {
+      "repo": "acme/widgets",
+      "number": 1250,
+      "head": "head-a",
+      "state": "open"
+    },
+    "pullRequests": [
+      {
+        "repo": "acme/widgets",
+        "number": 1250,
+        "head": "head-a",
+        "state": "open",
+        "task": "a",
+        "linked": false
+      },
+      {
+        "repo": "acme/widgets",
+        "number": 1251,
+        "head": "head-b",
+        "state": "open",
+        "mergeState": "draft",
+        "task": "b",
+        "linked": false
+      }
+    ],
+    "tasks": [
+      {
+        "id": "a",
+        "pullRequest": {
+          "repo": "acme/widgets",
+          "number": 1250,
+          "head": "head-a",
+          "state": "open"
+        }
+      },
+      {
+        "id": "b",
+        "pullRequest": {
+          "repo": "acme/widgets",
+          "number": 1251,
+          "head": "head-b",
+          "state": "open",
+          "mergeState": "draft",
+          "reviewDecision": "approved"
+        }
+      }
+    ]
+  },
+  "LEGION-209": {
+    "generation": 1
+  }
+}

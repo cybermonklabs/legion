@@ -426,8 +426,11 @@ merges_of() {
 
 
 task_pull() {
-  record "$1" | jq -r --arg task "$2" '([.tasks[]? | select(.id == $task) | .pullRequest.number] + [.pullRequests[]? | select(.task == $task) | .number])
-    | map(select(. != null)) | first // empty'
+  local branch
+  branch=$(record "$1" | jq -r --arg task "$2" '[.tasks[]? | select(.id == $task) | .branch | strings] | first // empty')
+  [ -n "$branch" ] || return 0
+  dispatch_get_v2 "issues/$1?exclude=artifacts&include=pull_request_heads" |
+    jq -r --arg branch "$branch" '[.pull_request_heads[] | select(.head_ref == $branch)] | sort_by(.state != "merged") | first | .number // empty'
 }
 
 

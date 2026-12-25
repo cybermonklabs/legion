@@ -5,6 +5,7 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
+import type { IssuePullRequestFacts } from "@legion/contracts/dispatch-api-v2";
 import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
@@ -33,6 +34,7 @@ import {
   retryWhileDaemonRestarts,
 } from "./daemon-client";
 import {
+  type BranchPullRequestReader,
   type HandoffReporter,
   type StepCopy,
   stepCopy,
@@ -499,7 +501,7 @@ export function legionToolDescription(host: {
     "Other plan steps and a retro before the merge omit `report` and send the commit the working copy stands on. A phase you left, completed with no report, sends its working copy commit too. The tool " +
     `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
-    "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
+    "Once Dispatch records the pull request from the task's branch merged and GitHub deleted that branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
     "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
@@ -634,6 +636,24 @@ function claimStep(runtime: PhaseOpRuntime, record: LegionIssue): StepCopy {
     record,
     runtime.claim.claimToken
   );
+}
+
+function dispatchPullRequestOn(runtime: PhaseOpRuntime): BranchPullRequestReader {
+  return async (bookmark) => {
+    let facts: IssuePullRequestFacts;
+    try {
+      const dispatch = await runtime.dispatch?.();
+      if (dispatch === undefined) return undefined;
+      facts = await dispatch.issuePullRequests(runtime.claim.issue);
+    } catch {
+      // A session this read cannot reach Dispatch from completes as one whose branch is on
+      // origin, and is refused naming the push where it is not.
+      return undefined;
+    }
+    const onBranch = facts.pull_request_heads.filter((row) => row.head_ref === bookmark);
+    const row = onBranch.find((pull) => pull.state === "merged") ?? onBranch[0];
+    return row === undefined ? undefined : { state: row.state, head: row.head_sha };
+  };
 }
 
 const ROOT_COMPLETION_REFUSAL =
@@ -1089,7 +1109,11 @@ async function completeHandoff(
     });
   }
   const report = await runtime.handoffReport(
-    record.tasks === undefined ? record : { ...record, step: claimStep(runtime, record) },
+    {
+      ...record,
+      readPullRequest: dispatchPullRequestOn(runtime),
+      ...(record.tasks === undefined ? {} : { step: claimStep(runtime, record) }),
+    },
     claim.role,
     args.report
   );

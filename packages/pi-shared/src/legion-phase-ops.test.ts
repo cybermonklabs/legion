@@ -785,47 +785,83 @@ test("handoff_complete refuses a report that is not one JSON object, or is longe
   expect(lookups).toEqual([]);
 });
 
-test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds", async () => {
+test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request Dispatch holds for that branch", async () => {
   const head = "d".repeat(40);
-  const pullRequest = { repo: "acme/widgets", number: 1247, head, state: "merged" };
   const issues = daemonFixture("state.json").issues as Record<string, Record<string, unknown>>;
-  const tasks = issues["LEGION-208"].tasks as Record<string, unknown>[];
-  const { ops, posted } = runtime(
-    implementer,
-    stateAtPhase("implementing", {
-      pullRequest,
-      tasks: tasks.map((task) => ({ ...task, pullRequest })),
-    }),
-    { completionPhases: { [implementer.claimToken]: "implementing" } }
-  );
+  const tasks = (issues["LEGION-208"].tasks ?? []) as Record<string, unknown>[];
+  const branches = [
+    "legion/LEGION-208",
+    ...tasks.flatMap((task) => (typeof task.branch === "string" ? [task.branch] : [])),
+  ];
   const jj: JjRunner = async (args) => (args[2] === "@-" ? head : "");
   const report = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head });
   const env = {
     LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
     LEGION_ISSUE: "LEGION-208",
   };
-  await executePhaseOp(
-    {
-      ...ops,
-      env,
-      handoffReport: (issue, role, given) =>
-        findHandoffReport({
-          ...issue,
-          role,
-          env,
-          jj,
-          ...(given === undefined ? {} : { report: given }),
-        }),
-    },
-    { op: "handoff_complete", summary: "Done.", report }
-  );
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "Done.",
-    verdict: "",
-    commit: head,
-    report,
-  });
+  for (const heads of [true, false]) {
+    const { ops, posted } = runtime(implementer, stateAtPhase("implementing", { tasks }), {
+      completionPhases: { [implementer.claimToken]: "implementing" },
+    });
+    const reads: string[] = [];
+    const dispatchFetch = Object.assign(
+      async (input: Parameters<typeof fetch>[0]) => {
+        const url = new URL(input.toString());
+        reads.push(`${url.pathname}${url.search}`);
+        return Response.json({
+          key: "LEGION-208",
+          pull_request: {
+            repo: "acme/widgets",
+            number: 1247,
+            state: "merged",
+            url: "https://github.com/acme/widgets/pull/1247",
+          },
+          pull_request_heads: heads
+            ? branches.map((branch, at) => ({
+                repo: "acme/widgets",
+                number: 1247 + at,
+                state: "merged",
+                head_sha: head,
+                head_ref: branch,
+              }))
+            : [],
+        });
+      },
+      { preconnect: () => {} }
+    );
+    const completion = executePhaseOp(
+      {
+        ...ops,
+        env,
+        dispatch: async () =>
+          new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+        handoffReport: (issue, role, given) =>
+          findHandoffReport({
+            ...issue,
+            role,
+            env,
+            jj,
+            ...(given === undefined ? {} : { report: given }),
+          }),
+      },
+      { op: "handoff_complete", summary: "Done.", report }
+    );
+    if (heads) {
+      await completion;
+      expect(posted.at(-1)).toEqual({
+        grantId: "grant-for-one-command",
+        summary: "Done.",
+        verdict: "",
+        commit: head,
+        report,
+      });
+    } else {
+      await expect(completion).rejects.toThrow(`the commit this workspace stands on, ${head}, is not on`);
+    }
+    expect(reads).toEqual([
+      "/api/v2/issues/LEGION-208?exclude=artifacts&include=pull_request%2Cpull_request_heads",
+    ]);
+  }
 });
 
 test("submit_review mints a grant and posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
