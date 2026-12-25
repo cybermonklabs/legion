@@ -365,7 +365,7 @@ const activationFields: readonly CatchupField[] = [
   },
 ];
 
-const tailFields: readonly CatchupField[] = [
+const tailFields = (tailSeqDoc: string): readonly CatchupField[] => [
   {
     name: "mailbox_stream_id",
     go: "MailboxStreamID",
@@ -376,13 +376,13 @@ const tailFields: readonly CatchupField[] = [
     name: "tail_seq",
     go: "TailSeq",
     type: seq(),
-    doc: "The stream's last sequence, captured together with the identity.",
+    doc: tailSeqDoc,
   },
   {
     name: "tail_at",
     go: "TailAt",
     type: { of: "time" },
-    doc: "The service's clock, read just before it captured tail_seq.",
+    doc: "The service's clock, read just before it captured the stream's identity and tail.",
   },
 ];
 
@@ -570,9 +570,11 @@ export const CATCHUP_SHAPES = {
   },
   CatchupTailResult: {
     kind: "body",
-    doc: "What a tail check answers for a registered context: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context or a retention gap item the context is owed, the restored_through of the restore that made the identity, and the registration it answers for.",
+    doc: "What a tail check answers for a registered context: the identity it captured with the stream's tail and the time before that, the newest item of the mailboxes the context reads, whether a predecessor holds a copy that can reach the context or a retention gap item the context is owed, the restored_through of the restore that made the identity, and the registration it answers for.",
     fields: [
-      ...tailFields,
+      ...tailFields(
+        "The newest item of the mailboxes that the context's next read would read, never above the tail that the service captured, and 0 where they hold none: all the session's mailboxes until the context's position says activated, and its own from then on."
+      ),
       {
         name: PREDECESSOR_MAIL_FIELD,
         go: "PredecessorMail",
@@ -584,7 +586,7 @@ export const CATCHUP_SHAPES = {
         go: "RestoredThrough",
         type: seq(),
         optional: true,
-        doc: "For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's restored_through from its recovery record, held to the native rule against tail_seq (decodeRestoredThrough).",
+        doc: "For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's restored_through from its recovery record. The service holds it to the native rule against the tail that it captured (decodeRestoredThrough); it stands above tail_seq where the context's mailboxes hold nothing newer.",
       },
       {
         name: "registration",
@@ -784,9 +786,11 @@ export const CATCHUP_SHAPES = {
   },
   CatchupFramesResult: {
     kind: "body",
-    doc: "What a read that sends frames answers after its last frame: the identity, tail and time it captured, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended before its tail, so the library asks again.",
+    doc: "What a read that sends frames answers after its last frame: the identity it captured with the stream's tail and the time before that, the newest item it found, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended before its tail, so the library asks again.",
     fields: [
-      ...tailFields,
+      ...tailFields(
+        "The newest item that the read found in the mailboxes that it read, never below the read's start and never above the tail that the service captured."
+      ),
       {
         name: "last_frame_seq",
         go: "LastFrameSeq",
