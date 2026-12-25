@@ -71,16 +71,24 @@ filegroup(
 
 filegroup(
     name = "reads_controller_p0",
-    srcs = [
+    srcs = glob(
+        ["test/*"],
+        exclude = ["**/*.test.ts"],
+    ) + [
         "package.json",
         "src/git-lock.ts",
         "src/handoff-record.ts",
-        "test/omp-harness.ts",
-        "test/omp-natives.ts",
-        "test/omp-parse-cache.ts",
-        "test/test-paths.ts",
         "tsconfig.json",
     ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_controller_p0_t36",
+    srcs = glob(
+        ["src/*"],
+        exclude = ["**/*.test.ts"],
+    ),
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 

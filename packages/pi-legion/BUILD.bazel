@@ -132,20 +132,34 @@ _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 
-# Each controller-p0 case copies only what its run reads, not the whole rig's data: the copy, its
-# git index and the rig's tree keys each cost time in proportion to the files.
-# controller-p0-inputs.test.ts fails by name on a file a case reaches that its data does not hold.
-_CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + glob(["agents/*"]) + [
+# Each controller-p0 case copies only what its run reads or lists, not the whole rig's data: the
+# copy, its git index and the rig's tree keys each cost time in proportion to the files. A directory
+# a program lists keeps every file directly in it, since a listing can decide what a test checks.
+# controller-p0-inputs.test.ts fails by name on a file or listed directory a case's data lacks.
+_CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + glob(
+    [
+        "agents/*",
+        "extensions/*",
+        "preload/*",
+        "scripts/forward-count/*",
+        "scripts/forward-count/fixtures/*",
+        "src/*",
+        "test/*",
+    ],
+    exclude = ["**/*.test.ts"],
+) + [
     ".env.test",
+    "README.md",
     "bunfig.toml",
     "package.json",
     "test-timeout-preload.ts",
-    "test/nats-jetstream.ts",
-    "test/omp-logs.ts",
-    "test/prebuilt.ts",
+    "test-timings.json",
     "tsconfig.json",
     "//:.gitignore",
     "//:.omp-pin",
+    "//:bun.lock",
+    "//:go.work",
+    "//:go.work.sum",
     "//:package.json",
     "//packages/contracts:reads_controller_p0",
     "//packages/daemon:docker/worker.Dockerfile",
@@ -160,8 +174,11 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + glob(["agents/*"])
     "//packages/pi-envoy:reads_controller_p0",
     "//packages/pi-shared:reads_controller_p0",
     "//packages/test-fixtures:srcs",
+    "//scripts:bundled-dependencies.ts",
     "//scripts:daemon-contract.sh",
     "//scripts:package.json",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:third-party-notices.ts",
     "//scripts/e2e/lib:all_files",
     "//scripts/sessions:archive_reader",
 ]
@@ -171,6 +188,7 @@ _CONTROLLER_P0_CASES = {
         "//packages/contracts:reads_controller_p0_t36",
         "//packages/daemon/internal/api:reads_controller_p0",
         "//packages/daemon/internal/daemon:reads_controller_p0",
+        "//packages/pi-shared:reads_controller_p0_t36",
         "//skills:tree",
     ],
     "t37": _CONTROLLER_P0_DATA + ["//skills:reads_controller_p0"],

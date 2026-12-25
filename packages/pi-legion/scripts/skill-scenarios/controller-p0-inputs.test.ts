@@ -13,9 +13,83 @@ if (label !== "T36" && label !== "T37")
   );
 
 const TSCONFIG = "Bun, the nearest tsconfig.json of each module it loads";
+const BUN_LISTS =
+  "a Bun process of the case: bun test, its resolver or the test's own code, which a trace cannot tell apart";
 
-// Files a case reads by a computed path, which no literal in its scripts or modules names.
+// Directories a program of the case lists. A listing can decide what a test checks with no file
+// read, so the case's data keeps every file directly in each.
+const LISTED: readonly string[] = [
+  "bazel/bun",
+  "packages/cipher-client",
+  "packages/cipher-client/src",
+  "packages/contracts",
+  "packages/contracts/src",
+  "packages/contracts/src/dispatch-route-tools",
+  "packages/dispatch",
+  "packages/dispatch/e2e",
+  "packages/dispatch/web/src",
+  "packages/dispatch/web/src/api",
+  "packages/envoy-client",
+  "packages/envoy-client/src",
+  "packages/envoy-client/src/dispatch-commands",
+  "packages/envoy-client/test",
+  "packages/pi-legion",
+  "packages/pi-legion/agents",
+  "packages/pi-legion/extensions",
+  "packages/pi-legion/preload",
+  "packages/pi-legion/scripts/forward-count",
+  "packages/pi-legion/scripts/forward-count/fixtures",
+  "packages/pi-legion/scripts/skill-scenarios",
+  "packages/pi-legion/scripts/skill-scenarios/controls",
+  "packages/pi-legion/scripts/skill-scenarios/controls/drops",
+  "packages/pi-legion/scripts/skill-scenarios/controls/patches",
+  "packages/pi-legion/scripts/skill-scenarios/controls/pr-4902-head",
+  "packages/pi-legion/scripts/skill-scenarios/controls/pr-6622-base",
+  "packages/pi-legion/scripts/skill-scenarios/controls/pr-6622-head",
+  "packages/pi-legion/scripts/skill-scenarios/controls/replaces",
+  "packages/pi-legion/scripts/skill-scenarios/controls/separate-pod-head",
+  "packages/pi-legion/scripts/skill-scenarios/rubrics",
+  "packages/pi-legion/scripts/skill-scenarios/testdata",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/controller-p0",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/owner-cases",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/owner-walk",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/change/index",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/index",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/ops",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/scripts",
+  "packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/test-runs",
+  "packages/pi-legion/src",
+  "packages/pi-legion/test",
+  "packages/pi-shared",
+  "packages/pi-shared/test",
+  "packages/test-fixtures",
+  "packages/test-fixtures/src",
+  "scripts",
+];
+
+// The root and packages/pi-legion are listed too, but every copy holds them, so only their listed
+// files can go missing, and each is declared on its own.
+const ROOT_LISTED_FILES: readonly string[] = [
+  ".bazelversion",
+  ".bun-version",
+  "bun.lock",
+  "go.work",
+  "go.work.sum",
+];
+const PLUGIN_LISTED_FILES: readonly string[] = [
+  "packages/pi-legion/README.md",
+  "packages/pi-legion/test-timings.json",
+];
+
+// Files a case reads by a computed path, which no literal in its scripts or modules names, and the
+// directories it lists.
 const DECLARED: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(LISTED.map((directory) => [directory, BUN_LISTS])),
+  "scripts/e2e/lib": `${BUN_LISTS}, and python3`,
+  ...Object.fromEntries(ROOT_LISTED_FILES.map((file) => [file, `${BUN_LISTS}, and python3`])),
+  ...Object.fromEntries(PLUGIN_LISTED_FILES.map((file) => [file, BUN_LISTS])),
   "package.json": "Bun, the root manifest",
   ".gitignore":
     "git status in the rig's tree key, which would otherwise hash the installed node_modules",
@@ -43,7 +117,9 @@ const DECLARED: Readonly<Record<string, string>> = {
 };
 
 const T36_DECLARED: Readonly<Record<string, string>> = {
-  skills: "rig.sh profile, the digest of the whole skills tree",
+  "packages/pi-shared/src": BUN_LISTS,
+  skills:
+    "find in rig.sh profile, which lists the whole tree below it for the skills digest, so skills stands for each directory under it",
   "packages/contracts/fixtures/daemon-api/contracts":
     "daemon-standin.ts, the daemon's contract entries",
   "packages/contracts/fixtures/daemon-api/released-contracts.json":
@@ -60,6 +136,8 @@ const T36_DECLARED: Readonly<Record<string, string>> = {
     "label-texts.sh, the label's test by its package and file",
 };
 
+const T37_DECLARED: Readonly<Record<string, string>> = { "packages/envoy-client/bin": BUN_LISTS };
+
 // Named paths the rig writes and never reads: it builds the Dispatch binary there when no prebuilt
 // one is given.
 const WRITTEN = new Set(["packages/envoy/dispatch-e2e"]);
@@ -71,7 +149,8 @@ const roots = [
   path.join(here, "controller-p0-run.test.ts"),
   ...(bunfig.test?.preload ?? []).map((entry) => realpathSync(Bun.resolveSync(entry, plugin))),
 ].map((file) => path.relative(root, file));
-const declared = label === "T36" ? { ...DECLARED, ...T36_DECLARED } : DECLARED;
+const declared =
+  label === "T36" ? { ...DECLARED, ...T36_DECLARED } : { ...DECLARED, ...T37_DECLARED };
 const unwritten = (inputs: readonly Input[]) => inputs.filter((input) => !WRITTEN.has(input.path));
 const inputs = labelInputs(root, roots, declared);
 const missing = unwritten(inputs.missing);
@@ -100,20 +179,26 @@ const PLANTED: readonly (readonly [Input["how"], string])[] = [
       ? "packages/daemon/internal/daemon/rig_daemon_live_test.go"
       : "packages/envoy-client/bin/dispatch.ts",
   ],
+  ["declared", "packages/pi-legion/src"],
 ];
 
 test.each(PLANTED)(
-  "a planted removal of a file the case reaches by %s, %s, fails by its name",
+  "a planted removal of a path the case reaches by %s, %s, fails by its name",
   (how, planted) => {
     expect(inputs.found.find((input) => input.path === planted)?.how).toBe(how);
     const removed = labelInputs(
       root,
       roots,
       declared,
-      (relative) => relative !== planted && existsSync(path.join(root, relative))
+      (relative) =>
+        relative !== planted &&
+        !relative.startsWith(`${planted}/`) &&
+        existsSync(path.join(root, relative))
     );
-    expect(unwritten(removed.missing).map((input) => input.path).sort()).toEqual(
-      [...missing.map((input) => input.path), planted].sort()
-    );
+    expect(
+      unwritten(removed.missing)
+        .map((input) => input.path)
+        .sort()
+    ).toEqual([...missing.map((input) => input.path), planted].sort());
   }
 );
