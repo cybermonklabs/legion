@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,10 @@ const (
 	vrRetireWithin = time.Minute
 	vrSetupWait    = 45 * time.Second
 	vrOwnerRetry   = 10 * time.Second
+	// vrEndRetryLast is the longest fan-out's end step waits on its retry list before it tries a
+	// held end again, and so reads that end's undecoded heads again.
+	vrEndRetryLast = time.Minute
+	vrReadPoll     = 50 * time.Millisecond
 )
 
 func vrWithin[T any](t *testing.T, what string, d time.Duration, read func() (T, bool)) T {
@@ -227,6 +232,98 @@ func vrAwaitRetirement(t *testing.T, r *Rig, what, sid, ctx string, within time.
 		if time.Now().After(until) {
 			t.Fatalf("%s: partition 0 requested the retirements %v of %s within %s, none of %s", what, got, sid, within, ctx)
 		}
+	}
+}
+
+// vrReads holds the time of each answer to a read of a context's first authority part at
+// envoy_context_records' leader that crosses the proxy, stamped within vrReadPoll of its arrival.
+type vrReads struct {
+	mu sync.Mutex
+	at []time.Time
+}
+
+// vrPartReads starts stamping the answers to the reads of the first authority part of sid's context
+// of auth, as the owner check and the end step read it, until the test ends. Made before the read is
+// held, it also stamps the answers to the reads that the hold releases.
+func vrPartReads(t *testing.T, proxy *testnats.Proxy, sid string, auth native.ContextAuthority) *vrReads {
+	t.Helper()
+	ctx, err := native.ContextID(sid, auth)
+	if err != nil {
+		t.Fatalf("the context id of %s: %v", sid, err)
+	}
+	first, err := native.ContextAuthorityKey(sid, ctx, 0)
+	if err != nil {
+		t.Fatalf("the first authority key of %s/%s: %v", sid, ctx, err)
+	}
+	answers := proxy.RecordAnswers("$JS.API.STREAM.MSG.GET."+store.ContextRecordsStream, `"last_by_subj":"$KV.`+native.ContextRecordsBucket+`.`+first+`"`)
+	reads := &vrReads{}
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for seen := 0; ; {
+			select {
+			case <-done:
+				return
+			case <-time.After(vrReadPoll):
+			}
+			n, now := len(answers.Answers()), time.Now()
+			reads.mu.Lock()
+			for ; seen < n; seen++ {
+				reads.at = append(reads.at, now)
+			}
+			reads.mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		close(done)
+		<-stopped
+	})
+	return reads
+}
+
+// since is the times of the answers stamped at or after from.
+func (r *vrReads) since(from time.Time) []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i, _ := slices.BinarySearchFunc(r.at, from, time.Time.Compare)
+	return slices.Clone(r.at[i:])
+}
+
+// vrRetiredAt is the stored time of partition 0's first retirement request of sid's context ctx.
+func vrRetiredAt(t *testing.T, r *Rig, sid, ctx string) (time.Time, bool) {
+	t.Helper()
+	for _, msg := range r.Messages(t, bus.Stream, native.RetirementRequestSubject(0)) {
+		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](msg.Data)
+		if err != nil {
+			t.Fatalf("decode the retirement request at %d: %v", msg.Sequence, err)
+		}
+		if req.SessionID == sid && req.ContextID == ctx {
+			return msg.Time, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// vrRetiredAfterARead waits for partition 0's retirement request of sid's context ctx and requires it
+// within vrRetireWithin of the latest read of reads answered before it since released, when the
+// context's held read was released. Fan-out reads again only on the end step's retry list, so the
+// wait for that read is bounded by vrEndRetryLast.
+func vrRetiredAfterARead(t *testing.T, r *Rig, what, sid, ctx string, reads *vrReads, released time.Time) {
+	t.Helper()
+	retired := vrWithin(t, what+": partition 0's retirement request of "+sid+"/"+ctx, time.Until(released.Add(vrEndRetryLast+vrReadWait+vrRetireWithin)), func() (time.Time, bool) {
+		return vrRetiredAt(t, r, sid, ctx)
+	})
+	var read time.Time
+	for _, at := range reads.since(released) {
+		if !at.After(retired.Add(2 * vrReadPoll)) {
+			read = at
+		}
+	}
+	switch {
+	case read.IsZero():
+		t.Errorf("%s: partition 0 requested the retirement of %s/%s at %s with no read of its parts answered since its release at %s", what, sid, ctx, retired, released)
+	case retired.Sub(read) > vrRetireWithin:
+		t.Errorf("%s: partition 0 requested the retirement of %s/%s %s after the read that named the end's binding, want within %s", what, sid, ctx, retired.Sub(read), vrRetireWithin)
 	}
 }
 
@@ -507,6 +604,8 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 	_, releaseFirst := held(first, 1, Project, "P7")
 	_, releaseRaise := held(raise, 1, Project, "P5")
 	_, releaseEndA := held(endA, 1, Project, "P6")
+	ownReads := vrPartReads(t, f.Proxy, endBOwn, vrAuthority(1, false, Project, "P4"))
+	otherReads := vrPartReads(t, f.Proxy, endBOther, vrAuthority(2, false, Project, "P4"))
 	ownKey, releaseOwn := held(endBOwn, 1, Project, "P4")
 	otherKey, releaseOther := held(endBOther, 2, Project, "P4")
 	for _, release := range []func(){releaseFirst, releaseRaise, releaseEndA, releaseOwn, releaseOther} {
@@ -568,7 +667,11 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 	if c, ok := markCopy(t, r, first); !ok || c.Record == nil || c.Record.N != 1 {
 		t.Errorf("the first mark's copy is %+v (found %t), want the applied record's", c, ok)
 	}
-	vrAwaitRetirement(t, r, "the undecoded context once its read names the end's binding", ownKey.Session, ownKey.Context, time.Until(released.Add(vrRetireWithin)))
+	vrRetiredAfterARead(t, r, "the undecoded context once its read names the end's binding", ownKey.Session, ownKey.Context, ownReads, released)
+	vrWithin(t, "a read of "+otherKey.Session+"/"+otherKey.Context+"'s parts since its release", time.Until(released.Add(vrEndRetryLast+vrReadWait)), func() (int, bool) {
+		n := len(otherReads.since(released))
+		return n, n > 0
+	})
 	vrUntil(time.Now().Add(unanswered))
 	vrRequireNoRetirement(t, r, "the undecoded context after a read that names another binding", otherKey.Session, otherKey.Context)
 }
@@ -824,6 +927,7 @@ func TestMarksVRecord4(t *testing.T) {
 
 	late := r.Heads.ContextOf(sid, vrAuthority(2, false, Project, "P5"))
 	vrRegister(t, r, late)
+	vrAwaitStatus(t, r, "the late context", late, listenerwire.FanoutContextStatusRegistered)
 	bound := time.Now().Add(2 * r.Settings.AbsenceBound)
 	mail, err := r.Senders.Daemon(ctx, sid, []byte(`{"test":"beside the newer mark"}`))
 	if err != nil {

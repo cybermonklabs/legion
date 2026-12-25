@@ -5,12 +5,13 @@ It must fail TestTheOwnerCheckReadsEachContextsAuthority (its two end rows), the
 
 --- a/packages/envoy/internal/fanout/scan/marks_ends.go
 +++ b/packages/envoy/internal/fanout/scan/marks_ends.go
-@@ -587,7 +587,7 @@
+@@ -597,6 +597,9 @@
+ 			head.Authority = marks.Decoded{ContextAuthority: auth}
+ 		} else {
+ 			head.Authority = l.leaderAuthority(ctx, c.key, c.parts, c.revision)
++			if _, decoded := head.Authority.(marks.Decoded); !decoded {
++				return nil, native.MarkPosition{}, errors.New("a head of the session has no decode yet")
++			}
  		}
- 		auth, ok := l.knownAuthority(c)
- 		if !ok {
--			continue
-+			return nil, native.MarkPosition{}, errors.New("a head of the session has no decode yet")
- 		}
- 		heads = append(heads, marks.StoredHead{Context: c.key.Context, Revision: c.revision, Wire: marks.WireRegistered, Lost: c.status == protocol.StatusLost, Authority: marks.Decoded{ContextAuthority: auth}})
+ 		heads = append(heads, head)
  	}

@@ -293,3 +293,112 @@ func TestTheOwnerCheckReadsEachContextsAuthorityExceptAtTheOwnersEndB(t *testing
 		}
 	})
 }
+
+// endRetryLast is the longest the end step's retry list waits before it tries a held end again,
+// and so reads its undecoded heads again.
+const endRetryLast = time.Minute
+
+// An end (b) that ended the record while a head's authority read was held stays on the retry list;
+// once a read answers, a head whose parts name the end's binding is retired within a minute of that
+// read, and one whose parts name another binding is left as it was.
+func TestTheOwnerCheckReadsEachContextsAuthorityAfterTheOwnersEndBOnceItsReadAnswers(t *testing.T) {
+	t.Parallel()
+	w := startMarksWorld(t, fanouttest.Options{})
+	named, other := w.sessionIn(t, "ses_end_b_named", 0), w.sessionIn(t, "ses_end_b_other", 0)
+	registered := map[string]*fanouttest.HeadContext{}
+	for _, sid := range []string{named, other} {
+		registered[sid] = w.owned(t, sid, ctxN(2), 1)
+		w.plantStanding(t, sid, 1)
+	}
+	p, proxy := w.startVia(t, w.marksConfig("fanout-a", marksOn()), nil)
+	awaitGate(t, p)
+	type undecoded struct {
+		key     protocol.ContextKey
+		reads   *testnats.RecordedAnswers
+		release func()
+	}
+	heads := map[string]undecoded{}
+	for sid, binding := range map[string]uint64{named: 1, other: 2} {
+		w.awaitRegistered(t, registered[sid])
+		auth := ownerCheckAuthority(t, nativeaccounts.RigOwner, binding)
+		reads := partReads(t, proxy, sid, auth)
+		key, release := fanouttest.UndecodedAuthorityHead(t, w.ops, proxy, sid, fanouttest.Unanswered, auth)
+		t.Cleanup(release)
+		heads[sid] = undecoded{key: key, reads: reads, release: release}
+	}
+	for _, sid := range []string{named, other} {
+		w.putOwnerEnd(t, sid, native.MarkEndCaseB, 1, 1)
+	}
+	for _, sid := range []string{named, other} {
+		if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseB, 1) {
+			t.Errorf("while the head stays undecoded the end (b) of %s is answered %+v, want ended (b) at N 1", sid, answer)
+		}
+		w.awaitEnded(t, sid, native.MarkEndCaseB, 1)
+		got := testwait.Until(t, "the registered context's retirement request", func() (map[string][]uint64, bool) {
+			got := w.retirementsOf(t, sid)
+			return got, len(got[registered[sid].Ctx]) > 0
+		})
+		if len(got[heads[sid].key.Context]) > 0 {
+			t.Errorf("while its read is held, the end (b) of %s requested the undecoded context's retirement %v, want it left as it was", sid, got)
+		}
+	}
+
+	before := map[string]int{}
+	for sid, h := range heads {
+		before[sid] = len(h.reads.Answers())
+		h.release()
+	}
+	released := time.Now()
+	retiredWithinAMinuteOfARead(t, w, named, heads[named].key.Context, heads[named].reads, before[named], released)
+	h := heads[other]
+	if !testwait.Holds(endRetryLast+10*time.Second, 100*time.Millisecond, func() bool { return len(h.reads.Answers()) == before[other] }) {
+		testwait.Pause(time.Second)
+	}
+	if got := w.retirementsOf(t, other); len(got[h.key.Context]) > 0 {
+		t.Errorf("after a read that names another binding, the end (b) of %s requested the undecoded context's retirement %v, want it left as it was", other, got)
+	}
+}
+
+// partReads records the answer to each read of the first authority part of sid's context of auth at
+// envoy_context_records' leader that crosses proxy from now on, as the owner check and the end step
+// read it.
+func partReads(t *testing.T, proxy *testnats.Proxy, sid string, auth native.ContextAuthority) *testnats.RecordedAnswers {
+	t.Helper()
+	ctx, err := native.ContextID(sid, auth)
+	if err != nil {
+		t.Fatalf("the context id of %s: %v", sid, err)
+	}
+	first, err := native.ContextAuthorityKey(sid, ctx, 0)
+	if err != nil {
+		t.Fatalf("the first authority key of %s/%s: %v", sid, ctx, err)
+	}
+	return proxy.RecordAnswers("$JS.API.STREAM.MSG.GET."+store.ContextRecordsStream, `"last_by_subj":"$KV.`+native.ContextRecordsBucket+`.`+first+`"`)
+}
+
+// retiredWithinAMinuteOfARead waits for partition 0's retirement request of sid's context ctx and
+// requires it within a minute of the latest answer before it to a read of reads past the first n,
+// the reads answered once ctx's held read was released at released. Fan-out reads again only on the
+// end step's retry list, so the wait for that read is bounded by endRetryLast.
+func retiredWithinAMinuteOfARead(t *testing.T, w *marksWorld, sid, ctx string, reads *testnats.RecordedAnswers, n int, released time.Time) {
+	t.Helper()
+	var answeredAt []time.Time
+	until := released.Add(endRetryLast + 10*time.Second + time.Minute)
+	for ; ; time.Sleep(100 * time.Millisecond) {
+		retired := len(w.retirementsOf(t, sid)[ctx]) > 0
+		now := time.Now()
+		for got := len(reads.Answers()); n < got; n++ {
+			answeredAt = append(answeredAt, now)
+		}
+		switch {
+		case retired && len(answeredAt) == 0:
+			t.Fatalf("partition 0 requested the retirement of %s/%s with no read of its parts answered since its read was released", sid, ctx)
+		case retired:
+			if read := answeredAt[len(answeredAt)-1]; now.Sub(read) > time.Minute {
+				t.Fatalf("partition 0 requested the retirement of %s/%s %s after the read that named the end's binding, want within a minute", sid, ctx, now.Sub(read))
+			}
+			return
+		case now.After(until):
+			t.Fatalf("partition 0 requested no retirement of %s/%s within %s of its read's release; %d reads of its parts answered since", sid, ctx, until.Sub(released), len(answeredAt))
+		}
+	}
+}
