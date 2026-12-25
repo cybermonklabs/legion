@@ -105,7 +105,7 @@ func TestTheFanoutMarkRowsCountTheirTerms(t *testing.T) {
 				if !ok {
 					continue
 				}
-				key := storedBytes("$KV."+topology.FanoutStateBucket+"."+longest.Replace(row.Form), stateBatchHeader, row.MaxBytes)
+				key := storedBytes("$KV."+topology.FanoutStateBucket+"."+longest.Replace(row.Form), longestStateBatchHeader, row.MaxBytes)
 				for _, term := range termsOf(row) {
 					if term == purge {
 						continue

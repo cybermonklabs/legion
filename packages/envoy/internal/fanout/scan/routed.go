@@ -213,9 +213,12 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 // acts on what the core owes by kind (dispatchAbsence): it requests the retirement of each context
 // absent for protocol.AbsenceLimit, naming the revision of the head the core applied for it
 // (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits one while
-// the head key still holds that revision. A request the owner could not store, a full stream's
-// refusal among the causes, is requested again at a later check while it is still owed, and so is
-// an absence request of a session whose view is pending (SetPending), at each check until one after
+// the head key still holds that revision. The owner's retirement requests whose answer did not
+// come, and those stored whose retirement has not landed, it resolves at most hourly
+// (store.Owner.ResolveRetirements), and requests again each the resolution answers. A request the
+// owner could not store, a full stream's refusal among the causes, is requested again at the next
+// check. Each is requested again only while the core still owes it (dispatchAbsence), and an
+// absence request of a session whose view is pending (SetPending) at each check until one after
 // EndPending. The core's state holds from then on each presence the reader took, which the next
 // checkpoint names (Partition.presenceAt).
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
@@ -230,5 +233,12 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	}
 	p.presenceAt = p.presence.Applied()
 	p.readAges(ctx)
-	return p.dispatchAbsence(ctx, owed)
+	again, err := p.owner.ResolveRetirements(ctx, now)
+	if err != nil {
+		if stop := p.stopped(ctx); stop != nil {
+			return stop
+		}
+		p.log.Warn("the owner could not resolve its kept retirement requests; it resolves them again at its next check", "error", err)
+	}
+	return p.dispatchAbsence(ctx, owed, again)
 }

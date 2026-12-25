@@ -4,7 +4,7 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 
 --- a/packages/envoy/internal/fanout/scan/marks_absence.go
 +++ b/packages/envoy/internal/fanout/scan/marks_absence.go
-@@ -52,10 +52,7 @@
+@@ -56,10 +56,7 @@
  			if i < len(queued) && !p.core.AbsenceRetirementOwed(key, w.Revision) {
  				continue
  			}

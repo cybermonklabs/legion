@@ -136,6 +136,70 @@ func (a *absenceWorld) advance(d, step time.Duration) {
 	}
 }
 
+// sentRequest is a retirement request the owner stored: the revision it names and the time, on the
+// owner's clock, of the check of absence that sent it.
+type sentRequest struct {
+	revision uint64
+	at       time.Time
+}
+
+// requestLog is the retirement requests of an absence world's session that its owner stored while
+// the test moved the clock through step, by context id.
+type requestLog struct {
+	a    *absenceWorld
+	read int
+	of   map[string][]sentRequest
+}
+
+// trackRequests starts a log of the retirement requests a's owner stores from now on.
+func (a *absenceWorld) trackRequests(t *testing.T) *requestLog {
+	t.Helper()
+	return &requestLog{a: a, read: len(a.messagesOn(t, bus.Stream, native.RetirementRequestSubject(0))), of: map[string][]sentRequest{}}
+}
+
+// step moves the owner's clock by d and waits until the owner has committed its check of absence
+// at the new time, which it commits only after the check has sent its retirement requests: while
+// the session shows no presence, that check counts d more of the absence of a's first context. Each
+// request stored since the step before is logged as sent at the new time.
+func (l *requestLog) step(t *testing.T, d time.Duration) {
+	t.Helper()
+	a := l.a
+	before := a.committedAbsence(t, a.ctxs[0].Ctx)
+	a.fake.Advance(d)
+	at := a.fake.Now()
+	testwait.Until(t, "the owner's commit of its check of absence at "+at.String(), func() (time.Duration, bool) {
+		absence := a.committedAbsence(t, a.ctxs[0].Ctx)
+		return absence, absence >= before+d
+	})
+	msgs := a.messagesOn(t, bus.Stream, native.RetirementRequestSubject(0))
+	for _, msg := range msgs[l.read:] {
+		r, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](msg.Data)
+		if err != nil {
+			t.Fatalf("decode the retirement request at %d: %v", msg.Sequence, err)
+		}
+		if r.SessionID == a.sid {
+			l.of[r.ContextID] = append(l.of[r.ContextID], sentRequest{revision: r.Revision, at: at})
+		}
+	}
+	l.read = len(msgs)
+}
+
+// committedAbsence is the absence that the state of a's context ctx committed in envoy_fanout
+// holds, read at the leader.
+func (a *absenceWorld) committedAbsence(t *testing.T, ctx string) time.Duration {
+	t.Helper()
+	stream, key := "KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+store.ContextPrefix(0)+a.sid+"."+ctx
+	msg, err := a.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
+	if err != nil {
+		t.Fatalf("read the committed state of %s/%s at the leader: %v", a.sid, ctx, err)
+	}
+	state, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](msg.Data)
+	if err != nil {
+		t.Fatalf("decode the committed state of %s/%s: %v", a.sid, ctx, err)
+	}
+	return time.Duration(state.AbsenceMs) * time.Millisecond
+}
+
 // partReads records the reads of the authority parts of a's context i at envoy_context_records'
 // leader from now on.
 func (a *absenceWorld) partReads(t *testing.T, i int) *testnats.RecordedAnswers {
@@ -149,11 +213,13 @@ func (a *absenceWorld) partReads(t *testing.T, i int) *testnats.RecordedAnswers 
 
 // Beside a newer standing mark, the absence check releases a context only after reading its
 // authority at the leader: a context whose binding a retained prior_ends entry shows ended (b) is
-// read, released, and retired by one request naming its current head revision once the bound has
-// passed since the later of the end's application and its last presence, and none before, so a
-// later presence restarts the clock; a context whose read fails, and contexts of the standing
-// binding, of generation 0 and of a lower binding with no matching retained end (b), stay held past
-// three bounds.
+// read, released, and its retirement requested, each request naming its current head revision: the
+// first once the bound has passed since the later of the end's application and its last presence,
+// and none before, so a later presence restarts the clock, and each later one, which the owner
+// publishes again while the retirement does not land (store.Owner.ResolveRetirements), at least an
+// hour after the one before on the owner's clock; a context whose read fails, and contexts of the
+// standing binding, of generation 0 and of a lower binding with no matching retained end (b), stay
+// held past three bounds.
 func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContext(t *testing.T) {
 	t.Parallel()
 	const late = 48 * time.Hour
@@ -172,16 +238,26 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContext(t *testing
 		if got := a.retirementsOf(t, a.sid); len(got) != 0 {
 			t.Fatalf("before the bound has passed since the end's application the owner requested %v, want none", got)
 		}
-		a.advance(late, 12*time.Hour)
-		got := testwait.Until(t, "the released context's retirement request", func() (map[string][]uint64, bool) {
-			a.advance(time.Hour, time.Hour)
-			got := a.retirementsOf(t, a.sid)
-			return got, len(got[a.ctxs[0].Ctx]) > 0
-		})
-		if revs, want := got[a.ctxs[0].Ctx], a.headRevision(t, a.sid, a.ctxs[0].Ctx); len(revs) != 1 || revs[0] != want {
-			t.Errorf("the released context's requests name the revisions %v, want one naming %d", revs, want)
+		sent := a.trackRequests(t)
+		for moved := time.Duration(0); moved < late; moved += 12 * time.Hour {
+			sent.step(t, 12*time.Hour)
 		}
-		if revs := got[a.ctxs[1].Ctx]; len(revs) != 0 {
+		testwait.Until(t, "the released context's retirement request", func() (int, bool) {
+			sent.step(t, time.Hour)
+			n := len(sent.of[a.ctxs[0].Ctx])
+			return n, n > 0
+		})
+		want := a.headRevision(t, a.sid, a.ctxs[0].Ctx)
+		requests := sent.of[a.ctxs[0].Ctx]
+		for i, r := range requests {
+			if r.revision != want {
+				t.Errorf("the released context's request sent at %v names revision %d, want %d", r.at, r.revision, want)
+			}
+			if i > 0 && r.at.Sub(requests[i-1].at) < store.RetirementResolveEvery {
+				t.Errorf("the released context's requests were sent at %v and %v on the owner's clock, want them at least %v apart", requests[i-1].at, r.at, store.RetirementResolveEvery)
+			}
+		}
+		if revs := sent.of[a.ctxs[1].Ctx]; len(revs) != 0 {
 			t.Errorf("the standing binding's context was requested at %v, want it held", revs)
 		}
 	})

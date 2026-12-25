@@ -1,16 +1,20 @@
 package topology_test
 
 import (
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -51,13 +55,18 @@ func TestFanoutFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 }
 
 // envoy_fanout is a three-copy bucket on file storage keeping one version of each key with no age
-// limit, taking atomic batch publishes and per-message TTLs, whose largest value is the largest
+// limit, taking atomic batch publishes and per-message TTLs, whose value limit is the largest
 // encoded maximum of the records it stores, the owner, the checkpoint, the nonce and the authority
-// state; the context state is held and stores nothing. It is made as nats.go makes such a bucket,
-// with per-message TTLs allowed.
+// state, plus the header block FanoutStateBatchHeader states with the commit, which a batch of
+// authority states can end on, as native.EncodeHeaderBlock encodes its lines, under the router
+// slot's owner key, the longest slot token while listenerwire.FanoutMaxPartitions keeps every
+// partition number shorter than it; the context state is held and stores nothing. It is made as
+// nats.go makes such a bucket, with per-message TTLs allowed.
 func TestFanoutStateFixedSettingsContract(t *testing.T) {
 	t.Parallel()
-	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes, listenerwire.FanoutNonceMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes)
+	routerOwnerKey := "$KV." + topology.FanoutStateBucket + ".owner." + listenerwire.PartitionToken(listenerwire.RouterSlot)
+	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes, listenerwire.FanoutNonceMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes) +
+		headerBlockLen(t, stateBatchHeader(t, true, map[string]string{jetstream.ExpectedLastSubjSeqSubjHeader: routerOwnerKey}))
 	store := topology.FanoutStateFixedSettings()
 	bucket := nats.KeyValueConfig{Bucket: "envoy_fanout", History: 1, MaxValueSize: int32(largest), Storage: nats.FileStorage, Replicas: 3}
 	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) || len(store.Consumers) != 0 || !store.AllowAtomic || !store.AllowMsgTTL {
@@ -131,15 +140,17 @@ func TestFanoutBucketValuesFitTheServersMaxPayload(t *testing.T) {
 }
 
 // The liveness bucket is a three-copy bucket on file storage keeping one version of each key for
-// seven seconds after its last write, whose largest value is the liveness record's encoded maximum.
+// seven seconds after its last write, whose value limit is the liveness record's encoded maximum
+// plus the header block of the compare-and-set that writes it at a revision of 20 digits.
 func TestFanoutLivenessFixedSettingsContract(t *testing.T) {
 	t.Parallel()
+	largest := listenerwire.FanoutLivenessMaxBytes + headerBlockLen(t, compareAndSetHeader(math.MaxUint64))
 	store := topology.FanoutLivenessFixedSettings()
 	bucket := nats.KeyValueConfig{
 		Bucket:       "envoy_fanout_liveness",
 		History:      1,
 		TTL:          7 * time.Second,
-		MaxValueSize: listenerwire.FanoutLivenessMaxBytes,
+		MaxValueSize: int32(largest),
 		Storage:      nats.FileStorage,
 		Replicas:     3,
 	}
@@ -147,7 +158,57 @@ func TestFanoutLivenessFixedSettingsContract(t *testing.T) {
 		t.Fatalf("the liveness bucket's fixed settings are %+v with consumers %+v and atomic publishes %t, want %+v, none and false",
 			store.Bucket, store.Consumers, store.AllowAtomic, bucket)
 	}
-	if got := store.Config(); got.MaxAge != 7*time.Second || got.Duplicates != 7*time.Second || got.MaxMsgSize != listenerwire.FanoutLivenessMaxBytes {
-		t.Fatalf("the liveness bucket's stream is %+v, want an age and a duplicate window of 7s and values of at most %d bytes", got, listenerwire.FanoutLivenessMaxBytes)
+	if got := store.Config(); got.MaxAge != 7*time.Second || got.Duplicates != 7*time.Second || got.MaxMsgSize != int32(largest) {
+		t.Fatalf("the liveness bucket's stream is %+v, want an age and a duplicate window of 7s and messages of at most %d bytes", got, largest)
 	}
+}
+
+func stateBatchHeader(t *testing.T, commit bool, chosen map[string]string) native.Headers {
+	t.Helper()
+	var headers native.Headers
+	used := 0
+	for _, line := range topology.FanoutStateBatchHeader(topology.FanoutStateBucket, commit) {
+		name, longest, ok := strings.Cut(line, ": ")
+		if !ok {
+			t.Fatalf("FanoutStateBatchHeader's line %q holds no name and value", line)
+		}
+		value, set := chosen[name]
+		switch {
+		case !set:
+			value = longest
+		case len(value) > len(longest):
+			t.Fatalf("the write's %s is %q, past FanoutStateBatchHeader's longest, %q", name, value, longest)
+		default:
+			used++
+		}
+		headers = append(headers, native.HeaderField{Name: name, Value: value})
+	}
+	if used != len(chosen) {
+		t.Fatalf("the write chooses %v, %d of which name no line of FanoutStateBatchHeader", chosen, len(chosen)-used)
+	}
+	return headers
+}
+
+func headerValue(t *testing.T, headers native.Headers, name string) string {
+	t.Helper()
+	for _, field := range headers {
+		if field.Name == name {
+			return field.Value
+		}
+	}
+	t.Fatalf("the header %v holds no %s", headers, name)
+	return ""
+}
+
+func compareAndSetHeader(revision uint64) native.Headers {
+	return native.Headers{{Name: jetstream.ExpectedLastSubjSeqHeader, Value: strconv.FormatUint(revision, 10)}}
+}
+
+func headerBlockLen(t *testing.T, headers native.Headers) int {
+	t.Helper()
+	block, err := native.EncodeHeaderBlock(headers)
+	if err != nil {
+		t.Fatalf("encode the header block %v: %v", headers, err)
+	}
+	return len(block)
 }

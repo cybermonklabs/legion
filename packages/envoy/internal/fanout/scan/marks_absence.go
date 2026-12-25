@@ -16,13 +16,17 @@ import (
 // the marked-wake dispatch.
 
 // dispatchAbsence acts on owed, the writes the core's tick owed, with the retirement requests the
-// owner could not store before. A request of origin absence goes only while the core holds its
-// context registered at its revision, and a queued one only while the core still owes it
-// (protocol.Partition.AbsenceRetirementOwed): one no longer owed leaves the queue, and the core
-// owes it again only if it becomes owed. A request of an end (b) or a move back needs the context's
-// current revision alone, so catch-up can retire a wire-registered head that carries a loss mark.
-func (p *Partition) dispatchAbsence(ctx context.Context, owed []protocol.Write) error {
-	queued := p.retirements
+// owner could not store before and again, those its resolution answers to be sent again
+// (store.Owner.ResolveRetirements), which carry no origin and are weighed as absence requests. A
+// request of origin absence goes only while the core still owes it
+// (protocol.Partition.RetirementOwed: its context registered at its revision, and no presence of
+// its session since), and one sent again, queued or answered, only while the session's mark view
+// owes it too (protocol.Partition.AbsenceRetirementOwed): one no longer owed is dropped, and the
+// core owes it again only if it becomes owed. A request of an end (b) or a move back needs the
+// context's current revision alone, so catch-up can retire a wire-registered head that carries a
+// loss mark.
+func (p *Partition) dispatchAbsence(ctx context.Context, owed, again []protocol.Write) error {
+	queued := append(p.retirements, again...)
 	p.retirements = nil
 	var fresh []protocol.Write
 	for _, w := range owed {
@@ -46,7 +50,7 @@ func (p *Partition) dispatchAbsence(ctx context.Context, owed []protocol.Write) 
 				continue
 			}
 		default:
-			if !ok || st.Status != listenerwire.FanoutContextStatusRegistered || st.Revision != w.Revision {
+			if !p.core.RetirementOwed(w.Session, w.Context, w.Revision) {
 				continue
 			}
 			if i < len(queued) && !p.core.AbsenceRetirementOwed(key, w.Revision) {
