@@ -1,0 +1,116 @@
+import { stepCharacters } from "@legion/contracts/text-cut";
+import { useCallback, useMemo } from "react";
+import type { Query } from "../../api/paths";
+import {
+  addressPath,
+  choiceParam,
+  flagParam,
+  repeatedParam,
+  textParam,
+  useAddressNavigate,
+  useAddressParams,
+  usePageAddress,
+} from "../../lib/page-address";
+import { isIssueStatus } from "../project/board-model";
+
+const VIEW = choiceParam(["all", "triage", "pinned"] as const, "all");
+const REPEATED = repeatedParam();
+const TEXT = textParam();
+const ROOTS = flagParam();
+const FILTERS = ["project", "status", "priority", "label"] as const;
+const SEARCH_LIMIT = 200;
+
+export const issuePriorityFilters: readonly string[] = ["0", "1", "2", "3", "none"];
+
+export interface IssuesAcrossParams {
+  readonly view: "all" | "triage" | "pinned";
+  readonly project: readonly string[];
+  readonly status: readonly string[];
+  readonly priority: readonly string[];
+  readonly label: readonly string[];
+  readonly q: string;
+  readonly roots: boolean;
+  readonly parent: string;
+}
+
+function distinctValues(values: readonly string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort();
+}
+
+export function readIssuesAcrossAddress(params: URLSearchParams): IssuesAcrossParams {
+  const view = VIEW.read(params, "view");
+  const roots = ROOTS.read(params, "roots");
+  const q = TEXT.read(params, "q");
+  return {
+    view,
+    project: distinctValues(REPEATED.read(params, "project")),
+    status:
+      view === "triage"
+        ? []
+        : distinctValues(REPEATED.read(params, "status")).filter(isIssueStatus),
+    priority: distinctValues(REPEATED.read(params, "priority")).filter((value) =>
+      issuePriorityFilters.includes(value)
+    ),
+    label: distinctValues(REPEATED.read(params, "label")),
+    q: q.slice(0, stepCharacters(q, 0, SEARCH_LIMIT)),
+    roots,
+    parent: roots ? "" : TEXT.read(params, "parent").trim(),
+  };
+}
+
+export function writeIssuesAcrossAddress(address: IssuesAcrossParams): URLSearchParams {
+  const result = new URLSearchParams();
+  VIEW.write(result, "view", address.view);
+  for (const field of FILTERS) {
+    if (field === "status" && address.view === "triage") continue;
+    REPEATED.write(result, field, distinctValues(address[field]));
+  }
+  TEXT.write(result, "q", address.q.slice(0, stepCharacters(address.q, 0, SEARCH_LIMIT)));
+  ROOTS.write(result, "roots", address.roots);
+  if (!address.roots) TEXT.write(result, "parent", address.parent.trim());
+  return result;
+}
+
+export function changeIssuesAcrossAddress(
+  current: IssuesAcrossParams,
+  patch: Partial<IssuesAcrossParams>
+): IssuesAcrossParams {
+  const next = { ...current, ...patch };
+  if (patch.roots) next.parent = "";
+  else if (patch.parent?.trim()) next.roots = false;
+  return readIssuesAcrossAddress(writeIssuesAcrossAddress(next));
+}
+
+export function acrossParams(address: IssuesAcrossParams): Query<"/api/v2/issues", "get"> {
+  const statuses = address.view === "triage" ? ["triage"] : address.status;
+  const query: Query<"/api/v2/issues", "get"> = {
+    ...(statuses.length === 0 ? { open: true } : { status: [...statuses] }),
+    sort: "rank",
+  };
+  for (const field of ["project", "priority", "label"] as const) {
+    if (address[field].length > 0) query[field] = [...address[field]];
+  }
+  if (address.view === "pinned") query.pinned = true;
+  const q = address.q.trim();
+  if (q) query.q = q;
+  if (address.roots) query.roots = true;
+  else if (address.parent) query.parent = address.parent;
+  return query;
+}
+
+export function useIssuesAcrossAddress() {
+  const params = useAddressParams();
+  const { hash, pathname } = usePageAddress();
+  const navigate = useAddressNavigate();
+  const address = useMemo(() => readIssuesAcrossAddress(params), [params]);
+  const change = useCallback(
+    (patch: Partial<IssuesAcrossParams>, replace = false) => {
+      const next = writeIssuesAcrossAddress(changeIssuesAcrossAddress(address, patch));
+      if (next.toString() !== params.toString()) {
+        navigate(addressPath(pathname, next, hash), { replace });
+      }
+    },
+    [address, hash, navigate, params, pathname]
+  );
+  return [address, change] as const;
+}
