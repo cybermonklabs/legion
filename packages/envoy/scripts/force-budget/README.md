@@ -57,6 +57,34 @@ Which rule each case reaches, as the architect ruled:
 
 `pair.sh` judges each run against these expectations: a head run whose gap is at most 100 ms must fail at (c); a freeze head run with a longer gap must fail at (a); and no run may fail at (b). A freeze lasts at most 2.5 s, under nats-server's 4 s minimum election timeout less its 1 s heartbeat. Each run counts the vote requests from the freeze to the released write's check.
 
+## Measured at 577da3c2, the kit's round
+
+Run `20261225T055804Z-e3b150f2f702-82dd` (kit `e3b150f2`, this kit's scripts before this section was added), node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-54lh`, with the arms, trees and patches above. The runner read the Job as Complete and exited 0. Every run came out as stated above. B was 9.876-9.894 s, and no run counted a vote request between the freeze and the check.
+
+| Form | L | Send deadline after the release | Check after the release | Head | R3 |
+|---|---|---|---|---|---|
+| write-time, 1 s, nothing held | 8.888-8.893 s | 1.000 s | W = 0.844, 0.900 and 1.363 ms | 3/3 pass, "a value lost" | not run |
+| `freeze:500ms` | 9.378-9.391 s | 499.5-500.0 ms | head 2.101-2.103 s, `check.At` 11.502-11.503 s after the start; R3 1.603-1.605 s | 3/3 fail at (a), `lastseqfault.go:330` | 3/3 fail at the judge's assertion, `:57` |
+| `freeze:20ms` | 9.867-9.874 s | 19.9-20.0 ms | R3 1.122-1.123 s | 3/3 fail at (c), `lastseqfault.go:321` | 3/3 fail at the judge's assertion, `:57` |
+| `checkhold:20ms` | 9.856-9.874 s | 20.0 ms | R3 0.60-3.99 ms, held to 1.121-1.122 s | 3/3 fail at (c), `lastseqfault.go:321` | 3/3 pass, "a value lost" |
+
+A head run that fails at (c) ends at the release. The forcing's figures for its check and thaw then come from the test's cleanup, which thaws the routes and cancels the writer, so the table leaves them out.
+
+The control at 577da3c2 (`20261225T055805Z-e3b150f2f702-e7dd`, node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-fs9c`) failed 3/3 at (c), `lastseqfault.go:321`; the held write was released 12.011-12.016 s after the write's start. Its pod succeeded and the runner read the Job as Complete (`LEGION_REMOTE_TEST_EXIT=0`), then could not store the run record (no gcloud access token) and exited 70.
+
+## Measured at bd984199
+
+Run `20261225T051815Z-01fcc3b5173c-1b75` (kit `01fcc3b5`), node `gke-theorem-us-centr-nap-e2-highcpu-8-31a4a50b-jvdv`. The arms were `fc686e0f` (R3), `9388fe7b` (head + forcing) and `ffcc25ea` (R3 + forcing), with `forcing.patch` sha256 `0ca501d4…` and `r3.patch` `9ad3f7de…`. There (a) still required that the answer came past the give-up, and read the check's moment from `check.At`. Every run came out as stated above. B was 9.883-9.894 s, and no run counted a vote request between the freeze and the check.
+
+| Form | L | Send deadline after the release | Check after the release | Head | R3 |
+|---|---|---|---|---|---|
+| write-time, 1 s, nothing held | 8.892-8.893 s | 1.000 s | W = 0.651, 0.538 and 0.664 ms | 3/3 pass, "a value lost" | not run |
+| `freeze:500ms` | 9.390-9.394 s | 500.0 ms | head 2.102-2.103 s, `check.At` 11.502-11.503 s after the start; R3 1.601-1.602 s | 3/3 fail at (a), `lastseqfault.go:314` | 3/3 fail at the judge's assertion, `:57` |
+| `freeze:20ms` | 9.863-9.873 s | 19.9-20.0 ms | R3 1.122 s | 3/3 fail at (c), `lastseqfault.go:331` | 3/3 fail at the judge's assertion, `:57` |
+| `checkhold:20ms` | 9.872-9.873 s | 20.0 ms | R3 0.77-1.07 ms, held to 1.120-1.121 s | 3/3 fail at (c), `lastseqfault.go:331` | 3/3 pass, "a value lost" |
+
+The control at bd984199 (`20261225T051815Z-01fcc3b5173c-9a87`, node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-6mxr`) failed 3/3 at (c), `lastseqfault.go:331`; the held write was released 12.011-12.015 s after the write's start. Both pods succeeded and both logs are whole. The pair's runner read the Job as Complete (`LEGION_REMOTE_TEST_EXIT=0`), then could not store the run record (no gcloud access token) and exited 70. The control's runner could not read the Job's end from the manager and exited 70.
+
 ## Measured at f994227a
 
 Run `20261225T044849Z-dc36c4284429-58e2` (kit `dc36c428`), node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-54lh`. The arms were `74a28589` (R3), `de58d00b` (head + forcing) and `927c4885` (R3 + forcing), with `forcing.patch` sha256 `3bece95a…` and `r3.patch` `8edcb67f…`. (a) there still read the check's moment as `time.Now()` after `Hooks.Await`. The pod succeeded and its log ends "the pair holds"; the runner then could not read the Job's end from the manager and exited 70. Every run came out as stated above. B was 9.846-9.885 s, and no run counted a vote request between the freeze and the check.
