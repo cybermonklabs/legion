@@ -68,15 +68,10 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 		if !finished {
 			return
 		}
-		lingering := fixedNow.Add(time.Hour)
 		before := tableWrites(ctx, t, tx)
 		for i := range seededFinished {
 			root := finishedKey(i, 0)
-			done := record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"}
-			if i%4 == 0 {
-				done.LingerUntil = &lingering
-			}
-			put(done)
+			put(record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"})
 			for c := 1; c <= finishedChildren; c++ {
 				put(record.Issue{Key: finishedKey(i, c), Tree: root, Parent: record.ParentOf(root), Phase: phase.Done, Status: "done"})
 			}

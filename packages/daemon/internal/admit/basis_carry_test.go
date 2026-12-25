@@ -51,7 +51,6 @@ func carriedOnBasis() record.DesignGate {
 
 func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, pgx.Tx, *record.Postgres) error, gates ...record.DesignGate) {
 	t.Helper()
-	until := fixedNow.Add(-time.Hour)
 	parent := carryRoot
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
@@ -74,7 +73,7 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 		}
 		for _, put := range puts {
 			if put != nil {
-				t.Fatalf("seed the lingering tree: %v", put)
+				t.Fatalf("seed the left tree: %v", put)
 			}
 		}
 	})

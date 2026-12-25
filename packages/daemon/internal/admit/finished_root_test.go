@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -27,42 +26,39 @@ import (
 )
 
 const (
-	finishedRoot = "LEGION-1"
-	planning     = "LEGION-2"
-	heldTesting  = "LEGION-3"
-	inRetro      = "LEGION-4"
-	awaiting     = "LEGION-5"
-	inAccepting  = "LEGION-6"
-	finished     = "LEGION-7"
-	parked       = "LEGION-8"
-	unstarted    = "LEGION-9"
-	lingerOfRoot = uint64(1)
+	finishedRoot           = "LEGION-1"
+	planning               = "LEGION-2"
+	heldTesting            = "LEGION-3"
+	inRetro                = "LEGION-4"
+	awaiting               = "LEGION-5"
+	inAccepting            = "LEGION-6"
+	finished               = "LEGION-7"
+	parked                 = "LEGION-8"
+	unstarted              = "LEGION-9"
+	finishedRootGeneration = uint64(1)
 )
 
-func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T) {
+func TestAFinishedRootsTreeClosesWithoutHandingOverItsUnfinishedChildren(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
-	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
-	if got := handOvers(t, pool); len(got) != 0 {
-		t.Fatalf("hand-overs while the tree lingers = %v, want none: the root can still come back", got)
+	closeFinishingTree(t, pool, admission, engine)
+	if due := treeCloseDueAt(t, pool, finishedRoot); len(due) != 1 || !due[0].Equal(fixedNow) {
+		t.Fatalf("tree_close_due rows of %s after its done = %v, want one due now at %s", finishedRoot, due, fixedNow)
 	}
 
-	expireLinger(t, pool, admission, engine)
-	if got, want := handOvers(t, pool), []string{planning, heldTesting, inRetro, awaiting, inAccepting, unstarted}; !slices.Equal(got, want) {
-		t.Fatalf("hand-overs once the linger ended = %v, want %v", got, want)
+	closeTreeOfRoot(t, pool, admission, engine)
+	if got := superviseOps(t, pool, finishedRoot, "tree_close"); got == 0 {
+		t.Fatalf("tree_close rows of %s after its tree's close = 0, want the tree closed", finishedRoot)
+	}
+	if got := handOvers(t, pool); len(got) != 0 {
+		t.Fatalf("hand-overs once the tree closed = %v, want none: no child is handed over", got)
 	}
 	if got := messagedChildren(t, pool); len(got) != 0 {
-		t.Fatalf("children told a person finishes them = %v, want none: every phase carries over", got)
+		t.Fatalf("children told a person finishes them = %v, want none", got)
 	}
-
-	apply(t, pool, admission, "planning-handed-over", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: planning, Parent: finishedRoot, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
-	got := issue(t, pool, planning)
-	if got.Tree != planning || got.Phase != phase.Planning || got.Generation != 2 || got.Status != "in_progress" || architectStarts(t, pool, planning) != 1 {
-		t.Fatalf("the handed-over child = %#v with %d architect starts, want its own planning root, generation 2, with its architect started once", got, architectStarts(t, pool, planning))
-	}
-	for _, key := range []string{heldTesting, inRetro, awaiting, inAccepting, finished, parked, unstarted} {
+	for _, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting, finished, parked, unstarted} {
 		if got := issue(t, pool, key); got.Tree != finishedRoot || got.Generation != 1 {
-			t.Fatalf("%s = %#v, want it left in %s's tree until its own hand-over event", key, got, finishedRoot)
+			t.Fatalf("%s = %#v, want it kept in %s's tree at generation 1: a child keeps its own plan and work", key, got, finishedRoot)
 		}
 	}
 }
@@ -74,7 +70,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 		t.Fatalf("merge %s = %+v, %v", finishedRoot, result.Refusal, err)
 	}
 	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying || got.TreeLeft() {
-		t.Fatalf("the merged root = %#v, want it in verifying, not lingering", got)
+		t.Fatalf("the merged root = %#v, want it in verifying, its tree in the workflow", got)
 	}
 	for _, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting} {
 		if got := issue(t, pool, key); got.Generation != 1 || got.Tree != finishedRoot {
@@ -118,13 +114,13 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 	}
 	settleOwedPasses(t, pool, admission)
 	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.TreeLeft() {
-		t.Fatalf("the root at the read after its last child left = %#v, want it done and lingering", got)
+		t.Fatalf("the root at the read after its last child left = %#v, want it done, its tree left", got)
 	}
 	assertSlots(t, pool, nil)
 
-	expireLinger(t, pool, admission, engine)
+	closeTreeOfRoot(t, pool, admission, engine)
 	if got := handOvers(t, pool); len(got) != 0 {
-		t.Fatalf("hand-overs once the linger ended = %v, want none: every member was parked before the close", got)
+		t.Fatalf("hand-overs once the tree closed = %v, want none", got)
 	}
 }
 
@@ -150,9 +146,8 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child, artifact = "LEGION-208", "LEGION-209", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-			until := fixedNow.Add(-time.Hour)
 			parent := root
 			var reviewedClaim claim.Token
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -307,13 +302,13 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 			records := record.NewStore()
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+				Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
 			const head = "1111111111111111111111111111111111111111"
 			const otherHead = "2222222222222222222222222222222222222222"
 			const role claim.Role = "critic"
 			ownerA, ownerB := agentToken(t, child, "p"), agentToken(t, child, "q")
-			until, parent := fixedNow.Add(-time.Hour), root
+			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "carried-plan",
 					Source: record.PlanSourceOwner, GivenBy: architectToken(t, root), GivenAt: fixedNow.Add(-time.Hour)}
@@ -478,9 +473,8 @@ func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -532,9 +526,8 @@ func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testin
 			ctx := context.Background()
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(-time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -584,9 +577,8 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(-time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -657,10 +649,9 @@ func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
 	parent := root
-	until := fixedNow.Add(-time.Hour)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		for _, put := range []error{
@@ -702,9 +693,9 @@ func TestADaemonTodoWithoutTheLabelLeavesTheHandOverFence(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
-	seedLingeringHandovers(t, pool, root, child)
+	seedLeftTreeHandovers(t, pool, root, child)
 
 	apply(t, pool, admission, "plain-echo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", DaemonActor: true}, engine)
 	if got := issue(t, pool, child); got.Tree != root || got.Generation != 1 {
@@ -723,9 +714,9 @@ func TestAnOrphanAdmittedByAPersonLeavesItsSiblingsFences(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, first, second = "LEGION-208", "LEGION-209", "LEGION-210"
-	seedLingeringHandovers(t, pool, root, first, second)
+	seedLeftTreeHandovers(t, pool, root, first, second)
 
 	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: first, Parent: root, Rank: "B", HandedOver: true}, engine)
 	if got := issue(t, pool, first); got.Tree != first {
@@ -736,9 +727,8 @@ func TestAnOrphanAdmittedByAPersonLeavesItsSiblingsFences(t *testing.T) {
 	}
 }
 
-func seedLingeringHandovers(t *testing.T, pool *pgxpool.Pool, root string, children ...string) {
+func seedLeftTreeHandovers(t *testing.T, pool *pgxpool.Pool, root string, children ...string) {
 	t.Helper()
-	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -774,7 +764,7 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "finished root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "retro child", Tree: root.Key, Parent: &parent,
@@ -852,18 +842,18 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 	}
 }
 
-func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
+func TestARootReopenedBeforeItsTreeClosedKeepsItsChildren(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	confirmNeverMerged(t, pool, finishedRoot)
 	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.TreeLeft() {
-		t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering", root)
+		t.Fatalf("the reopened root = %#v, want generation 2, its tree back in the workflow", root)
 	}
-	expireLinger(t, pool, admission, engine)
+	closeTreeOfRoot(t, pool, admission, engine)
 	if got := handOvers(t, pool); len(got) != 0 {
-		t.Fatalf("hand-overs after the reopened root's old linger ended = %v, want none", got)
+		t.Fatalf("hand-overs after the reopened root's earlier close = %v, want none", got)
 	}
 	if got := issue(t, pool, planning); got.Tree != finishedRoot || got.Phase != phase.Planning {
 		t.Fatalf("the reopened root's child = %#v, want it still in %s's tree, in planning", got, finishedRoot)
@@ -874,7 +864,7 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 	t.Helper()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedSlotted(t, pool, finishedRoot, "A")
 	parent := finishedRoot
 	child := func(key string, at phase.Phase, status string) record.Issue {
@@ -910,10 +900,11 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 	return pool, admission, engine
 }
 
-func expireLinger(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
+func closeTreeOfRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
-	if _, err := applyRankedFact(t, context.Background(), pool, "timer", "linger", intake.TreeCloseDue{Issue: finishedRoot, Generation: lingerOfRoot}, engine, admission); err != nil {
-		t.Fatalf("expire the linger: %v", err)
+	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.TreeCloseEventID(finishedRoot, finishedRootGeneration),
+		intake.TreeCloseDue{Issue: finishedRoot, Generation: finishedRootGeneration}, engine, admission); err != nil {
+		t.Fatalf("apply the close of %s's tree: %v", finishedRoot, err)
 	}
 }
 
@@ -921,14 +912,9 @@ func handOvers(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var got []string
 	for _, effect := range effects(t, pool) {
-		write, ok := effect.payload.(record.StatusWrite)
-		if !ok || write.Kind != record.HandOverStatusRow {
-			continue
+		if write, ok := effect.payload.(record.StatusWrite); ok && write.Kind == record.HandOverStatusRow {
+			got = append(got, effect.issue)
 		}
-		if write.Status != "todo" || write.HandOverTree != finishedRoot || write.HandOverLinger != lingerOfRoot {
-			t.Fatalf("hand-over of %s = %+v, want todo fenced on %s's linger %d", effect.issue, write, finishedRoot, lingerOfRoot)
-		}
-		got = append(got, effect.issue)
 	}
 	return got
 }
@@ -974,8 +960,8 @@ func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
 			ctx := context.Background()
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-			seedFinishedChildUnderLingeringRoot(t, pool, "LEGION-208", "LEGION-209")
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			seedFinishedChildUnderLeftRoot(t, pool, "LEGION-208", "LEGION-209")
 
 			tc.consume(t, pool, admission, engine)
 			got := issue(t, pool, "LEGION-209")
@@ -1004,8 +990,8 @@ func TestAFreshOrphanAdmissionDeletesTheChildsFence(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	seedFinishedChildUnderLingeringRoot(t, pool, "LEGION-208", "LEGION-209")
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	seedFinishedChildUnderLeftRoot(t, pool, "LEGION-208", "LEGION-209")
 
 	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-209", Parent: "LEGION-208", Rank: "B", HandedOver: true}, engine)
 	if got := issue(t, pool, "LEGION-209"); got.Tree != "LEGION-209" || got.Phase != phase.Admitted {
@@ -1016,9 +1002,8 @@ func TestAFreshOrphanAdmissionDeletesTheChildsFence(t *testing.T) {
 	}
 }
 
-func seedFinishedChildUnderLingeringRoot(t *testing.T, pool *pgxpool.Pool, root, child string) {
+func seedFinishedChildUnderLeftRoot(t *testing.T, pool *pgxpool.Pool, root, child string) {
 	t.Helper()
-	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()

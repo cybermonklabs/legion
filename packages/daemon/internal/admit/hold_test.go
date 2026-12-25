@@ -91,8 +91,8 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 		{
 			name: "a non-Dispatch fact",
 			replay: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				if _, err := applyRankedFact(t, context.Background(), pool, "timer", "unrelated-linger", intake.TreeCloseDue{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{}, admission); err != nil {
-					t.Fatalf("ApplyFact linger: %v", err)
+				if _, err := applyRankedFact(t, context.Background(), pool, "timer", "unrelated-tree-close-due", intake.TreeCloseDue{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{}, admission); err != nil {
+					t.Fatalf("ApplyFact the unrelated tree's close: %v", err)
 				}
 			},
 		},

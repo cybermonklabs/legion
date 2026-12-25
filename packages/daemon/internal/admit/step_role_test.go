@@ -80,7 +80,7 @@ func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 		reopenFinishingTree(t, pool, admission, engine)
 
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.TreeLeft() {
-			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
+			t.Fatalf("the reopened root = %#v, want generation 2, its tree back in the workflow: the promotion this case reads did not run", root)
 		}
 		got := issue(t, pool, atStep)
 		var runs []record.Run

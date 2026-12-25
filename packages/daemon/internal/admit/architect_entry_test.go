@@ -166,10 +166,9 @@ func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *test
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	const oldRoot, root = "LEGION-700", "LEGION-301"
-	until := fixedNow.Add(-time.Hour)
 	parent := oldRoot
 	putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: testProject, Title: "the root whose linger ends", Phase: phase.Done,
+		GitHubRepo: "acme/widgets", Project: testProject, Title: "the closed root", Phase: phase.Done,
 		Generation: 1, Status: "done"})
 	putIssue(t, pool, record.Issue{Key: root, Tree: oldRoot, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root to promote", Phase: phase.Accepting,
@@ -273,8 +272,7 @@ func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsAr
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-841", "LEGION-842"
-	until := fixedNow.Add(72 * time.Hour)
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)

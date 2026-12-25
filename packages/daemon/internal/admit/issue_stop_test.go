@@ -107,8 +107,8 @@ func TestRemovingTheLegionLabelOfARunningRootStopsItsTreeAsTheBacklogDoes(t *tes
 		rig := seedStopTree(t, nil)
 		rig.personMove(ownerRoot, status, labelled)
 		if root := issue(t, rig.pool, ownerRoot); !root.TreeLeft() || root.Phase != phase.Done {
-			t.Fatalf("%s after the person's move to %s, labelled %t, stands at %s, linger %v; want its run left and its tree lingering",
-				ownerRoot, status, labelled, root.Phase, root.LingerUntil)
+			t.Fatalf("%s after the person's move to %s, labelled %t, stands at %s; want its run left and its tree stopped",
+				ownerRoot, status, labelled, root.Phase)
 		}
 		return stopEnds(effects(t, rig.pool))
 	}
@@ -134,7 +134,7 @@ func TestAStillLabelledRunningIssueIsNotStopped(t *testing.T) {
 	}
 	for _, key := range []string{ownerRoot, ownerChild} {
 		if got := issue(t, rig.pool, key); got.Phase != phase.Implementing || got.TreeLeft() {
-			t.Fatalf("%s after the edit stands at %s, linger %v; want it still implementing", key, got.Phase, got.LingerUntil)
+			t.Fatalf("%s after the edit stands at %s; want it still implementing", key, got.Phase)
 		}
 	}
 }
@@ -196,7 +196,7 @@ func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) 
 	rig.personMove(ownerRoot, "todo", true)
 	settleOwedPasses(t, rig.pool, rig.admission)
 	if root := issue(t, rig.pool, ownerRoot); root.TreeLeft() || root.Generation != 2 {
-		t.Fatalf("%s after the person's todo stands at %s, generation %d, linger %v; want it re-admitted at generation 2", ownerRoot, root.Phase, root.Generation, root.LingerUntil)
+		t.Fatalf("%s after the person's todo stands at %s, generation %d; want it re-admitted at generation 2", ownerRoot, root.Phase, root.Generation)
 	}
 	for _, key := range []string{ownerChild, ownerGrandchild, ownerSibling, ownerNephew} {
 		if got := issue(t, rig.pool, key); got.Phase != phase.Done {
@@ -263,8 +263,8 @@ func TestARootsResumeReentersNoMemberItsStopLeft(t *testing.T) {
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
 			if root := issue(t, rig.pool, ownerRoot); root.TreeLeft() || root.Generation != 2 {
-				t.Fatalf("premise: %s after the person's todo stands at %s, generation %d, linger %v; want it re-admitted", ownerRoot, root.Phase,
-					root.Generation, root.LingerUntil)
+				t.Fatalf("premise: %s after the person's todo stands at %s, generation %d; want it re-admitted", ownerRoot, root.Phase,
+					root.Generation)
 			}
 			got := issue(t, rig.pool, ownerChild)
 			if got.Phase != phase.Done || got.Generation != before.Generation {
@@ -364,8 +364,8 @@ func TestAPersonsApprovalOfAStoppedRootsSpecResumesTheRootAndNoMember(t *testing
 		Status: "todo", Title: before.Title, Rank: before.Rank, HandedOver: true, DaemonActor: true})
 	settleOwedPasses(t, rig.pool, rig.admission)
 	if root := issue(t, rig.pool, ownerRoot); root.TreeLeft() || root.Generation != before.Generation+1 {
-		t.Fatalf("%s after the daemon's todo of the person's approval stands at %s, generation %d, linger %v; want it resumed at generation %d",
-			ownerRoot, root.Phase, root.Generation, root.LingerUntil, before.Generation+1)
+		t.Fatalf("%s after the daemon's todo of the person's approval stands at %s, generation %d; want it resumed at generation %d",
+			ownerRoot, root.Phase, root.Generation, before.Generation+1)
 	}
 	for _, key := range []string{ownerChild, ownerGrandchild, ownerSibling, ownerNephew} {
 		if got := issue(t, rig.pool, key); got.Phase != phase.Done {

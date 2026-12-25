@@ -20,7 +20,7 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 	for _, row := range []struct {
 		name    string
 		cleaned bool
-	}{{"inside the linger", false}, {"after the cleanup", true}} {
+	}{{"its runtime tree open", false}, {"after the cleanup", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -40,8 +40,8 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 				Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 			root := issue(t, pool, rmRoot)
 			if root.Phase != phase.Done || root.Status != "todo" || !root.MergeReadWaits || !root.TreeLeft() {
-				t.Fatalf("%s after its request = phase %s, status %s, merge read waits %t, lingers %t; want it at done with the status todo, "+
-					"its request waiting for its merge read under its linger: the fixture's premise", rmRoot, root.Phase, root.Status, root.MergeReadWaits, root.TreeLeft())
+				t.Fatalf("%s after its request = phase %s, status %s, merge read waits %t, left %t; want it at done with the status todo, "+
+					"its request waiting for its merge read while its tree is out of the workflow: the fixture's premise", rmRoot, root.Phase, root.Status, root.MergeReadWaits, root.TreeLeft())
 			}
 			if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, rmRoot) {
 				t.Fatalf("the waiting line while %s's request waits for its merge read = %v, want it in no line", rmRoot, line)

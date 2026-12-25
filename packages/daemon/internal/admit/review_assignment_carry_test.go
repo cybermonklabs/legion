@@ -24,9 +24,8 @@ func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+				Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(-time.Minute)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				ctx, records := context.Background(), record.NewStore()

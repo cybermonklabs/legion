@@ -5,8 +5,10 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -34,7 +36,7 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind parked record, want it held")
 	}
-	if got := issue(t, pool, "LEGION-756"); got.Phase != phase.Implementing || got.LingerUntil != nil {
+	if got := issue(t, pool, "LEGION-756"); got.Phase != phase.Implementing {
 		t.Fatalf("LEGION-756 while held = %#v, want it untouched until release", got)
 	}
 
@@ -43,22 +45,29 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	}
 
 	got := issue(t, pool, "LEGION-756")
-	if got.Phase != phase.Done || got.LingerUntil == nil {
-		t.Fatalf("released LEGION-756 = %#v, want phase done with a linger armed (the engine's own beginLinger), not just the record's status moved", got)
+	if !got.TreeStopped() {
+		t.Fatalf("released LEGION-756 = %#v, want its tree stopped at phase done (the engine's own stopTree), not just the record's status moved", got)
 	}
 	if got.Status != "backlog" {
 		t.Fatalf("released LEGION-756 status = %q, want backlog (the snapshot's own status, still recorded)", got.Status)
 	}
 	assertSlots(t, pool, nil)
-	var sawTreeCloseDue bool
-	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindTreeCloseDue {
-			sawTreeCloseDue = true
-		}
+	if due := treeCloseDueAt(t, pool, "LEGION-756"); len(due) != 0 {
+		t.Fatalf("tree_close_due rows of released LEGION-756 at backlog = %v, want none: a stopped tree has no close due", due)
 	}
-	if !sawTreeCloseDue {
-		t.Fatal("no linger_close queued for released LEGION-756, want the tree's own linger deadline armed")
+}
+
+func treeCloseDueAt(t *testing.T, pool *pgxpool.Pool, key string) []time.Time {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select next_at from outbox where issue = $1 and kind = $2 order by id`, key, string(record.OutboxKindTreeCloseDue))
+	if err != nil {
+		t.Fatalf("read the tree_close_due rows of %s: %v", key, err)
 	}
+	due, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		t.Fatalf("scan the tree_close_due rows of %s: %v", key, err)
+	}
+	return due
 }
 
 func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheConsumerIsAlreadyCaughtUp(t *testing.T) {
@@ -83,18 +92,12 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	}
 
 	got := issue(t, pool, "LEGION-757")
-	if got.Phase != phase.Done || got.LingerUntil == nil {
-		t.Fatalf("reconciled LEGION-757 = %#v, want phase done with a linger armed", got)
+	if !got.TreeLeft() || got.TreeStopped() {
+		t.Fatalf("reconciled LEGION-757 = %#v, want its tree left at phase done with the status done", got)
 	}
 	assertSlots(t, pool, nil)
-	var sawTreeCloseDue bool
-	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindTreeCloseDue {
-			sawTreeCloseDue = true
-		}
-	}
-	if !sawTreeCloseDue {
-		t.Fatal("no linger_close queued for the reconciled LEGION-757, want the tree's own linger deadline armed")
+	if due := treeCloseDueAt(t, pool, "LEGION-757"); len(due) != 1 || !due[0].Equal(fixedNow) {
+		t.Fatalf("tree_close_due rows of the reconciled LEGION-757 = %v, want one due now at %s", due, fixedNow)
 	}
 }
 
@@ -142,7 +145,7 @@ func TestAnEqualSequenceListingOfACorrectedStatusKeepsTheRunningSlot(t *testing.
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-AGENT")
-	if got.Status != "in_progress" || got.DispatchStatus != "done" || got.LastDispatchSeq != 5 || got.Phase != phase.Implementing || got.LingerUntil != nil {
+	if got.Status != "in_progress" || got.DispatchStatus != "done" || got.LastDispatchSeq != 5 || got.Phase != phase.Implementing {
 		t.Fatalf("reconciled LEGION-AGENT = %#v; want its running status and sequence kept", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}})
@@ -186,8 +189,8 @@ func TestAHeldBootListingOfACorrectedStatusKeepsTheRunningSlot(t *testing.T) {
 			}
 
 			got := issue(t, pool, "LEGION-RUN")
-			if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LingerUntil != nil || got.LastDispatchSeq != 7 {
-				t.Fatalf("LEGION-RUN after the held listing = %#v, want status in_progress kept, still implementing, not lingering, at the listing's sequence", got)
+			if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LastDispatchSeq != 7 {
+				t.Fatalf("LEGION-RUN after the held listing = %#v, want status in_progress kept, still implementing, at the listing's sequence", got)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow}})
 		})

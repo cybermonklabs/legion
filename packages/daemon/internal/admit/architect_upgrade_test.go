@@ -289,7 +289,6 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	registerController(t, pool)
 	admission := newAdmission(t, 1, nil)
 	const root = "LEGION-837"
-	until := fixedNow.Add(72 * time.Hour)
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
@@ -335,8 +334,7 @@ func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarli
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-839", "LEGION-840"
-	until := fixedNow.Add(72 * time.Hour)
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)

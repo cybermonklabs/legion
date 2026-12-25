@@ -110,15 +110,6 @@ func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission,
 	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
-func handOverAtTheLingersEnd(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
-	t.Helper()
-	expireLinger(t, pool, admission, engine)
-	apply(t, pool, admission, key+"-handed-over", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: key, Parent: finishedRoot, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
-	if got := issue(t, pool, key); got.Tree != key || got.Generation != 2 {
-		t.Fatalf("the handed-over %s = %#v, want a root of its own at generation 2", key, got)
-	}
-}
-
 func seedAwaitingPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -142,22 +133,22 @@ func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ in
 	})
 }
 
-func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
+func TestAMemberStepTheDoneLeaveStoppedGetsNoSecondEndAtTheTreesClose(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
 	closeFinishingTree(t, pool, admission, engine)
 	assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1))
-	handOverAtTheLingersEnd(t, pool, admission, engine, heldTesting)
-	assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
+	closeTreeOfRoot(t, pool, admission, engine)
+	assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1))
 }
 
-func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
+func TestAMemberOfAClosedTreeThatNeverMergedEndsItsMergeStepOnce(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
 	closeFinishingTree(t, pool, admission, engine)
 	assertStepWrites(t, pool, awaiting)
-	handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
-	assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
+	closeTreeOfRoot(t, pool, admission, engine)
+	assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1))
 }
 
 func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *testing.T) {
@@ -190,29 +181,6 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 			t.Fatalf("the reopened root was not promoted once a slot was free")
 		}
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
-	})
-	t.Run("a hand-over", func(t *testing.T) {
-		pool, admission, engine := seedFinishingTree(t)
-		seedAwaitingPullRequest(t, pool)
-		closeFinishingTree(t, pool, admission, engine)
-		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
-		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
-	})
-	t.Run("a hand-over of a member held from merging", func(t *testing.T) {
-		pool, admission, engine := seedFinishingTree(t)
-		seedAwaitingPullRequest(t, pool)
-		held := issue(t, pool, awaiting)
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldEscalated}
-		putIssue(t, pool, held)
-		closeFinishingTree(t, pool, admission, engine)
-		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
-		if got := issue(t, pool, awaiting); got.Generation != 2 {
-			t.Fatalf("the handed-over member stands at generation %d, want 2", got.Generation)
-		}
-		if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
-			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
-		}
-		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2), end("passed", "merge", 0, 2, 2))
 	})
 }
 
@@ -276,7 +244,7 @@ func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "finished root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "testing child", Tree: root.Key, Parent: &parent,

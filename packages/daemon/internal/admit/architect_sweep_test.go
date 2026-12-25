@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,7 +26,6 @@ type architectSweepFixture struct {
 	tree        string
 	stands      phase.Phase
 	status      string
-	lingers     bool
 	carried     bool
 	gateCarried bool
 	gateOpened  bool
@@ -60,10 +58,6 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 	if tree != f.key {
 		parent := tree
 		root.Parent = &parent
-	}
-	if f.lingers {
-		until := fixedNow.Add(time.Hour)
-		root.LingerUntil = &until
 	}
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, tree)
@@ -188,7 +182,7 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 		why    string
 	}{
 		{
-			name: "a root that lingers", change: func(f *architectSweepFixture) { f.lingers, f.status = true, "done" },
+			name: "a root whose tree has left the workflow", change: func(f *architectSweepFixture) { f.stands, f.status = phase.Done, "done" },
 			why: "nothing of a tree that has left the workflow is started again until its re-admission (workflow.ArchitectHears)",
 		},
 		{

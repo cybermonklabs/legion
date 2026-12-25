@@ -260,7 +260,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 		leave func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
 		{name: "a child handed over without a run", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			seedLingeringHandovers(t, pool, old, child)
+			seedLeftTreeHandovers(t, pool, old, child)
 			unstarted := issue(t, pool, child)
 			unstarted.Phase = phase.Admitted
 			putIssue(t, pool, unstarted)
@@ -383,7 +383,7 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, tree); !got.TreeLeft() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+		t.Fatalf("%s = %#v, want its tree left after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
 		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
@@ -421,10 +421,10 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, tree); !got.TreeLeft() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+		t.Fatalf("%s = %#v, want its tree left after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
-		t.Fatalf("%s = %#v, want it promoted as its own root once %s lingers", child, got, tree)
+		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 	if starts := architectStarts(t, pool, child); starts != 1 {
@@ -454,10 +454,10 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeHasLeft(t *testing.T
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, tree); !got.TreeLeft() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+		t.Fatalf("%s = %#v, want its tree left after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
-		t.Fatalf("%s = %#v, want it promoted as its own root once %s lingers", child, got, tree)
+		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }

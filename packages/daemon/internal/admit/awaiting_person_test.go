@@ -404,8 +404,8 @@ func TestADispatchBacklogWhileARootWaitsOnAPersonFreesItsSlot(t *testing.T) {
 		Title: "root", Rank: "U", HandedOver: handed, ActorSession: "ses_elsewhere", ResolvedRepo: "acme/widgets", StatusChanged: true}, engine)
 
 	root := issue(t, pool, "LEGION-208")
-	if root.Phase != phase.Done || root.Status != "backlog" || root.Awaiting != nil || root.LingerUntil == nil || root.LastDispatchSeq != 30 {
-		t.Fatalf("root = %+v; want it out of the workflow at backlog, lingering without the wait, at sequence 30", root)
+	if root.Phase != phase.Done || root.Status != "backlog" || root.Awaiting != nil || root.LastDispatchSeq != 30 {
+		t.Fatalf("root = %+v; want its tree stopped at backlog without the wait, at sequence 30", root)
 	}
 	rows := rowsFor(effects(t, pool), root.Key)
 	if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestADispatchDepartureOfARunningRootStartsItsLinger(t *testing.T) {
+func TestADispatchDepartureOfARunningRootTakesItsTreeOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		status string
@@ -33,7 +33,7 @@ func TestADispatchDepartureOfARunningRootStartsItsLinger(t *testing.T) {
 		t.Run(tc.status, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedSlotted(t, pool, "LEGION-1", "A")
 			seedSlotted(t, pool, "LEGION-9", "Z")
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -66,8 +66,15 @@ func TestADispatchDepartureOfARunningRootStartsItsLinger(t *testing.T) {
 			apply(t, pool, admission, "dispatch-departure", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: kind,
 				Status: tc.status, Title: "LEGION-1", Rank: "A", HandedOver: true, ActorSession: tc.actor, StatusChanged: true}, engine)
 			got := issue(t, pool, "LEGION-1")
-			if got.Phase != phase.Done || got.Status != tc.status || got.LingerUntil == nil || got.LastDispatchSeq != 2 {
-				t.Fatalf("root after Dispatch moved it to %s = %#v; want phase done, lingering, at sequence 2", tc.status, got)
+			if got.Phase != phase.Done || got.Status != tc.status || got.LastDispatchSeq != 2 {
+				t.Fatalf("root after Dispatch moved it to %s = %#v; want phase done at sequence 2", tc.status, got)
+			}
+			wantDue := 0
+			if tc.status == record.DoneStatus {
+				wantDue = 1
+			}
+			if due := treeCloseDueAt(t, pool, "LEGION-1"); len(due) != wantDue {
+				t.Fatalf("tree_close_due rows after Dispatch moved the root to %s = %v, want %d: only a done root's tree has its close due", tc.status, due, wantDue)
 			}
 			rows := rowsFor(effects(t, pool), "LEGION-1")
 			if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
@@ -78,9 +85,8 @@ func TestADispatchDepartureOfARunningRootStartsItsLinger(t *testing.T) {
 	}
 }
 
-func TestADispatchMoveWhileWaitingOrLingering(t *testing.T) {
+func TestADispatchMoveWhileWaitingOrLeft(t *testing.T) {
 	t.Parallel()
-	until := fixedNow.Add(time.Hour)
 	parent := "LEGION-1"
 	for _, tc := range []struct {
 		name        string
@@ -109,14 +115,14 @@ func TestADispatchMoveWhileWaitingOrLingering(t *testing.T) {
 			},
 			slots: []string{"LEGION-1"},
 			taken: func(t *testing.T, pool *pgxpool.Pool) { assertWaiting(t, pool, nil) }},
-		{name: "a lingering root set back to todo", key: "LEGION-5", status: "todo",
+		{name: "a left root set back to todo", key: "LEGION-5", status: "todo",
 			issues: []record.Issue{
 				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", HandedOver: true, LastDispatchSeq: 1},
 			},
 			neverMerged: []string{"LEGION-5"},
 			taken: func(t *testing.T, pool *pgxpool.Pool) {
-				if got := issue(t, pool, "LEGION-5"); got.Generation != 2 || got.LingerUntil != nil {
-					t.Fatalf("lingering root after a person's todo = %#v, want it re-admitted at generation 2", got)
+				if got := issue(t, pool, "LEGION-5"); got.Generation != 2 || got.TreeLeft() {
+					t.Fatalf("left root after a person's todo = %#v, want it re-admitted at generation 2", got)
 				}
 			}},
 	} {
@@ -129,7 +135,7 @@ func TestADispatchMoveWhileWaitingOrLingering(t *testing.T) {
 			write := func(actor string) (*pgxpool.Pool, result) {
 				pool := migratedPool(t)
 				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-				engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+				engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 				for _, seeded := range tc.issues {
 					putIssue(t, pool, seeded)
 				}
@@ -193,7 +199,7 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedSlotted(t, pool, "LEGION-1", "A")
 			root := issue(t, pool, "LEGION-1")
 			root.Status, root.DispatchStatus, root.LastDispatchSeq = "in_progress", "in_progress", 2
@@ -230,14 +236,14 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 				t.Fatalf("root = %#v; want the final Dispatch observation %+v", got, last)
 			}
 			if tc.ends {
-				if got.Phase != phase.Done || got.Status != "backlog" || got.LingerUntil == nil {
-					t.Fatalf("root after the Dispatch backlog = %#v; want it lingering at backlog", got)
+				if got.Phase != phase.Done || got.Status != "backlog" {
+					t.Fatalf("root after the Dispatch backlog = %#v; want its tree stopped at backlog", got)
 				}
 				assertSlots(t, pool, nil)
 				return
 			}
-			if got.Phase != root.Phase || got.LingerUntil != nil || got.Status != root.Status {
-				t.Fatalf("root after the edit = %#v; want phase %s and status %s kept, not lingering", got, root.Phase, root.Status)
+			if got.Phase != root.Phase || got.Status != root.Status {
+				t.Fatalf("root after the edit = %#v; want phase %s and status %s kept", got, root.Phase, root.Status)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
 		})
@@ -281,7 +287,7 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 					writes: payloadsOf[record.StatusWrite](rowsFor(effects(t, pool), root.Key))}
 			}
 			queued, finished := run(false), run(true)
-			if queued.root.Phase != phase.Admitted || queued.root.LingerUntil != nil || queued.root.Status != "in_progress" ||
+			if queued.root.Phase != phase.Admitted || queued.root.Status != "in_progress" ||
 				queued.root.Title != "renamed" || queued.root.LastDispatchSeq != 4 {
 				t.Fatalf("with the set-back queued, the edit left %+v; want the tree running at in_progress with the newer title and sequence", queued)
 			}
@@ -300,7 +306,7 @@ func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testin
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 	write := func(seq int64, status string) {
 		apply(t, pool, admission, "person-"+strconv.FormatInt(seq, 10), intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
@@ -312,8 +318,8 @@ func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testin
 	write(3, "backlog")
 	write(4, "todo")
 	got := issue(t, pool, "LEGION-1")
-	if got.Generation != 2 || got.LingerUntil != nil || got.Phase != phase.Admitted {
-		t.Fatalf("root after the park and todo = %#v, want generation 2 re-admitted and not lingering", got)
+	if got.Generation != 2 || got.Phase != phase.Admitted {
+		t.Fatalf("root after the park and todo = %#v, want generation 2 re-admitted", got)
 	}
 	var writes []record.StatusWrite
 	for _, effect := range effects(t, pool) {

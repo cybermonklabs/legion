@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,7 +19,6 @@ const liveTree, closedTree = "LEGION-168", "LEGION-500"
 const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
 
 func closedRoot(key string, generation uint64) record.Issue {
-	ran := fixedNow.Add(-time.Hour)
 	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
 		Project: testProject, Title: key, Tree: key, Phase: phase.Done, Generation: generation,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1}
@@ -95,7 +93,7 @@ func dispatchWrites(t *testing.T, pool *pgxpool.Pool) int {
 
 func TestAdmissionLeavesClosedTreeMembersHeld(t *testing.T) {
 	t.Parallel()
-	t.Run("after the linger expired", func(t *testing.T) {
+	t.Run("a closed tree with the hand-over fence an earlier release left", func(t *testing.T) {
 		const plain, blocked, deep, blocker = "LEGION-501", "LEGION-502", "LEGION-503", "LEGION-900"
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -120,7 +118,7 @@ func TestAdmissionLeavesClosedTreeMembersHeld(t *testing.T) {
 				t.Fatalf("the records after %s = %#v; want them unchanged at %#v", id, got, before)
 			}
 			if rows := handoverRows(t, pool); rows != 1 {
-				t.Fatalf("hand-over fences after %s = %d, want the one the closed tree's linger left", id, rows)
+				t.Fatalf("hand-over fences after %s = %d, want the seeded one", id, rows)
 			}
 			if writes := dispatchWrites(t, pool); writes != 0 {
 				t.Fatalf("Dispatch writes after %s = %d, want none: the daemon starts no issue of a closed tree", id, writes)
@@ -132,29 +130,24 @@ func TestAdmissionLeavesClosedTreeMembersHeld(t *testing.T) {
 		assertSlots(t, pool, []record.Slot{{Issue: liveTree, Index: 0, AdmittedAt: fixedNow}})
 	})
 
-	for _, status := range []string{record.DoneStatus, "backlog"} {
-		t.Run("during linger at "+status, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 2)
-			seedOpenTree(t, pool, liveTree)
-			const member = "LEGION-601"
-			root := closedRoot(closedTree, 2)
-			until := fixedNow.Add(time.Hour)
-			root.Status, root.DispatchStatus, root.LingerUntil = status, status, &until
-			putIssue(t, pool, root)
-			putIssue(t, pool, treeMember(member, closedTree, closedTree, "E", 1))
-			before := issue(t, pool, member)
+	t.Run("a left root at done", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		seedOpenTree(t, pool, liveTree)
+		const member = "LEGION-601"
+		putIssue(t, pool, closedRoot(closedTree, 2))
+		putIssue(t, pool, treeMember(member, closedTree, closedTree, "E", 1))
+		before := issue(t, pool, member)
 
-			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+		applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 
-			if got := issue(t, pool, member); !reflect.DeepEqual(got, before) {
-				t.Fatalf("member after the pass = %#v; want unchanged record %#v", got, before)
-			}
-			assertHeld(t, pool, admission, record.HeldTreeClosed, member)
-			assertWaiting(t, pool, nil)
-			assertSlots(t, pool, []record.Slot{{Issue: liveTree, Index: 0, AdmittedAt: fixedNow}})
-		})
-	}
+		if got := issue(t, pool, member); !reflect.DeepEqual(got, before) {
+			t.Fatalf("member after the pass = %#v; want unchanged record %#v", got, before)
+		}
+		assertHeld(t, pool, admission, record.HeldTreeClosed, member)
+		assertWaiting(t, pool, nil)
+		assertSlots(t, pool, []record.Slot{{Issue: liveTree, Index: 0, AdmittedAt: fixedNow}})
+	})
 }
 
 func TestAdmissionLeavesAParkedTreeAndItsMembersUnchanged(t *testing.T) {

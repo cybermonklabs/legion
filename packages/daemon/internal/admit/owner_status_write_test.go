@@ -114,7 +114,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	pool := migratedPool(t)
 	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+			Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)}
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),
@@ -299,9 +299,9 @@ func childNotices(rows []effect) []record.Notice {
 func (r *ownerRig) assertLeft(key, status string) {
 	r.t.Helper()
 	got, root := issue(r.t, r.pool, key), issue(r.t, r.pool, ownerRoot)
-	if got.Phase != phase.Done || got.Status != status || got.LingerUntil != nil {
-		r.t.Fatalf("%s after the move to %s = phase %s, status %s, linger %v: want it out of the workflow at phase done with status %s",
-			key, status, got.Phase, got.Status, got.LingerUntil, status)
+	if got.Phase != phase.Done || got.Status != status {
+		r.t.Fatalf("%s after the move to %s = phase %s, status %s: want it out of the workflow at phase done with status %s",
+			key, status, got.Phase, got.Status, status)
 	}
 	rows := rowsFor(effects(r.t, r.pool), key)
 	if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
@@ -577,15 +577,14 @@ func (r *ownerRig) outcome() moveOutcome {
 	return got
 }
 
-func TestADispatchMoveOfAChildInALingeringTree(t *testing.T) {
+func TestADispatchMoveOfAChildInALeftTree(t *testing.T) {
 	t.Parallel()
-	until := fixedNow.Add(time.Hour)
 	for _, status := range []string{record.DoneStatus, "backlog"} {
 		t.Run(status, func(t *testing.T) {
 			move := func(session string) moveOutcome {
 				rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 					root := issues[ownerRoot]
-					root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
+					root.Phase, root.Status, root.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
 				})
 				rig.write(ownerChild, status, session)
 				return rig.outcome()
@@ -595,7 +594,7 @@ func TestADispatchMoveOfAChildInALingeringTree(t *testing.T) {
 				t.Fatalf("%s after a person's %s = phase %s, status %s, want it out of the workflow: the comparison would be of two writes that did nothing", ownerChild, status, got.Phase, got.Status)
 			}
 			if session := move(childImplementer); !reflect.DeepEqual(session, person) {
-				t.Fatalf("the Dispatch %s on %s in a lingering tree left %+v for a session author; want %+v", status, ownerChild, session, person)
+				t.Fatalf("the Dispatch %s on %s in a left tree left %+v for a session author; want %+v", status, ownerChild, session, person)
 			}
 		})
 	}

@@ -26,9 +26,8 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()

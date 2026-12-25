@@ -162,7 +162,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root = "LEGION-1"
 	seedWaiting(t, pool, root, "A")
 
@@ -178,7 +178,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	}
 	admission.UseExperiments(declaring(config.ExperimentRandom))
 
-	linger(t, pool, root)
+	signOff(t, pool, root)
 	confirmNeverMerged(t, pool, root)
 	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
@@ -206,7 +206,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 			t.Fatalf("confirm the tree's cleanup: %v", err)
 		}
 	})
-	linger(t, pool, root)
+	signOff(t, pool, root)
 	seedWaiting(t, pool, root, "A")
 
 	tick(t, pool, admission, "next-epoch")
@@ -234,7 +234,7 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-1", "LEGION-2"
 	seedWaiting(t, pool, root, "A")
 
@@ -272,7 +272,7 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	admission.UseExperiments(append(declaring(config.ExperimentOn), hash))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-1", "LEGION-2"
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -321,7 +321,7 @@ func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing
 	admission.UseExperiments(declaring(config.ExperimentRandom))
 	source.next = pinnedSource(0)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-1", "LEGION-2"
 	seedWaiting(t, pool, root, "A")
 	if rows := lifecycleRows(t, pool, root); rows != 0 {
@@ -369,7 +369,7 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 			handing.UseExperiments(declaring(config.ExperimentRandom))
 			handingSource.next = refusingSource(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+				Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedWaiting(t, pool, root, "B")
 			if rows := lifecycleRows(t, pool, root); rows != 0 {
 				t.Fatalf("the old tree has %d lifecycle rows, want none: nothing ever opened it", rows)
@@ -420,7 +420,7 @@ func handOverChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, engin
 	if got := answers(t, pool, child); len(got) != 0 {
 		t.Fatalf("a child of the tree holds %v, want none: a tree's answers are its root's", got)
 	}
-	linger(t, pool, root)
+	signOff(t, pool, root)
 	admission.now = func() time.Time { return at }
 	apply(t, pool, admission, "child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
 		Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: rank, HandedOver: handed}, engine)
@@ -460,7 +460,7 @@ func lifecycleRows(t *testing.T, pool *pgxpool.Pool, tree string) int {
 	return rows
 }
 
-func linger(t *testing.T, pool *pgxpool.Pool, key string) {
+func signOff(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	ctx := context.Background()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -469,8 +469,7 @@ func linger(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil || stored == nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		until := fixedNow.Add(time.Hour)
-		stored.Phase, stored.Status, stored.LingerUntil = phase.Done, "done", &until
+		stored.Phase, stored.Status = phase.Done, "done"
 		if err := seedPut(ctx, tx, records, *stored); err != nil {
 			t.Fatalf("sign %s off: %v", key, err)
 		}

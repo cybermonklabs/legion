@@ -24,7 +24,7 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedSlotted(t, pool, "LEGION-1", "A")
 			seedWaiting(t, pool, "LEGION-OPS", "B")
 			if _, err := pool.Exec(context.Background(), `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', 'LEGION-OPS', 1, 'operator')`); err != nil {
@@ -32,8 +32,8 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 			}
 
 			apply(t, pool, admission, "moved", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-OPS", Rank: "B", HandedOver: true, ActorSession: tc.actor}, engine)
-			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Done || got.LingerUntil != nil || got.Status != tc.status {
-				t.Fatalf("LEGION-OPS after the %s = %#v, want it out of the workflow at phase done, not lingering", tc.status, got)
+			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Done || got.Status != tc.status {
+				t.Fatalf("LEGION-OPS after the %s = %#v, want it out of the workflow at phase done", tc.status, got)
 			}
 			for _, effect := range effects(t, pool) {
 				if effect.issue != "LEGION-OPS" {

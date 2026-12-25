@@ -350,9 +350,9 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, silent())
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 		const root, child, grandchild, artifact = "LEGION-208", "LEGION-209", "LEGION-210", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-		until, waited := fixedNow.Add(-time.Minute), fixedNow.Add(-2*time.Hour)
+		waited := fixedNow.Add(-2 * time.Hour)
 		parent := root
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-3 * time.Hour)}

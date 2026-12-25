@@ -252,10 +252,9 @@ func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
 				{name: "an ancestor's hold", seed: func(t *testing.T, pool *pgxpool.Pool) {
 					p0Queued(t, pool, held, "C", record.NoPriority, func(issue *record.Issue) { k.shape(issue); issue.Ancestry = []string{"LEGION-1"} })
 				}},
-				{name: "a lingering tree", seed: func(t *testing.T, pool *pgxpool.Pool) {
-					until := fixedNow.Add(time.Hour)
+				{name: "a left tree", seed: func(t *testing.T, pool *pgxpool.Pool) {
 					putIssue(t, pool, record.Issue{Key: "LEGION-40", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-						Project: testProject, Title: "a lingering root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
+						Project: testProject, Title: "a left root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
 						Rank: "Bz", HandedOver: true, LastDispatchSeq: 1})
 					matrixMember(t, pool, "LEGION-40", held, "C", phase.Admitted, "todo", k.shape)
 				}},

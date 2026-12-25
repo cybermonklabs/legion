@@ -27,7 +27,7 @@ import (
 func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	clock := func() time.Time { return *now }
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
+		ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 3, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.now = clock
 	return engine, admission
@@ -102,7 +102,7 @@ func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int
 	rows, err := pool.Query(context.Background(), `select next_at, payload from outbox where issue = $1 and id > $2 and kind = $3 order by id`,
 		key, mark, string(record.OutboxKindTreeCloseDue))
 	if err != nil {
-		t.Fatalf("read the linger_close rows of %s: %v", key, err)
+		t.Fatalf("read the tree_close_due rows of %s: %v", key, err)
 	}
 	defer rows.Close()
 	var got []retrosEndedRow
@@ -110,17 +110,17 @@ func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int
 		var row retrosEndedRow
 		var payload []byte
 		if err := rows.Scan(&row.due, &payload); err != nil {
-			t.Fatalf("scan a linger_close row of %s: %v", key, err)
+			t.Fatalf("scan a tree_close_due row of %s: %v", key, err)
 		}
 		if err := json.Unmarshal(payload, &row.close); err != nil {
-			t.Fatalf("decode the linger_close row %s of %s: %v", payload, key, err)
+			t.Fatalf("decode the tree_close_due row %s of %s: %v", payload, key, err)
 		}
 		if row.close.RetrosEnded != nil {
 			got = append(got, row)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the linger_close rows of %s: %v", key, err)
+		t.Fatalf("read the tree_close_due rows of %s: %v", key, err)
 	}
 	return got
 }
@@ -156,7 +156,7 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
 				Title: root, Rank: "A", HandedOver: true}, engine)
 			if got := issue(t, pool, root); got.Phase != phase.Done || !got.TreeLeft() {
-				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, got.Phase, got.TreeLeft())
+				t.Fatalf("%s after a person's done = %s, left %t; want it done with its tree left", root, got.Phase, got.TreeLeft())
 			}
 			seedWokenArchitect(t, pool, root)
 			door.before(t, pool, root)
@@ -166,7 +166,7 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 				Title: root, Rank: "A", HandedOver: true}, engine)
 			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.TreeLeft() {
-				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.TreeLeft())
+				t.Fatalf("%s after a person's todo = generation %d in %s, left %t; want it at generation 2, at admitted, its tree back in the workflow", root, got.Generation, got.Phase, got.TreeLeft())
 			}
 
 			var ends, rated []record.StepRecord
@@ -188,13 +188,13 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 				t.Fatalf("suspends of the root architect at the todo = %d, want none: the tree runs again", suspends)
 			}
 			if rows := retrosEndedRowsSince(t, pool, root, mark); len(rows) != 0 {
-				t.Fatalf("linger_close rows naming the retro's end at the todo = %+v, want none: the tree runs again", rows)
+				t.Fatalf("tree_close_due rows naming the retro's end at the todo = %+v, want none: the tree runs again", rows)
 			}
 		})
 	}
 }
 
-func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
+func TestAChildsReadmissionAfterItsTreesCloseQueuesTheClose(t *testing.T) {
 	t.Parallel()
 	for _, door := range retroAfterCloseDoors {
 		t.Run(door.name, func(t *testing.T) {
@@ -214,20 +214,19 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 				Title: root, Rank: "A", HandedOver: true}, engine)
 			closed := issue(t, pool, root)
 			if closed.Phase != phase.Done || !closed.TreeLeft() {
-				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, closed.Phase, closed.TreeLeft())
+				t.Fatalf("%s after a person's done = %s, left %t; want it done with its tree left", root, closed.Phase, closed.TreeLeft())
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "api", "retro-after-close:LEGION-1:1", intake.RetroReport{Issue: root,
 				Claim: roleToken(t, root, claim.RoleImplementer), Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}},
 				engine, admission); err != nil {
 				t.Fatalf("the report of the root's retro: %v", err)
 			}
-			now = closed.LingerUntil.Add(time.Minute)
 			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.TreeCloseEventID(root, 1), intake.TreeCloseDue{Issue: root, Generation: 1},
 				engine, admission); err != nil {
-				t.Fatalf("the linger's end with the child's retro open: %v", err)
+				t.Fatalf("the tree's close with the child's retro open: %v", err)
 			}
 			if ended, _, _, tree := retroEnd(t, pool, child, 1); ended != nil || tree != root {
-				t.Fatalf("the child's retro after the linger's end = ended %v in %s's tree; want it open in %s's, the tree's last", ended, tree, root)
+				t.Fatalf("the child's retro after the tree's close = ended %v in %s's tree; want it open in %s's, the tree's last", ended, tree, root)
 			}
 			door.before(t, pool, child)
 
@@ -244,7 +243,7 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 			}
 			rows := retrosEndedRowsSince(t, pool, root, mark)
 			if len(rows) != 1 || rows[0].close.Generation != 1 || !rows[0].close.RetrosEnded.Equal(*ended) || !rows[0].due.Equal(ended.Add(pods.RetroWakeWindow)) {
-				t.Fatalf("linger_close rows of %s naming the retro's end at the child's todo = %+v, want one at generation 1 naming the end %s, due the hour after it",
+				t.Fatalf("tree_close_due rows of %s naming the retro's end at the child's todo = %+v, want one at generation 1 naming the end %s, due the hour after it",
 					root, rows, ended)
 			}
 		})

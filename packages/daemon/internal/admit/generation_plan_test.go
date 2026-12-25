@@ -244,12 +244,7 @@ func assertChildStarted(t *testing.T, pool *pgxpool.Pool, first phase.Phase) {
 	}
 }
 
-func lingeringRoot(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	pathsRootUntil(t, pool, fixedNow.Add(time.Hour))
-}
-
-func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
+func leftRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: pathsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
@@ -267,14 +262,14 @@ func readmitPathsRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	confirmNeverMerged(t, pool, pathsRoot)
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
-		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the fixture must re-admit the root", pathsRoot, got)
+	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted {
+		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted: the fixture must re-admit the root", pathsRoot, got)
 	}
 }
 
-func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.Issue)) intake.DispatchIssue {
+func orphanOfALeftTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.Issue)) intake.DispatchIssue {
 	t.Helper()
-	pathsRootUntil(t, pool, fixedNow.Add(-time.Hour))
+	leftRoot(t, pool)
 	parent := pathsRoot
 	child := record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot, Project: testProject,
 		Title: pathsChild, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}
@@ -367,7 +362,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
+		leftRoot(t, pool)
 		old := seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
 
@@ -380,7 +375,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
+		leftRoot(t, pool)
 		seedDefaultPlan(t, pool, pathsRoot, 1)
 
 		readmitAndOpen(t, pool, admission)
@@ -392,7 +387,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
+		leftRoot(t, pool)
 		seedDefaultPlan(t, pool, pathsRoot, 1)
 		if _, err := pool.Exec(t.Context(), `update plan_steps set together = true
 			where issue = $1 and generation = 1 and task = 'default' and position = 4`, pathsRoot); err != nil {
@@ -410,7 +405,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
+		handover := orphanOfALeftTree(t, pool, func(*record.Issue) {})
 		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
 			Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 2},
 			Counts: record.ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}})
@@ -431,7 +426,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		hold := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
-		handover := orphanOfLingeringTree(t, pool, func(child *record.Issue) { child.Phase, child.Hold = phase.Held, hold })
+		handover := orphanOfALeftTree(t, pool, func(child *record.Issue) { child.Phase, child.Hold = phase.Held, hold })
 		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskStopped, StoppedReason: "The owner stopped it.",
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		hold = issue(t, pool, pathsChild).Hold
@@ -460,7 +455,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 				t.Parallel()
 				pool := migratedPool(t)
 				admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-				lingeringRoot(t, pool)
+				leftRoot(t, pool)
 				parent := pathsRoot
 				putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Project: testProject, Title: pathsChild, Tree: pathsRoot, Parent: &parent, Phase: phase.Reviewing,
@@ -511,14 +506,14 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			lingeringRoot(t, pool)
+			leftRoot(t, pool)
 			var waiting *record.StoredPlan
 			if tc.given {
 				waiting = seedOwnersPlan(t, pool, pathsChild, pathsRoot, 0, record.PlanTask{State: record.TaskWaiting})
 			}
-			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "linger-ends", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1},
+			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "tree-close-due", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1},
 				admission.engine, admission); err != nil {
-				t.Fatalf("apply the end of the linger: %v", err)
+				t.Fatalf("apply the tree's close: %v", err)
 			}
 			closes := 0
 			for _, got := range effects(t, pool) {
@@ -527,7 +522,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 				}
 			}
 			if closes != len(claim.Roles) {
-				t.Fatalf("the end of the linger of %s queued %d tree closes, want one for each role (%d): the fixture must close the tree", pathsRoot, closes, len(claim.Roles))
+				t.Fatalf("the close of %s queued %d tree closes, want one for each role (%d): the fixture must close the tree", pathsRoot, closes, len(claim.Roles))
 			}
 			readmitAndOpen(t, pool, admission)
 			assertPlanUnchanged(t, pool, pathsChild, 0, waiting)
@@ -556,7 +551,7 @@ func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	lingeringRoot(t, pool)
+	leftRoot(t, pool)
 	seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
 		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -639,7 +634,7 @@ func TestAReadmissionCopiesNoEarlierPlanOfTwoTasksThatNoTaskNeeds(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			lingeringRoot(t, pool)
+			leftRoot(t, pool)
 			old := seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, tc.a, done)
 
 			readmitAndOpen(t, pool, admission)
@@ -654,7 +649,7 @@ func TestAReadmissionCopiesNoEarlierPlanOfTwoTasksThatNoTaskNeeds(t *testing.T) 
 	t.Run("a re-admitted root, control: an earlier plan where b needs a is copied from its start", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
+		leftRoot(t, pool)
 		old := seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done, "a")
 
 		readmitAndOpen(t, pool, admission)
@@ -688,7 +683,7 @@ func TestAReadmissionCopiesNoEarlierPlanOfTwoTasksThatNoTaskNeeds(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
+			handover := orphanOfALeftTree(t, pool, func(*record.Issue) {})
 			seedTwoTasks(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 				record.PlanTask{State: record.TaskWaiting})
 			project, err := claim.ProjectToken(testProject)
@@ -749,7 +744,7 @@ func TestAReadmissionCopiesNoEarlierPlanOfTwoTasksThatNoTaskNeeds(t *testing.T) 
 	t.Run("a carried orphan, control: one whose b needs a carries its run with its plan", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
+		handover := orphanOfALeftTree(t, pool, func(*record.Issue) {})
 		old := seedTwoTasks(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 			record.PlanTask{State: record.TaskWaiting}, "a")
 

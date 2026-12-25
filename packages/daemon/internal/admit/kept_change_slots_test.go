@@ -26,7 +26,6 @@ var ksBlockers = []string{"LEGION-750", "LEGION-751"}
 func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-	root.LingerUntil = new(fixedNow.Add(-time.Hour))
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
 	mnwGate(t, pool, mnwRoot)
@@ -61,7 +60,7 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	}
 }
 
-func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, lingers bool) {
+func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, left bool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		store := record.NewStore()
@@ -72,9 +71,9 @@ func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, linge
 		if live, err = record.TreeLive(context.Background(), store, tx, *root, admission.engine.GatedSteps()); err != nil {
 			t.Fatalf("read whether the tree of %s is live: %v", mnwRoot, err)
 		}
-		lingers = root.TreeLeft()
+		left = root.TreeLeft()
 	})
-	return live, lingers
+	return live, left
 }
 
 func ksTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
@@ -140,11 +139,11 @@ func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, ma
 	t.Helper()
 	got := issue(t, pool, mnwChild)
 	requests := mnwRequests(t, pool, mnwChild)
-	live, lingers := ksTree(t, pool, admission)
+	live, left := ksTree(t, pool, admission)
 	slot := holdsSlot(t, pool, mnwChild)
 	starts := ksStarts(t, pool, mark)
-	t.Logf("%s: %s in %s (%s, own state %s) at generation %d, change %d; requests %+v; tree live %t, lingers %t; slot %t, starts %v",
-		when, mnwChild, got.Phase, got.Status, got.OwnState, got.Generation, got.NextChange, requests, live, lingers, slot, ksDescribe(starts))
+	t.Logf("%s: %s in %s (%s, own state %s) at generation %d, change %d; requests %+v; tree live %t, left %t; slot %t, starts %v",
+		when, mnwChild, got.Phase, got.Status, got.OwnState, got.Generation, got.NextChange, requests, live, left, slot, ksDescribe(starts))
 	if got.Generation != 2 || got.NextChange != 2 || got.Tree != mnwRoot {
 		t.Fatalf("%s: %s = generation %d with change %d in tree %s, want its next change open at generation 2 in %s", when, mnwChild,
 			got.Generation, got.NextChange, got.Tree, mnwRoot)
@@ -152,8 +151,8 @@ func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, ma
 	if len(requests) != 1 || requests[0].role != claim.RoleController || requests[0].carriedBy != 2 {
 		t.Fatalf("%s: the requests of %s = %+v, want the controller's carried by generation 2", when, mnwChild, requests)
 	}
-	if live || lingers {
-		t.Fatalf("%s: the tree of %s is live %t, lingers %t; want it neither", when, mnwRoot, live, lingers)
+	if live || left {
+		t.Fatalf("%s: the tree of %s is live %t, left %t; want it neither", when, mnwRoot, live, left)
 	}
 	if got.Phase != phase.Admitted || slot || len(starts) != 0 {
 		t.Fatalf("%s: %s stands in %s and holds a slot %t, and the outbox holds starts %v; want it at admitted with no slot and no "+
@@ -169,8 +168,8 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 		seedSlotted(t, pool, blocker, "A")
 	}
 	ksParkedTree(t, pool, admission)
-	if live, lingers := ksTree(t, pool, admission); live || !lingers {
-		t.Fatalf("the parked tree of %s is live %t, lingers %t; want it lingering and not live", mnwRoot, live, lingers)
+	if live, left := ksTree(t, pool, admission); live || !left {
+		t.Fatalf("the parked tree of %s is live %t, left %t; want it left and not live", mnwRoot, live, left)
 	}
 	mark := ksOutboxMark(t, pool)
 
@@ -183,7 +182,7 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	ksTick(t, pool, admission, "ks-tick-0")
 	if got, requests := issue(t, pool, mnwChild), mnwRequests(t, pool, mnwChild); got.Phase != phase.Verifying || got.Generation != 1 ||
 		got.NextChange != 0 || len(requests) != 1 || requests[0].carriedBy != 0 {
-		t.Fatalf("%s after a tick while its root lingers = %s at generation %d with change %d, requests %+v; want it kept in verifying "+
+		t.Fatalf("%s after a tick while its tree is stopped = %s at generation %d with change %d, requests %+v; want it kept in verifying "+
 			"at generation 1, its request carried by no change", mnwChild, got.Phase, got.Generation, got.NextChange, requests)
 	}
 
@@ -194,13 +193,13 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 		mnwMoves(t, pool, admission, mnwMove(blocker, "", "done", int64(i+1), "person"))
 	}
 	root := issue(t, pool, mnwRoot)
-	live, lingers := ksTree(t, pool, admission)
-	t.Logf("before the tick: %s at generation %d, change %d, labelled %t, slot %t; tree live %t, lingers %t; slots %+v", mnwRoot,
-		root.Generation, root.NextChange, root.HandedOver, holdsSlot(t, pool, mnwRoot), live, lingers, slots(t, pool))
-	if root.Generation != 2 || root.NextChange != 2 || root.HandedOver || live || lingers || len(slots(t, pool)) != 0 {
-		t.Fatalf("%s before the tick = generation %d, change %d, labelled %t; tree live %t, lingers %t; slots %+v; want its next change "+
-			"waiting unlabelled, its tree neither live nor lingering, and both slots free", mnwRoot, root.Generation, root.NextChange,
-			root.HandedOver, live, lingers, slots(t, pool))
+	live, left := ksTree(t, pool, admission)
+	t.Logf("before the tick: %s at generation %d, change %d, labelled %t, slot %t; tree live %t, left %t; slots %+v", mnwRoot,
+		root.Generation, root.NextChange, root.HandedOver, holdsSlot(t, pool, mnwRoot), live, left, slots(t, pool))
+	if root.Generation != 2 || root.NextChange != 2 || root.HandedOver || live || left || len(slots(t, pool)) != 0 {
+		t.Fatalf("%s before the tick = generation %d, change %d, labelled %t; tree live %t, left %t; slots %+v; want its next change "+
+			"waiting unlabelled, its tree neither live nor left, and both slots free", mnwRoot, root.Generation, root.NextChange,
+			root.HandedOver, live, left, slots(t, pool))
 	}
 	if got := issue(t, pool, mnwChild); got.Phase != phase.Verifying || got.Generation != 1 {
 		t.Fatalf("%s before the tick = %s at generation %d, want it still kept in verifying at generation 1", mnwChild, got.Phase, got.Generation)
@@ -217,11 +216,11 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
 	ksTick(t, pool, admission, "ks-tick-3")
 	got := issue(t, pool, mnwChild)
-	live, lingers = ksTree(t, pool, admission)
+	live, left = ksTree(t, pool, admission)
 	slot := holdsSlot(t, pool, mnwChild)
 	starts := ksStarts(t, pool, mark)
-	t.Logf("after the label comes back and the next tick: %s in %s (%s) at generation %d, change %d; tree live %t, lingers %t; slot %t, starts %v",
-		mnwChild, got.Phase, got.Status, got.Generation, got.NextChange, live, lingers, slot, ksDescribe(starts))
+	t.Logf("after the label comes back and the next tick: %s in %s (%s) at generation %d, change %d; tree live %t, left %t; slot %t, starts %v",
+		mnwChild, got.Phase, got.Status, got.Generation, got.NextChange, live, left, slot, ksDescribe(starts))
 	worker := slices.ContainsFunc(starts, func(s ksStart) bool {
 		return s.issue == mnwChild && s.start.Phase == got.Phase && s.start.Task != "" && s.start.NeedsSlot
 	})
@@ -229,9 +228,9 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 		return s.issue == mnwChild && s.start.Role != claim.RoleArchitect && (s.start.Task == "" || !s.start.NeedsSlot)
 	})
 	rootStart := slices.ContainsFunc(starts, func(s ksStart) bool { return s.issue == mnwRoot })
-	if !live || lingers || !rootStart {
-		t.Fatalf("the tree of %s once its label is back is live %t, lingers %t, with starts %v; want it live, its promotion's start on %s "+
-			"among the starts read", mnwRoot, live, lingers, ksDescribe(starts), mnwRoot)
+	if !live || left || !rootStart {
+		t.Fatalf("the tree of %s once its label is back is live %t, left %t, with starts %v; want it live, its promotion's start on %s "+
+			"among the starts read", mnwRoot, live, left, ksDescribe(starts), mnwRoot)
 	}
 	if got.Generation != 2 || got.Phase == phase.Admitted || !slot || !worker || stray {
 		t.Fatalf("%s once its tree runs = %s at generation %d, holding a slot %t, starts %v; want its first phase started on a slot, its "+

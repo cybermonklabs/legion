@@ -357,18 +357,13 @@ type mnwPlacement struct {
 	ownTree        bool
 }
 
-func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
+func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, treeOpen, members bool) {
 	t.Helper()
-	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
-	root.LingerUntil = new(fixedNow.Add(-30 * time.Minute))
-	if lingers {
-		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
-	}
-	putIssue(t, pool, root)
+	putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
 	mnwSnapshot(t, pool, mnwRoot)
 	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
-	if !lingers {
+	if !treeOpen {
 		inTx(t, pool, func(tx pgx.Tx) {
 			ctx := testpg.Held(t, context.Background())
 			reserved, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
@@ -382,7 +377,7 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	}
 	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "queued")
 	switch {
-	case members && lingers:
+	case members && treeOpen:
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
 	case members:
 		putIssue(t, pool, mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Done, "backlog", 1))
@@ -417,7 +412,7 @@ func mnwPlacements() []mnwPlacement {
 	childTodo := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person")
 	return []mnwPlacement{
 		{
-			name: "root, its linger still running", subject: mnwRoot, generation: 1, move: rootTodo,
+			name: "root, its runtime tree still open", subject: mnwRoot, generation: 1, move: rootTodo,
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) { mnwClosedRoot(t, pool, true, members) },
 			tree: mnwRoot, gateFrom: mnwRoot, root: mnwRoot, others: []string{mnwMember},
 		},
@@ -443,9 +438,7 @@ func mnwPlacements() []mnwPlacement {
 		{
 			name: "labelled child, its root in backlog", subject: mnwChild, generation: 1, move: childTodo,
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) {
-				root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-				root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
-				putIssue(t, pool, root)
+				putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1))
 				mnwGate(t, pool, mnwRoot)
 				seedLifecycle(t, pool, mnwRoot)
 				child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1)
@@ -462,13 +455,9 @@ func mnwPlacements() []mnwPlacement {
 			name: "child handed over, a root of its own", subject: mnwChild, generation: 2,
 			move: mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"),
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) {
-				left := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
-				left.LingerUntil = new(fixedNow.Add(-time.Hour))
-				putIssue(t, pool, left)
+				putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
 				mnwGate(t, pool, mnwRoot)
-				handed := mnwIssue(mnwChild, mnwChild, new(mnwRoot), phase.Done, "done", 2)
-				handed.LingerUntil = new(fixedNow.Add(30 * time.Minute))
-				putIssue(t, pool, handed)
+				putIssue(t, pool, mnwIssue(mnwChild, mnwChild, new(mnwRoot), phase.Done, "done", 2))
 				mnwSnapshot(t, pool, mnwChild)
 				mnwGate(t, pool, mnwChild)
 				seedLifecycle(t, pool, mnwChild)
@@ -513,7 +502,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 						t.Fatalf("the tree run of %s after the request = %d, want %d", place.root, root.TreeRun(), treeRun)
 					}
 					if got.TreeLeft() {
-						t.Fatalf("%s lingers after the request, want its linger ended", place.subject)
+						t.Fatalf("%s's tree is still out of the workflow after the request, want it back in", place.subject)
 					}
 					for key, before := range others {
 						if after := mnwState(t, pool, key); after != before {
@@ -586,9 +575,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	t.Run("a person's approval of a parked root's spec", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
-		putIssue(t, pool, root)
+		putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1))
 		mnwSnapshot(t, pool, mnwRoot)
 		seedGate(t, pool, record.DesignGate{Issue: mnwRoot, ArtifactID: "spec-" + mnwRoot, LatestVersion: 4, ApprovedVersion: new(3), EverOpened: true})
 		seedLifecycle(t, pool, mnwRoot)
@@ -626,9 +613,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	t.Run("a labelled child in verifying, its root in backlog", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
-		putIssue(t, pool, root)
+		putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1))
 		mnwGate(t, pool, mnwRoot)
 		seedLifecycle(t, pool, mnwRoot)
 		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
@@ -808,23 +793,17 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 		}
 	})
 
-	for _, lingers := range []bool{true, false} {
-		t.Run(fmt.Sprintf("a root whose gate never opened, lingering %t, with a slot free", lingers), func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 4)
-			root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
-			if lingers {
-				root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
-			}
-			putIssue(t, pool, root)
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-			mnwWaits(t, pool, mnwRoot, 1, record.RequesterPerson)
-			assertSlots(t, pool, nil)
-			if starts := architectStarts(t, pool, mnwRoot); starts != 0 {
-				t.Fatalf("architect starts of %s = %d, want none: nothing promotes a root whose request waits for its merge read", mnwRoot, starts)
-			}
-		})
-	}
+	t.Run("a root whose gate never opened, its tree left, with a slot free", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwWaits(t, pool, mnwRoot, 1, record.RequesterPerson)
+		assertSlots(t, pool, nil)
+		if starts := architectStarts(t, pool, mnwRoot); starts != 0 {
+			t.Fatalf("architect starts of %s = %d, want none: nothing promotes a root whose request waits for its merge read", mnwRoot, starts)
+		}
+	})
 
 	t.Run("a child", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1163,10 +1142,10 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	}
 }
 
-func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
+func TestALeftRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 	t.Parallel()
-	for _, expired := range []bool{false, true} {
-		t.Run(fmt.Sprintf("linger expired %t", expired), func(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tree closed %t", closed), func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
 			mnwClosedRoot(t, pool, true, false)
@@ -1178,15 +1157,15 @@ func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 				}
 			})
 			markGivenEntry(t, pool, token, 2)
-			if expired {
-				applyFact(t, pool, admission, "mnw-linger-ended", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
+			if closed {
+				applyFact(t, pool, admission, "mnw-tree-close-due", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 				var closes int
 				if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
 					and payload->>'op' = 'tree_close'`, mnwRoot).Scan(&closes); err != nil {
 					t.Fatal(err)
 				}
 				if closes == 0 {
-					t.Fatalf("tree_close rows of %s after its linger's expiry = 0, want the tree's close queued", mnwRoot)
+					t.Fatalf("tree_close rows of %s after its close fact = 0, want the tree's close queued", mnwRoot)
 				}
 			}
 
@@ -1312,7 +1291,7 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 		})
 	}
 
-	t.Run("in verifying, its tree lingering", func(t *testing.T) {
+	t.Run("in verifying, its tree left and its runtime tree open", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		mnwClosedRoot(t, pool, true, false)
@@ -1324,7 +1303,7 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 		mnwMoves(t, pool, admission, controllerTodo)
 
 		if got := issue(t, pool, mnwChild); got.Phase != phase.Verifying || got.Generation != 1 || got.NextChange != 0 || got.Tree != mnwRoot {
-			t.Fatalf("%s in its lingering tree = tree %s in %s at generation %d with change %d, want it in verifying in %s at generation 1 with no change",
+			t.Fatalf("%s in its left tree = tree %s in %s at generation %d with change %d, want it in verifying in %s at generation 1 with no change",
 				mnwChild, got.Tree, got.Phase, got.Generation, got.NextChange, mnwRoot)
 		}
 		kept(t, pool, mnwChild)
@@ -1554,22 +1533,22 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 			t.Fatalf("the requests of the handed %s = %+v, want none: a hand-over is no request", mnwChild, requests)
 		}
 		if root := issue(t, pool, mnwRoot); root.Generation != 1 || root.NextChange != 0 || !root.TreeLeft() {
-			t.Fatalf("%s after the hand-over = generation %d with change %d, lingering %t; want generation 1, no change, still lingering",
+			t.Fatalf("%s after the hand-over = generation %d with change %d, left %t; want generation 1, no change, its tree still out of the workflow",
 				mnwRoot, root.Generation, root.NextChange, root.TreeLeft())
 		}
 	})
 
-	t.Run("a consumption of another linger's generation moves nothing", func(t *testing.T) {
+	t.Run("a consumption of another generation's hand-over moves nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		mnwHandedChild(t, pool)
 		before := mnwState(t, pool, mnwChild)
-		applyFact(t, pool, admission, "mnw-handover-other-linger", intake.Handover{Issue: mnwChild, Tree: mnwRoot, Generation: 2})
+		applyFact(t, pool, admission, "mnw-handover-other-generation", intake.Handover{Issue: mnwChild, Tree: mnwRoot, Generation: 2})
 		if after := mnwState(t, pool, mnwChild); after != before {
-			t.Fatalf("%s after a consumption of linger 2 = %s, want it as it stood: %s", mnwChild, after, before)
+			t.Fatalf("%s after a consumption of generation 2's hand-over = %s, want it as it stood: %s", mnwChild, after, before)
 		}
 		if requests := mnwRequests(t, pool, mnwChild); len(requests) != 0 {
-			t.Fatalf("the requests of %s after a consumption of linger 2 = %+v, want none", mnwChild, requests)
+			t.Fatalf("the requests of %s after a consumption of generation 2's hand-over = %+v, want none", mnwChild, requests)
 		}
 	})
 }
@@ -1653,7 +1632,7 @@ func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
 	}
 }
 
-func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
+func TestAnEarlierGenerationsCloseCannotCloseAReopenedTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
@@ -1669,25 +1648,25 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 		return count
 	}
 
-	applyFact(t, pool, admission, "mnw-old-linger", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
+	applyFact(t, pool, admission, "mnw-old-close", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 	if got := closes(); got != 0 {
-		t.Fatalf("tree_close rows after the old linger's close = %d, want none", got)
+		t.Fatalf("tree_close rows after the earlier generation's close = %d, want none", got)
 	}
 	if after := mnwState(t, pool, mnwMember); after != member {
-		t.Fatalf("%s after the old linger's close = %s, want %s", mnwMember, after, member)
+		t.Fatalf("%s after the earlier generation's close = %s, want %s", mnwMember, after, member)
 	}
 
-	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"))
+	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", record.DoneStatus, mnwSeq+2, "person"))
 	if again := issue(t, pool, mnwRoot); !again.TreeLeft() || again.TreeRun() != root.TreeRun() {
-		t.Fatalf("%s after its backlog = lingering %t at tree run %d, want a later linger of tree run %d", mnwRoot, again.TreeLeft(), again.TreeRun(), root.TreeRun())
+		t.Fatalf("%s after its done = left %t at tree run %d, want its tree left at tree run %d", mnwRoot, again.TreeLeft(), again.TreeRun(), root.TreeRun())
 	}
-	applyFact(t, pool, admission, "mnw-old-linger-again", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
+	applyFact(t, pool, admission, "mnw-old-close-again", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 	if got := closes(); got != 0 {
-		t.Fatalf("tree_close rows after the old linger's close in the later linger = %d, want none", got)
+		t.Fatalf("tree_close rows after the earlier generation's close once the later one left = %d, want none", got)
 	}
-	applyFact(t, pool, admission, "mnw-later-linger", intake.TreeCloseDue{Issue: mnwRoot, Generation: 2})
+	applyFact(t, pool, admission, "mnw-later-close", intake.TreeCloseDue{Issue: mnwRoot, Generation: 2})
 	if got := closes(); got == 0 {
-		t.Fatalf("tree_close rows after the later linger's own close = 0, want its close")
+		t.Fatalf("tree_close rows after the later generation's own close = 0, want its close")
 	}
 }
 
@@ -1734,12 +1713,12 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", end, mnwSeq+2, "person"))
 			if got := issue(t, pool, mnwRoot); got.Phase != phase.Done || !got.TreeLeft() {
-				t.Fatalf("%s after the person's %s stands in %s, lingering %t; want done and lingering", mnwRoot, end, got.Phase, got.TreeLeft())
+				t.Fatalf("%s after the person's %s stands in %s, left %t; want done, its tree left", mnwRoot, end, got.Phase, got.TreeLeft())
 			}
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
 			got := issue(t, pool, mnwRoot)
 			if got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 || got.Phase == phase.Done || got.Phase == phase.Verifying || got.TreeLeft() {
-				t.Fatalf("%s after the later todo stands at generation %d in %s with status %s, change %d of %d, lingering %t; want its second change 3 started and its linger ended",
+				t.Fatalf("%s after the later todo stands at generation %d in %s with status %s, change %d of %d, left %t; want its second change 3 started and its tree back in the workflow",
 					mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, got.TreeLeft())
 			}
 			if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 2 || requests[1].carriedBy != 3 || requests[1].role != record.RequesterPerson {

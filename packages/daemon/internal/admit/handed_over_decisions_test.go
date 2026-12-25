@@ -72,7 +72,7 @@ func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child, grandchild = "LEGION-208", "LEGION-209", "LEGION-210"
-	seedLingeringHandovers(t, pool, old, child)
+	seedLeftTreeHandovers(t, pool, old, child)
 	parent := child
 	putIssue(t, pool, record.Issue{Key: grandchild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: old, Project: testProject, Title: grandchild, Parent: &parent, Phase: phase.Implementing, Generation: 1,
@@ -111,7 +111,7 @@ func TestAHandedOverChildTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child = "LEGION-208", "LEGION-209"
-	seedLingeringHandovers(t, pool, old, child)
+	seedLeftTreeHandovers(t, pool, old, child)
 	childAsk, rootAsk := "dispatch://LEGION-209/ask/ask-1", "dispatch://LEGION-208/ask/ask-3"
 	seedHeldArchitectTask(t, pool, old, record.KeptDecisions{Decisions: []record.DecisionMark{
 		{Ref: childAsk, At: fixedNow, Issue: child, Decision: record.DecisionAskAnswered, Actor: "user:alice"},

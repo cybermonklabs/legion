@@ -51,7 +51,7 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child, blocker = "LEGION-208", "LEGION-209", "LEGION-300"
-	seedLingeringHandovers(t, pool, old, child)
+	seedLeftTreeHandovers(t, pool, old, child)
 	held := issue(t, pool, child)
 	held.Phase = phase.Admitted
 	putIssue(t, pool, held)
@@ -71,7 +71,7 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 
 	task := architectStartTask(t, pool, child)
 	if !strings.Contains(task, childAsk) {
-		t.Fatalf("the start task of %s = %q, want it to name %s, which a person decided on %s while its old root lingered: "+
+		t.Fatalf("the start task of %s = %q, want it to name %s, which a person decided on %s after its old root left the workflow: "+
 			"a child handed over without its run takes what was decided on it, or nobody is ever told",
 			child, task, childAsk, child)
 	}
@@ -173,7 +173,7 @@ func TestAGrandchildHandedOverBesideItsParentTakesTheDecisionKeptOnIt(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 2)
-			seedLingeringHandovers(t, pool, old, child)
+			seedLeftTreeHandovers(t, pool, old, child)
 			parent := child
 			putIssue(t, pool, record.Issue{Key: grand, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: old, Project: testProject, Parent: &parent, Title: grand, Phase: phase.Implementing, Generation: 1,

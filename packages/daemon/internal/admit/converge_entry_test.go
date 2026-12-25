@@ -28,7 +28,7 @@ type convergeRow struct {
 	flipRoot, flipKey string
 	flip              func(*convergeRow)
 	stands            phase.Phase
-	lingers           bool
+	left              bool
 	unslotted         bool
 	claimed           bool
 	state             supervise.ClaimState
@@ -68,9 +68,9 @@ func convergeRows() []convergeRow {
 			why: "a queued claim is a session the daemon ended, and its issue is still in the workflow: a person stops work by moving the issue to backlog or removing its label, so nothing holds this role back from its entry's work",
 		},
 		{
-			name: "a member of a tree that lingers", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,
-			flipRoot: "LEGION-936", flipKey: "LEGION-937", flip: func(r *convergeRow) { r.lingers, r.started = false, true },
-			lingers: true, claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			name: "a member of a tree that has left the workflow", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,
+			flipRoot: "LEGION-936", flipKey: "LEGION-937", flip: func(r *convergeRow) { r.left, r.started = false, true },
+			left: true, claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
 			why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission",
 		},
 		{
@@ -134,7 +134,7 @@ func seedConvergeRows(t *testing.T, pool *pgxpool.Pool, rows []convergeRow) ([]c
 
 func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 	t.Helper()
-	seedTreeAndMember(t, pool, row.root, row.key, row.stands, convergeGeneration, row.lingers)
+	seedTreeAndMember(t, pool, row.root, row.key, row.stands, convergeGeneration, row.left)
 	if !row.unslotted {
 		takeSlot(t, pool, row.key)
 	}

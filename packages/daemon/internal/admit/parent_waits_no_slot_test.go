@@ -78,9 +78,9 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	return admission
 }
 
-func pnLingering() *workflow.Engine {
+func pnQuietEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
@@ -421,7 +421,7 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 					Status: "todo", Title: "root", Rank: "A", HandedOver: handed},
-					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
+					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 						Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 			}},
 		{name: "the pass's send of an entry whose run names no task", key: spParent, child: spChild, resume: true,
@@ -1210,7 +1210,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	t.Run("a linger's hand-over carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
+	t.Run("a hand-over an earlier release recorded carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
 		t.Parallel()
 		const (
 			root       = "LEGION-208"
@@ -1223,7 +1223,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pnAdmission(t, pool, 1)
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
-		until, waited := fixedNow.Add(-time.Minute), fixedNow.Add(-2*time.Hour)
+		waited := fixedNow.Add(-2 * time.Hour)
 		held := record.ChildrenWait{Start: phase.Implementing, Task: task, Reason: reason, Since: waited}
 		parent := root
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -1253,7 +1253,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 
 		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, pnLingering())
+			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, pnQuietEngine())
 
 		got := issue(t, pool, child)
 		if got.Tree != child || got.Generation != 2 || got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
@@ -1339,7 +1339,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		confirmNeverMerged(t, pool, root)
 
 		apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, pnLingering())
+			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, pnQuietEngine())
 
 		if starts := startsOf(t, pool, member); len(starts) != 0 {
 			t.Fatalf("the starts of %s = %+v, want none: no role of a waiting parent is brought back", member, starts)

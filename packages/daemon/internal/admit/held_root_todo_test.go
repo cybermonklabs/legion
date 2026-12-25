@@ -28,7 +28,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	newEngine := func() *workflow.Engine {
 		return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
+			Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
 	}
 	todo := func(key, parent, rank string, seq int64, handedOver bool) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
@@ -65,9 +65,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	})
 
-	t.Run("a lingering root keeps its re-admission", func(t *testing.T) {
+	t.Run("a left root keeps its re-admission", func(t *testing.T) {
 		pool := migratedPool(t)
-		until := fixedNow.Add(time.Hour)
 		putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 			Project: testProject, Title: root, Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A",
 			HandedOver: true, LastDispatchSeq: 4})
@@ -76,8 +75,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		apply(t, pool, newAdmission(t, 1, quiet), "todo", todo(root, "", "A", 5, handed), newEngine())
 
 		readmitted := issue(t, pool, root)
-		if readmitted.Phase != phase.Admitted || readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Hold != nil {
-			t.Fatalf("the lingering root after the todo = %#v, want it re-admitted at generation 4 with no linger", readmitted)
+		if readmitted.Phase != phase.Admitted || readmitted.Generation != 4 || readmitted.Hold != nil {
+			t.Fatalf("the left root after the todo = %#v, want it re-admitted at generation 4", readmitted)
 		}
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	})
@@ -101,7 +100,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 
 	handOverHeldChild := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine) record.Hold {
 		t.Helper()
-		until := fixedNow.Add(-time.Minute)
 		parent := root
 		hold := record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -220,8 +218,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		}
 		before := toldOf()
 		apply(t, pool, admission, "in-progress", childEvent("in_progress", 3, false), engine)
-		if left := issue(t, pool, child); left.Phase != phase.Done || left.LingerUntil == nil {
-			t.Errorf("the carried child after a person's in_progress = %#v, want it out of the workflow, done and lingering", left)
+		if left := issue(t, pool, child); left.Phase != phase.Done {
+			t.Errorf("the carried child after a person's in_progress = %#v, want it out of the workflow at done", left)
 		}
 		if told := toldOf(); len(told) != len(before) {
 			t.Errorf("controller notices of %s after a person's in_progress = %+v, want the %d from before it: the controller reads the root from the state", child, told, len(before))
@@ -231,8 +229,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		}
 
 		apply(t, pool, admission, "todo", childEvent("todo", 4, false), engine)
-		if back := issue(t, pool, child); back.Phase != phase.Admitted || back.Hold != nil || back.Generation != 3 || back.Status != "todo" || back.LingerUntil != nil {
-			t.Errorf("the carried child after a person's todo = %#v, want it re-admitted with no carry: phase admitted, no hold, generation 3, todo and lingering no more", back)
+		if back := issue(t, pool, child); back.Phase != phase.Admitted || back.Hold != nil || back.Generation != 3 || back.Status != "todo" {
+			t.Errorf("the carried child after a person's todo = %#v, want it re-admitted with no carry: phase admitted, no hold, generation 3, todo", back)
 		}
 		if line := waitingLine(t, pool, testProject, config.DesignGateRootIssues.Steps()); !slices.Contains(line, child) {
 			t.Errorf("the waiting line after a person's todo = %v, want %s queued in it again", line, child)

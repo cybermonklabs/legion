@@ -196,7 +196,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 	t.Run("a stop of a, a task of an earlier plan the first step does not copy, is refused naming default", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
+		leftRoot(t, pool)
 		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done)
 		readmitPathsRoot(t, pool, admission)
 
@@ -215,7 +215,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 	t.Run("a stop of default, the task of the default steps the first step walks, stops it", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
+		leftRoot(t, pool)
 		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done)
 		readmitPathsRoot(t, pool, admission)
 
@@ -238,7 +238,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 	t.Run("control: a stop of a, where b needs a, stops a", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
+		leftRoot(t, pool)
 		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done, "a")
 		readmitPathsRoot(t, pool, admission)
 

@@ -379,11 +379,11 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 				r.apply("dispatch", fact)
 				r.apply("dispatch", fact)
 			}, kept: true},
-		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
+		{name: "hand-over an earlier release recorded", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()
 			apply(r.t, r.pool, r.admission, "root-done", mnwMove(ncwRoot, "", record.DoneStatus, 3, "person"), r.admission.engine)
-			rcApply(r.t, r.pool, r.admission, "linger", intake.TreeCloseDue{Issue: ncwRoot, Generation: 1})
-			r.handOverWaits()
+			rcApply(r.t, r.pool, r.admission, "tree-close-due", intake.TreeCloseDue{Issue: ncwRoot, Generation: 1})
+			r.seedEarlierHandOver()
 			return r.lastRow()
 		}, move: func(r *ncwRig) {
 			handover := mnwMove(ncwChild, ncwRoot, "todo", 10, "")
@@ -451,18 +451,13 @@ func (r *ncwRig) nextChangeRows(key string) int {
 	return count
 }
 
-func (r *ncwRig) handOverWaits() {
+func (r *ncwRig) seedEarlierHandOver() {
 	r.t.Helper()
-	var fence *record.Handover
 	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		var err error
-		if fence, err = record.NewStore().Handover(context.Background(), tx, ncwChild); err != nil {
-			r.t.Fatalf("read the hand-over fence of %s: %v", ncwChild, err)
+		if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: ncwChild, Tree: ncwRoot, Generation: 1}); err != nil {
+			r.t.Fatalf("seed the hand-over fence of %s: %v", ncwChild, err)
 		}
 	})
-	if fence == nil || fence.Tree != ncwRoot || fence.Cancelled {
-		r.t.Fatalf("the hand-over fence of %s = %+v, want one of %s's closed tree", ncwChild, fence, ncwRoot)
-	}
 	if rows := r.nextChangeRows(ncwChild); rows != 1 {
 		r.t.Fatalf("%s holds %d next change todo rows, want its change's own unfinished", ncwChild, rows)
 	}

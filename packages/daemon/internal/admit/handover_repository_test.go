@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,7 +18,6 @@ const fencedRoot, fencedChild = "LEGION-208", "LEGION-209"
 
 func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 	t.Helper()
-	until := fixedNow.Add(-time.Hour)
 	parent := fencedRoot
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
@@ -68,7 +66,7 @@ func handOverMessages(t *testing.T, pool *pgxpool.Pool) []string {
 
 func assertReadmitted(t *testing.T, got record.Issue) {
 	t.Helper()
-	if got.Tree != fencedChild || got.Generation != 2 || got.LingerUntil != nil {
+	if got.Tree != fencedChild || got.Generation != 2 || got.TreeLeft() {
 		t.Fatalf("the handed-over child = %#v, want it re-admitted as a tree of its own at generation 2", got)
 	}
 }

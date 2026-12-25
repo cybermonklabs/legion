@@ -19,7 +19,7 @@ type releaseFenceRow struct {
 	name       string
 	root, key  string
 	generation uint64
-	lingers    bool
+	left       bool
 	status     string
 	released   bool
 	started    bool
@@ -36,7 +36,7 @@ func markReleaseStopped(t *testing.T, pool *pgxpool.Pool, token claim.Token) {
 
 func seedReleaseFenceRow(t *testing.T, pool *pgxpool.Pool, row releaseFenceRow) {
 	t.Helper()
-	seedTreeAndMember(t, pool, row.root, row.key, phase.Testing, row.generation, row.lingers)
+	seedTreeAndMember(t, pool, row.root, row.key, phase.Testing, row.generation, row.left)
 	member := issue(t, pool, row.key)
 	member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 	if row.status != "" {
@@ -95,18 +95,18 @@ func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProje
 			why: "the held start was the stopped tester's one start, which the outbox's phase fence would have run as a start with no task"},
 		{name: "a tester whose session the daemon ended", root: "LEGION-920", key: "LEGION-921", generation: 1,
 			why: "this row changes the claim's release mark alone: the outbox's phase fence finishes the start of a claim no project release stopped"},
-		{name: "a tester of a tree that lingers", root: "LEGION-930", key: "LEGION-931", generation: 1, lingers: true,
+		{name: "a tester of a tree that has left the workflow", root: "LEGION-930", key: "LEGION-931", generation: 1, left: true,
 			released: true,
-			why:      "this row changes the root's own record alone, to the one a park left: the boot leaves a lingering tree's claims to the first run after its re-admission, which starts every role of a mid-phase member (returnOwedMembers)"},
+			why:      "this row changes the root's own record alone, to the one a park left: the boot leaves the claims of a tree that left the workflow to the first run after its re-admission, which starts every role of a mid-phase member (returnOwedMembers)"},
 		{name: "a tester of an issue that left the workflow", root: "LEGION-940", key: "LEGION-941", generation: 1, status: "backlog",
 			released: true,
 			why:      "this row changes the member's status alone: the boot leaves the claims of an issue out of the workflow to its close, and the outbox starts nothing for such an issue"},
 		{name: "a tester's start of an earlier generation", root: "LEGION-950", key: "LEGION-951", generation: 2,
 			released: true, started: true,
 			why: "this row changes the member's generation alone: a next change left the stopped tester's start of the generation before it its one start, which the outbox's generation fence would have run as a start with no task"},
-		{name: "a tester's start of an earlier generation, of a tree that lingers", root: "LEGION-980", key: "LEGION-981", generation: 2,
-			lingers: true, released: true,
-			why: "this row changes the root's own record alone, to the one a park left: the boot leaves a lingering tree's claims to its re-admission, whatever the row's generation"},
+		{name: "a tester's start of an earlier generation, of a tree that has left the workflow", root: "LEGION-980", key: "LEGION-981", generation: 2,
+			left: true, released: true,
+			why: "this row changes the root's own record alone, to the one a park left: the boot leaves the claims of a tree that left the workflow to its re-admission, whatever the row's generation"},
 		{name: "a tester's start of an earlier generation, whose session the daemon ended", root: "LEGION-990", key: "LEGION-991",
 			generation: 2,
 			why:        "this row changes the claim's release mark alone: the outbox's generation fence finishes the start of a claim no project release stopped"},

@@ -33,7 +33,7 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	admission.UseExperiments(append(declaring(config.ExperimentOn), planLength))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root = "LEGION-1"
 
 	apply(t, pool, admission, "root-recorded", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1,
@@ -69,7 +69,7 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 	pool := migratedPool(t)
 	admission, _ := quietDrawing(t, 8)
 	cfg := workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow },
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow },
 		ExperimentSource: refusingSource(t)}
 	engine := workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
 	const historical, before, root, child, unknown, malformed = "LEGION-1", "LEGION-3", "LEGION-2", "LEGION-4", "LEGION-5", "LEGION-6"
@@ -242,7 +242,7 @@ func TestADrawRecordsThePlanOfItsArm(t *testing.T) {
 			admission.UseExperiments(append(declaring(""), planningExperiment(tc.mode)))
 			source.next = refusingSource(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+				Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root = "LEGION-1"
 			apply(t, pool, admission, "root-recorded", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1,
 				Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)

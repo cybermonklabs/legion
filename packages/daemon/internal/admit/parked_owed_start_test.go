@@ -3,7 +3,6 @@ package admit
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,7 +17,6 @@ func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) 
 	admission := quiet(t, 4)
 	const root, member = "LEGION-400", "LEGION-401"
 	parent := root
-	until := fixedNow.Add(time.Hour)
 
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a parked root", Phase: phase.Done, Generation: 1,
@@ -57,7 +55,7 @@ func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) 
 		line, _ := record.Waiting(issues, nil, facts)
 		for _, entry := range line {
 			if entry.Issue.Key == member {
-				t.Fatalf("%s stands in the waiting line though its tree lingers", member)
+				t.Fatalf("%s stands in the waiting line though its tree left the workflow", member)
 			}
 		}
 	})

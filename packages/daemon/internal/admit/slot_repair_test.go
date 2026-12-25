@@ -111,22 +111,21 @@ func owedStarts(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart 
 	return owed
 }
 
-func seedTreeAndMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, generation uint64, lingers bool) {
+func seedTreeAndMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, generation uint64, left bool) {
 	t.Helper()
-	seedTreeAndMemberForProject(t, pool, testProject, root, key, stands, generation, lingers)
+	seedTreeAndMemberForProject(t, pool, testProject, root, key, stands, generation, left)
 }
 
 func seedTreeAndMemberForProject(t *testing.T, pool *pgxpool.Pool, project, root, key string, stands phase.Phase,
-	generation uint64, lingers bool,
+	generation uint64, left bool,
 ) {
 	t.Helper()
 	tree := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: project, Title: "the root of " + key, Tree: root, Phase: phase.Accepting,
 		Generation: generation, Status: "needs_review", DispatchStatus: "needs_review", Rank: root,
 		HandedOver: true, LastDispatchSeq: 1}
-	if lingers {
-		until := fixedNow.Add(time.Hour)
-		tree.Phase, tree.Status, tree.DispatchStatus, tree.LingerUntil = phase.Done, "in_progress", "in_progress", &until
+	if left {
+		tree.Phase, tree.Status, tree.DispatchStatus = phase.Done, "in_progress", "in_progress"
 	}
 	putIssue(t, pool, tree)
 	seedLifecycleForProject(t, pool, project, root)
@@ -141,7 +140,7 @@ type slotRepairRow struct {
 	root, key      string
 	stands         phase.Phase
 	generation     uint64
-	lingers        bool
+	left           bool
 	state          supervise.ClaimState
 	taskGeneration uint64
 	confirmed      bool
@@ -154,7 +153,7 @@ type slotRepairRow struct {
 
 func seedSlotRepairRow(t *testing.T, pool *pgxpool.Pool, row slotRepairRow) {
 	t.Helper()
-	seedTreeAndMember(t, pool, row.root, row.key, row.stands, row.generation, row.lingers)
+	seedTreeAndMember(t, pool, row.root, row.key, row.stands, row.generation, row.left)
 	takeSlot(t, pool, row.key)
 	role := recordtest.LineRole(row.stands)
 	token := putWorkerClaim(t, pool, row.root, row.key, role, row.generation, row.state)
@@ -235,10 +234,10 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				generation: 1, state: supervise.StateQueued,
 				taskGeneration: 1, confirmed: true, slotGivenBack: true,
 				why: "this row changes the phase alone, to the one an architect works: the repair starts phase workers, and an architect is started by its tree's own admission. Accepting keeps no row, so the release takes the member's row back (record.KeepsSlot) and the repair reaches it on no row at all; the skip of the role is what answers it"},
-			{name: "a slot whose root lingers", root: "LEGION-570", key: "LEGION-571", stands: phase.Testing,
-				generation: 1, lingers: true, state: supervise.StateQueued,
+			{name: "a slot whose tree has left the workflow", root: "LEGION-570", key: "LEGION-571", stands: phase.Testing,
+				generation: 1, left: true, state: supervise.StateQueued,
 				taskGeneration: 1, confirmed: true, slotGivenBack: true,
-				why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission. The pass answers before the repair reads the slots — a member of a lingering tree is at work for nothing — so what this row reads is the pass's whole answer rather than the repair's own skip of the root"},
+				why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission. The pass answers before the repair reads the slots — a member of a tree that left the workflow is at work for nothing — so what this row reads is the pass's whole answer rather than the repair's own skip of the root"},
 			{name: "a role with a start already queued", root: "LEGION-580", key: "LEGION-581", stands: phase.Testing,
 				generation: 1, state: supervise.StateQueued,
 				taskGeneration: 1, confirmed: true, queuedStart: true,

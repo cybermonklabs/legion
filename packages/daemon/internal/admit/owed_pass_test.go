@@ -306,7 +306,6 @@ type passRule int
 const (
 	runsItsPass passRule = iota
 	owesItsPass
-	judgesTheBlock
 	sweepsTheEntries
 )
 
@@ -339,7 +338,6 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
 		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
 		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
-		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
 		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
 		"MergeRead":      {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
 		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
@@ -368,26 +366,26 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"Handover": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			oweOnePass(t, pool, a)
-			const lingering, child = "LEGION-103", "LEGION-104"
-			until, parent := fixedNow.Add(-time.Minute), lingering
+			const left, child = "LEGION-103", "LEGION-104"
+			parent := left
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
-				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: lingering, Project: testProject, Title: lingering, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
-					t.Fatalf("seed the lingering root: %v", err)
+				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: left, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: left, Project: testProject, Title: left, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
+					t.Fatalf("seed the left root: %v", err)
 				}
 				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: lingering, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "Z",
+					Tree: left, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "Z",
 					LastDispatchSeq: 1}); err != nil {
 					t.Fatalf("seed the handed child: %v", err)
 				}
-				if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: lingering, Generation: 1}); err != nil {
+				if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: left, Generation: 1}); err != nil {
 					t.Fatalf("seed the hand-over's fence: %v", err)
 				}
 			})
 			seedWaiting(t, pool, inventoryRoot, "A")
 			seedNoRankRoute(t, pool)
-			return intake.Handover{Issue: child, Tree: lingering, Generation: 1}
+			return intake.Handover{Issue: child, Tree: left, Generation: 1}
 		}},
 		"OwedPass": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
@@ -477,7 +475,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				if owed, paid := owedCounts(admission); owed != 2 || paid != 2 {
 					t.Fatalf("the owed pass after %s left the owed count %d and the count paid %d, want both 2", kind, owed, paid)
 				}
-			case judgesTheBlock, sweepsTheEntries:
+			case sweepsTheEntries:
 				if holdsSlot(t, pool, root) {
 					t.Fatalf("%s admitted %s, want it to promote nothing", kind, root)
 				}
@@ -1082,7 +1080,6 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 		{name: "a stale hand-over's todo",
 			arrange: func(t *testing.T, pool *pgxpool.Pool) {
 				t.Helper()
-				ended := fixedNow.Add(-time.Minute)
 				putIssue(t, pool, record.Issue{Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Project: testProject, Title: "LEGION-CLOSED", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 1, Status: "done",
 					DispatchStatus: "done"})

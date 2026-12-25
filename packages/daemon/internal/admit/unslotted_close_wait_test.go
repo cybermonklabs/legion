@@ -3,7 +3,6 @@ package admit
 import (
 	"math/rand/v2"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -14,7 +13,6 @@ func TestTheReleaseOfAnUnslottedRootNeverTakesAWaitingClose(t *testing.T) {
 	a := &Admission{}
 	r := rand.New(rand.NewPCG(3570, 42))
 	statuses := []string{"todo", "in_progress", "testing", "needs_review", "retro", "done", "backlog", "icebox", "triage"}
-	linger := fixedNow.Add(time.Hour)
 	waiting, spared := 0, 0
 	for range 20000 {
 		key := "LEGION-1"
@@ -26,9 +24,6 @@ func TestTheReleaseOfAnUnslottedRootNeverTakesAWaitingClose(t *testing.T) {
 			Status: statuses[r.IntN(len(statuses))], Generation: uint64(1 + r.IntN(3))}
 		if r.IntN(2) == 0 {
 			issue.NextChange = uint64(r.IntN(4))
-		}
-		if r.IntN(6) == 0 {
-			issue.LingerUntil = &linger
 		}
 		if issue.Phase == phase.AwaitingPerson && r.IntN(2) == 0 {
 			issue.Awaiting = &record.Awaiting{}

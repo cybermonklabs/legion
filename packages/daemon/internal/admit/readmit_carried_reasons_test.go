@@ -166,7 +166,7 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 
 	apply(t, pool, admission, "rc-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
 	if got := issue(t, pool, rcRoot); !got.TreeLeft() || got.Status != "backlog" {
-		t.Fatalf("%s after a person's backlog stands in %s with status %s, lingering %t; want it lingering in backlog", rcRoot, got.Phase, got.Status,
+		t.Fatalf("%s after a person's backlog stands in %s with status %s, left %t; want its tree stopped at backlog", rcRoot, got.Phase, got.Status,
 			got.TreeLeft())
 	}
 	apply(t, pool, admission, "rc-todo", mnwMove(rcRoot, "", "todo", 3, "person"), admission.engine)
@@ -218,7 +218,12 @@ func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 	}
 
 	apply(t, pool, admission, "rc-root-done", mnwMove(rcRoot, "", record.DoneStatus, 3, "person"), admission.engine)
-	rcApply(t, pool, admission, "rc-linger", intake.TreeCloseDue{Issue: rcRoot, Generation: 1})
+	rcApply(t, pool, admission, "rc-tree-close-due", intake.TreeCloseDue{Issue: rcRoot, Generation: 1})
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: rcChild, Tree: rcRoot, Generation: 1}); err != nil {
+			t.Fatalf("seed the hand-over fence of %s an earlier release recorded: %v", rcChild, err)
+		}
+	})
 	handover := mnwMove(rcChild, rcRoot, "todo", 10, "")
 	handover.DaemonActor = true
 	apply(t, pool, admission, "rc-child-handed-over", handover, admission.engine)
