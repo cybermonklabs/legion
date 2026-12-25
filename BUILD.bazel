@@ -565,3 +565,31 @@ filegroup(
     ),
     visibility = ["//visibility:public"],
 )
+
+# keep
+harness_test(
+    name = "row315_base_check",
+    size = "small",
+    src = "row315m/scripts/check-private-names.sh",
+    args = ["."],
+    data = [":tree"],
+    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+)
+
+# keep
+deadline_test(
+    name = "row315_manifest_check",
+    size = "small",
+    src = "row315m/scripts/check-private-names-manifest.sh",
+    args = ["."],
+    data = [
+        ":bazel_pins",
+        ":tree",
+    ],
+    env = {
+        "PRIVATE_NAME_FOLLOW_LINKS": "yes",
+        "PRIVATE_NAME_MANIFEST": "yes",
+        "PRIVATE_NAME_PUBLIC_ONLY": "yes",
+        "PRIVATE_NAME_SCAN_ROOT": ".",
+    },
+)
