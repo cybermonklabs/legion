@@ -74,9 +74,9 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 		case "/repos/acme/widgets/actions/runs/101":
 			_ = json.NewEncoder(w).Encode(latest)
 		case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(fixture.Jobs), "jobs": fixture.Jobs})
 		case "/repos/acme/widgets/actions/runs/101/artifacts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": artifacts})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
 		default:
 			for i, name := range names {
 				if r.URL.Path == fmt.Sprintf("/repos/acme/widgets/actions/artifacts/%d/zip", 601+i) {
@@ -275,7 +275,8 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "failed.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
+	before := filepath.Join("testdata", "required-set", "profile-cutover.json")
+	if code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	if _, err := os.Stat(record); err != nil {
@@ -351,7 +352,11 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				reads = append(reads, r.URL.Path)
 				mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				next := func() { w.Header().Set("Link", fmt.Sprintf(`<%s%s?page=2>; rel="next"`, "http://"+r.Host, r.URL.Path)) }
+				next := func() {
+					q := r.URL.Query()
+					q.Set("page", "2")
+					w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
+				}
 				page := r.URL.Query().Get("page")
 				if strings.HasSuffix(r.URL.Path, "/check-runs") {
 					if q := r.URL.Query(); q.Get("check_name") != "merge-bot" || q.Get("app_id") != "5341240" || q.Get("filter") != "all" {
@@ -446,22 +451,23 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				case path == "/repos/acme/widgets/pulls" && page == "2":
 					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "head": map[string]any{"sha": head10}}})
 				case path == "/repos/acme/widgets/commits/"+head6+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
 				case path == "/repos/acme/widgets/commits/"+head7+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "1":
 					next()
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "2":
 					if tc.secondPage == "unreadable" {
 						http.Error(w, "unavailable", http.StatusServiceUnavailable)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "check_runs": []any{}})
 				case path == "/repos/acme/widgets/rulesets/12331919":
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
+					admin := map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
 				default:
 					t.Errorf("unexpected read %s", r.URL)
 					http.NotFound(w, r)

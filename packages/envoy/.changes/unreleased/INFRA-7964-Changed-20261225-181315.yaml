@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  `merge-bot-check` reads each evidence shape through one strict reader. `decodeStrict` reports
+  every gap between the bytes and the shape it reads: an absent required field, a null outside a
+  pointer, a value of another type, an enum value the producer does not serve, and a key a closed
+  shape does not hold. Each gap carries the JSON path it was found at, and the key it leaves
+  unread, so an absent item makes UNKNOWN only the conclusions about that item while the whole
+  items in the list still prove what they hold. The readers cover Dispatch's staging, journal and
+  target-report routes, GitHub's lists, Cloud Audit Logs rows, build objects, build event streams
+  with their JUnit positions, and recorded files. `bind.go` joins evidence to the Job, the audit
+  row to the Job's name and UID, the push to its activity event, and a check run to the moment a
+  verdict reads it.
+  GitHub's list reader replaces the package's two paging helpers: a list whose `total_count` is
+  absent, differs from the rows enumerated, reports incomplete results, sits at GitHub's
+  1000-result limit, or whose next-page link leaves the API's origin, is now UNKNOWN instead of a
+  pass over a partial list. The staging window's run and job lists, and goal's run slices, read
+  through it.
+  Each subcommand now registers itself and owns its flags in its own file. No check's verdict
+  changes, and no flag, message or exit status changes.
+time: 2026-12-25T18:13:15Z
+custom:
+  Issue: INFRA-7964

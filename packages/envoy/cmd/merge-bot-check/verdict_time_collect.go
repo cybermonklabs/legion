@@ -230,34 +230,40 @@ func (c *apiClient) dayPull(ctx context.Context, repo string, number int) (dayPu
 }
 
 func (c *apiClient) activitySince(ctx context.Context, repo string, since time.Time) ([]repoActivity, error) {
-	var all []repoActivity
-	for next := "/repos/" + repo + "/activity?per_page=100"; next != ""; {
-		b, headers, err := c.request(ctx, http.MethodGet, next, nil)
-		if err != nil {
-			return nil, err
-		}
-		var page []repoActivity
-		if err := json.Unmarshal(b, &page); err != nil || page == nil {
-			return nil, fmt.Errorf("GitHub %s activity: invalid page", repo)
-		}
-		if len(page) == 0 {
-			break
-		}
-		all = append(all, page...)
-		if page[len(page)-1].Timestamp.Before(since) {
-			return all, nil
-		}
-		next = nextPage(headers.Get("Link"))
+	read, err := c.readActivitySince(ctx, repo, since)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("GitHub %s activity ends before %s", repo, since.Format(time.RFC3339))
+	return listDecode[repoActivity](read)
 }
 
-func nextPage(link string) string {
-	for part := range strings.SplitSeq(link, ",") {
-		target, params, ok := strings.Cut(strings.TrimSpace(part), ";")
-		if ok && strings.Contains(params, `rel="next"`) {
-			return strings.Trim(strings.TrimSpace(target), "<>")
+func (c *apiClient) readActivitySince(ctx context.Context, repo string, since time.Time) (listPages, error) {
+	source := "GitHub " + repo + " activity"
+	var cutoffErr error
+	covered := false
+	read, err := c.readListPages(ctx, listRead{source: source, stopAfterPage: func(rows []json.RawMessage) bool {
+		if len(rows) == 0 {
+			return false
 		}
+		type activityTime struct {
+			Timestamp time.Time `json:"timestamp"`
+		}
+		tail, g := decodeStrict[activityTime](source, rows[len(rows)-1], false)
+		if len(g) != 0 {
+			cutoffErr = fmt.Errorf("%s: the last row on a page has no readable timestamp", source)
+			return true
+		}
+		covered = !tail.Timestamp.IsZero() && tail.Timestamp.Before(since)
+		return covered
+	}}, "/repos/"+repo+"/activity")
+	if err != nil {
+		return listPages{}, err
 	}
-	return ""
+	if cutoffErr != nil {
+		return listPages{}, cutoffErr
+	}
+	if !covered {
+		return listPages{}, fmt.Errorf("%s ends before %s", source, since.Format(time.RFC3339))
+	}
+	return read, nil
 }

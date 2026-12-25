@@ -1,0 +1,723 @@
+{
+  "repo": "cybermonklabs/legion",
+  "from": "2026-12-09T05:00:00Z",
+  "days": 7,
+  "cluster": "build-cluster",
+  "project": "build-project",
+  "namespace": "builds-ns",
+  "stagings": [
+    {
+      "id": "a1000000-0000-4000-8000-000000000000",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003e9",
+      "started_at": "2026-12-08T19:59:30Z",
+      "ended_at": "2026-12-08T20:30:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000000-0000-4000-8000-000000000000/1",
+          "reason": "first",
+          "intended_at": "2026-12-08T19:59:55Z",
+          "sent_at": "2026-12-08T20:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000000-1-q00001-plan",
+                "manager_uid": "uid-mbb-a1000000-1-q00001",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000000-1-q00001-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-08T20:30:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000001-0000-4000-8000-000000000001",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003ea",
+      "started_at": "2026-12-09T05:59:30Z",
+      "ended_at": "2026-12-09T06:06:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000001-0000-4000-8000-000000000001/1",
+          "reason": "first",
+          "intended_at": "2026-12-09T05:59:55Z",
+          "sent_at": "2026-12-09T06:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000001-1-q00011-plan",
+                "manager_uid": "uid-mbb-a1000001-1-q00011",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000001-1-q00011-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-09T06:06:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000002-0000-4000-8000-000000000002",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003eb",
+      "started_at": "2026-12-09T11:59:30Z",
+      "ended_at": "2026-12-09T12:07:30Z",
+      "verdict": "splits",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000002-0000-4000-8000-000000000002/1",
+          "reason": "first",
+          "intended_at": "2026-12-09T11:59:55Z",
+          "sent_at": "2026-12-09T12:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000002-1-q00021-plan",
+                "manager_uid": "uid-mbb-a1000002-1-q00021",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000002-1-q00021-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "failed",
+              "reason": "",
+              "recorded_at": "2026-12-09T12:07:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000003-0000-4000-8000-000000000003",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003ec",
+      "started_at": "2026-12-10T05:59:30Z",
+      "ended_at": "2026-12-10T06:08:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000003-0000-4000-8000-000000000003/1",
+          "reason": "first",
+          "intended_at": "2026-12-10T05:59:55Z",
+          "sent_at": "2026-12-10T06:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000003-1-q00031-plan",
+                "manager_uid": "uid-mbb-a1000003-1-q00031",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000003-1-q00031-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-10T06:08:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000004-0000-4000-8000-000000000004",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003ed",
+      "started_at": "2026-12-10T11:59:30Z",
+      "ended_at": "2026-12-10T12:09:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000004-0000-4000-8000-000000000004/1",
+          "reason": "first",
+          "intended_at": "2026-12-10T11:59:55Z",
+          "sent_at": "2026-12-10T12:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000004-1-q00041-plan",
+                "manager_uid": "uid-mbb-a1000004-1-q00041",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000004-1-q00041-p1",
+                "role": "part",
+                "part": 1,
+                "end": "lost"
+              }
+            ],
+            "result": {
+              "outcome": "none",
+              "reason": "lost: evicted",
+              "recorded_at": "2026-12-10T12:02:00Z"
+            }
+          }
+        },
+        {
+          "n": 2,
+          "ref": "automation/merge-bot-build/b2000004-0000-4000-8000-000000000004/2",
+          "reason": "runs_again",
+          "intended_at": "2026-12-10T12:02:55Z",
+          "sent_at": "2026-12-10T12:03:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000004-2-q00042-plan",
+                "manager_uid": "uid-mbb-a1000004-2-q00042",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000004-2-q00042-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-10T12:09:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000005-0000-4000-8000-000000000005",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003ef",
+      "started_at": "2026-12-11T05:59:30Z",
+      "ended_at": "2026-12-11T06:10:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000005-0000-4000-8000-000000000005/1",
+          "reason": "first",
+          "intended_at": "2026-12-11T05:59:55Z",
+          "sent_at": "2026-12-11T06:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000005-1-q00051-plan",
+                "manager_uid": "uid-mbb-a1000005-1-q00051",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000005-1-q00051-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-11T06:10:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000006-0000-4000-8000-000000000006",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003f0",
+      "started_at": "2026-12-12T05:59:30Z",
+      "ended_at": "2026-12-12T06:05:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000006-0000-4000-8000-000000000006/1",
+          "reason": "first",
+          "intended_at": "2026-12-12T05:59:55Z",
+          "sent_at": "2026-12-12T06:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000006-1-q00061-plan",
+                "manager_uid": "uid-mbb-a1000006-1-q00061",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000006-1-q00061-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-12T06:05:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000007-0000-4000-8000-000000000007",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003f1",
+      "started_at": "2026-12-13T05:59:30Z",
+      "ended_at": "2026-12-13T06:06:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000007-0000-4000-8000-000000000007/1",
+          "reason": "first",
+          "intended_at": "2026-12-13T05:59:55Z",
+          "sent_at": "2026-12-13T06:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000007-1-q00071-plan",
+                "manager_uid": "uid-mbb-a1000007-1-q00071",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000007-1-q00071-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-13T06:06:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000008-0000-4000-8000-000000000008",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003f2",
+      "started_at": "2026-12-14T05:59:30Z",
+      "ended_at": "2026-12-14T06:07:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000008-0000-4000-8000-000000000008/1",
+          "reason": "first",
+          "intended_at": "2026-12-14T05:59:55Z",
+          "sent_at": "2026-12-14T06:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000008-1-q00081-plan",
+                "manager_uid": "uid-mbb-a1000008-1-q00081",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000008-1-q00081-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-14T06:07:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000009-0000-4000-8000-000000000009",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003f3",
+      "started_at": "2026-12-15T05:59:30Z",
+      "ended_at": "2026-12-15T06:12:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b2000009-0000-4000-8000-000000000009/1",
+          "reason": "first",
+          "intended_at": "2026-12-15T05:59:55Z",
+          "sent_at": "2026-12-15T06:00:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a1000009-1-q00091-plan",
+                "manager_uid": "uid-mbb-a1000009-1-q00091",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a1000009-1-q00091-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-15T06:12:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a100000a-0000-4000-8000-00000000000a",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003f4",
+      "started_at": "2026-12-15T11:59:30Z",
+      "ended_at": "2026-12-15T12:09:30Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b200000a-0000-4000-8000-00000000000a/1",
+          "reason": "first",
+          "intended_at": "2026-12-15T11:59:55Z",
+          "sent_at": "2026-12-15T12:00:00Z",
+          "build": {
+            "jobs": [],
+            "result": {
+              "outcome": "none",
+              "reason": "no Job sent",
+              "recorded_at": "2026-12-15T12:01:00Z"
+            }
+          }
+        },
+        {
+          "n": 2,
+          "ref": "automation/merge-bot-build/b200000a-0000-4000-8000-00000000000a/2",
+          "reason": "runs_again",
+          "intended_at": "2026-12-15T12:01:55Z",
+          "sent_at": "2026-12-15T12:02:00Z",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-a100000a-2-q00102-plan",
+                "manager_uid": "uid-mbb-a100000a-2-q00102",
+                "role": "plan",
+                "part": 0,
+                "end": "complete"
+              },
+              {
+                "name": "mbb-a100000a-2-q00102-p1",
+                "role": "part",
+                "part": 1,
+                "end": "complete"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-15T12:09:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "a100000b-0000-4000-8000-00000000000b",
+      "tester": "build",
+      "sha": "00000000000000000000000000000000000003f7",
+      "started_at": "2026-12-15T17:59:30Z",
+      "ended_at": "2026-12-15T18:20:00Z",
+      "verdict": "stalled",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/b200000b-0000-4000-8000-00000000000b/1",
+          "reason": "first",
+          "intended_at": "2026-12-15T17:59:55Z",
+          "sent_at": null,
+          "build": {
+            "jobs": [],
+            "result": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "a1000032-0000-4000-8000-000000000032",
+      "tester": "github",
+      "started_at": "2026-12-11T08:59:30Z",
+      "ended_at": "2026-12-11T09:25:00Z",
+      "verdict": "passed",
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot/b2000032-0000-4000-8000-000000000032/1",
+          "reason": "first",
+          "intended_at": "2026-12-11T08:59:55Z"
+        }
+      ]
+    }
+  ],
+  "activity": [
+    {
+      "id": 1013,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003f4",
+      "ref": "refs/heads/automation/merge-bot-build/b200000a-0000-4000-8000-00000000000a/2",
+      "timestamp": "2026-12-15T12:02:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1012,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003f4",
+      "ref": "refs/heads/automation/merge-bot-build/b200000a-0000-4000-8000-00000000000a/1",
+      "timestamp": "2026-12-15T12:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1011,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003f3",
+      "ref": "refs/heads/automation/merge-bot-build/b2000009-0000-4000-8000-000000000009/1",
+      "timestamp": "2026-12-15T06:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1010,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003f2",
+      "ref": "refs/heads/automation/merge-bot-build/b2000008-0000-4000-8000-000000000008/1",
+      "timestamp": "2026-12-14T06:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1009,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003f1",
+      "ref": "refs/heads/automation/merge-bot-build/b2000007-0000-4000-8000-000000000007/1",
+      "timestamp": "2026-12-13T06:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1008,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003f0",
+      "ref": "refs/heads/automation/merge-bot-build/b2000006-0000-4000-8000-000000000006/1",
+      "timestamp": "2026-12-12T06:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1007,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003ef",
+      "ref": "refs/heads/automation/merge-bot-build/b2000005-0000-4000-8000-000000000005/1",
+      "timestamp": "2026-12-11T06:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1006,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003ed",
+      "ref": "refs/heads/automation/merge-bot-build/b2000004-0000-4000-8000-000000000004/2",
+      "timestamp": "2026-12-10T12:03:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1005,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003ed",
+      "ref": "refs/heads/automation/merge-bot-build/b2000004-0000-4000-8000-000000000004/1",
+      "timestamp": "2026-12-10T12:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1004,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003ec",
+      "ref": "refs/heads/automation/merge-bot-build/b2000003-0000-4000-8000-000000000003/1",
+      "timestamp": "2026-12-10T06:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1003,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003eb",
+      "ref": "refs/heads/automation/merge-bot-build/b2000002-0000-4000-8000-000000000002/1",
+      "timestamp": "2026-12-09T12:00:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "id": 1014,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003f6",
+      "ref": "refs/heads/automation/merge-bot-build/b2000001-0000-4000-8000-000000000001/1",
+      "timestamp": "2026-12-09T07:00:00Z",
+      "activity_type": "branch_deletion"
+    },
+    {
+      "id": 1002,
+      "before": "0000000000000000000000000000000000000000",
+      "after": "00000000000000000000000000000000000003ea",
+      "ref": "refs/heads/automation/merge-bot-build/b2000001-0000-4000-8000-000000000001/1",
+      "timestamp": "2026-12-09T06:00:00Z",
+      "activity_type": "branch_creation"
+    }
+  ],
+  "plan_jobs": [
+    {
+      "timestamp": "2026-12-09T06:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000001-1-q00011-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000001-1-q00011"
+    },
+    {
+      "timestamp": "2026-12-09T12:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000002-1-q00021-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000002-1-q00021"
+    },
+    {
+      "timestamp": "2026-12-10T06:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000003-1-q00031-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000003-1-q00031"
+    },
+    {
+      "timestamp": "2026-12-10T12:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000004-1-q00041-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000004-1-q00041"
+    },
+    {
+      "timestamp": "2026-12-10T12:03:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000004-2-q00042-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000004-2-q00042"
+    },
+    {
+      "timestamp": "2026-12-11T06:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000005-1-q00051-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000005-1-q00051"
+    },
+    {
+      "timestamp": "2026-12-12T06:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000006-1-q00061-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000006-1-q00061"
+    },
+    {
+      "timestamp": "2026-12-12T08:00:00Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/remote-test-x7y8z9-plan",
+      "principal": "remote-test@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-remote"
+    },
+    {
+      "timestamp": "2026-12-13T06:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000007-1-q00071-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000007-1-q00071"
+    },
+    {
+      "timestamp": "2026-12-14T06:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000008-1-q00081-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000008-1-q00081"
+    },
+    {
+      "timestamp": "2026-12-15T06:00:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000009-1-q00091-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a1000009-1-q00091"
+    },
+    {
+      "timestamp": "2026-12-15T12:02:10Z",
+      "method": "io.k8s.batch.v1.jobs.create",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a100000a-2-q00102-plan",
+      "principal": "dispatch@example-project.iam.gserviceaccount.com",
+      "status_code": 0,
+      "uid": "uid-mbb-a100000a-2-q00102"
+    }
+  ]
+}
