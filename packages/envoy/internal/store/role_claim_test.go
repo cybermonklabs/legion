@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,6 +93,149 @@ func TestRoleClaimKeepsItsReadRevision(t *testing.T) {
 			}
 			if newest.Kind != bus.LeaderMarker || newest.Revision != released {
 				t.Fatalf("role %s's newest entry is of kind %d at revision %d, want the release's marker at %d: the claim wrote at the marker's revision", role, newest.Kind, newest.Revision, released)
+			}
+		})
+	}
+}
+
+type afterClaimGuardAnswer struct {
+	bus.Requester
+	reads int
+	at    int
+	after func()
+}
+
+func (r *afterClaimGuardAnswer) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	answer, err := r.Requester.RequestWithContext(ctx, subject, data)
+	r.reads++
+	if err == nil && r.reads == r.at {
+		r.after()
+	}
+	return answer, err
+}
+
+func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeCleanup(t *testing.T) {
+	t.Parallel()
+	const role, claimant, other = "refused-conditional", "ses_refused_conditional", "ses_intervening_holder"
+	stream, subject := claimSubject(role)
+	for _, fault := range []struct {
+		name    string
+		err     error
+		answers map[string][]string
+		reads   int
+		writes  int
+	}{
+		{name: "write unknown", err: bus.ErrWriteUnknown, reads: 2, writes: 1},
+		{
+			name: "unreadable", err: bus.ErrUnreadableSubject, reads: 4,
+			answers: map[string][]string{
+				claimStreamInfo: {claimLeaderInfo(t, stream, subject)},
+				claimMessageGet: {claimNoMessage},
+			},
+		},
+		{
+			name: "leaderless", err: bus.ErrNoLeaderAnswer, reads: 4,
+			answers: map[string][]string{
+				claimStreamInfo: {`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`},
+			},
+		},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			for _, attempt := range []struct {
+				name        string
+				holder      string
+				soft        bool
+				conditional bool
+			}{
+				{name: "conditional outright same process", holder: claimant, conditional: true},
+				{name: "conditional soft same process", holder: claimant, soft: true, conditional: true},
+				{name: "conditional outright different holder", holder: other, conditional: true},
+				{name: "conditional soft different holder", holder: other, soft: true, conditional: true},
+				{name: "control nonconditional same process recovery", holder: claimant, soft: true},
+			} {
+				t.Run(attempt.name, func(t *testing.T) {
+					t.Parallel()
+					conn, cleanup := connectNATS(t)
+					t.Cleanup(cleanup)
+					reg := openRegistry(t, conn)
+					outside := openRegistry(t, conn)
+					registerBeforeClaim(t, reg, claimant, "example-host")
+					registerBeforeClaim(t, reg, other, "example-host")
+					var refused RoleClaim
+					writes := 0
+					wrapped := &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}
+					wrapped.update = func(key string, value []byte, revision uint64) (uint64, error) {
+						writes++
+						if key != role || revision != 0 {
+							return 0, fmt.Errorf("the refused write names role %q at revision %d, want %q at 0", key, revision, role)
+						}
+						var err error
+						refused, err = DecodeRoleClaim(value)
+						if err != nil {
+							return 0, err
+						}
+						return 0, &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequenceConstant, Description: "wrong last sequence"}
+					}
+					reg.roleKV = withTwin(wrapped, reg.roleKV)
+					answers := make(map[string][]string, len(fault.answers))
+					for kind, values := range fault.answers {
+						answers[kind] = slices.Clone(values)
+					}
+					fixture := &claimGuardFixture{conn: conn, stream: stream, subject: subject, answers: answers}
+					var winner RoleClaim
+					guard := &afterClaimGuardAnswer{Requester: fixture, at: fault.reads, after: func() {
+						var err error
+						_, winner, err = outside.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{
+							SessionID: attempt.holder, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimInstance,
+						})
+						if err != nil {
+							t.Errorf("commit the intervening claim: %v", err)
+						}
+					}}
+					reg.subjectGuard.Requests = guard
+					req := RoleClaimRequest{
+						SessionID: claimant, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimInstance, Soft: attempt.soft,
+					}
+					if attempt.conditional {
+						req.IfClaimRevision = new(uint64)
+					}
+
+					_, granted, err := reg.SetRoleWithPrevious(testwait.Context(t), req)
+
+					if guard.reads != fault.reads || writes != fault.writes || winner.Revision == 0 || winner.GrantID == "" {
+						t.Fatalf("guard reads %d, refused writes %d, intervening claim %+v; want %d reads, %d writes and a stored grant",
+							guard.reads, writes, winner, fault.reads, fault.writes)
+					}
+					if writes != 0 && refused.GrantID == winner.GrantID {
+						t.Fatalf("the refused attempt and intervening winner carry the same grant %q", winner.GrantID)
+					}
+					if attempt.conditional {
+						var held *ErrRoleHeld
+						var mismatch *ErrRoleClaimRevisionMismatch
+						if !errors.Is(err, fault.err) || errors.As(err, &held) || errors.As(err, &mismatch) || bus.IsCASConflict(err) {
+							t.Errorf("the conditional claim answered %v, want its guard refusal %v without a held-role or revision conflict", err, fault.err)
+						}
+						if granted.HolderSessionID != "" || granted.GrantID != "" {
+							t.Errorf("the refused conditional claim returned another attempt's grant %+v", granted)
+						}
+					} else if err != nil || granted.GrantID != winner.GrantID || granted.Revision != winner.Revision {
+						t.Errorf("the nonconditional same-process recovery answered %+v, %v; want the standing grant %+v", granted, err, winner)
+					}
+					standing, readErr := outside.RoleClaimFromLeader(testwait.Context(t), role)
+					if readErr != nil || standing.HolderSessionID != attempt.holder || standing.ClientInstanceID != roleClaimInstance ||
+						standing.GrantID != winner.GrantID || standing.Revision != winner.Revision {
+						t.Fatalf("the stored claim after cleanup is %+v, %v; want the intervening grant %+v unchanged", standing, readErr, winner)
+					}
+					if row := registeredRow(t, outside, attempt.holder); !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+						t.Errorf("cleanup removed the role topic from the intervening holder's interests: %+v", row)
+					}
+					if attempt.holder != claimant {
+						if row := registeredRow(t, outside, claimant); slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+							t.Errorf("cleanup left the refused claimant's role topic: %+v", row)
+						}
+					}
+				})
 			}
 		})
 	}

@@ -70,8 +70,6 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 	})
 }
 
-// The server refuses publishes to the cursor subject, so the seed reaches it through the stream's
-// transform rather than the account's publish mapping.
 func storeOlderCursor(t *testing.T, js natsgo.JetStreamContext, subject string, cursor bus.KeptRoleCursor) {
 	t.Helper()
 	seed := bus.KeptRoleCursorSubject("seeds-the-older-cursor")

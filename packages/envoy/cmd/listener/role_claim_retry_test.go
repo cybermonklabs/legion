@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,10 +14,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -278,6 +281,142 @@ func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *tes
 					}
 					if held := rig.standingClaim(role); held.HolderSessionID != "" {
 						t.Fatalf("the refused claim holds role %s as %+v, want no holder", role, held)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeCleanup(t *testing.T) {
+	t.Parallel()
+	const claimant, other, role = "ses_conditional_refused", "ses_conditional_intervening", "legion-conditional-refused"
+	for _, fault := range []struct {
+		name    string
+		err     error
+		refusal string
+		reads   int64
+	}{
+		{"write unknown", bus.ErrWriteUnknown, `{"error":{"code":400,"err_code":10164,"description":"wrong last sequence"}}`, 2},
+		{"unreadable", bus.ErrUnreadableSubject, `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`, 2},
+		{"leaderless", bus.ErrNoLeaderAnswer, "", 4},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			for _, holder := range []struct{ name, session string }{
+				{"same session and process", claimant},
+				{"different holder", other},
+			} {
+				t.Run(holder.name, func(t *testing.T) {
+					t.Parallel()
+					url := testnats.URL(t)
+					infoSubject := "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
+					guardProxy := testnats.StartUnansweredRelayOn(t, url, infoSubject)
+					writeProxy := testnats.StartUnansweredRelayOn(t, guardProxy.URL(), "$KV."+bus.RoleClaimBucket+"."+role)
+					rig := newRoleClaimRetryRig(t, writeProxy.URL(), claimant, other)
+					for _, sessionID := range []string{claimant, other} {
+						if _, err := rig.outside.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, nil); err != nil {
+							t.Fatalf("register %s's interests: %v", sessionID, err)
+						}
+					}
+					conn := testnats.Connect(t, url)
+					refused := make(chan *natsgo.Msg, 1)
+					if _, err := conn.Subscribe("conditional.claim.refused", func(msg *natsgo.Msg) {
+						refused <- msg
+						_ = msg.Respond([]byte(fault.refusal))
+					}); err != nil {
+						t.Fatal(err)
+					}
+					var reads atomic.Int64
+					committed := make(chan store.RoleClaim, 1)
+					if _, err := conn.Subscribe("conditional.claim.guard", func(msg *natsgo.Msg) {
+						snapshot, err := conn.RequestWithContext(t.Context(), infoSubject, msg.Data)
+						if err != nil {
+							t.Errorf("read the guard's stream snapshot: %v", err)
+							_ = msg.Respond([]byte(`{"error":{"code":503,"err_code":10008,"description":"stream snapshot failed"}}`))
+							return
+						}
+						var page struct {
+							State struct {
+								Subjects map[string]uint64 `json:"subjects"`
+							} `json:"state"`
+						}
+						if err := json.Unmarshal(snapshot.Data, &page); err != nil || page.State.Subjects["$KV."+bus.RoleClaimBucket+"."+role] != 0 {
+							t.Errorf("the guard snapshot does not show an absent role: %s, %v", snapshot.Data, err)
+						}
+						if reads.Add(1) == fault.reads {
+							_, winner, err := rig.outside.SetRoleWithPrevious(t.Context(), store.RoleClaimRequest{
+								SessionID: holder.session, MachineID: "test-machine", ClientInstanceID: "ci_conditional_refused", Role: role,
+							})
+							if err != nil {
+								t.Errorf("commit the intervening claim: %v", err)
+							}
+							committed <- winner
+						}
+						if fault.err == bus.ErrNoLeaderAnswer {
+							snapshot.Data = []byte(`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`)
+						}
+						_ = msg.Respond(snapshot.Data)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if err := conn.Flush(); err != nil {
+						t.Fatal(err)
+					}
+					guardProxy.Misdirect(0, int(fault.reads), "conditional.claim.guard")
+					if fault.refusal != "" {
+						writeProxy.Misdirect(0, 1, "conditional.claim.refused")
+					}
+
+					recorder := httptest.NewRecorder()
+					request := httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+						strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"if_claim_revision":0,"client_instance_id":"ci_conditional_refused"}`, claimant, role)))
+					request.Header.Set("Content-Type", "application/json")
+					rig.set.ServeHTTP(recorder, request)
+
+					winner := testwait.Receive(t, "the intervening stored role grant", committed)
+					if reads.Load() != fault.reads || guardProxy.Sent() != int(fault.reads) || winner.Revision == 0 || winner.GrantID == "" {
+						t.Fatalf("guard reads %d, relayed requests %d, intervening claim %+v; want %d reads and a stored grant",
+							reads.Load(), guardProxy.Sent(), winner, fault.reads)
+					}
+					wantWrites := 0
+					if fault.refusal != "" {
+						wantWrites = 1
+						publish := testwait.Receive(t, "the explicitly refused role claim write", refused)
+						attempt, err := store.DecodeRoleClaim(publish.Data)
+						if err != nil {
+							t.Fatalf("decode the refused claim: %v", err)
+						}
+						if publish.Header.Get(natsgo.ExpectedLastSubjSeqHdr) != "0" || attempt.GrantID == "" || attempt.GrantID == winner.GrantID {
+							t.Fatalf("refused publish expected sequence %q and grant %q, intervening grant %q; want expected 0 and distinct attempts",
+								publish.Header.Get(natsgo.ExpectedLastSubjSeqHdr), attempt.GrantID, winner.GrantID)
+						}
+					}
+					if writeProxy.Sent() != wantWrites {
+						t.Errorf("the conditional claim sent %d writes, want %d without another try", writeProxy.Sent(), wantWrites)
+					}
+					var answer listenerwire.APIError
+					if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+						t.Fatalf("decode the claim's answer: %v", err)
+					}
+					if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+						answer.Code != listenerwire.CodeRoleClaimNotWritten || !strings.Contains(answer.Error, fault.err.Error()) {
+						t.Errorf("conditional claim answered status %d, Retry-After %q, %+v; want 503, Retry-After 1, code %q and %v",
+							recorder.Code, recorder.Header().Get("Retry-After"), answer, listenerwire.CodeRoleClaimNotWritten, fault.err)
+					}
+					standing, err := rig.outside.RoleClaimFromLeader(t.Context(), role)
+					if err != nil || standing.HolderSessionID != holder.session || standing.ClientInstanceID != "ci_conditional_refused" ||
+						standing.GrantID != winner.GrantID || standing.Revision != winner.Revision {
+						t.Fatalf("the stored claim after the route answered is %+v, %v; want the intervening grant %+v unchanged", standing, err, winner)
+					}
+					for _, sessionID := range []string{claimant, other} {
+						row, _, err := rig.outside.RefreshAt(t.Context(), sessionID)
+						if err != nil {
+							t.Fatalf("read %s's interests after cleanup: %v", sessionID, err)
+						}
+						if hasRole := slices.Contains(row.Topics, contracts.RoleTopicPrefix+role); hasRole != (sessionID == holder.session) {
+							t.Errorf("%s's role topic present %t after cleanup, want %t", sessionID, hasRole, sessionID == holder.session)
+						}
 					}
 				})
 			}

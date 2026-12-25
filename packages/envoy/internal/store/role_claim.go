@@ -181,6 +181,10 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		if rollbackErr := r.rollBackUnlessHeld(cleanup, req, roleTopic, current, holderErr); rollbackErr != nil {
 			return Interest{}, RoleClaim{}, errors.Join(err, holderErr, rollbackErr)
 		}
+		if req.IfClaimRevision != nil && holderErr == nil &&
+			(errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrNoLeaderAnswer)) {
+			return Interest{}, RoleClaim{}, err
+		}
 		holder := current.HolderSessionID
 		heldBySession := holderErr == nil && holder == req.SessionID
 		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)

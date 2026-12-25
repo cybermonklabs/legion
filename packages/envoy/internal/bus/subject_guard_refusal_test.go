@@ -290,7 +290,6 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		_, url, js := lonelyStream(t, nats.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: nats.FileStorage, AllowMsgTTL: true})
 		marker := nats.NewMsg(subject)
 		marker.Header.Set(kvOperationHeader, kvDeleteMarker)
-		// The guard's reads must end before the marker does, so the TTL is long beside them.
 		marker.Header.Set(nats.MsgTTLHdr, "10s")
 		placed, err := js.PublishMsg(marker)
 		if err != nil {
