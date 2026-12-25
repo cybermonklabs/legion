@@ -139,16 +139,12 @@ func ctlMaintenance(n int) string { return s3Hex(0x7000 + n) }
 
 func ctlUnavailable(err error) bool { return errors.Is(err, rolelease.ErrControlUnavailable) }
 
-// ctlCaller is the VerifiedCaller of the listener that executes on connection name. Its verified
-// process differs from the instance id that the listener states, ctlInstance(name).
 func ctlCaller(name string) rolelease.VerifiedCaller {
 	return rolelease.VerifiedCaller{Kind: rolelease.CallerListener, Identity: "listener-" + name, Process: "verified-" + name}
 }
 
 func ctlInstance(name string) string { return "proc-" + name }
 
-// ctlExecutor is the executor identity that a start by ctlCaller(name), stating ctlInstance(name),
-// records.
 func ctlExecutor(name string) rolelease.ExecutorIdentity {
 	return rolelease.ExecutorIdentity{Kind: rolelease.CallerListener, Identity: "listener-" + name, Process: ctlInstance(name)}
 }
@@ -386,8 +382,6 @@ func (w *ctlWorld) send(ctx context.Context, generation uint64, n int, from ctlS
 	return w.decide(ctx, in)
 }
 
-// resetResult sends clearing reset id's real result. The key that the reset clears is read from
-// the reset's key while it exists, and from clears once it is gone.
 func (w *ctlWorld) resetResult(ctx context.Context, id, clears, executor string) error {
 	in, err := w.resultInput(s3Gen, 0, ctlOpKey(id), ctlWinner(0, executor), "cleared")
 	if err != nil {

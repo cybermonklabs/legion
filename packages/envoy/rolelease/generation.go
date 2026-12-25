@@ -17,7 +17,7 @@ var (
 type StartAnswer string
 
 // The start's answers. Serve serves the copy that the attempt read first; NotReady serves nothing
-// until INFRA-8538's lost-answer window anchor holds the token that it names; Move makes the move
+// until the role service's lost-answer window anchor holds the token that it names; Move makes the move
 // from the copy read first; Fence puts probe and takes the fenced reads; Raise raises the
 // generation by one Replace; ReadAgain asks for another read of stamp and raises nothing;
 // NewAttempt begins a new attempt; NoObject serves nothing and writes nothing.
@@ -34,7 +34,7 @@ const (
 
 // StartDecision is one step of the start. Copy is the copy that the attempt read first, with its
 // read token: the one served, moved from or raised from. Token is the read token whose anchor
-// INFRA-8538 must set up before a not-ready replica serves. Probe is a fence's put of probe, and
+// the role service must set up before a not-ready replica serves. Probe is a fence's put of probe, and
 // Next is the body that a raise writes.
 type StartDecision struct {
 	Answer StartAnswer
@@ -75,7 +75,7 @@ type FencedReads struct {
 }
 
 // DecideStart decides one attempt of the start from its four reads and anchor, the read token
-// whose lost-answer window anchor INFRA-8538 holds ("" for none). A missing or unreadable object
+// whose lost-answer window anchor the role service holds ("" for none). A missing or unreadable object
 // serves nothing and writes nothing, and a second object read with another token begins a new
 // attempt. Otherwise it decides on the first copy: a moving object makes the move. A serving one
 // counts the bucket's stamp only from a read whose reported last sequence is at least the leader
@@ -160,7 +160,7 @@ func RaiseStart(ctx context.Context, object Object, raise StartDecision) error {
 }
 
 // ServeFrom is the anchor rule of a serve, of a start or of a move's end: the replica serves copy
-// once anchor, the read token whose lost-answer window anchor INFRA-8538 holds, is the copy's
+// once anchor, the read token whose lost-answer window anchor the role service holds, is the copy's
 // token. Otherwise it answers not ready and names the copy's token.
 func ServeFrom(copy GenerationCopy, anchor string) StartDecision {
 	if anchor != "" && anchor == copy.Token {
