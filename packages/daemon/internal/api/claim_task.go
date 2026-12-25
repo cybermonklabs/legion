@@ -73,7 +73,8 @@ type ClaimTaskResponse struct {
 // (PhaseWorkerTask), and the owner step token's claim, the issue's own architect, is answered while
 // it owes the open acceptance of issue key (OwnersStepTask), each read-only and answering "" for no
 // task, else the task and the head it names. PhaseWorkerOwedEntry and ArchitectOwedEntry queue that
-// worker, or a tree root's own architect, behind its entry the start of that entry.
+// worker, or a tree root's own architect, behind its entry the start of that entry, raising a root
+// architect's first entry where its row names none.
 type ClaimTaskReader interface {
 	PhaseWorkerTask(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (task, head string, err error)
 	OwnersStepTask(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (task, head string, err error)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
@@ -185,6 +186,46 @@ func TestClaimTaskQueuesARootArchitectBehindItsEntryThatEntrysStart(t *testing.T
 	if got := architect.task(t); got != (taskAnswer{}) || owedEntryStarts(t, h, claim.RoleArchitect) != 0 {
 		t.Fatalf("the architect level with its entry was answered %+v with %d architect starts queued, want no task and no start",
 			got, owedEntryStarts(t, h, claim.RoleArchitect))
+	}
+	if logged := retries(); len(logged) != 0 {
+		t.Fatalf("the architect's asks logged %d lock retries, want none: %q", len(logged), logged)
+	}
+}
+
+func TestClaimTaskRaisesTheFirstEntryOfALiveRootArchitectWhoseRowNamesNoEntryAndQueuesItsStartOnce(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	retries := lockRetriesOf(t, "queue the start of a claim's owed entry")
+	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
+	}); err != nil {
+		t.Fatalf("give LEGION-208 a slot: %v", err)
+	}
+	token, boot := h.launchIn("LEGION-208", "LEGION-208", claim.RoleArchitect)
+	session := "ses_architect_LEGION-208"
+	architect := liveClaim{h: h, token: token, session: session, secret: h.registered(boot, session).Secret, tree: "LEGION-208", issue: "LEGION-208"}
+	machine := machineOf(t, architect)
+	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: session}); err != nil {
+		t.Fatalf("ready %s: %v", token, err)
+	}
+	seedEntry(t, h, "LEGION-208", claim.RoleArchitect, 0)
+	if held, entry := architect.claimNow(t), roleEntry(t, h, "LEGION-208", claim.RoleArchitect); held.State != supervise.StateReady ||
+		held.GivenEntryOf(claim.RoleArchitect) != 0 || entry != 0 {
+		t.Fatalf("the architect is %s, given entry %d under a row at entry %d, want ready, given 0 under 0: the case's own premise",
+			held.State, held.GivenEntryOf(claim.RoleArchitect), entry)
+	}
+
+	if got := architect.task(t); got != (taskAnswer{}) {
+		t.Fatalf("the architect whose row names no entry was answered %+v, want no task: its first entry's start comes as a delivery", got)
+	}
+	raised := roleEntry(t, h, "LEGION-208", claim.RoleArchitect)
+	if _, start := queuedStart(t, h, "LEGION-208", claim.RoleArchitect); raised == 0 || start.Entry != raised || start.Task == "" {
+		t.Fatalf("the ask raised the row to entry %d and queued %+v, want the row's first entry raised and that entry's start", raised, start)
+	}
+	if got := architect.task(t); got != (taskAnswer{}) || owedEntryStarts(t, h, claim.RoleArchitect) != 1 ||
+		roleEntry(t, h, "LEGION-208", claim.RoleArchitect) != raised {
+		t.Fatalf("the second ask was answered %+v with %d architect starts queued and the row at entry %d, want no task, the one start and entry %d",
+			got, owedEntryStarts(t, h, claim.RoleArchitect), roleEntry(t, h, "LEGION-208", claim.RoleArchitect), raised)
 	}
 	if logged := retries(); len(logged) != 0 {
 		t.Fatalf("the architect's asks logged %d lock retries, want none: %q", len(logged), logged)

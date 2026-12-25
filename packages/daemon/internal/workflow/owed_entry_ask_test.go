@@ -257,3 +257,53 @@ func TestARootArchitectHoldingNoSlotIsQueuedItsEntrysStartWhereItsTreeRunsSlotle
 		})
 	}
 }
+
+func seedRootArchitectOfNoEntry(t *testing.T, pool *pgxpool.Pool) claim.Token {
+	t.Helper()
+	seedIssue(t, pool, architectEntryRoot())
+	seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
+	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleArchitect, Claim: wakeToken(t, claim.RoleArchitect)})
+	return seedPhaseWorker(t, pool, entryIssue, claim.RoleArchitect, "")
+}
+
+func TestALiveRootArchitectWhoseRowNamesNoEntryAsksAndIsRaisedItsFirstEntryAndQueuedItsStartOnce(t *testing.T) {
+	t.Parallel()
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	admitted := migratedPool(t)
+	seedRootArchitectOfNoEntry(t, admitted)
+	seedRecord(t, admitted, func(tx pgx.Tx) error {
+		root, err := engine.store.Issue(t.Context(), tx, entryIssue)
+		if err != nil {
+			return err
+		}
+		return engine.StartArchitect(t.Context(), tx, *root)
+	})
+	want := architectStartOf(t, admitted, entryIssue)
+
+	pool := migratedPool(t)
+	token := seedRootArchitectOfNoEntry(t, pool)
+	if row := entryRow(t, pool, claim.RoleArchitect); row.Entry != 0 {
+		t.Fatalf("the architect's row names entry %d, want 0: the case's own premise", row.Entry)
+	}
+	if !askArchitectOwedEntry(t, pool, engine, token) {
+		t.Fatal("the ask of a live root architect whose row names no entry queued nothing, want its first entry raised and started")
+	}
+	got := architectStartOf(t, pool, entryIssue)
+	if got.Entry == 0 || got.Entry != want.Entry || got.Task == "" || got.Task != want.Task || got.Generation != want.Generation {
+		t.Fatalf("the ask queued %+v, want the start StartArchitect writes: %+v", got, want)
+	}
+	raised := entryRow(t, pool, claim.RoleArchitect)
+	if raised.Entry != got.Entry || raised.EntryTask != got.Task {
+		t.Fatalf("the architect's row stands on entry %d with the task %q, want the queued start's entry %d and task", raised.Entry, raised.EntryTask, got.Entry)
+	}
+	if askArchitectOwedEntry(t, pool, engine, token) {
+		t.Fatal("a second ask queued a start again, want nothing while the first is queued")
+	}
+	if starts := architectStarts(t, pool); len(starts) != 1 {
+		t.Fatalf("after the second ask the architect's starts are %+v, want the one the first ask queued", starts)
+	}
+	if again := entryRow(t, pool, claim.RoleArchitect); again.Entry != raised.Entry || !again.EntryRaisedAt.Equal(raised.EntryRaisedAt) {
+		t.Fatalf("after the second ask the architect's row stands on entry %d raised at %s, want entry %d raised at %s",
+			again.Entry, again.EntryRaisedAt, raised.Entry, raised.EntryRaisedAt)
+	}
+}

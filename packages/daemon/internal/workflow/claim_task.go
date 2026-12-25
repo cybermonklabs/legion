@@ -49,7 +49,7 @@ func (e *Engine) ArchitectOwedEntry(ctx context.Context, tx pgx.Tx, key string, 
 	}
 	entry := entries[root.Key]
 	run, err := e.store.RoleRun(ctx, tx, token, *root, claim.RoleArchitect)
-	if err != nil || entry.Entry == 0 || !OwedEntry(run, *root, claim.RoleArchitect, entry.Entry) {
+	if err != nil || entry.Entry != 0 && !OwedEntry(run, *root, claim.RoleArchitect, entry.Entry) {
 		return false, err
 	}
 	if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(root.GenerationOf("start", claim.RoleArchitect), root.Phase, c.State) {
@@ -60,6 +60,9 @@ func (e *Engine) ArchitectOwedEntry(ctx context.Context, tx pgx.Tx, key string, 
 	}
 	if reached, err := ArchitectAtWork(ctx, tx, e.store, *root, entry, run); err != nil || !reached {
 		return false, err
+	}
+	if entry.Entry == 0 {
+		return true, e.StartArchitect(ctx, tx, *root)
 	}
 	rows, err := e.store.Phases(ctx, tx, root.Key)
 	if err != nil {
