@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/cistore/cistore.go b/packages/envoy/internal/cistore/cistore.go
+index af1b1fce6d..9b74955c3d 100644
+--- a/packages/envoy/internal/cistore/cistore.go
++++ b/packages/envoy/internal/cistore/cistore.go
+@@ -1807,7 +1807,7 @@ func (st *State) keepRun(key string, run Check) bool {
+ 	if found {
+ 		held := runs[i]
+ 		run.MergeWindow, run.MergeBot = held.MergeWindow, held.MergeBot
+-		run.AppID = cmp.Or(run.AppID, held.AppID)
++		run.AppID = held.AppID
+ 		run.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
+ 		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
+ 			return false

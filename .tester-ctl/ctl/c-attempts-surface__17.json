@@ -1,0 +1,8 @@
+{
+ "check": "c-attempts-surface",
+ "n": 17,
+ "control": "In a seventeenth, fold no workflow_run that names no pull request onto the records of its commit: the head whose second suite's deliveries name no pull request reads unread, never a pass, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'a head whose record gains a run of a second suite, and that suite's workflow_run, from deliveries that name no pull request decides from its record, with no whole read and no read of GitHub' fails: #101's push-suite workflow_run, posted with no pull request, is folded onto no record, so #101's record holds the push run's check run (folded by RecordHeld) without its suite's facts. The head reads unread, and requireStoredStates never sees attemptsPass. v53 names no twin for this row.",
+ "change": "packages/envoy/internal/webhook/github.go, GitHubHandler: in the workflow_run fold loop, the branch for an observation that names no pull request (o.Number == \"\") no longer calls ci.RecordSuiteEventHeld, so a workflow_run that names no pull request is folded onto no record of its commit; the attributed fold (ci.RecordSuiteEvent) is unchanged."
+}

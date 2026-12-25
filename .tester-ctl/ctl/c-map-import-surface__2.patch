@@ -1,0 +1,25 @@
+diff --git a/packages/envoy/internal/dispatch/architecture/ci_checks_map.go b/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
+index f4dfd583c3..7144928c0e 100644
+--- a/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
++++ b/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
+@@ -148,9 +148,17 @@ func (i *Importer) readCIChecksMap(
+ 		i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)
+ 		return nil, nil
+ 	}
+-	return &ciChecksMapWrite{
+-		repo: mapRepo, commitSHA: commit, blobSHA: mapEntry.SHA, oldNames: len(parsed.Checks), parsed: parsed,
+-	}, nil
++	write := &ciChecksMapWrite{repo: mapRepo, commitSHA: commit, blobSHA: mapEntry.SHA, oldNames: len(parsed.Checks), parsed: parsed}
++	// Planted (c-map-import-surface control 2): the version is stored here, in a transaction of its
++	// own, outside the sync's guarded write.
++	if err := i.inTransaction(ctx, func(tx pgx.Tx) error {
++		id, _, err := insertCIChecksMap(ctx, tx, write)
++		write.id = id
++		return err
++	}); err != nil {
++		return nil, err
++	}
++	return write, nil
+ }
+ 
+ type refusedCIChecksMap struct {

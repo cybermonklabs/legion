@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 12,
+ "control": "In a twelfth, decide with a suite's event unknown at a head whose record exists: the lone workflow_dispatch head's stored state passes before its delivery lands, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'a head whose name's only runs are in one workflow_dispatch suite, whose delivery comes after its check runs, reads unread, never a pass, then absent once the delivery lands' fails: before #98's workflow_run delivery the settler stores c-build as a pass (state yes) from the lone run whose suite's event the record lacks, so requireStoredStates(unread) times out and the sampled states hold a pass (t.Errorf 'the settler stored a pass of c-build at ...').",
+ "change": "packages/envoy/internal/dispatch/api/check_states_ci.go, checkStatesListenerCIAt (the legacy settler): ciSelectRecorded is called with current=false in place of read.current, so at an open pull request's current head whose record exists the selection no longer needs a lone, concluded-alike suite's facts and decides its run with the suite's event unknown.",
+ "note": "Rewritten against checkStatesListenerCIAt. At this head the legacy settler is checkStatesListenerCIAt; the event mode settles through checkStatesCIAt (cievents), which this patch leaves unchanged."
+}

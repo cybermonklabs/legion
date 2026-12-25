@@ -1,0 +1,75 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states.go b/packages/envoy/internal/dispatch/api/check_states.go
+index 5e1574b1f3..cc8696bf48 100644
+--- a/packages/envoy/internal/dispatch/api/check_states.go
++++ b/packages/envoy/internal/dispatch/api/check_states.go
+@@ -23,6 +23,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+ 	"github.com/sjawhar/envoy/internal/dispatch/events"
++	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+@@ -66,6 +67,9 @@ type checkStatesSettler struct {
+ 	backlog           *checkStatesBacklog
+ 	buildCommit       string
+ 	refused           refusedIssues
++	// github is the planted defect's (c-read-cost-surface control 4): the client the legacy settler
++	// lists a head's workflow runs with (checkStatesListenerCIAt).
++	github *githubapp.Client
+ }
+ 
+ type refusedIssues struct {
+@@ -109,7 +113,7 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
+ 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
+ 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
+ 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
+-		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
++		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit, github: deps.GitHub,
+ 	}
+ 	if deps.Store != nil {
+ 		settler.pool = deps.Store.Pool
+@@ -592,7 +596,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
+ 	derived := map[string]map[string][]displaymodel.CheckResult{}
+ 	for index, subject := range subjects {
+ 		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
+-			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed}
++			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed, github: c.github}
+ 		var cis map[string]checkStateCI
+ 		var err error
+ 		if event || modeErr != nil {
+diff --git a/packages/envoy/internal/dispatch/api/check_states_ci.go b/packages/envoy/internal/dispatch/api/check_states_ci.go
+index 151987a6d3..7dc03d6844 100644
+--- a/packages/envoy/internal/dispatch/api/check_states_ci.go
++++ b/packages/envoy/internal/dispatch/api/check_states_ci.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+ 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+ 	"github.com/sjawhar/envoy/internal/dispatch/docs"
++	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/text"
+ )
+@@ -30,6 +31,8 @@ type checkStateHead struct {
+ 	pullRequests []checkStatePullRequest
+ 	ciMap        cichecks.Map
+ 	mapFailed    error
++	// github is the planted defect's (c-read-cost-surface control 4).
++	github *githubapp.Client
+ }
+ 
+ type checkStatePullRequest struct {
+@@ -193,6 +196,13 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
+ 	names := read.names()
+ 	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, read.current, read.at)
+ 	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
++	// Planted (c-read-cost-surface control 4): where the record lacks a suite a check needs, the
++	// settler lists the head's workflow runs at GitHub, its answer discarded.
++	if head.github != nil && slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 }) {
++		if token, tokenErr := head.github.RepositoryToken(ctx, owner, name); tokenErr == nil {
++			_, _ = head.github.HeadWorkflowRuns(ctx, token, owner, name, head.sha, 1, nil)
++		}
++	}
+ 
+ 	var whole ciWholeReads
+ 	for _, pr := range head.pullRequests {

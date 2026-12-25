@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..14d280a1b2 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -206,6 +206,11 @@ func (s *selection) choose(name string) choice {
+ 	case len(counted) == 0:
+ 		return choice{answer: Answer{Case: CaseAbsent, Detail: s.droppedDetail(name, workflow, named, dropped, others)}, dropped: true, app: app, others: others}
+ 	}
++	// Planted (c-ambiguous-surface control 21): suites of a named workflow whose runs disagree read
++	// as ambiguous.
++	if counting := withoutSkipped(counted); named && len(suitesOf(counting)) > 1 && !concludedAlike(counting) {
++		return choice{answer: Answer{Case: CaseAmbiguous, Detail: s.filesDetail(name, counting, len(suitesOf(counting)))}, held: true, app: app, others: others}
++	}
+ 	return choice{answer: s.decide(name, counted), held: true, app: app, others: others}
+ }
+ 

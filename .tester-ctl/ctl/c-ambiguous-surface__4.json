@@ -1,0 +1,9 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 4,
+ "control": "In other copies: drop the wait, and the unfinished row passes",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads not_completed, naming it, a running run beside a pass, then the pass once it completes skipped' fails at its first read: the running run 149700001202 counts for nothing, so the pass 149700001201 decides and the row reads pass where requireCI wants no_result/not_completed naming it. The next subtest's first read (row 13) fails the same way.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.decide: right after counting := withoutSkipped(ran), every run that has not completed is dropped from counting (slices.DeleteFunc ... !completed(run)), so no not_completed answer is given beside a completed run.",
+ "note": "Placed by hand: patch -F3 landed it on the right line, but that '-' line (counting := withoutSkipped(ran)) also stands in suiteOutcome, so the patch keeps it and drops the unfinished runs on the next line. Same behaviour as the old patch."
+}

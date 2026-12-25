@@ -1,0 +1,9 @@
+{
+  "test": "TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches",
+  "run": "^TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches$/^(event-snapshot|event-snapshot-without-facts|event-snapshot-without-pull-requests)$",
+  "package": "./internal/dispatch/mergebot/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/dispatch/mergebot/bot_view.go, View.Facts: removes `!s.EventCIEvidence &&` from `if v.Records != nil && !s.EventCIEvidence && !v.readRecordVersions(s, facts)`. A snapshot read in the event serving mode then goes through readRecordVersions too, and with the record watch detached its facts are unread (recordRevisionsUnread), whatever pull requests it holds, so the pass stays pending.",
+  "expect": "bot_view_takes_test.go:303 in event-snapshot (requireCompleted, line 395): \"the detached record watch held an event snapshot's pass: completed \\\"\\\", retry at %v; want it completed with no retry\". bot_view_takes_test.go:336 in event-snapshot-without-facts and in event-snapshot-without-pull-requests: \"the detached record watch held the pass of an event snapshot with no pull request facts: completed \\\"\\\", retry at %v; want it completed with no retry\". The parent's legacy-mode part (requirePending at line 282) and the preconditions at lines 300 and 331 pass."
+}
