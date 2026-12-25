@@ -386,6 +386,9 @@ func rootArchitectFailureReachesNextSession(t *testing.T, laterAdmission bool) {
 		if refused := onTopic(rig.listener.refusedOn(topic)); len(refused) != 1 {
 			t.Fatalf("the listener refused %d worker-died notices before admission, want one on the vacant role", len(refused))
 		}
+		if count := starts(); count != 0 {
+			t.Fatalf("the outbox queued %d starts of the failed architect before admission, want none", count)
+		}
 		engine := rig.runner.handlers[0].(*workflow.Engine)
 		admission := admit.New(rig.runner.records, engine, 1, "LEGION", quietLogger())
 		if _, err := intake.ApplyFact(ctx, rig.pool, "entry-sweep", "restart-failed-root", intake.EntrySweep{}, engine, admission); err != nil {

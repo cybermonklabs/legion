@@ -71,21 +71,36 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 	return stalls, nil
 }
 
-func failedArchitects(read slotReading) []record.Issue {
+func (a *Admission) failedArchitects(ctx context.Context, tx pgx.Tx, read slotReading) ([]record.Issue, error) {
 	var failed []record.Issue
-	for _, held := range read.holders {
-		root, run := held.issue, read.runs[held.token]
-		if held.role == claim.RoleArchitect && run.Claim != nil && run.Claim.State == supervise.StateFailed && record.InWorkflow(root) &&
-			!slices.ContainsFunc(run.Queued, func(row record.QueuedSupervise) bool { return workflow.StartsWork(row.Request) }) {
-			failed = append(failed, root)
+	for i := range read.holders {
+		held := &read.holders[i]
+		if held.role != claim.RoleArchitect {
+			continue
+		}
+		run := read.runs[held.token]
+		if run.Claim == nil || run.Claim.State != supervise.StateFailed || !record.InWorkflow(held.issue) ||
+			slices.ContainsFunc(run.Queued, func(row record.QueuedSupervise) bool { return workflow.StartsWork(row.Request) }) {
+			continue
+		}
+		waiting, err := workflow.RootWaitsOnDeclaredAsk(ctx, a.store, tx, held.issue)
+		if err != nil {
+			return nil, err
+		}
+		if !waiting {
+			failed = append(failed, held.issue)
 		}
 	}
-	return failed
+	return failed, nil
 }
 
 func (a *Admission) retryFailedArchitects(ctx context.Context, tx pgx.Tx, read slotReading, sent []owedEntryRole) error {
+	failed, err := a.failedArchitects(ctx, tx, read)
+	if err != nil {
+		return err
+	}
 retry:
-	for _, root := range failedArchitects(read) {
+	for _, root := range failed {
 		for i := range sent {
 			if role := &sent[i]; role.Role == claim.RoleArchitect && role.Issue.Key == root.Key {
 				continue retry

@@ -2820,7 +2820,14 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	if len(owed) > 0 || len(failedArchitects(read)) > 0 {
+	if len(owed) > 0 {
+		return true, nil
+	}
+	failed, err := a.failedArchitects(ctx, tx, read)
+	if err != nil {
+		return false, err
+	}
+	if len(failed) > 0 {
 		return true, nil
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)

@@ -50,6 +50,14 @@ func (e *Engine) declare(ctx context.Context, tx pgx.Tx, root record.Issue, mark
 	return e.store.Declare(ctx, tx, root.Key, mark)
 }
 
+func RootWaitsOnDeclaredAsk(ctx context.Context, store record.Store, tx pgx.Tx, root record.Issue) (bool, error) {
+	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil || root.Awaiting.Ask == "" {
+		return false, nil
+	}
+	ask, err := store.RootAsk(ctx, tx, root.Key, root.Awaiting.Ask)
+	return ask != nil && ask.ByTree && ask.Question() && ask.WithHuman(), err
+}
+
 func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issue, ask string, mark record.EventMark, decline *record.AskDecline) error {
 	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
 		return nil

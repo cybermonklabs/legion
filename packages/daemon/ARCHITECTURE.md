@@ -173,9 +173,10 @@ The daemon is one pipeline, and each stage has one home:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- A root architect's claim failure queues a start of it in the same transaction while the daemon runs its tree.
+- When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
   Admission queues a taskless start for the failed architect of a root that holds a slot and has no start queued for its run.
+  A failure does not restart an architect whose issue is waiting on that architect's matching open ask to a person.
   The root architect's failure notice waits for the next session even when admission queues the start later.
   A root architect's failure and a missing design gate go to its architect, not to the controller.
 
