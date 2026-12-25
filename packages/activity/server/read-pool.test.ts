@@ -646,24 +646,33 @@ processRow(
     const failures: number[] = [];
     const controller = new AbortController();
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
-    let resolved = false;
+    let storeReady = false;
     // The store lane loads at once; every model-lane worker stops before it loads.
     const starting = startReadPool({
       size: 1,
       signal: controller.signal,
-      spawn: (receive, lane) => (lane === "store" ? fixture(receive, lane) : exitAtStart()),
+      spawn: (receive, lane) =>
+        lane === "store"
+          ? fixture((message) => {
+              receive(message);
+              if ((message as { type?: string }).type === "ready") storeReady = true;
+            }, lane)
+          : exitAtStart(),
       onLoadFailure: (count) => failures.push(count),
-    }).then((pool) => {
-      resolved = true;
-      return pool;
     });
     try {
-      await until("the store-lane worker to load", () =>
-        readdirSync(directory).some((name) => name.startsWith("lane-store-"))
+      await until(
+        "the pool to get the store-lane worker's ready and a failing start",
+        () => storeReady && failures.length > 0
       );
-      await until("a failing start to be reported", () => failures.length > 0);
-      // A store-lane worker cannot read the read model, so the start has not gone through.
-      expect(resolved).toBe(false);
+      // A store-lane worker cannot read the read model, so the start has not gone through, also
+      // after the event loop turns.
+      const turn = new Promise((resolve) => setImmediate(() => resolve("waiting")));
+      const outcome = starting.then(
+        () => "started",
+        () => "stopped"
+      );
+      expect(await Promise.race([outcome, turn])).toBe("waiting");
       controller.abort();
       expect(
         await starting.then(
