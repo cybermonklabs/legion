@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1945,8 +1946,8 @@ func (s *Service) rejectLiveTableAnchors(ctx context.Context, artifactID, axis s
 }
 
 func withLineFeeds(op model.EditOp) model.EditOp {
-	op.With = pmdoc.LineFeeds(op.With)
-	op.Markdown = pmdoc.LineFeeds(op.Markdown)
+	op.With = lineending.ToLF(op.With)
+	op.Markdown = lineending.ToLF(op.Markdown)
 	op.Attributes = pmdoc.LineFeedAttrs(op.Attributes)
 	return op
 }

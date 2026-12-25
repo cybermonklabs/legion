@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 )
 
 func TestCloseWaitDocumentKeepsEachCheckIdInOneCodeSpan(t *testing.T) {
@@ -77,7 +77,7 @@ func TestCloseWaitDocumentNormalizesLineEndingsLikeDispatch(t *testing.T) {
 				}
 				return doc
 			}
-			normalized := dispatchbody.LineFeeds(tc.input)
+			normalized := lineending.ToLF(tc.input)
 			if normalized != tc.normalized {
 				t.Fatalf("Dispatch normalizes to %q, want %q", normalized, tc.normalized)
 			}
