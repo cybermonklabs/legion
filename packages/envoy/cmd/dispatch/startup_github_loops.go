@@ -193,6 +193,12 @@ func (startup *startupState) startGitHubLoops() func() {
 	} else {
 		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
 	}
+	if gitHub := appCtx.GitHub(); gitHub != nil {
+		slog.Info("dispatch: reading once the log of each failed, timed-out or started-then-cancelled workflow job, and of each that marks a refusal, for GitHub rate refusals")
+		go duty.RunWoken(ctx, jobLogLoop(database, gitHub, startup.met, startup.gitHubCalls, wakes.jobLogs))
+	} else {
+		slog.Info("dispatch: workflow job log reads off: they need the GitHub App private key")
+	}
 	gitHubRateStopped := make(chan struct{})
 	rates, stopRates := context.WithCancel(context.WithoutCancel(ctx))
 	if natsClient != nil {

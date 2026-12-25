@@ -14,12 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var ciKinds = map[string]string{
-	"check_run":    "ci_check_run",
-	"workflow_job": "ci_workflow_job",
-	"workflow_run": "ci_workflow_run",
-	"check_suite":  "ci_check_suite",
-	"status":       "ci_status",
+var ciKinds = map[string][]string{
+	"check_run":    {"ci_check_run"},
+	"workflow_job": {"ci_workflow_job", "ci_job_log_owed"},
+	"workflow_run": {"ci_workflow_run"},
+	"check_suite":  {"ci_check_suite"},
+	"status":       {"ci_status"},
 }
 
 type parkedRow struct {
@@ -98,17 +98,19 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d holds a payload other than the body sent", prefix, seq))
 			}
 		}
-		effect := ciKinds[s.Event]
+		effects := ciKinds[s.Event]
 		for name, n := range f.Effects {
-			if name != effect || n != 1 {
+			if !slices.Contains(effects, name) || n != 1 {
 				problems = append(problems, fmt.Sprintf("%s %d claims of effect %s", prefix, n, name))
 			}
 		}
 		if f.Held > 0 {
 			problems = append(problems, fmt.Sprintf("%s %d held claims never settled", prefix, f.Held))
 		}
-		if f.Effects[effect] == 0 {
-			problems = append(problems, fmt.Sprintf("%s no %s claim", prefix, effect))
+		for _, effect := range effects {
+			if f.Effects[effect] == 0 {
+				problems = append(problems, fmt.Sprintf("%s no %s claim", prefix, effect))
+			}
 		}
 		if len(f.Parked) > 0 {
 			problems = append(problems, fmt.Sprintf("%s parked: %+v", prefix, f.Parked))

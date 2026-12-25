@@ -170,7 +170,7 @@ type startupLeases struct {
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	ciServing                                         <-chan struct{}
-	gitHubAuthority                                   <-chan struct{}
+	gitHubAuthority, jobLogs                          <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	blockIndexTest                                    <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}

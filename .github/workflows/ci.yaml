@@ -98,8 +98,12 @@ jobs:
             declare -A first_parent_chain=()
             while read -r commit; do first_parent_chain[$commit]=1; done < <(git rev-list --first-parent "$base")
             tested=
+            # gh_wait_reset marks a rate refusal for the job's github-rate-refusal step: this step
+            # tests every target and passes when the read is refused.
+            # shellcheck source=.github/scripts/gh-read.sh
+            source .github/scripts/gh-read.sh
             for page in 1 2 3 4 5 6 7 8 9 10; do
-              if ! answer=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?branch=main&event=push&status=success&per_page=100&page=$page" \
+              if ! answer=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?branch=main&event=push&status=success&per_page=100&page=$page" \
                      --jq '(.workflow_runs | length), (.workflow_runs[] | select(.conclusion == "success") | .head_sha)'); then
                 select_all="page $page of this workflow's runs on main could not be read"
                 break
@@ -421,6 +425,10 @@ jobs:
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
+
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: cat -- "$RUNNER_TEMP/github-rate-refusals"
 
   main-cache:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

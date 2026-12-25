@@ -37,7 +37,8 @@ permissions:
 jobs:
   # Says whether the run is on main, for the login, the push and attest, which cannot test that in
   # an `if:`: GitHub compares `github.ref` with a string ignoring case, so a branch named `Main`
-  # would push. It checks nothing out; Actions write is only for cancelling old PR runs.
+  # would push. It checks out only gh-read.sh, for the pull request's cancels; Actions write is
+  # only for cancelling old PR runs.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -46,16 +47,25 @@ jobs:
       pull-requests: read
     outputs:
       main: ${{ steps.ref.outputs.main }}
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
       - id: ref
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
-      - id: cancel-older
-        name: Cancel older builds after checking the current pull request head
-        if: >-
+      - name: Check out gh-read.sh
+        if: &cancels >-
           github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
           github.run_attempt == '1' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/gh-read.sh
+          sparse-checkout-cone-mode: false
+      - id: cancel-older
+        name: Cancel older builds after checking the current pull request head
+        if: *cancels
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -63,8 +73,12 @@ jobs:
           PR_BRANCH: ${{ github.event.pull_request.head.ref }}
         shell: bash
         run: |
+          # gh_wait_reset marks a rate refusal for the job's github-rate-refusal step: this step
+          # passes whatever GitHub answers.
+          # shellcheck source=.github/scripts/gh-read.sh
+          source .github/scripts/gh-read.sh
           repo="repos/$GITHUB_REPOSITORY"
-          if ! candidates=$(gh api "$repo/actions/workflows/frontdoor-tailscale-image.yaml/runs" \
+          if ! candidates=$(gh_wait_reset gh api "$repo/actions/workflows/frontdoor-tailscale-image.yaml/runs" \
             --method GET --paginate -f event=pull_request -f branch="$PR_BRANCH" -F per_page=100 |
             jq -r --arg sha "$PR_HEAD" --argjson pr "$PR_NUMBER" --argjson run "$GITHUB_RUN_ID" '
               .workflow_runs[] | select(.event == "pull_request" and .status != "completed" and
@@ -74,12 +88,15 @@ jobs:
           fi
           while IFS= read -r id; do
             [[ $id =~ ^[0-9]+$ ]] || continue
-            if ! head=$(gh api "$repo/pulls/$PR_NUMBER" --jq .head.sha) || [[ $head != "$PR_HEAD" ]]; then
+            if ! head=$(gh_wait_reset gh api "$repo/pulls/$PR_NUMBER" --jq .head.sha) || [[ $head != "$PR_HEAD" ]]; then
               break
             fi
-            gh api -X POST "$repo/actions/runs/$id/cancel" ||
+            gh_wait_reset gh api -X POST "$repo/actions/runs/$id/cancel" ||
               echo "::warning::Could not cancel front-door run $id."
           done <<< "$candidates"
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: cat -- "$RUNNER_TEMP/github-rate-refusals"
 
   build:
     needs: ref

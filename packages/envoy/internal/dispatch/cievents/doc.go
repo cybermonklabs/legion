@@ -16,6 +16,10 @@
 //     kept and the newest 100 attempts of a run.
 //   - jobs.go is the workflow_job handler (WorkflowJobHandler, effect ci_workflow_job): one
 //     ci_workflow_jobs row a job, its latest state, never deleted.
+//   - jobs_log_owed.go is the second workflow_job handler (JobLogOwedHandler, effect
+//     ci_job_log_owed): a job that completed failed or timed out, that was cancelled after a step
+//     ran, or that ran the github-rate-refusal step, owes
+//     one read of its log (ci_job_logs_owed), which joblogrefusals.Reader makes.
 //   - record.go reads a head's record (Read): its runs, suites and the attempt each run is placed in,
 //     whether the record knows the head, and the gaps that keep a name from reading as passed
 //     (Head.Missing, Head.Touched), among them a suite short of its newest attempt's runs (Suite.Short).

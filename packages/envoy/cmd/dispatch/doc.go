@@ -391,6 +391,21 @@
 // stream took it), duplicate (the stream held a message under its id already) or failed (no stream
 // confirmed a copy; the message's seq is then a gap a reader sees).
 //
+// envoy_dispatch_job_log_reads_total{result} counts the workflow job logs the job-log reader
+// (joblogrefusals.Reader) read once each, for a job the CI lane delivered completed with the
+// conclusion failure or timed_out, cancelled after a step ran, or with a run of the refusal mark
+// step: refused, clean, gone (GitHub holds no log), too_large (only the first 64 MiB read) or
+// unread. Each result's series starts at zero. A log that is gone, too_large or unread is never
+// read again, so its refusals are unknown: a census that counts github_job_log_refusal lines reads
+// UNKNOWN for a window in which any of those three rose, never zero. For each class of GitHub rate
+// refusal a log holds, the reader writes one JSON line on stderr, msg github_job_log_refusal, with
+// repo, job_id, run_id, run_attempt, class (primary, secondary, graphql or git_transport),
+// credential and lines; a log it could not read whole writes github_job_log_unread with result and
+// error. Its GitHub calls count under caller kind ci_job_log, one a log: storage's answer to the
+// redirect is not a GitHub call. A read a rate limit keeps from being sent, or whose installation's
+// REST budget the process last saw at joblogrefusals.QuotaFloor used, is given back and tried
+// again at the limit's end or the budget's reset, and that owner's other logs wait with it.
+//
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to
 // the end of its reply's last write, or, for a response that streams (an upgrade's 101, an event

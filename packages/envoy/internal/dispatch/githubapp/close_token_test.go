@@ -209,7 +209,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"SecondaryUntil": true, "SeeInstallation": true, "TokenScope": true, "UpdateCheckRunOutput": true, "WorkflowPath": true,
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
 		"CheckRunJSON": true, "CheckSuiteJSON": true, "WorkflowRunJSON": true, "WorkflowRunAttemptJSON": true,
-		"WorkflowJobJSON":        true,
+		"WorkflowJobJSON": true, "JobLog": true,
 		"SuiteCheckRunsPageJSON": true, "StatusContextJSON": true, "CommitStatusList": true,
 		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}

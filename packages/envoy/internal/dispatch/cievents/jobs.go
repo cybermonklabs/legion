@@ -90,6 +90,7 @@ type jobMessage struct {
 	epoch, seq  int64
 	publishedAt time.Time
 	claim       string
+	steps       json.RawMessage
 }
 
 func jobMessageOf(msg Message) (jobMessage, bool, error) {
@@ -140,7 +141,7 @@ func jobMessageOf(msg Message) (jobMessage, bool, error) {
 			in.id, state.runID, attempt, in.sha, state.status, in.repo)
 	}
 	state.attempt = int32(attempt)
-	in.state = &state
+	in.state, in.steps = &state, job["steps"]
 	return in, true, nil
 }
 
