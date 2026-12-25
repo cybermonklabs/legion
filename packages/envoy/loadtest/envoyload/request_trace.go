@@ -70,11 +70,14 @@ type requestTrace struct {
 	windows   map[*traceWindow]struct{}
 	tallies   map[*traceTally]struct{}
 	// routed are the sources the read-once arm's router routed to each partition, as the copy
-	// steps the replicas' proxies read name them, in the order taken (routedThrough).
-	routed  map[uint32][]uint64
-	err     error
-	stop    context.CancelFunc
-	stopped chan struct{}
+	// steps the replicas' proxies read name them, in the order taken (routedThrough), and
+	// routeReads, by replica, when its proxies read each route step it sent, copy or commit, in Unix
+	// nanoseconds (routesTraced).
+	routed     map[uint32][]uint64
+	routeReads map[string][]int64
+	err        error
+	stop       context.CancelFunc
+	stopped    chan struct{}
 }
 
 // traceWindow holds, by replica, the requests read at or after since.
@@ -163,7 +166,7 @@ func newRequestTrace(path string) (*requestTrace, error) {
 	}
 	zip := gzip.NewWriter(file)
 	return &requestTrace{file: file, zip: zip, enc: json.NewEncoder(zip), windows: map[*traceWindow]struct{}{}, tallies: map[*traceTally]struct{}{},
-		routed: map[uint32][]uint64{}}, nil
+		routed: map[uint32][]uint64{}, routeReads: map[string][]int64{}}, nil
 }
 
 // add writes replica's requests to the trace and to each open window they fall in.
@@ -183,6 +186,9 @@ func (t *requestTrace) add(replica string, requests []ProxyRequest) error {
 		}
 		if p, ok := routedPartition(r); ok {
 			t.routed[p] = append(t.routed[p], r.Seq)
+		}
+		if strings.HasPrefix(r.Subject, natsRoutePrefix) {
+			t.routeReads[replica] = append(t.routeReads[replica], r.ReadAt.UnixNano())
 		}
 		for window := range t.windows {
 			if !r.ReadAt.Before(window.since) {
@@ -224,6 +230,29 @@ func (t *requestTrace) routedThrough(last uint64) map[uint32]uint64 {
 		}
 	}
 	return through
+}
+
+// routeQuiet is how long before and after a counts line no route step of its replica may have been
+// read for the line to be compared with the trace (routesTraced): every route the line counts was
+// then read before it, and none it does not count was.
+const routeQuiet = time.Second
+
+// routesTraced is how many of replica's route steps, copy and commit, the trace read at or before
+// at, and whether at is quiet: no route step of replica read within routeQuiet of it.
+func (t *requestTrace) routesTraced(replica string, at time.Time) (int, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, quiet := 0, true
+	for _, read := range t.routeReads[replica] {
+		d := time.Unix(0, read).Sub(at)
+		if d <= 0 {
+			n++
+		}
+		if d > -routeQuiet && d <= routeQuiet {
+			quiet = false
+		}
+	}
+	return n, quiet
 }
 
 // open starts a window of the requests read from since on.

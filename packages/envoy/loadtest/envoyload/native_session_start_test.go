@@ -225,9 +225,9 @@ func TestANativeStepCatchesUpBeforeItsClockOrFailsAtItsBound(t *testing.T) {
 
 // readOnceCheckpoints answers ENVOY_NOTIFICATIONS' last sequence, last; at each poll the router's
 // committed checkpoint of routers, the last of them once they run out, beside partitions'; and the
-// router's routes, routed, counting how often they are read.
-func readOnceCheckpoints(last uint64, partitions, routed map[uint32]uint64, routers ...uint64) (func(context.Context) (uint64, error),
-	func(context.Context) (map[uint32]uint64, *uint64, error), func(context.Context, uint64) (map[uint32]uint64, error), *int) {
+// router's routes as the run read them, routes, counting how often they are read.
+func readOnceCheckpoints(last uint64, partitions map[uint32]uint64, routes routerRoutes, routers ...uint64) (func(context.Context) (uint64, error),
+	func(context.Context) (map[uint32]uint64, *uint64, error), func(context.Context, uint64) (routerRoutes, error), *int) {
 	polls, reads := 0, new(int)
 	return func(context.Context) (uint64, error) { return last, nil },
 		func(context.Context) (map[uint32]uint64, *uint64, error) {
@@ -235,12 +235,12 @@ func readOnceCheckpoints(last uint64, partitions, routed map[uint32]uint64, rout
 			polls++
 			return partitions, &router, nil
 		},
-		func(_ context.Context, through uint64) (map[uint32]uint64, error) {
+		func(_ context.Context, through uint64) (routerRoutes, error) {
 			*reads++
 			if through != last {
-				return nil, fmt.Errorf("the routes were read through %d, not the last sequence %d", through, last)
+				return routerRoutes{}, fmt.Errorf("the routes were read through %d, not the last sequence %d", through, last)
 			}
-			return routed, nil
+			return routes, nil
 		}, reads
 }
 
@@ -249,8 +249,9 @@ func readOnceCheckpoints(last uint64, partitions, routed map[uint32]uint64, rout
 // routed to it at or below that sequence, which the wait reads once the router's has passed it: a
 // partition the router routed none is caught up at any checkpoint, and the record keeps each
 // routed-through source beside the checkpoints. A partition below its routed source holds the wait
-// to its bound. Its controls each fail it: the scanning arm's rule on the read-once arm, and a rule
-// that reads the router's checkpoint alone.
+// to its bound, and so do routes the trace may lack one of (routesComplete), whatever the
+// checkpoints. Its controls each fail it: the scanning arm's rule on the read-once arm, a rule that
+// reads the router's checkpoint alone, and one that takes routes the trace may lack one of.
 func TestAReadOnceStepCatchesUpByTheRoutersRoutes(t *testing.T) {
 	t.Parallel()
 	t.Run("each partition reaches its routed source", func(t *testing.T) {
@@ -258,7 +259,7 @@ func TestAReadOnceStepCatchesUpByTheRoutersRoutes(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var progress stepProgress
 			partitions, routed := map[uint32]uint64{0: 640, 1: 0}, map[uint32]uint64{0: 640}
-			last, checkpoints, routes, reads := readOnceCheckpoints(1000, partitions, routed, 900, 1000)
+			last, checkpoints, routes, reads := readOnceCheckpoints(1000, partitions, routerRoutes{Through: routed}, 900, 1000)
 			record, err := catchUp(t.Context(), catchUpBound, last, checkpoints, routes, &progress)
 			if err != nil || !record.Reached || record.WaitS != 0.5 || *reads != 1 || record.Router == nil || *record.Router != 1000 ||
 				!maps.Equal(record.RoutedThrough, routed) || !maps.Equal(record.Checkpoints, partitions) {
@@ -266,35 +267,94 @@ func TestAReadOnceStepCatchesUpByTheRoutersRoutes(t *testing.T) {
 			}
 		})
 	})
-	t.Run("a partition below its routed source", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			var progress stepProgress
-			last, checkpoints, routes, _ := readOnceCheckpoints(1000, map[uint32]uint64{0: 600, 1: 0}, map[uint32]uint64{0: 640}, 1000)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			type answer struct {
-				record CatchUpRecord
-				err    error
-			}
-			done := make(chan answer, 1)
-			go func() {
-				record, err := catchUp(ctx, catchUpBound, last, checkpoints, routes, &progress)
-				done <- answer{record, err}
-			}()
-			select {
-			case a := <-done:
-				if a.err == nil || !strings.Contains(a.err.Error(), "catch-up not reached: ") || !strings.Contains(a.err.Error(), "partition 0's checkpoint was 600, below 640") ||
-					a.record.Reached || a.record.WaitS != catchUpBound.Seconds() {
-					t.Errorf("the catch-up answered %+v, %v; want it unreached at its bound, %s, naming partition 0 below its routed 640", a.record, a.err, catchUpBound)
+	missed := "the trace read 3 of the 4 route steps fanoutproto-0 counted by 2000-01-01T00:00:00Z, so it may lack a route"
+	for _, row := range []struct {
+		name       string
+		partitions map[uint32]uint64
+		routes     routerRoutes
+		want       string
+	}{
+		{"a partition below its routed source", map[uint32]uint64{0: 600, 1: 0}, routerRoutes{Through: map[uint32]uint64{0: 640}}, "partition 0's checkpoint was 600, below 640"},
+		{"routes the trace may lack one of", map[uint32]uint64{0: 640, 1: 0}, routerRoutes{Through: map[uint32]uint64{0: 640}, Missed: missed}, missed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var progress stepProgress
+				last, checkpoints, routes, _ := readOnceCheckpoints(1000, row.partitions, row.routes, 1000)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				type answer struct {
+					record CatchUpRecord
+					err    error
 				}
-			case <-time.After(2 * catchUpBound):
-				cancel()
-				<-done
-				t.Fatalf("the catch-up had not ended %s after it began", 2*catchUpBound)
+				done := make(chan answer, 1)
+				go func() {
+					record, err := catchUp(ctx, catchUpBound, last, checkpoints, routes, &progress)
+					done <- answer{record, err}
+				}()
+				select {
+				case a := <-done:
+					if a.err == nil || !strings.Contains(a.err.Error(), "catch-up not reached: ") || !strings.Contains(a.err.Error(), row.want) ||
+						a.record.Reached || a.record.WaitS != catchUpBound.Seconds() {
+						t.Errorf("the catch-up answered %+v, %v; want it unreached at its bound, %s, naming %q", a.record, a.err, catchUpBound, row.want)
+					}
+				case <-time.After(2 * catchUpBound):
+					cancel()
+					<-done
+					t.Fatalf("the catch-up had not ended %s after it began", 2*catchUpBound)
+				}
+			})
+		})
+	}
+}
+
+// The trace's route steps are held against each replica's own count of them, from its log's counts
+// lines: a running replica's newest line since the router's checkpoint passed the sequence, at a
+// moment no route step of it was read within routeQuiet of, must count no more steps than the trace
+// read by then; an ended replica's newest such line, whenever it was logged. A missed step, and a
+// running replica with no such line yet, each mean the trace may lack a route. Its control, a
+// routesComplete that takes a line counting more steps than the trace read, fails it.
+func TestTheRoutesAreHeldAgainstEachReplicasOwnCountOfThem(t *testing.T) {
+	t.Parallel()
+	at := func(s int) time.Time { return time.Date(2026, 12, 25, 7, 0, s, 0, time.UTC) }
+	countsLine := func(s int, routes uint64) string {
+		return fmt.Sprintf(`{"time":%q,"level":"INFO","msg":%q,"routing":true,"routes":%d}`+"\n", at(s).Format(time.RFC3339Nano), fanoutCountsLine, routes)
+	}
+	// fanoutproto-0's route steps were read at 1 s, 2 s, 30 s and 61 s; fanoutproto-1, ended, read
+	// its two at 5 s and 6 s.
+	reads := map[string][]time.Time{"fanoutproto-0": {at(1), at(2), at(30), at(61)}, "fanoutproto-1": {at(5), at(6)}}
+	traced := func(replica string, when time.Time) (int, bool) {
+		n, quiet := 0, true
+		for _, read := range reads[replica] {
+			if !read.After(when) {
+				n++
+			}
+			if d := read.Sub(when); d > -routeQuiet && d <= routeQuiet {
+				quiet = false
+			}
+		}
+		return n, quiet
+	}
+	ended := map[string]bool{"fanoutproto-1": true}
+	for _, row := range []struct {
+		name   string
+		logs   map[string][]byte
+		since  time.Time
+		missed string
+	}{
+		{"every step traced", map[string][]byte{"fanoutproto-0": []byte(countsLine(10, 2) + countsLine(40, 3) + countsLine(61, 4)), "fanoutproto-1": []byte(countsLine(8, 2))}, at(20), ""},
+		{"a step the trace missed", map[string][]byte{"fanoutproto-0": []byte(countsLine(40, 4)), "fanoutproto-1": []byte(countsLine(8, 2))}, at(20), "the trace read 3 of the 4 route steps fanoutproto-0 counted by"},
+		{"no quiet line since the router passed", map[string][]byte{"fanoutproto-0": []byte(countsLine(40, 3) + countsLine(61, 4)), "fanoutproto-1": []byte(countsLine(8, 2))}, at(50), "fanoutproto-0 logged no count of its route steps at a quiet moment"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			counts, missed := routesComplete(row.logs, ended, row.since, traced)
+			if (row.missed == "") != (missed == "") || !strings.Contains(missed, row.missed) {
+				t.Errorf("the routes are held %v as %q, want %q", counts, missed, row.missed)
 			}
 		})
-	})
+	}
 }
 
 // The trace keeps the source of each copy step the read-once arm's router sends a partition's

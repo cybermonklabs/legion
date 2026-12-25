@@ -1514,7 +1514,7 @@
                 { "type": "null" },
                 {
                   "type": "object",
-                  "required": ["bound_s", "began_at", "ended_at", "wait_s", "last_source", "checkpoints", "router", "routed_through", "reached"],
+                  "required": ["bound_s", "began_at", "ended_at", "wait_s", "last_source", "checkpoints", "router", "routed_through", "route_counts", "reached"],
                   "additionalProperties": false,
                   "properties": {
                     "bound_s": { "type": "number", "exclusiveMinimum": 0 },
@@ -1524,7 +1524,30 @@
                     "last_source": { "$ref": "#/$defs/count" },
                     "checkpoints": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
                     "router": { "$ref": "#/$defs/nullable_count" },
-                    "routed_through": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+                    "routed_through": {
+                      "$comment": "Each partition's last source at or below last_source that the router routed to it, as its copy steps the replicas' delay proxies read name them; null on the scanning arm and until the router's checkpoint passes last_source. The reading fails closed: unless route_counts shows the trace holding every route step each replica counted, no partition is caught up, and a step still so at the bound fails with catch-up not reached.",
+                      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }]
+                    },
+                    "route_counts": {
+                      "$comment": "On the read-once arm, each replica's route steps, copy and commit, that a counts line of its log counted from its program's start (logged, at logged_at), its newest line since the router's checkpoint passed last_source, or its last where its program ended, logged with no route step of it read within a second, beside how many the trace read by then (traced); traced below logged is a route the trace missed. null where routed_through is.",
+                      "oneOf": [
+                        { "type": "null" },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["replica", "logged_at", "logged", "traced"],
+                            "additionalProperties": false,
+                            "properties": {
+                              "replica": { "type": "string", "minLength": 1 },
+                              "logged_at": { "$ref": "#/$defs/time" },
+                              "logged": { "$ref": "#/$defs/count" },
+                              "traced": { "$ref": "#/$defs/count" }
+                            }
+                          }
+                        }
+                      ]
+                    },
                     "reached": { "type": "boolean" }
                   }
                 }
