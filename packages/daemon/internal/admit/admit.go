@@ -2499,7 +2499,7 @@ func (a *Admission) holdSnapshot() (int64, map[string]heldSummary) {
 	return a.target, maps.Clone(a.pending)
 }
 
-func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx, floor int64) (int64, map[string]intake.DispatchHold, error) {
+func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx) (int64, map[string]intake.DispatchHold, error) {
 	target, pending := a.holdSnapshot()
 	if len(pending) == 0 {
 		return target, nil, nil
@@ -2510,11 +2510,10 @@ func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx, floor int64) 
 	}
 	candidates := make(map[string]intake.DispatchHold, len(progress))
 	for key, row := range progress {
-		if floor < target && row.Seq == 0 {
-			continue
-		}
 		hold := pending[key]
-		candidates[key] = intake.DispatchHold{Stamp: hold.stamp, AppliedSeq: row.Seq, ListedSeq: hold.summary.Seq}
+		candidates[key] = intake.DispatchHold{
+			Stamp: hold.stamp, AppliedSeq: row.Seq, WorkflowSeq: row.WorkflowSeq, ListedSeq: hold.summary.Seq,
+		}
 	}
 	return target, candidates, nil
 }
@@ -2547,20 +2546,19 @@ func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.D
 	for key, row := range progress {
 		hold := pending[key]
 		proof := verified[key]
-		if row.Seq < proof.AppliedSeq || proof.CheckedSeq < max(proof.AppliedSeq, proof.ListedSeq, row.KnownSeq) {
+		if row.Seq < proof.AppliedSeq || row.WorkflowSeq < proof.WorkflowSeq ||
+			proof.CheckedSeq < max(proof.AppliedSeq, proof.ListedSeq, row.KnownSeq) {
 			continue
 		}
 		ready[key] = hold
-		for _, dependency := range row.Dependencies {
+		dependencies := row.Dependencies
+		if row.WorkflowSeq == 0 || row.Seq < proof.SnapshotSeq {
+			dependencies = append(dependencies, hold.summary.Blockers...)
+			dependencies = append(dependencies, hold.summary.Parent)
+		}
+		for _, dependency := range dependencies {
 			if _, held := pending[dependency]; held && dependency != key {
 				dependents[dependency] = append(dependents[dependency], key)
-			}
-		}
-		if row.Seq < proof.SnapshotSeq {
-			for _, dependency := range append(slices.Clone(hold.summary.Blockers), hold.summary.Parent) {
-				if _, held := pending[dependency]; held && dependency != key {
-					dependents[dependency] = append(dependents[dependency], key)
-				}
 			}
 		}
 	}

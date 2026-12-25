@@ -694,11 +694,15 @@ func caughtUpProof(t *testing.T, pool *pgxpool.Pool, admission *Admission) intak
 	var proof intake.DispatchHoldProof
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx, 0); err != nil {
+		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx); err != nil {
 			t.Fatalf("read the held keys whose events applied: %v", err)
 		}
 	})
 	for key, candidate := range proof.Keys {
+		if candidate.AppliedSeq == 0 {
+			delete(proof.Keys, key)
+			continue
+		}
 		candidate.CheckedSeq = max(candidate.AppliedSeq, candidate.ListedSeq)
 		proof.Keys[key] = candidate
 	}
@@ -710,7 +714,7 @@ func givenUpSnapshotPosition(t *testing.T, pool *pgxpool.Pool, admission *Admiss
 	var proof intake.DispatchHoldProof
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx, admission.Target()); err != nil {
+		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx); err != nil {
 			t.Fatalf("read the held snapshots at the floor: %v", err)
 		}
 		keys := make([]string, 0, len(proof.Keys))
@@ -803,14 +807,19 @@ func TestALevelListingReleasesNothingBeforeTheRootsOwnEventsApply(t *testing.T) 
 		t.Fatalf("LEGION-LEVEL after a level listing at 3 = %#v (applied %d, held %t), want the listing's 3 recorded, no issue fact applied and the key held", got, applied, admission.HoldsIssue("LEGION-LEVEL"))
 	}
 
-	early := caughtUpProof(t, pool, admission)
-	if _, named := early.Keys["LEGION-LEVEL"]; named {
-		t.Fatalf("the caught-up keys = %+v name LEGION-LEVEL, want it left out: its record reached 3 from the listing alone, with no issue fact applied", early)
+	var early intake.DispatchHoldProof
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if early.Target, early.Keys, err = admission.HoldCandidates(t.Context(), tx); err != nil {
+			t.Fatalf("read the held candidate after the listing: %v", err)
+		}
+	})
+	candidate, ok := early.Keys["LEGION-LEVEL"]
+	if !ok || candidate.WorkflowSeq != 3 || candidate.AppliedSeq != 0 {
+		t.Fatalf("the listing-only candidate = %+v, present %t, want workflow sequence 3 and applied sequence 0", candidate, ok)
 	}
-	_, pending := admission.holdSnapshot()
-	early.Keys = map[string]intake.DispatchHold{
-		"LEGION-LEVEL": {Stamp: pending["LEGION-LEVEL"].stamp, AppliedSeq: 3, ListedSeq: 3, CheckedSeq: 3},
-	}
+	candidate.AppliedSeq, candidate.CheckedSeq = 3, 3
+	early.Keys["LEGION-LEVEL"] = candidate
 	applyHeld(t, pool, handlers, "position-before-events", intake.DispatchConsumerPosition{AckFloorStream: 20, HoldProof: &early})
 	assertSlots(t, pool, nil)
 	if !admission.HoldsIssue("LEGION-LEVEL") {

@@ -20,6 +20,7 @@ import (
 type DispatchHold struct {
 	Stamp       uint64
 	AppliedSeq  int64
+	WorkflowSeq int64
 	ListedSeq   int64
 	CheckedSeq  int64
 	SnapshotSeq int64
@@ -43,7 +44,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 		if read.Err() != nil {
 			break
 		}
-		if !projectIssueKey(key, c.spec.Project) || hold.AppliedSeq == 0 && floor < target {
+		if !projectIssueKey(key, c.spec.Project) {
 			continue
 		}
 		group.Go(func() error {
@@ -69,6 +70,10 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			if issue.Key != key || issue.LastSeq != through {
 				return nil
 			}
+			if hold.withoutWorkflowProgress() && snapshot == 0 && (issue.Status == "" ||
+				issue.Status == "todo" && (issue.HandedOver || issue.Parent != nil)) {
+				return nil
+			}
 			granted, err := confirm(worker, key, through)
 			if err != nil {
 				return fmt.Errorf("confirm admission of %s at Dispatch sequence %d: %w", key, through, err)
@@ -86,6 +91,10 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 	}
 	err := group.Wait()
 	return confirmed, errors.Join(err, read.Err())
+}
+
+func (h DispatchHold) withoutWorkflowProgress() bool {
+	return h.WorkflowSeq == 0 && h.AppliedSeq == 0
 }
 
 func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor uint64) (bool, error) {
@@ -148,9 +157,6 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold Dis
 			}
 			id := DispatchEventID(event.id)
 			if _, issue := event.fact.(DispatchIssue); issue {
-				if floor < target || event.seq > hold.ListedSeq {
-					return 0, 0, nil
-				}
 				mutations[id] = event.seq
 			}
 			if affectsAdmission(event.fact) {
@@ -172,15 +178,18 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold Dis
 	var missing []string
 	var snapshot int64
 	for _, id := range history {
-		if mutations[id] > 0 || !receipts[id] {
-			missing = append(missing, id)
-			snapshot = max(snapshot, mutations[id])
+		mutation := mutations[id]
+		if receipts[id] && (mutation <= hold.WorkflowSeq ||
+			hold.withoutWorkflowProgress() && mutation <= hold.ListedSeq) {
+			continue
 		}
-	}
-	if len(missing) > 0 {
-		if floor < target {
+		if floor < target || mutation > hold.ListedSeq {
 			return 0, 0, nil
 		}
+		missing = append(missing, id)
+		snapshot = max(snapshot, mutation)
+	}
+	if len(missing) > 0 {
 		givenUp, err := c.holdGiveUps(ctx, missing, floor)
 		if err != nil {
 			return 0, 0, err

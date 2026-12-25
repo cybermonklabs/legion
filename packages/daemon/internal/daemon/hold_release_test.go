@@ -1057,7 +1057,7 @@ func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admissi
 }
 
 func heldSnapshotPosition(ctx context.Context, tx pgx.Tx, admission *admit.Admission, key string, revision int64) (intake.DispatchConsumerPosition, error) {
-	target, candidates, err := admission.HoldCandidates(ctx, tx, admission.Target())
+	target, candidates, err := admission.HoldCandidates(ctx, tx)
 	if err != nil {
 		return intake.DispatchConsumerPosition{}, err
 	}
