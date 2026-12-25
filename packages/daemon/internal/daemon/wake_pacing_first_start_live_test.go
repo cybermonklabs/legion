@@ -264,6 +264,9 @@ func (f *wakeFirstStart) oldStart() {
 	if !slices.ContainsFunc(f.inventory.Held, func(h wakeFirstStartHeld) bool { return h.Row == f.heldRow.Row }) {
 		r.fails("old-start-holds-a-catch-up", "the held catch-up row %d was let out before the stop: held rows %+v", f.heldRow.Row, f.inventory.Held)
 	}
+	for _, token := range f.idles {
+		wakePluginStepCompleted(r, token)
+	}
 	r.note("%s: the old start (rate %d, burst %d) let out %v, holds %s working and %v idle on the old plugin, and its stop left %d launches, %d refreshes and %d held rows owed",
 		f.name, wakeFirstStartOldRate, wakeFirstStartOldBurst, f.launched, f.working, f.idles, len(f.inventory.Launches), len(f.inventory.Refreshes), len(f.inventory.Held))
 }

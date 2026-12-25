@@ -98,6 +98,7 @@ Its named steps check:
 
 3. Genuine older loaded idle and working sessions at the measured restart, with a daemon-managed controller and separately with an operator-managed controller.
    The idle worker and managed controller keep their processes, sessions and generations; the working worker also keeps its process when its actual turn ends without new work.
+   Between the first daemon's stop and the measured restart, the driver records each idle worker's step as completed on that worker's phases row, so no idle worker owes work at the boot; the working worker still owes its step.
    With the daemon-managed controller the boot also adopts a worker that has registered and is not yet ready: the observing proxy holds its genuine old plugin's `claims/ready` from the first boot until after the new-contract boot.
    That worker keeps its process, session and generation through the boot (`idle-process-session-generation-preserved`), and its held ready then reaches the new daemon, which takes it on the same process and generation (`registered-old-worker-completes-its-start-on-its-process`).
    After the working turn ends, the idle workers, the managed controller and the registered worker are read again on the same process, session and generation (`adopted-processes-kept-after-the-turn`).
@@ -130,6 +131,7 @@ Its named steps check:
    It lets out three: the model holds the first seed turn so that session is working at the stop, and the next two settle idle.
    Right after a later let-out, an ordinary architect start makes the workflow write a catch-up that the pacing holds, and the daemon stops with the other launches owed.
    The inventory at the stop is each claim whose last join of the pacing had no wake line after it, and each held catch-up row in the outbox.
+   After the stop, the driver records each idle session's step as completed on its phases row, so neither idle session owes work at the first start.
    Each project's first start runs alone on a rig of its own, and then the four run on four rigs whose daemons boot back to back.
    The first start enables the current plugin source and launches on the current plugin.
    The driver watches until every owed launch has its wake, every held row its catch-up wake, and a minute has passed with no wake, at most four minutes after the last boot.

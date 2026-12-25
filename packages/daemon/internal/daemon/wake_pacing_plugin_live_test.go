@@ -439,6 +439,9 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		return r.claim(idle).Generation == idleBefore.Generation
 	}
 	r.d.stop()
+	for token := range idles {
+		wakePluginStepCompleted(r, token)
+	}
 	profileMu.Lock()
 	oldLaunches = false
 	profileMu.Unlock()
@@ -1105,6 +1108,34 @@ func wakePluginQueueMarked(r *rig, token claim.Token, task string) {
 		Op: "start", Tree: issue.Tree, Role: c.Role, Claim: token, Generation: issue.Generation,
 		Task: task, MinPluginContract: api.DaemonAPIVersion(),
 	}, time.Now().Add(-time.Minute)))
+}
+
+func wakePluginStepCompleted(r *rig, token claim.Token) {
+	r.t.Helper()
+	ctx := context.Background()
+	c, found, err := r.st.ReadClaim(ctx, token)
+	if err != nil || !found {
+		r.fails("old-start-idle-owes-nothing", "read %s: found %t, %v", token, found, err)
+	}
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := r.records.OpenRuns(ctx, tx, []string{c.Issue})
+		if err != nil {
+			return err
+		}
+		at := slices.IndexFunc(runs, func(run record.Run) bool { return run.Claim == token && run.Role == c.Role })
+		if at < 0 {
+			return fmt.Errorf("%s works no open run of %s: %+v", token, c.Issue, runs)
+		}
+		rows, err := r.records.Phases(ctx, tx, c.Issue)
+		if err != nil {
+			return err
+		}
+		row, _ := record.StepRowOf(rows, c.Role, runs[at].Ref.Task().String(), runs[at].Ref.Position())
+		row.Issue, row.Claim, row.CompletedAt = c.Issue, token, time.Now()
+		return r.records.PutPhase(ctx, tx, row)
+	}); err != nil {
+		r.fails("old-start-idle-owes-nothing", "record %s's step completed: %v", token, err)
+	}
 }
 
 func wakePluginPublish(r *rig, token claim.Token, marker string, requireDelivery bool) {
