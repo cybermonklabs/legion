@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -88,6 +89,9 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	kv, err := bus.OpenKeyValue(opening, conn, w.nats.JS(), bus.CIStateBucket)
 	cancel()
 	if err != nil {
+		if errors.Is(err, nats.ErrBucketNotFound) {
+			err = nats.ErrBucketNotFound
+		}
 		return fmt.Errorf("open the CI bucket %s: %w", bus.CIStateBucket, err)
 	}
 	state, err := kv.ReadStreamState(ctx)
