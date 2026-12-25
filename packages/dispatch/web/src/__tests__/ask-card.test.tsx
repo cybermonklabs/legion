@@ -19,6 +19,7 @@ import type {
   CreateCommentInput,
   InboxRow,
 } from "../api/types";
+import * as askBody from "../features/ask-body/AskBody";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
 import { AskCard } from "../features/inbox/AskCard";
@@ -31,6 +32,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
+import { afterFrameAndTasks } from "./frames";
 import { graphNode } from "./graph-fixture";
 import { heldNotDisabled, pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
@@ -664,6 +666,37 @@ test("AskCard keeps the backlink control its count earned after an answer", asyn
     expect(within(panel).queryByRole("heading")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+  }
+});
+
+test("a change of an ask's reference count alone draws the card's count again and not its body", async () => {
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }], referenced_by_count: 0 });
+  const thread = emptyThread(input);
+  const body = spyOn(askBody, "AskBody");
+  const { queryClient, view } = renderCard(<AskCard ask={input} getAskThread={thread} />);
+  const draw = (next: typeof input) =>
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <AskCard ask={next} getAskThread={thread} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+  try {
+    await view.findByRole("radio", { name: "Ship" });
+    await afterFrameAndTasks();
+    const drawn = body.mock.calls.length;
+    expect(view.queryByRole("button", { name: /^Referenced by/ })).not.toBeInTheDocument();
+    draw({ ...input, referenced_by_count: 2 });
+    expect(await view.findByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+    expect(body, "the card's body is not drawn again").toHaveBeenCalledTimes(drawn);
+    draw({ ...input, question: "Ship or hold now?", referenced_by_count: 2 });
+    await view.findByText("Ship or hold now?");
+    expect(body.mock.calls.length).toBeGreaterThan(drawn);
+  } finally {
+    view.unmount();
+    body.mockRestore();
   }
 });
 
