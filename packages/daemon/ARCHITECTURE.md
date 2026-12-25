@@ -222,6 +222,7 @@ The daemon is one pipeline, and each stage has one home:
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.
   The tester and reviewer reuse the working copy the implementer prepared.
+  A replacement issue pod restores the working copy of each running task with a branch on origin before its role starts.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.

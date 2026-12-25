@@ -588,6 +588,11 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 }
 
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
+	branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
+	if err != nil {
+		return err
+	}
+	l.taskBranches = branches
 	minting, cancel := call(ctx)
 	token, err := r.tokens.Token(minting, l.spec.Repository)
 	cancel()
