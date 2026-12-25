@@ -63,7 +63,6 @@ type labelledSent struct {
 	label   [2]string
 }
 
-// Inc moves the series by one.
 func (s labelledSent) Inc(labels ...[2]string) {
 	if len(labels) == 0 {
 		s.counter.Inc(s.label)

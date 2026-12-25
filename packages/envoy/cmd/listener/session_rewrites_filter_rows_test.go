@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -132,7 +132,7 @@ func rewriteRowOutOfPasses(t *testing.T) {
 		}
 	})
 	exhausted := r.writer.logCount(fenceExhaustionLine, r.s.id)
-	err := r.writer.deps.consumers.storedFilterWrite(testwait.Context(t), r.writer.harness.registry, r.s.id, filterAfterUnsubscribe)
+	err := r.writer.deps.consumers.storedFilterWrite(testwait.Context(t), r.writer.harness.registry, r.writer.deps.sessions, r.s.id, filterAfterUnsubscribe)
 	r.writer.hooks.afterStoredRowRead.set(nil)
 	if !errors.Is(err, errFilterOlderRow) {
 		t.Errorf("the filter write ended %v, want the older-row end of a row that moved past its passes", err)
@@ -158,7 +158,7 @@ func rewriteRowLockNotFree(t *testing.T) {
 	refused := r.writer.logCount(lockNotFreeLine, r.s.id)
 	done := make(chan error, 1)
 	go func() {
-		done <- delivery.storedFilterWrite(ctx, r.writer.harness.registry, r.s.id, filterAfterUnsubscribe)
+		done <- delivery.storedFilterWrite(ctx, r.writer.harness.registry, r.writer.deps.sessions, r.s.id, filterAfterUnsubscribe)
 	}()
 	until := fake.Now().Add(sendRequestBound(sessionConsumerCallTimeout))
 	fake.AwaitArmedAt(t, "the filter write's wait for the session's lock", until)
@@ -382,7 +382,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	if response := edge.call(t, http.MethodPost, token, "/v1/interests/subscribe", s.encoded(t, s.body)); response.Code != http.StatusOK {
 		t.Fatalf("admit the session on the edge listener: %d %s", response.Code, response.Body.String())
 	}
-	s.caller = &ciphertoken.Caller{Session: s.id, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"PRIV"}}
+	s.caller = &ciphertoken.Caller{Session: s.id, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"PRIV"}, KeyThumbprint: edge.caller.JKT()}
 	c := newCauseCaseOn(t, url, causeRigConfig{})
 	c.keep(t, s)
 	r := &filterRewriteRow{causeCase: c, writer: writer, s: s, store: openSessionStore(t, url), standIn: startSessionStandIn(t, url, s.id, answerDone)}

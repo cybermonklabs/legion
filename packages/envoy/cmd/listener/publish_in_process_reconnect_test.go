@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 func TestAnInProcessResendThatWaitsOutAReconnectNamesIt(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -107,11 +108,25 @@ func TestDocker(t *testing.T) {
 
 func TestFullDeadline(t *testing.T) {
 	userEnv(t)
-	if got := os.Getenv("TEST_TIMEOUT"); got != "45" {
-		t.Fatalf("TEST_TIMEOUT = %q, want 45", got)
+	end, err := strconv.ParseInt(os.Getenv("LEGION_DEADLINE_END"), 10, 64)
+	if err != nil {
+		t.Fatalf("LEGION_DEADLINE_END: %v", err)
 	}
-	if got := flag.Lookup("test.timeout").Value.String(); got != "45s" {
-		t.Fatalf("Go timeout = %q, want 45s", got)
+	left := end - time.Now().Unix() - 1
+	timeout, err := strconv.ParseInt(os.Getenv("TEST_TIMEOUT"), 10, 64)
+	if err != nil {
+		t.Fatalf("TEST_TIMEOUT: %v", err)
+	}
+	switch {
+	case timeout > 44:
+		t.Fatalf("TEST_TIMEOUT = %d, want at most 44, the 45 s budget of the part's 50 s deadline less one", timeout)
+	case timeout < 40:
+		t.Fatalf("TEST_TIMEOUT = %d, want 40 or more, which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 39", timeout)
+	case timeout < left:
+		t.Fatalf("TEST_TIMEOUT = %d, want at least %d, the whole seconds left until LEGION_DEADLINE_END less one", timeout, left)
+	}
+	if got, want := flag.Lookup("test.timeout").Value.String(), (time.Duration(timeout) * time.Second).String(); got != want {
+		t.Fatalf("Go timeout = %q, want %q, from TEST_TIMEOUT", got, want)
 	}
 }
 

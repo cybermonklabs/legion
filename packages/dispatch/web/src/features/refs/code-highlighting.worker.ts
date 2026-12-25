@@ -1,12 +1,14 @@
 import type { CodeToken } from "@legion/proof-editor";
-import { createHighlighterCore, type HighlighterCore } from "shiki/core";
-import { createOnigurumaEngine } from "shiki/engine/oniguruma";
+import { createHighlighterCore, type HighlighterCore, type LanguageRegistration } from "shiki/core";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import { ONIGURUMA_LANGUAGES } from "./code-highlighting-languages";
 import type { CodeLanguage } from "./code-languages";
 import type { WorkerReply } from "./worker-queue";
 
 export interface HighlightRequest {
   id: number;
   language: CodeLanguage;
+  priorLanguages?: readonly CodeLanguage[] | undefined;
   text: string;
 }
 
@@ -32,22 +34,50 @@ const grammars = {
   coq: () => import("shiki/langs/coq.mjs"),
 } satisfies Record<CodeLanguage, () => Promise<unknown>>;
 
-let engine: Promise<HighlighterCore> | undefined;
-function highlighter(): Promise<HighlighterCore> {
-  engine ??= createHighlighterCore({
-    engine: createOnigurumaEngine(import("shiki/wasm")),
+const engines = new Map<"javascript" | "oniguruma", Promise<HighlighterCore>>();
+
+function highlighter(language: CodeLanguage): Promise<HighlighterCore> {
+  const name = ONIGURUMA_LANGUAGES.includes(language) ? "oniguruma" : "javascript";
+  const existing = engines.get(name);
+  if (existing !== undefined) return existing;
+  const engine =
+    name === "oniguruma"
+      ? import("shiki/engine/oniguruma").then(({ createOnigurumaEngine }) =>
+          createOnigurumaEngine(import("shiki/wasm"))
+        )
+      : createJavaScriptRegexEngine();
+  const created = createHighlighterCore({
+    engine,
     langs: [],
     themes: [
       import("shiki/themes/github-light-high-contrast.mjs"),
       import("shiki/themes/github-dark-default.mjs"),
     ],
   }).catch((error: unknown) => {
-    engine = undefined;
+    engines.delete(name);
     throw error;
   });
-  return engine;
+  engines.set(name, created);
+  return created;
 }
 const loading = new Map<CodeLanguage, Promise<void>>();
+const registrations: LanguageRegistration[][] = [];
+const nextRegistration = new WeakMap<HighlighterCore, number>();
+
+function loadGrammar(language: CodeLanguage): Promise<void> {
+  const existing = loading.get(language);
+  if (existing !== undefined) return existing;
+  const started = grammars[language]()
+    .then(({ default: grammar }) => {
+      registrations.push(grammar);
+    })
+    .catch((error: unknown) => {
+      loading.delete(language);
+      throw error;
+    });
+  loading.set(language, started);
+  return started;
+}
 
 function reply(answer: HighlightReply): void {
   self.postMessage(answer);
@@ -55,23 +85,26 @@ function reply(answer: HighlightReply): void {
 
 self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
   try {
-    const highlighterReady = await highlighter();
-    const load = grammars[data.language];
-    let ready = loading.get(data.language);
-    if (ready === undefined) {
-      ready = load()
-        .then((grammar) => highlighterReady.loadLanguage(grammar))
-        .catch((error: unknown) => {
-          loading.delete(data.language);
-          throw error;
-        });
-      loading.set(data.language, ready);
+    const highlighterReady = await highlighter(data.language);
+    for (const language of data.priorLanguages ?? []) {
+      await loadGrammar(language);
     }
-    await ready;
+    await loadGrammar(data.language);
+    // TextMate grammars can include scopes registered by an earlier request,
+    // even when that request used the other engine.
+    let next = nextRegistration.get(highlighterReady) ?? 0;
+    for (let grammar = registrations[next]; grammar !== undefined; grammar = registrations[next]) {
+      highlighterReady.loadLanguageSync(grammar);
+      nextRegistration.set(highlighterReady, ++next);
+    }
     const themes = { light: "github-light-high-contrast", dark: "github-dark-default" } as const;
+    // The JavaScript engine compiles regexes in the first line. Shiki does not
+    // report partial tokens at its line cutoff, so rely on the whole-job limit.
+    const tokenizeTimeLimit = ONIGURUMA_LANGUAGES.includes(data.language) ? 500 : 0;
     const lines = highlighterReady.codeToTokensWithThemes(data.text, {
       lang: data.language,
       themes,
+      tokenizeTimeLimit,
     });
     const lightForeground = highlighterReady.getTheme(themes.light).fg;
     const darkForeground = highlighterReady.getTheme(themes.dark).fg;

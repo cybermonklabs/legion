@@ -100,14 +100,17 @@ func newRouteTour(t *testing.T) *routeTour {
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
+		privacyStores:            privacyTestStores(),
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
+		podView:                  &fakePodReader{},
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		admins:                   []string{"alice"},
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
+		pushPublicKey:            pushTestPublicKey,
 	})
 	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}
@@ -116,7 +119,7 @@ func newRouteTour(t *testing.T) *routeTour {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
-	return &routeTour{
+	tour := &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
@@ -126,6 +129,10 @@ func newRouteTour(t *testing.T) *routeTour {
 		rewriteModel:   stand,
 		statements:     statements,
 	}
+	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
+		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
+	}
+	return tour
 }
 
 type stampedCIStamps struct{}

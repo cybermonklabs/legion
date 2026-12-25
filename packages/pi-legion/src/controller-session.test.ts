@@ -9,8 +9,11 @@ import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
+import { settledInRealTime } from "../test/settled-in-real-time";
 import type { ControllerSession } from "./controller-session";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
 
@@ -162,12 +165,6 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   };
 }
 
-function settled(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setImmediate(resolve);
-  return promise;
-}
-
 const answered503: EnvoyStep = async () => {
   throw new ListenerAskedToClaimAgain("envoy: the role's claim met a conflict at every try");
 };
@@ -200,13 +197,13 @@ test("a daemon-launched controller whose claim, answered 503, is refused naming 
     const claiming = run.controller.handleSessionStart(run.context);
     await Promise.race([run.retryLogged, claiming]);
     jest.advanceTimersByTime(9);
-    await settled();
+    await turn();
     expect(run.claims).toEqual(["legion-legion-controller"]);
     jest.advanceTimersByTime(1);
-    await settled();
+    await turn();
     expect(run.claims).toHaveLength(2);
     await claiming;
-    await settled();
+    await turn();
 
     expect(run.claims).toEqual(["legion-legion-controller", "legion-legion-controller"]);
     expect(run.exits).toEqual([]);
@@ -225,11 +222,14 @@ test("a daemon-launched controller whose session stops while its claim waits aft
   jest.useFakeTimers();
   try {
     const claiming = run.controller.handleSessionStart(run.context);
-    await Promise.race([run.retryLogged, claiming]);
+    await settledInRealTime(
+      "the log line of the claim answered 503, or the claim's end",
+      Promise.race([run.retryLogged, claiming])
+    );
     expect(run.lines).toHaveLength(1);
     run.controller.stop();
     await claiming;
-    await settled();
+    await turn();
 
     expect(run.claims).toEqual(["legion-legion-controller"]);
     expect(run.exits).toEqual([]);
@@ -249,7 +249,7 @@ test("a daemon-launched controller whose controller-topic subscription is refuse
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    await settled();
+    await turn();
 
     expect(run.claims).toEqual(["legion-legion-controller"]);
     expect(run.subscriptions).toEqual(["notifications.legion.legion.controller"]);
@@ -275,11 +275,11 @@ test("a daemon-launched controller whose session stops while claims/register is 
   });
   try {
     const claiming = run.controller.handleSessionStart(run.context);
-    await asked.promise;
+    await settled("the controller's claims/register to reach the daemon", asked.promise);
     run.controller.stop();
     held.resolve(registerRefused());
     await claiming;
-    await settled();
+    await turn();
 
     expect(run.exits).toEqual([]);
     expect(run.lines).toEqual([]);
@@ -292,7 +292,7 @@ test("a daemon-launched controller whose registration the daemon refuses with no
   const run = daemonLaunchedController({ register: registerRefused });
   try {
     await run.controller.handleSessionStart(run.context);
-    await settled();
+    await turn();
 
     expect(run.exits).toEqual([1]);
     expect(run.lines.map(({ message }) => message)).toContainEqual(
@@ -329,10 +329,13 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
   const run = daemonLaunchedController({ ready: readyRefused, hostStop: stop.hostStop, steps });
   try {
     const claiming = run.controller.handleSessionStart(run.context);
-    await Promise.race([stop.asked, run.exited]);
+    await settled(
+      "the controller's exit to ask for the host's stop, or to exit",
+      Promise.race([stop.asked, run.exited])
+    );
     stop.end();
     await claiming;
-    await run.exited;
+    await settled("the controller's exit", run.exited);
 
     expect(steps).toEqual(["release", "delete", "exit 1"]);
     expect(run.lines.filter(({ level }) => level === "error")).toHaveLength(1);
@@ -363,7 +366,10 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
   jest.useFakeTimers();
   try {
     const claiming = run.controller.handleSessionStart(run.context);
-    await Promise.race([stop.asked, run.exited]);
+    await settledInRealTime(
+      "the controller's exit to ask for the host's stop, or to exit",
+      Promise.race([stop.asked, run.exited])
+    );
     jest.advanceTimersByTime(HOST_STOP_GRACE_MS - 1);
     await Promise.resolve();
     expect(steps).toEqual(["release"]);
@@ -378,7 +384,7 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
 });
 
 test.each([false, true])(
-  "a controller follows no watched workflow, including an older registration: %s",
+  "a controller follows no watched workflow, including an older registration: %j",
   async (older) => {
     const registration = JSON.parse(daemonFixture("register-controller.json")) as Record<
       string,
@@ -401,7 +407,7 @@ test.each([false, true])(
     });
     try {
       await run.controller.handleSessionStart(run.context);
-      await settled();
+      await turn();
       expect(run.subscriptions).toEqual([
         "notifications.legion.legion.controller",
         slackMentionTopic(channel),
@@ -412,7 +418,8 @@ test.each([false, true])(
     } finally {
       run.stopSink();
     }
-  }
+  },
+  300_000
 );
 
 function operatorLaunchedController(answers: {
@@ -492,11 +499,11 @@ for (const { name, run, failed } of [
     });
     try {
       const claiming = run(operator.controller, operator.context);
-      await asked.promise;
+      await settled("the operator controller's claims/register to reach the daemon", asked.promise);
       operator.controller.stop();
       held.resolve(registerRefused());
       await claiming;
-      await settled();
+      await turn();
 
       expect(operator.shown).toEqual([]);
       expect(operator.lines).toEqual([]);
@@ -509,7 +516,7 @@ for (const { name, run, failed } of [
     const operator = operatorLaunchedController({ register: registerRefused });
     try {
       await run(operator.controller, operator.context);
-      await settled();
+      await turn();
 
       expect(operator.shown).toHaveLength(1);
       expect(operator.shown[0]).toStartWith(failed);

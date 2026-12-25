@@ -377,7 +377,10 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 			KeepVolume: m.KeepVolume,
 		}
 		if endpoint := m.Metadata; endpoint != nil {
-			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
+			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{
+				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
+				ServiceAccount: endpoint.ServiceAccount,
+			}
 		}
 	}
 	if v := c.Virtual; v != nil {
@@ -386,7 +389,7 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 			return sandbox.SandboxConfig{}, fmt.Errorf("runtime.kubernetes.sandbox.virtual.disk_size: %w", err)
 		}
 		settled.Virtual = &sandbox.Virtual{Issues: v.Issues, Repositories: v.Repositories, DiskSize: size,
-			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache}
+			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache, WarmPool: v.WarmPool}
 	}
 	return settled, nil
 }

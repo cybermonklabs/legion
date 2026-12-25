@@ -73,6 +73,8 @@ func Sweep(ctx context.Context, pool *store.Pool) error {
 	return errors.Join(failed...)
 }
 
+const interactionNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
+
 // Take the person lock, then existing graph nodes, then run rows. Skip the whole conversation
 // rather than wait for a writer that needs one of the locks the sweep already holds.
 func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation, login string) error {
@@ -95,7 +97,7 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 		return err
 	}
 	for _, id := range ids {
-		taken, err := tx.Exec(ctx, graphstore.NodeRowLockSQL+` skip locked`, graphstore.KindInteraction, id)
+		taken, err := tx.Exec(ctx, interactionNodeTaken, graphstore.KindInteraction, id)
 		if err != nil {
 			return err
 		}

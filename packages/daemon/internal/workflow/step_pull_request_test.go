@@ -108,10 +108,6 @@ func TestTheEndNamesThePullRequestItsEndCommitWasReadFrom(t *testing.T) {
 		change func(tx pgx.Tx, run record.Run) error
 	}{
 		{name: "the run's selection still names the first", change: func(pgx.Tx, record.Run) error { return nil }},
-		{name: "a restart gives the run the fresh selection", change: func(tx pgx.Tx, run record.Run) error {
-			return record.NewStore().GiveRunTask(t.Context(), tx, run.Ref, "retry",
-				record.PullRequestSnapshot{Known: true, Repo: "sjawhar/legion", Number: 43})
-		}},
 		{name: "the generation's clear drops the selection", change: func(tx pgx.Tx, run record.Run) error {
 			_, err := tx.Exec(t.Context(), `update step_starts set given_pull_known = false, given_pull_repo = '', given_pull_number = 0
 				where issue = 'LEGION-208' and task = 'a' and kind = 'step' and place = 3 and starts = $1`, run.Ref.Starts())

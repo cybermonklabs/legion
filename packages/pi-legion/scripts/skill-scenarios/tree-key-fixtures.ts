@@ -1,25 +1,9 @@
-import { beforeAll } from "bun:test";
-import { symlinkSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import {
-  type TemporaryDirectoryMaker,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories";
 
 export const realGit = hostTool("git");
-
-export function hostToolsBin(
-  prefix: string,
-  tools: Readonly<Record<string, string | null>>
-): string {
-  const bin = temporaryDirectory(prefix);
-  beforeAll(() => {
-    for (const [name, tool] of Object.entries(tools))
-      if (tool !== null) symlinkSync(tool, path.join(bin, name));
-  });
-  return bin;
-}
 
 export const KEY_STEPS = ["rev-parse", "status", "diff", "ls-files", "sha256sum"] as const;
 export type KeyStep = (typeof KEY_STEPS)[number];

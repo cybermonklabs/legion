@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames/consumernamestest"
 )
 
-// A sentinel's family round-trips through the store: what the caller gives is what State reads
-// back. (The KV store's and CreateSessionBucket's half is consumernames' own row of this name.)
 func TestASentinelsFamilyRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	for _, family := range []string{consumernames.DispatchFamily, daemonFamily(t, "legion-go")} {
@@ -26,10 +24,6 @@ func TestASentinelsFamilyRoundTrips(t *testing.T) {
 	}
 }
 
-// The store keeps the contract every store keeps (consumernamestest.StoreContract), for Dispatch's
-// family and a daemon's, on the database in memory the other rows use and on a real Postgres.
-// (KVStore's run, and that of the store the protocol's rows run on, are consumernames' row of this
-// name.)
 func TestEachStoreKeepsTheRecordContract(t *testing.T) {
 	ctx := context.Background()
 	for _, family := range []string{consumernames.DispatchFamily, daemonFamily(t, "legion-go")} {
@@ -66,9 +60,6 @@ func TestEachStoreKeepsTheRecordContract(t *testing.T) {
 	}
 }
 
-// The store reads and writes the same self-keyed records: a write stamps the record and the
-// sentinel with their own keys, the family's (PGKey, PGSentinelKey), and a read refuses a row whose
-// record is another key's or no record at all, as the KV store does.
 func TestThePGStoreWritesAndReadsOnlySelfKeyedRecords(t *testing.T) {
 	ctx := context.Background()
 	db := newMemPG()
@@ -103,14 +94,6 @@ func TestThePGStoreWritesAndReadsOnlySelfKeyedRecords(t *testing.T) {
 	}
 }
 
-// Several families' stores can share one database: several projects' daemons do. Each reads and
-// writes only its own family's sentinel, under its own key, and lists only its own family's records
-// and never a sentinel, so one project's cutover (its convert writing done to its sentinel) leaves
-// another project's fixed-mode daemon reading "not done", and each reads only its own records. A
-// record copied into one family's place from another's carries the other family's key, and is
-// malformed there. The control is the single sentinel row every store shared before: the second
-// project's sentinel could not be written beside the first's, and once the first's was written, the
-// second's daemon read it as another family's, malformed, and could never boot.
 func TestStoresOfSeveralFamiliesShareOneDatabase(t *testing.T) {
 	ctx := context.Background()
 	db := newMemPG()
@@ -156,12 +139,6 @@ func TestStoresOfSeveralFamiliesShareOneDatabase(t *testing.T) {
 	}
 }
 
-// A store is made only for a family it can keep, so no store reads, writes or lists the rows of a
-// family it does not keep: New refuses any other, as ErrInvalidFamily naming it. Before, a store
-// of "daemon", with no project, listed every project's records, each well formed under its own
-// key, and a store of daemon/p/b wrote rows that daemon/p's store then listed as its own. The
-// control is New's acceptance of every family a store keeps. (DaemonFamily's half is
-// consumernames' own row of this name.)
 // If this test fails because it is brittle, delete it.
 func TestAStoreIsMadeOnlyForAFamilyItCanKeep(t *testing.T) {
 	db := newMemPG()

@@ -385,6 +385,7 @@ func TestAReferenceImageOnlySuppressesMentionsWhenDrawnAsAnImage(t *testing.T) {
 			wantRef := text.Located{
 				Ref:           text.Ref{Kind: "person", ID: mentionBob},
 				Offset:        strings.Index(row.body, "dispatch://person/"+mentionBob),
+				Address:       true,
 				PersonMention: row.deliver,
 			}
 			if len(refs) != 1 || refs[0] != wantRef {

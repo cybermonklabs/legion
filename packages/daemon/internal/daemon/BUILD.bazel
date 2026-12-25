@@ -3,7 +3,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tes
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 
-# gazelle:build_tags e2e
+# gazelle:build_tags composed_review_hold_writer
+# gazelle:build_tags composed_v87_plan_writer
+# gazelle:build_tags composed_v87_preplan_writer
+# gazelle:build_tags composed_v87_seal_writer
+# gazelle:build_tags e2e,legion_stagefault
 
 go_library(
     name = "daemon",
@@ -19,6 +23,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agenthistory",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -29,7 +34,6 @@ go_library(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
@@ -76,6 +80,7 @@ go_library(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stagefault",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/stream",
@@ -90,6 +95,7 @@ go_library(
         "//packages/envoy/checknames",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
@@ -105,6 +111,7 @@ go_library(
         "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@io_k8s_api//core/v1:core",
@@ -117,8 +124,6 @@ go_library(
         "@org_golang_x_term//:term",
     ],
 )
-
-_BARRIER_CENSUS = ["TestEveryTreeWriterTakesTheBarrier"]
 
 _DAEMON_TEST_BINARIES = [
     "//packages/daemon/cmd/legion:legion_test_nonetwork",
@@ -170,8 +175,9 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(PART_TESTS + _BARRIER_CENSUS),
+        anchored(PART_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
     deadline = 120,  # keep
     embed = [":daemon"],
@@ -207,10 +213,10 @@ go_test(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/daemon",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
@@ -299,6 +305,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/contractshape",
@@ -324,7 +331,6 @@ go_test(
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
-        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -336,6 +342,7 @@ go_test(
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
+        "@com_github_yuin_goldmark//:goldmark",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//admissionregistration/v1:admissionregistration",
         "@io_k8s_api//core/v1:core",
@@ -355,7 +362,7 @@ go_test(
         "@io_k8s_client_go//util/flowcontrol",
         "@org_golang_google_api//option",
         "@org_golang_x_net//websocket",
-        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_sync//errgroup",
         "@org_uber_go_goleak//:goleak",
     ] + select({
         "@rules_go//go/platform:android": [
@@ -368,28 +375,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# keep
-go_test_part(
-    name = "daemon_barrier_census_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(_BARRIER_CENSUS),
-    ],
-    data = [
-        "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
-    ],
-    env = {},
-    services = [],
-    shared = True,
-    tags = ["x86_64"],
-    tools = [
-        "go",
-        "source_tree_git",
-    ],
 )
 
 # keep
@@ -433,4 +418,13 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
+)
+
+# keep
+exports_files(
+    [
+        "issue_reconcile.go",
+        "outbox.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

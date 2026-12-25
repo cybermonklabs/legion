@@ -45,7 +45,7 @@ func holdPullRequestOne(fake *fakeGitHub, also ...string) *heldPullRequests {
 			<-hold.held
 		}
 		held.record("end " + number)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return held
 }
@@ -288,7 +288,7 @@ func holdPullRequestOneUntilAbandoned(fake *fakeGitHub) *heldPullRequests {
 			}
 		}
 		held.record("end " + number)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return held
 }
@@ -809,7 +809,7 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 	t.Helper()
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "event-1", Source: "github", SourceEventID: "1", Topic: topic,
-		DedupeKey: "github.1", Payload: payload, TraceID: "test-trace", IssuedAt: time.Now().Unix(),
+		DedupeKey: "github.1", Payload: payload, TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("encode the envelope of %s: %v", topic, err)
@@ -832,6 +832,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		checksPayload     = `{"kind":"checks","repo":"cybermonklabs/legion","number":"42","sha":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",` +
 			`"check_runs":[{"name":"go-checks","id":901,"conclusion":"success"}],"generation":1,` +
 			`"passed":{"count":1,"checks":["go-checks"]},"failed":{"count":0,"checks":[]},"failing_checks":[]}`
+		readinessPayload = `{"kind":"readiness_status","repo":"cybermonklabs/legion","sha":"head","context":"ci","state":"pending"}`
 	)
 	for _, tc := range []struct {
 		name      string
@@ -856,6 +857,15 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		},
 		{name: "the checks under the repository's former name with the window off", subject: "notifications.github.sjawhar.legion.pr.42.checks", payload: checksPayload, windowOff: true},
 		{name: "a subject past a settlement's", subject: "notifications.github.cybermonklabs.legion.pr.42.checks.more", payload: checksPayload, windowOff: true},
+		{
+			name:    "a readiness event of a window repository",
+			subject: "notifications.github.cybermonklabs.legion.readiness", payload: readinessPayload,
+			key: "readiness cybermonklabs/legion", wanted: true, envelope: true,
+		},
+		{name: "a readiness event with the window off", subject: "notifications.github.cybermonklabs.legion.readiness", payload: readinessPayload, windowOff: true},
+		{name: "a readiness event under another repository's subject", subject: "notifications.github.acme.widgets.readiness", payload: readinessPayload},
+		{name: "a readiness event whose payload names another repository", subject: "notifications.github.cybermonklabs.legion.readiness", payload: `{"kind":"readiness_status","repo":"acme/widgets"}`},
+		{name: "a subject past the readiness kind", subject: "notifications.github.cybermonklabs.legion.readiness.more", payload: readinessPayload},
 		{name: "a merge group with the window off", subject: "notifications.github.cybermonklabs.legion.merge_group", payload: mergeGroupPayload, windowOff: true},
 		{
 			name:    "a pull request with the window off",
@@ -992,7 +1002,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 	var fetches atomic.Int64
 	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
@@ -1003,7 +1013,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		EventID: id, Source: "github", SourceEventID: id, DedupeKey: "github." + id,
 		Topic:   "notifications.github.cybermonklabs.legion.pr.42",
 		Payload: `{"kind":"pr","action":"closed","merged":"true","repo":"cybermonklabs/legion","number":"42","author":"octocat"}`,
-		TraceID: id, IssuedAt: time.Now().Unix(),
+		TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	}
 	renamed := published
 	renamed.Topic = "notifications.github.sjawhar.legion.pr.42"

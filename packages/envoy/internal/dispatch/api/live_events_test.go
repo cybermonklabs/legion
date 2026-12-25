@@ -16,7 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -632,6 +632,9 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 	case <-stream.gate:
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if queued, ok := frame.(queuedLiveEvent); ok {
+		frame = queued.wire
 	}
 	select {
 	case stream.frames <- frame:

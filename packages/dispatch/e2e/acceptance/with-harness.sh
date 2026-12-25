@@ -18,6 +18,10 @@ cleanup() {
   if [[ -n "$harness" ]]; then
     kill "$harness" 2>/dev/null
     wait "$harness" 2>/dev/null
+    if ! grep -q '^export DISPATCH_E2E_REUSE_SERVERS=1$' "$exports"; then
+      printf 'the harness stopped before it was up:\n' >&2
+      cat -- "$errors" >&2
+    fi
   fi
   rm -f -- "$exports" "$errors"
 }
@@ -30,8 +34,6 @@ harness=$!
 
 until grep -q '^export DISPATCH_E2E_REUSE_SERVERS=1$' "$exports"; do
   if ! kill -0 "$harness" 2>/dev/null; then
-    printf 'the harness stopped before it was up:\n' >&2
-    cat -- "$errors" >&2
     exit 1
   fi
   sleep 1

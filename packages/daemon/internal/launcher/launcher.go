@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -52,6 +52,7 @@ type Config struct {
 	Workspace                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
+	Pool                                              bool
 }
 
 func (c Config) cover() RoleCover {
@@ -94,10 +95,31 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	pids := &pidGuard{}
+	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
+	// it serves the pool connection first, and builds its managers from the tokens the adoption
+	// wrote, once the adoption's workspace provision has succeeded (servePool). The pool connection
+	// stays served for the pod's life, so the daemon's later adoptions rewrite the secrets it
+	// refreshes; it is stopped and waited for when Run returns.
+	if cfg.Pool {
+		poolCtx, stopPool := context.WithCancel(ctx)
+		workspace, served, err := servePool(poolCtx, cfg, address, pids)
+		defer func() {
+			stopPool()
+			if served != nil {
+				<-served
+			}
+		}()
+		if err != nil {
+			return err
+		}
+		cfg.Workspace = workspace
+	}
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if os.Getpid() == 1 {
 		exits := make(chan os.Signal, 1)
 		signal.Notify(exits, syscall.SIGCHLD)
@@ -106,8 +128,11 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if cfg.RolesDir == "" {
 		memory := serveMemoryGuard(ctx, cfg, managers, pids)
-		metadata := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
-		err := managers[0].serveUntil(ctx, address)
+		metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
+		if err != nil {
+			return err
+		}
+		err = managers[0].serveUntil(ctx, address)
 		if metadata != nil {
 			<-metadata
 		}
@@ -116,7 +141,10 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	locks := serveGitLockSweep(ctx, managers)
 	memory := serveMemoryGuard(ctx, cfg, managers, pids)
-	metadata := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)
+	metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)
+	if err != nil {
+		return err
+	}
 	sock, watching := serveWatchman(ctx, cfg, managers[0].log, pids)
 	for _, m := range managers {
 		m.watchmanSock = sock
@@ -148,15 +176,18 @@ func Run(ctx context.Context, cfg Config) error {
 	return ctx.Err()
 }
 
-func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf func(string, ...any)) <-chan struct{} {
+func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf func(string, ...any)) (<-chan struct{}, error) {
 	if cfg.Metadata == nil {
-		return nil
+		return nil, nil
 	}
 	metadata, address := serveMetadata(ctx, cfg, managers[0].guard.starter(), logf)
+	if address == "" && cfg.Metadata.ServiceAccount != "" {
+		return nil, errors.New("launcher: could not start the configured Google service account metadata endpoint")
+	}
 	for _, m := range managers {
 		m.metadataAddress = address
 	}
-	return metadata
+	return metadata, nil
 }
 
 func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan struct{} {
@@ -454,6 +485,8 @@ func (c Config) validate() error {
 	}
 	if c.RolesDir == "" {
 		switch {
+		case c.Pool:
+			return errors.New("launcher: a warm pod's launcher runs the roles-dir form: it needs --roles-dir")
 		case c.Token == "":
 			return errors.New("launcher: no token")
 		case c.Role == "":
@@ -472,6 +505,8 @@ func (c Config) validate() error {
 		return errors.New("launcher: no roles")
 	case !filepath.IsAbs(c.RolesDir):
 		return fmt.Errorf("launcher: roles directory %q is not absolute", c.RolesDir)
+	case c.Pool && c.Workspace != "":
+		return errors.New("launcher: a warm pod's launcher is told its workspace when the daemon adopts the pod: no --" + WorkspaceFlag)
 	}
 	seen := map[string]bool{}
 	for _, role := range c.Roles {
@@ -521,6 +556,14 @@ func (c Config) validateMetadata() error {
 		namedFlag{"--metadata-workload-pool", c.Metadata.WorkloadPool},
 		namedFlag{"--metadata-identity-provider", c.Metadata.IdentityProvider}); err != nil {
 		return err
+	}
+	if c.Metadata.ServiceAccount != "" {
+		if _, ok := ompsessions.ServiceAccountLogin(c.Metadata.ServiceAccount); !ok {
+			return errors.New("launcher: --metadata-service-account requires a Google service account email")
+		}
+		if c.SessionDatabase != (ompsessions.Database{}) && c.SessionDatabase.WriterAudience == "" {
+			return errors.New("launcher: --metadata-service-account requires --session-writer-audience for a Cloud SQL session database")
+		}
 	}
 	if !c.MicroVM {
 		return errors.New("launcher: the metadata endpoint serves a microVM's pod: it needs --microvm")

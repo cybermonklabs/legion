@@ -15,9 +15,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -138,7 +138,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	registerV1Routes(rig.mux, rig.deps, cfg.machineID, cfg.logger)
 	rig.away = http.NewServeMux()
 	registerV1Routes(rig.away, rig.deps, "gone-machine", cfg.logger)
-	relays, err := startSessionRelays(delivery, *cfg)
+	relays, err := startSessionRelays(delivery, *cfg, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -508,7 +508,7 @@ func crashRenew(bucket natsgo.KeyValue, role string) error {
 	return err
 }
 
-func crashAnswerReceived(relayedFrame) []string { return []string{relayReplyReceived} }
+func crashAnswerReceived(relayedFrame) []string { return []string{bus.RelayReplyReceived} }
 
 func crashKeptCopy(frame relayedFrame) bool { return frame.item.KeptAt != nil }
 

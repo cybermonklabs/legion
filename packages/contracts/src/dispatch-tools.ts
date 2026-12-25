@@ -15,6 +15,7 @@ import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
+  ARTIFACT_ATTRIBUTE_SPELLING_RULE,
   ARTIFACT_NAME_EXISTS_RULE,
   ARTIFACT_STORED_TEXT_RULE,
   ASK_URGENCIES,
@@ -207,27 +208,42 @@ const ARTIFACT_DOCUMENT_BYTES_ORDER = `in the order its upload refuses a Markdow
 
 function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe("Token for the exact canonical document returned by dispatch doc-read.")
-        .optional(),
-      blocks: z
-        .array(
-          z.object({
-            id: z.string({ min: 1 }).describe("Stable block id dispatch doc-read --blocks lists."),
-            token: z
-              .string({ min: 1 })
-              .describe("That block's full-state token, including inline marks."),
-          }),
-          { min: 1 }
-        )
-        .describe(
-          "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
-        )
-        .optional(),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe("Token for the exact canonical document returned by dispatch doc-read.")
+          .optional(),
+        blocks: z
+          .array(
+            z.object({
+              id: z
+                .string({ min: 1 })
+                .describe("Stable block id dispatch doc-read --blocks lists."),
+              token: z
+                .string({ min: 1 })
+                .describe("That block's full-state token, including inline marks."),
+            }),
+            { min: 1 }
+          )
+          .describe(
+            "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
+          )
+          .optional(),
+      },
+      { strict: true }
+    )
     .describe("Optional optimistic-concurrency guard; select exactly one of document or blocks.")
+    .optional();
+}
+
+function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
+  return z
+    .number({ int: true, min: 0 })
+    .describe(
+      "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
+    )
     .optional();
 }
 
@@ -252,13 +268,16 @@ function asOfArgument<E extends SchemaNode<E>>(
 
 function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe(
-          "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
-        ),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe(
+            "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
+          ),
+      },
+      { strict: true }
+    )
     .describe(
       "The token of the version this upload replaces, which an upload over a document, a file or a picture the owner already holds names; a first upload under a name replaces nothing and names none."
     )
@@ -1426,6 +1445,7 @@ export const dispatchToolSpecs = [
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),
+      delete_count: deleteCountArgument(z),
     }),
     validation: {
       check: (value) => {
@@ -1955,7 +1975,7 @@ export const dispatchToolSpecs = [
       `${WRITE_REFUSAL_RETRY} ` +
       CHECK_WRITE_RULES +
       PLAN_TASK_WRITE_RULES +
-      "The result carries the document token this edit produced, so a chain of guarded edits passes each result's token as the next edit's precondition with no dispatch doc-read between them. " +
+      "The result carries the document token this edit produced and the delete count it was made at, so a chain of guarded edits passes each result's token as the next edit's precondition and its delete count as that edit's delete_count, with no dispatch doc-read between them. " +
       "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
       "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with a PRECONDITION_FAILED that carries no unguarded_blocks; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
       "Several paragraphs, or a list, go in one replace, since with writes the blocks its markdown names; blocks beside a block go in one insert, since two inserts at one anchor come out reversed. The result prints the markdown of each block the edit wrote, so read that rather than the document again. " +
@@ -2044,6 +2064,7 @@ export const dispatchToolSpecs = [
           `Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires. ${WRITE_RECIPIENTS_RULE}`
         ),
       precondition: preconditionArgument(z),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional named-version summary.").optional(),
     }),
     validation: documentEditValidation,
@@ -2055,7 +2076,7 @@ export const dispatchToolSpecs = [
       "Read a live document or a named document version, or the text of an uploaded file at its latest or named version. " +
       "Do not use it for issue status, asks, or events; " +
       "use dispatch read instead. Supply ref, issue, or project plus artifact; issue plus an omitted artifact reads the primary document. " +
-      "A live read returns its document token for an optional dispatch doc-edit precondition. With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, then its typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, \"##[\", or a control, format or line-separator character prints as one JSON string. It lists each table row by the index delete_row takes and each cell by its row and the column delete_column takes. Block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
+      "A live read returns its document token for an optional dispatch doc-edit precondition, and on the line under it `Delete count: <n>`, the document's count of deletes, which a write made from this read names as its delete_count (a Dispatch older than the count prints none). With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, then its typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, \"##[\", or a control, format or line-separator character prints as one JSON string. It lists each table row by the index delete_row takes and each cell by its row and the column delete_column takes. Block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
       "A live read's markdown holds no ask block's state or answer, so it uploads back unchanged; beside its document token it prints one `Answered <block id> by <answerer> at <time>: <answer>` line per answered ask block (with the options chosen) and one `Resolved <block id>` line per resolved ask block, each block id JSON-quoted, read from the server's asks. The approval line's content sha256 names the approved version's stored bytes, which differ from a live read's text where they still hold ask attributes; a version read prints those stored bytes and no Answered or Resolved line. " +
       "After the markdown it prints every open thread anchored on the document in full: an open ask with its id and question and each reply's author, time and text, and a comment thread with its root's id, author, time, quote and text and each reply's author, time and text, in order; a resolved thread, and an ask that is answered or resolved, is not printed. " +
       "A picture (an uploaded PNG, JPEG, GIF or WebP of at most 3,750,000 bytes, 5 MB once base64-encoded) comes back as an image you see, with its name, type, size and version, every time you ask, including one a read already showed this session; " +
@@ -2211,12 +2232,11 @@ export const dispatchToolSpecs = [
     name: "dispatch_plan_approve",
     example: { issue: "DSP-1", version: 2 },
     description:
-      "Record the plan review's approval of an issue's plan at the version it reviewed. A plan is " +
-      "approved by that review, never by a person: dispatch request-approval on a plan is refused " +
-      "409 PLAN_APPROVED_BY_REVIEW, so no plan approval ever reaches a human's Inbox. The approval " +
-      "is pinned to the version named, so a later plan version makes it stale and the review runs " +
-      "again. Refused 409 NOT_PLAN_DOCUMENT on any other document, the issue's spec included, and " +
-      "400 INVALID_REVIEW for a version the plan does not have. " +
+      "Record the plan review's approval of one version of an issue's plan. A later version makes " +
+      "the recorded approval stale. In Legion, skill://legion-plan-review says which reviewers to " +
+      "call again. Dispatch refuses dispatch request-approval on a plan with 409 PLAN_APPROVED_BY_REVIEW. " +
+      "No plan approval reaches a person's Inbox. Refused 409 NOT_PLAN_DOCUMENT on any other " +
+      "document, including the issue's spec, and 400 INVALID_REVIEW for a version the plan does not have. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
@@ -2224,10 +2244,92 @@ export const dispatchToolSpecs = [
         .string()
         .describe("Plan document artifact id, slug, or filename; the issue's plan.md by default.")
         .optional(),
-      version: z
-        .number({ int: true, min: 1 })
-        .describe("The plan version the review read and approved."),
+      version: z.number({ int: true, min: 1 }).describe("The plan version the review approved."),
     }),
+  },
+  {
+    name: "dispatch_parent_approve",
+    example: {
+      issue: "DSP-1",
+      spec_version: 2,
+      verification_version: 3,
+      divides: { "read-title": "dispatch://DSP-2/spec#b-read" },
+      carries: { "read-check": "dispatch://DSP-2/artifact/verification-md#b-read-check" },
+    },
+    description:
+      "Use this command when you lead a parent issue as its architect and a child's spec or test plan is ready for approval.\n" +
+      "Use it only when both issues belong to the same project.\n" +
+      "You can approve requirements that only divide work already approved for the parent.\n" +
+      "You can approve a test plan that keeps the child's last approved checks at least as strong.\n" +
+      "The test plan can add new checks.\n" +
+      "A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check.\n" +
+      "A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
+      "Give the current version of either document or both.\n" +
+      "If a requested document is missing, unreadable, or at a different version, Dispatch approves neither document.\n" +
+      "Dispatch explains that problem unless the other document needs a person's approval.\n" +
+      "If the version has changed, review the current version before you try again.\n" +
+      "When Dispatch accepts your approval, it prints the approved versions.\n\n" +
+      "If a person must approve one of the versions you give, Dispatch records no new approval for either document.\n" +
+      "Dispatch reports the document, its version, and why it needs a person's approval.\n" +
+      "A person must decide if Dispatch cannot tell whether an edited check is still as strong.\n" +
+      "If a person requests changes, Dispatch blocks parent approval until a person approves the document.\n" +
+      "A parent approval leaves any open request for a person's approval unchanged.\n" +
+      "Use dispatch request-approval on the child issue to ask the person to approve that version.\n" +
+      "You can request a person's approval even after the parent approves.",
+    arguments: (z) => ({
+      issue: z.string().describe("The child issue's key, not the parent's."),
+      spec_version: z
+        .number({ int: true, min: 1 })
+        .optional()
+        .describe("The current version number of the child's spec you reviewed."),
+      verification_version: z
+        .number({ int: true, min: 1 })
+        .optional()
+        .describe(
+          "The current version number of the child's test plan, called Verification in Dispatch."
+        ),
+      divides: z
+        .unknown()
+        .optional()
+        .describe(
+          "Give one entry for each requirement added or changed since the child's last approved spec.\n" +
+            "If the child has no approved spec, include every requirement.\n" +
+            "Use the child requirement's block ID as the key.\n" +
+            "Use the link to the approved parent requirement it helps deliver as the value.\n" +
+            "Omit this map if no requirements are new or changed.\n" +
+            "If you give this map, also give the child's spec version."
+        ),
+      carries: z
+        .unknown()
+        .optional()
+        .describe(
+          "Give one entry for each check you reuse from the parent.\n" +
+            "Use the child check's block ID as the key.\n" +
+            "Use the link to the approved parent check as the value.\n" +
+            "A new check needs no map entry.\n" +
+            "Omit this map if you reused no checks from the parent.\n" +
+            "If you give this map, also give the child's test plan version."
+        ),
+    }),
+    validation: {
+      check(value) {
+        const args = value as Readonly<Record<string, unknown>>;
+        const validMap = (links: unknown, version: unknown) =>
+          links === undefined ||
+          (version !== undefined &&
+            links !== null &&
+            typeof links === "object" &&
+            !Array.isArray(links) &&
+            Object.values(links).every((link) => typeof link === "string"));
+        return (
+          (args["spec_version"] !== undefined || args["verification_version"] !== undefined) &&
+          validMap(args["divides"], args["spec_version"]) &&
+          validMap(args["carries"], args["verification_version"])
+        );
+      },
+      message:
+        "Give at least one document version. If you give a JSON map, also give the version of the document it describes.",
+    },
   },
   {
     name: "dispatch_review",
@@ -2578,9 +2680,10 @@ export const dispatchToolSpecs = [
       "on those branches, and a check that names none to each pull request on a branch that no " +
       "check names. A check that names a repository in ci_repo is a check of that repository alone: " +
       "it compares only with that repository's heads. Its answer here also decides when the issue " +
-      "is done. An after_merge result counts only at a commit that holds the work's merge on the " +
-      "compared branch. A default_branch check names the default branch alone. " +
-      "With no known merge, an after_merge check compares with nothing and says so. " +
+      "is done. An after_merge result counts only on the repository's default branch at a commit " +
+      "that contains the newest merge of the work into that branch. Work merged into another " +
+      "branch counts only after a pull request lands it on the default branch. " +
+      "With no eligible merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
       "and names its id and commit. A pass and fail at that commit are not known until retraction. " +
       "Production and graph checks count only results recorded for the current deploy of the " +
@@ -2768,7 +2871,7 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_artifact",
     example: { issue: "DSP-1", name: "design.md", content: "# Design\n" },
-    dryRunHelp: `Before it asks Dispatch anything, and with Dispatch off too, it refuses with exit 1 a text past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB, or holding a NUL character or a byte that is not UTF-8, whether it is read from --content-file, from stdin (--content-file -) or from a --path file Dispatch stores as a Markdown document, ${ARTIFACT_DOCUMENT_BYTES_ORDER} It refuses such a text once the flags are read, before it checks the arguments as the call would and before anything that needs Dispatch, as the call does. A --path file is such a Markdown file when the upload's name has the extension .md or .markdown, whatever the path, or has no extension and the path, as the command resolves it, ends in .md or .markdown. A name's trailing extensions of the digits 0 to 9 alone do not count (the name plan.md.1 reads as .md); a path counts only when it ends in .md or .markdown (the path plan.md.1 does not). Then, for text given inline, read from --content-file or from stdin, it asks Dispatch how it would store the text (POST /api/v1/markdown/round-trip), and refuses, with the call's own refusal and exit code, a text that Dispatch would store under another spelling, but for typed blocks' attributes in another order, which the call uploads in Dispatch's order, or that the call refuses for the text alone: one past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB of UTF-8, which it refuses without asking, or one Dispatch refuses as its upload would, such as one making more elements than one write may, or holding markdown the parser refuses. For a Markdown --path file, it then sends Dispatch the file's bytes (POST /api/v1/markdown/file-round-trip), as the call does before it uploads them, and refuses, with the call's own refusal and exit code, what Dispatch refuses of them as their upload would, but never their spelling. Without force it also refuses what Dispatch refuses only of a new document, such as an ask block that breaks its content rule, a block id written twice, a check proved by CI that breaks its rules, or a rendering past the bytes one document holds; with force (--force), which may replace a document Dispatch judges by looser rules, it asks for none of those and checks the spelling Dispatch answers as for any text, so it passes with no warning a text the call can then refuse for one of those: under a name the owner does not hold, because the call uploads a new document; under a name the owner holds, because a replacement holds those rules for the blocks it adds or changes, and refuses a rendering that grows past the bytes one document holds over the version it replaces. It does not read whether the owner holds the name, which the call reads only after it checks the text: a text this check refuses is refused alike under a held name, and a text it passes the call without force still refuses under a held name, though the dry run passes it. Otherwise it prints the arguments as JSON. It stores nothing. For any other text but an empty one given inline, read from --content-file or from stdin, which it asks Dispatch nothing about and passes with no warning, when Dispatch cannot answer, or cannot check the text or the file, it says so on stderr and passes.`,
+    dryRunHelp: `Before it asks Dispatch anything, and with Dispatch off too, it refuses with exit 1 a text past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB, or holding a NUL character or a byte that is not UTF-8, whether it is read from --content-file, from stdin (--content-file -) or from a --path file Dispatch stores as a Markdown document, ${ARTIFACT_DOCUMENT_BYTES_ORDER} It refuses such a text once the flags are read, before it checks the arguments as the call would and before anything that needs Dispatch, as the call does. A --path file is such a Markdown file when the upload's name has the extension .md or .markdown, whatever the path, or has no extension and the path, as the command resolves it, ends in .md or .markdown. A name's trailing extensions of the digits 0 to 9 alone do not count (the name plan.md.1 reads as .md); a path counts only when it ends in .md or .markdown (the path plan.md.1 does not). For inline text, text from --content-file, or text from stdin, the dry run asks Dispatch how it would store the text (POST /api/v1/markdown/round-trip). If the upload would refuse that text for the text alone, for example because Dispatch would store it under another spelling, because it makes more elements than one write may, or because it holds markdown the parser refuses, the dry run reports the same refusal and exit code. ${ARTIFACT_ATTRIBUTE_SPELLING_RULE} For a Markdown file passed with --path, the dry run sends Dispatch the file's bytes (POST /api/v1/markdown/file-round-trip). The upload makes the same request before sending the file. If Dispatch refuses the file, the dry run reports the same refusal and exit code as the upload. The dry run does not refuse a --path file just because Dispatch would change its Markdown. Without force it also refuses what Dispatch refuses only of a new document, such as an ask block that breaks its content rule, a block id written twice, a check proved by CI that breaks its rules, or a rendering past the bytes one document holds; with force (--force), which may replace a document Dispatch judges by looser rules, it asks for none of those and checks the spelling Dispatch answers as for any text, so it passes with no warning a text the call can then refuse for one of those: under a name the owner does not hold, because the call uploads a new document; under a name the owner holds, because a replacement holds those rules for the blocks it adds or changes, and refuses a rendering that grows past the bytes one document holds over the version it replaces. It does not read whether the owner holds the name, which the call reads only after it checks the text: a text this check refuses is refused alike under a held name, and a text it passes the call without force still refuses under a held name, though the dry run passes it. Otherwise it prints the arguments as JSON. It stores nothing. For any other text but an empty one given inline, read from --content-file or from stdin, which it asks Dispatch nothing about and passes with no warning, when Dispatch cannot answer, or cannot check the text or the file, it says so on stderr and passes.`,
     description:
       "Attach a local file or inline text as an issue artifact or project document, or make an empty document from its name alone. Do not use it to edit a live document; use " +
       "dispatch doc-edit instead. Never upload a document's own name to change it (spec.md replaces the spec whole); edit it with dispatch doc-edit. " +
@@ -2795,7 +2898,7 @@ export const dispatchToolSpecs = [
       content: z
         .string()
         .describe(
-          "Inline text to store as a Markdown document, under a name whose extension is .md or .markdown or with none (trailing extensions of the digits 0 to 9 alone do not count). The command refuses a text the store would write under another spelling, a CR LF or a lone carriage return among them, which Dispatch stores as a line feed. A missing line feed at the end is not such a text: Dispatch adds one, and the upload goes on. Nor is a typed block whose attributes differ only in their order: the upload puts them in Dispatch's order. The refusal names the first difference: a changed line by the attribute or the word that differs, a word of more than 200 characters by a window from its first character that differs, and a line the store adds or drops by a quote cut at 200 characters, each cut named. It prints the text Dispatch stores, which is the text to send."
+          `Inline text to store as a Markdown document, under a name whose extension is .md or .markdown or with none (trailing extensions of the digits 0 to 9 alone do not count). The command refuses a text the store would write under another spelling, a CR LF or a lone carriage return among them, which Dispatch stores as a line feed. A missing line feed at the end is not such a text: Dispatch adds one, and the upload goes on. ${ARTIFACT_ATTRIBUTE_SPELLING_RULE} The refusal names the first difference: a changed line by the attribute or the word that differs, a word of more than 200 characters by a window from its first character that differs, and a line the store adds or drops by a quote cut at 200 characters, each cut named. It prints the text Dispatch stores, which is the text to send.`
         )
         .optional(),
       force: z
@@ -2805,6 +2908,7 @@ export const dispatchToolSpecs = [
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional version summary.").optional(),
     }),
     validation: {
@@ -2825,6 +2929,9 @@ export const dispatchToolSpecs = [
       "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
       "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
       "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
+      "A delete stopped at the 5 s bound of one server transaction before its commit, behind another writer, is refused 503 TRANSACTION_TIMEOUT and deletes nothing; " +
+      "one whose bound ends while its commit runs is refused 503 TRANSACTION_OUTCOME_UNKNOWN and may have deleted the document: read the document to see. " +
+      "Sending the delete again after either is safe: a second delete changes nothing. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),

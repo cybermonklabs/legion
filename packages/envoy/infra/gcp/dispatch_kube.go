@@ -654,7 +654,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
 	}
 	if len(args.MergeBotStacks) > 0 {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchMergeBotStacks(args.MergeBotStacks)))
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchRepositoryList(args.MergeBotStacks)))
+	}
+	if len(args.MergeWindowCIGateRepos) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_CI_GATE", dispatchRepositoryList(args.MergeWindowCIGateRepos)))
 	}
 	if s.signInOn {
 		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
@@ -822,6 +825,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.apiV1End != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
+	}
+	if s.connectionBudget.budget > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
+			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
 	}
 	const dispatchCommand = "/usr/local/bin/envoy-dispatch"
 	appContainer := &corev1.ContainerArgs{

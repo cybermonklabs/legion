@@ -159,7 +159,10 @@ func rewriteApprovalAsk(
 		return err
 	}
 	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, origins)
-	changes, index, err := planEditedAskReferences(ctx, tx, reader, ask.ID, previous.Question, ask.Question)
+	// A request is on no block, so no document block holds it and its own refs rows index its
+	// whole question (refs.AskIndexedText).
+	indexed := refs.AskIndexedText(*ask, false)
+	changes, index, err := planEditedAskReferences(ctx, tx, reader, *ask, indexed, previous.Question)
 	if err != nil {
 		return fmt.Errorf("index approval ask: %w", err)
 	}
@@ -170,7 +173,7 @@ func rewriteApprovalAsk(
 	}
 	ask.EditedAt = askTimestamp(&editedAt)
 	row := *ask
-	changes, parts, err := planAskPartsCounted(ctx, tx, reader, row, editedAt, true, changes)
+	changes, parts, err := planAskPartsCounted(ctx, tx, reader, row, refs.AskIndexedText(row, false), editedAt, true, changes)
 	if err != nil {
 		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
 	}

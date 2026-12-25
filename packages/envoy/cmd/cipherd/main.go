@@ -350,7 +350,8 @@ func main() {
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
-		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
+		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars,
+		Subjects:                identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}, requests.PendingEnder{})
 	fatal(err)
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
@@ -1355,7 +1356,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
 			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
@@ -1524,6 +1525,9 @@ func settingsNamed(cfg config.Config) map[string]string {
 	named := map[string]string{}
 	for account, service := range cfg.ServicesByAccount {
 		named[account] = "BROKER_SERVICES binds it to the service " + service
+		if cfg.PodEnrollmentRegistrars[account] != "" {
+			named[account] = "BROKER_RESTRICTED_POD_SERVICES binds it to the service " + service
+		}
 	}
 	for account := range cfg.ServiceLogins {
 		named[account] = "BROKER_SERVICE_LOGINS names it, as a service's account"

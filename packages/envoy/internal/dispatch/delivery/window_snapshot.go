@@ -180,6 +180,7 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
 		in.Private = r.Private
+		in.GitHubReadinessCompleteAt = r.GitHubReadinessCompleteAt
 		if read.ApprovalCheck.CheckMode(r.RequiredChecks) {
 			check = read.ApprovalCheck
 		}
@@ -263,6 +264,8 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.NotPassedChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.NotPassedChecks
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.CheckRuns = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.CheckRuns
 	pr.StatusContexts, pr.EventCIEvidence = f.StatusContexts, f.EventCIEvidence
+	pr.Labels = f.Labels
+	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

@@ -150,6 +150,8 @@ go_test(
         "pause_owed_stop_test.go",
         "pause_test.go",
         "plain_cause_test.go",
+        "plugin_floor_raise_test.go",
+        "plugin_floor_test.go",
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",
         "plugin_refresh_wake_test.go",
@@ -247,6 +249,7 @@ go_test(
         "worker_closed_test.go",
         "worker_event_confirmations_test.go",
         "worker_event_lane_writes_test.go",
+        "worker_event_owed_age_test.go",
         "worker_event_refusals_test.go",
         "worker_events_test.go",
         "working_copy_test.go",
@@ -256,9 +259,11 @@ go_test(
         "-test.skip",
         anchored(TABLE_PINS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
     embed = [":supervise"],
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
@@ -303,6 +308,7 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
     services = [],
     tags = [],
 )

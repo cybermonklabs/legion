@@ -168,11 +168,23 @@ export const issueStepsQuery = (key: string) =>
     queryFn: () => api.listSteps(key),
   });
 
+export const issueCommentsKey = (key: string) => ["comments", key] as const;
+
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],
     queryFn: () => api.listIssueAsks(key, "all"),
   });
+
+export const issueOpenAsksQuery = (key: string) => ({
+  queryKey: ["asks", key, "open"],
+  queryFn: () => api.listIssueAsks(key, "open"),
+});
+
+export const issueDocumentAsksQuery = (key: string, document: string) => ({
+  queryKey: ["asks", key, "document", document, "include-open"],
+  queryFn: () => api.listIssueAsks(key, "all", document, true),
+});
 
 export const handoffsQuery = (key: string) =>
   queryOptions({

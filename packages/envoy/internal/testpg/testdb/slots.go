@@ -25,38 +25,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// SlotConnections is what one slot of a server's budget stands for: one test at work on a test
-// database, 20 connections. Merge-group run 46794168303 measured it, sampling pg_stat_activity
-// every 2 s: the envoy-go-race-api job's legs at -parallel 8 peaked at 128, 117 and 126 client
-// backends, about 15 a test ((128 - 5) / 8), and 20 leaves a margin; the envoy-go job's leg 3
-// (cmd/dispatch with up to 8 Dispatch processes beside internal/dispatch/legion and 30 more
-// packages under -p 4) peaked at 205. A Dispatch process that cmd/dispatch starts is one slot too,
-// as one api test is one Dispatch server on a test database, not store.ConnectionsPerTestProcess;
-// on smaller servers testlimits.PoolBudget scales a test Dispatch process's pools down to as little
-// as store.MinBudget(), the cap of its pools there, not what it uses. No CI step samples that
-// count; a server whose connections run out logs a 53300 refusal (a Bazel target's
-// postgres-<port>.log, bazel/postgres/pg_server.sh).
 const SlotConnections = 20
 
-// OtherClients is the connections no test binary makes that the slot count leaves for: the
-// health checks a server answers beside the tests, a CI Postgres service's or a Bazel target's
-// pg_isready and, in a pod, legion-testpg's ensure, whose probe is a psql every 15 s.
 const OtherClients = 2
 
-// TestsAtWork is the most tests a binary counts at work when its command line names no
-// -test.parallel: go test's default is GOMAXPROCS, which on a many-core box would make every
-// binary take every slot. internal/dispatch/api's apiTestParallelism is 8 for the same reason.
 const TestsAtWork = 8
 
 const (
-	// SlotsEnv names a slot count in place of the server's: a positive integer.
-	SlotsEnv = "DISPATCH_TEST_SLOTS"
-	// SlotsDirEnv names the budget root, defaulting to os.TempDir()/dispatch-test-slots when unset
-	// or empty. A runner that gives each test a TMPDIR of its own (Bazel's TEST_TMPDIR) can share the
-	// budget root without sharing temporary files.
-	SlotsDirEnv = "DISPATCH_TEST_SLOTS_DIR"
-	// SlotHolderEnv is the pid of the binary that holds slots, which it sets for its copies: a
-	// test binary it runs inherits it and takes none (copyOf).
+	SlotsEnv      = "DISPATCH_TEST_SLOTS"
+	SlotsDirEnv   = "DISPATCH_TEST_SLOTS_DIR"
 	SlotHolderEnv = "DISPATCH_TEST_SLOT_HOLDER"
 )
 
@@ -65,7 +42,6 @@ const (
 	sharedFileUnixMode uint32 = 0o666
 )
 
-// Slots is what TakeSlots took.
 type Slots struct {
 	Took, Of  int
 	Tests     int
@@ -82,51 +58,11 @@ var slotsTaken struct {
 
 var heldSlots []*os.File
 
-// TakeSlots takes this test binary's slots of the budget of the server adminURL names
-// (DISPATCH_TEST_DATABASE_URL's value), for a binary that runs, beside its tests, up to processes
-// Dispatch server processes at once and can run with no fewer than fewest (0 and 0 for every
-// binary but cmd/dispatch's and infra/core's natslive one: testlimits.MaxProcessesAtOnce and
-// testlimits.FewestProcesses in cmd/dispatch, 2 x len(testnats.Images) for both in infra/core).
-// It parses the command line where nothing has (flag.Parse), so a TestMain sets its own flag
-// defaults before calling it. It is called once per process, from TestMain before m.Run; a second
-// call answers the first's result.
-//
-// Test binaries sharing one Postgres server and one slot directory share one budget: the slot
-// count, the server's connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot
-// files in <slot directory>/<system_identifier>, each held by a flock of the binary that took it.
-// SlotsDirEnv sets the slot directory, defaulting to os.TempDir()/dispatch-test-slots. Both levels
-// of that directory are mode 1777, as /tmp is, and its gate and slot files 0666, set so after they
-// are made whatever the umask, so every account sharing that slot directory can share the budget;
-// the take follows no symlink there, and writes only a file it made or one already at 0666
-// (shareSlotDir, openSharedAt).
-// A binary asks for a slot for each test at work (-test.parallel, at most TestsAtWork where the
-// command line names none: testsAtWork), one for its harness, and one for each Dispatch process;
-// takeSlotsInFD takes them, waits while the budget is spent, and lowers -test.parallel and the
-// processes where it takes fewer.
-//
-// A failure names the server by its host and port only, since adminURL carries a credential. Where
-// nothing listens at the server (serverSlots), the error is a *nothingListensError, on which
-// MainSlots answers that the binary may run its tests; on any other it answers that it may not.
-// TakeSlots itself prints its waiting and took lines to stderr, and at the wait's bound
-// testwait.InHelper writes its own give-up line there first (`testwait: testdb.TakeSlots: gave up
-// waiting for …`); the error then repeats that text with who holds the slots.
 func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	slotsTaken.once.Do(func() { slotsTaken.slots, slotsTaken.err = takeSlots(adminURL, processes, fewest) })
 	return slotsTaken.slots, slotsTaken.err
 }
 
-// MainSlots is TakeSlots for a TestMain: it answers the take and whether the binary may run its
-// tests. It parses the command line where nothing has (flag.Parse), as TakeSlots does. Where
-// adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no
-// test), it takes nothing and answers processes as Processes, and true. Where nothing listens at
-// the server, it also takes nothing and answers processes and true, after the error's one line on
-// stderr. A test that reaches the server once it listens again holds no slot. Otherwise it answers
-// TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
-// answers false, for the caller to exit 1 without running its tests: a server that answers the
-// take's connect and refuses it, a full one (SQLSTATE 53300) among them, ends the binary, since it
-// is the server the budget guards.
-// storetest's Run calls it for every package that runs it, and internal/dispatch/store's,
-// internal/pgmigrate's, consumernames/pgstore's and infra/core's natslive TestMains for theirs.
 func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()

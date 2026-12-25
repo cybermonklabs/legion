@@ -9,8 +9,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -236,7 +236,10 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeConsumerDelete != nil {
 			m.beforeConsumerDelete(sessionID)
 		}
-		floor, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		if deleted.Deleted {
+			m.outcomes.expired(expirySessionGone, deleted.Owed)
+		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue
 		}
@@ -258,7 +261,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		}
 		created := false
 		for {
-			repair := m.repairRegistered(locked, d, sessionID, floor, repairAfterDelete)
+			repair := m.repairRegistered(locked, d, sessionID, deleted.Floor, repairAfterDelete)
 			created = created || repair.created
 			if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
 				break

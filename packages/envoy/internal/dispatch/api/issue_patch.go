@@ -94,6 +94,7 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
 	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
 }
 
@@ -107,6 +108,7 @@ type issueWriteCall struct {
 	key            string
 	fields         updateIssueInput
 	gates          []issueDesignGate
+	closeRead      *closeCheckRead
 	outliving      context.Context
 	adviceRoute    string
 	comment        *issueComment
@@ -304,7 +306,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
 			return issueWriteResult{}, err
 		}
-		s.settleIssueBeforeClose(call.outliving, key)
+		if call.closeRead == nil {
+			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			read, err := s.readCloseChecks(ctx, key, edit)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			call.closeRead = read
+			if read != nil && read.refusal == nil {
+				s.settleIssueBeforeClose(call.outliving, key)
+			}
+		}
 	}
 	pool, err := s.readyPool()
 	if err != nil {
@@ -493,6 +508,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 		}
 	}
+	var recheckCloseBasis bool
+	if closing {
+		recheckCloseBasis, err = s.confirmCloseCheckRead(ctx, tx, key, call.closeRead)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
 		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
@@ -645,7 +667,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
 	case reopening:
 		if restore, err = s.prepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, ledger, key, restore, actor)
+			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
 		}
 	}
 	if err != nil {
@@ -745,6 +767,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		changed = true
+	}
+	if recheckCloseBasis {
+		after, err := s.readCloseCheckInputs(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if after.artifact != "" && !call.closeRead.inputs.basis.equal(after.basis) {
+			return issueWriteResult{}, closeBasisChanged(key)
+		}
+		if after.artifact != "" && !call.closeRead.inputs.equal(after) {
+			return issueWriteResult{}, errStaleCloseChecks
+		}
 	}
 	if call.gates != nil {
 		if _, _, err := writeDesignGates(ctx, tx, key, call.gates, designGatePublication{by: actor}); err != nil {

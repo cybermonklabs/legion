@@ -24,9 +24,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -56,11 +56,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -78,11 +80,12 @@ func projectKeyProblem(field, value string) string {
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token against the
 // issuer its iss names among those Dispatch trusts, and answers the name DISPATCH_OIDC_ISSUER gives
-// that issuer, empty for its one bare issuer URL, with the token's claims. *oidc.VerifierSet is the
-// one Dispatch serves with: until a token's issuer is discovered its Verify fails with an error
-// matching oidc.ErrIssuerUnavailable.
+// that issuer, empty for its one bare issuer URL, with the token's claims, decoding the verified
+// payload into each of into as well. *oidc.VerifierSet is the one Dispatch serves with: until a
+// token's issuer is discovered its VerifyClaims fails with an error matching
+// oidc.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (issuer string, claims oidc.Claims, err error)
+	VerifyClaims(ctx context.Context, raw string, into ...any) (issuer string, claims oidc.Claims, err error)
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
@@ -125,6 +128,8 @@ type Deps struct {
 	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
+	// PrivacyStores maps verified service-account pairs to the stores they represent.
+	PrivacyStores PrivacyStores
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -146,7 +151,11 @@ type Deps struct {
 	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
 	// is built from. nil, where neither list is set or no router built the API, names none.
-	WhoamiOrigins []string
+	WhoamiOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	pushCanonicalOrigin string
+	pushFormerOrigins   []string
 	// ReferenceReadGate wraps each single read a read of several records runs
 	// (GET /api/v2/reference-reads, referenceReadsMux), outside that read's mount and layers: the
 	// gate the router holds every /api/v1 path to before its mux runs (routes: gateAPIV1Member,
@@ -272,11 +281,16 @@ type Deps struct {
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
 	Files files.Store
+	// PodView reads the pods agents' sessions run in (cmd/dispatch: DISPATCH_POD_VIEW_PROJECT).
+	// A nil reader gives the pod routes an empty page.
+	PodView PodReader
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
 	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// SafeDeleteHooks are the test switches shared with the document service.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
 	// that makes a delivery, after its write batch and before its commit, with the kind and the
 	// id of the post it writes; its error rolls that write back. nil, which every deployment
@@ -386,10 +400,10 @@ type Deps struct {
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
-	StagedCI bool
+	StagedCI   bool
 	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
 	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
-	CIRecords delivery.CIRecords
+	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
 	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
@@ -399,6 +413,10 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
+	// every access line this package writes charges: the table's routes (routeHandler), the
+	// document socket and the live socket. Nil charges nothing, as this package's tests run.
+	Shares *accesslog.Shares
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
 	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
@@ -447,7 +465,7 @@ type Deps struct {
 	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
 	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
 	// releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
-	// and the slow-write hook's delay (waitSlowWrite). It runs the related-item check's meaning
+	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
@@ -546,6 +564,8 @@ type DepsInput struct {
 	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
 	Admins         []string
 	AccessAccounts []ServiceSubject
+	// PrivacyStores is the configured service-account-to-store list. See Deps.
+	PrivacyStores PrivacyStores
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -562,8 +582,10 @@ type DepsInput struct {
 	FormerOrigins []string
 	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami names; see
 	// Deps.WhoamiOrigins.
-	WhoamiOrigins []string
-	EnvoyURL      string
+	WhoamiOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	EnvoyURL            string
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
@@ -669,9 +691,13 @@ type DepsInput struct {
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
+
+	PodView PodReader
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
 	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
@@ -704,14 +730,16 @@ type DepsInput struct {
 	ListenerRosterUncached bool
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.Reader
-	StagedCI bool
+	StagedCI   bool
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
-	CIRecords delivery.CIRecords
+	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
 	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
+	Shares *accesslog.Shares
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
 	// Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
@@ -753,6 +781,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 	// reads the list it was built with. The main of cmd/dispatch passes one, which it builds from
 	// the document service's own list.
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
+	var pushCanonicalOrigin string
+	if u, err := url.Parse(input.ServerURL); err == nil && u.Scheme != "" && u.Host != "" {
+		pushCanonicalOrigin = u.Scheme + "://" + u.Host
+	}
 	specForm := input.SpecForm
 	if specForm == nil {
 		built, err := NewSpecForm("", origins, input.Docs)
@@ -821,78 +853,86 @@ func NewDeps(input DepsInput) (Deps, error) {
 		identityCache = identity.NewCache(input.Clock)
 	}
 	deps := Deps{
-		Store:                    input.Store,
-		Identity:                 input.Identity,
-		IdentityCache:            identityCache,
-		AgentTokens:              input.AgentTokens,
-		CIStamps:                 input.CIStamps,
-		Admins:                   input.Admins,
-		AccessAccounts:           input.AccessAccounts,
-		NewIssueLabel:            newIssue.Label,
-		NewIssueSession:          newIssue.Session,
-		SpecForm:                 *specForm,
-		Origins:                  origins,
-		WhoamiOrigins:            input.WhoamiOrigins,
-		Docs:                     input.Docs,
-		Embedder:                 input.Embedder,
-		Answerer:                 input.Answerer,
-		AnswerModel:              input.AnswerModel,
-		Decider:                  input.Decider,
-		RewriteDefine:            input.RewriteDefine,
-		TestModels:               input.TestModels,
-		Envoy:                    envoyClient,
-		Events:                   input.Events,
-		ResolveWriteDestinations: input.ResolveWriteDestinations,
-		GitHub:                   github,
-		ResultsGitHub:            resultsGitHub,
-		GitHubConnections:        connections,
-		GitHubOAuth:              input.GitHubOAuth,
-		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
-		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
-		MergeWindowRepos:         input.MergeWindowRepos,
-		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
-		ConflictWorker:           input.ConflictWorker,
-		OIDC:                     input.OIDC,
-		BrokerTokens:             input.BrokerTokens,
-		AgentStream:              input.AgentStream,
-		AgentPublisher:           input.AgentPublisher,
-		AgentSecrets:             agentSecretsClient,
-		IssueCreateScope:         input.IssueCreateScope,
-		OutageIssueProjects:      input.OutageIssueProjects,
-		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
-		SessionMoveConsumers:     input.SessionMoveConsumers,
-		ExclusionRosterReaders:   input.ExclusionRosterReaders,
-		SearchHedgeAfter:         input.SearchHedgeAfter,
-		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
-		Files:                    input.Files,
-		LargeFileStorage:         input.LargeFileStorage,
-		TestHooksEnabled:         input.TestHooksEnabled,
-		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
-		Notices:                  input.Notices,
-		CredentialCheck:          check,
-		RouteRosterTTL:           input.RouteRosterTTL,
-		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
-		DefineBound:              input.DefineBound,
-		GoingFrozenSearch:        input.GoingFrozenSearch,
-		GoingRunEvents:           input.GoingRunEvents,
-		HorizonStallAfter:        input.HorizonStallAfter,
-		HorizonWarnEvery:         input.HorizonWarnEvery,
-		ListenerRosterUncached:   input.ListenerRosterUncached,
-		CIEvidence:               input.CIEvidence,
-		StagedCI:                 input.StagedCI,
-		CIRecords:                input.CIRecords,
+		Store:                        input.Store,
+		Identity:                     input.Identity,
+		IdentityCache:                identityCache,
+		AgentTokens:                  input.AgentTokens,
+		CIStamps:                     input.CIStamps,
+		Admins:                       input.Admins,
+		AccessAccounts:               input.AccessAccounts,
+		PrivacyStores:                input.PrivacyStores,
+		NewIssueLabel:                newIssue.Label,
+		NewIssueSession:              newIssue.Session,
+		SpecForm:                     *specForm,
+		Origins:                      origins,
+		WhoamiOrigins:                input.WhoamiOrigins,
+		PushPublicKey:                input.PushPublicKey,
+		PushEndpointOrigins:          input.PushEndpointOrigins,
+		pushCanonicalOrigin:          pushCanonicalOrigin,
+		pushFormerOrigins:            input.FormerOrigins,
+		Docs:                         input.Docs,
+		Embedder:                     input.Embedder,
+		Answerer:                     input.Answerer,
+		AnswerModel:                  input.AnswerModel,
+		Decider:                      input.Decider,
+		RewriteDefine:                input.RewriteDefine,
+		TestModels:                   input.TestModels,
+		Envoy:                        envoyClient,
+		Events:                       input.Events,
+		ResolveWriteDestinations:     input.ResolveWriteDestinations,
+		GitHub:                       github,
+		ResultsGitHub:                resultsGitHub,
+		GitHubConnections:            connections,
+		GitHubOAuth:                  input.GitHubOAuth,
+		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
+		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
+		MergeWindowRepos:             input.MergeWindowRepos,
+		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
+		ConflictWorker:               input.ConflictWorker,
+		OIDC:                         input.OIDC,
+		BrokerTokens:                 input.BrokerTokens,
+		AgentStream:                  input.AgentStream,
+		AgentPublisher:               input.AgentPublisher,
+		AgentSecrets:                 agentSecretsClient,
+		IssueCreateScope:             input.IssueCreateScope,
+		OutageIssueProjects:          input.OutageIssueProjects,
+		ProjectRepositoryReaders:     input.ProjectRepositoryReaders,
+		SessionMoveConsumers:         input.SessionMoveConsumers,
+		ExclusionRosterReaders:       input.ExclusionRosterReaders,
+		SearchHedgeAfter:             input.SearchHedgeAfter,
+		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
+		Files:                        input.Files,
+		PodView:                      input.PodView,
+		LargeFileStorage:             input.LargeFileStorage,
+		TestHooksEnabled:             input.TestHooksEnabled,
+		SafeDeleteHooks:              input.SafeDeleteHooks,
+		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
+		Notices:                      input.Notices,
+		CredentialCheck:              check,
+		RouteRosterTTL:               input.RouteRosterTTL,
+		ListenerTakeoverWindow:       input.ListenerTakeoverWindow,
+		DefineBound:                  input.DefineBound,
+		GoingFrozenSearch:            input.GoingFrozenSearch,
+		GoingRunEvents:               input.GoingRunEvents,
+		HorizonStallAfter:            input.HorizonStallAfter,
+		HorizonWarnEvery:             input.HorizonWarnEvery,
+		ListenerRosterUncached:       input.ListenerRosterUncached,
+		CIEvidence:                   input.CIEvidence,
+		StagedCI:                     input.StagedCI,
+		CIRecords:                    input.CIRecords,
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
-		DispatchChecks:           input.DispatchChecks,
-		Metrics:                  input.Metrics,
-		AnswersLatency:           input.AnswersLatency,
-		DashboardEntry:           input.DashboardEntry,
-		BuildCommit:              input.BuildCommit,
-		QuestionMapETagKeys:      input.QuestionMapETagKeys,
-		DashboardAssets:          input.DashboardAssets,
-		Clock:                    input.Clock,
-		ParentStatusRule:         input.ParentStatusRule,
-		Telemetry:                input.Telemetry,
-		Logger:                   input.Logger,
+		DispatchChecks:               input.DispatchChecks,
+		Metrics:                      input.Metrics,
+		Shares:                       input.Shares,
+		AnswersLatency:               input.AnswersLatency,
+		DashboardEntry:               input.DashboardEntry,
+		BuildCommit:                  input.BuildCommit,
+		QuestionMapETagKeys:          input.QuestionMapETagKeys,
+		DashboardAssets:              input.DashboardAssets,
+		Clock:                        input.Clock,
+		ParentStatusRule:             input.ParentStatusRule,
+		Telemetry:                    input.Telemetry,
+		Logger:                       input.Logger,
 	}
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
@@ -1061,12 +1101,11 @@ type RouteMux interface {
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. The live socket takes every credential the API takes, a bearer among them. The
-// document websocket takes a sign-in or a broker-issued token, and reads no bearer. Both run
-// under decideBrokerToken (liveSocketHandler, documentSocketHandler). It also holds the
-// event stream relay (INFRA-66), which every events subscription reads and which starts its own
-// listening connection on the first of them, also on lifetime. lifetime is the process's own
-// context, cancelled when the server is shutting down (server.lifetime says what else it ends).
+// websocket. Both run under decideBrokerToken. The document socket separately restricts the
+// credentials it admits (documentSocketHandler). The server also holds the event stream relay,
+// which every events subscription reads and which starts its own listening connection on the
+// first of them, also on lifetime. lifetime is the process's own context, cancelled when the
+// server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
@@ -1093,6 +1132,7 @@ func (s *server) background() Background {
 		ArmExit:                   s.natsExit.arm,
 		SettleDeliveries:          s.settleOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
+		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
@@ -1123,6 +1163,11 @@ type Background struct {
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
+	// PageLogin is the person GET /auth/whoami answers, as the page's admission resolves the
+	// request's credential (pageLogin): the sign-in, or the credential its Authorization header
+	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
+	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
+	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
 	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
@@ -1362,13 +1407,13 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream
-// relay a test waits out before its database closes. It is also called with an empty Deps, as
-// TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound does, so it must stay cheap and must
-// not dial or read the nil Store: whatever reaches the database or the network starts later, from
-// a handler, the relay's first subscriber or the hub's, or on a goroutine of its own, as the event
-// log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
-// one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
-// since a process has to be listening before another process calls a hook.
+// relay a test waits out before its database closes. It is also called with an empty Deps, so it
+// must stay cheap and must not dial or read the nil Store: whatever reaches the database or the
+// network starts later, from a handler, the relay's first subscriber or the hub's, or on a
+// goroutine of its own, as the event log's boot mark does (takeBootMark), for a server that has a
+// Store. The test hooks' listener is one of those: it needs Deps.TestHooksEnabled and a Store and
+// dials on a goroutine of its own, since a process has to be listening before another process
+// calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
@@ -1581,7 +1626,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
-	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger)
+	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)
 	// Just outside the access-log line, so the request's time on authentication is observed as
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
 	served = s.timeAuth(served)
@@ -1731,6 +1776,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// told to continue is handled as it is for every other early answer.
 		handler = s.gateRouteScopes(route, handler)
 	}
+	if route.Auth == authBrowser {
+		handler = s.gateBrowserSignIn(handler)
+	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row
 	// does: before the row's own scopes, an id prefix's lookup, the stored-text check, the
@@ -1816,7 +1864,7 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger)
+		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
 // liveUpgradeResolvedKey carries, on a live socket's request, the channel serveLiveSocket closes
@@ -1853,7 +1901,8 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)))
+		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)
+		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
 
@@ -1885,11 +1934,10 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is documentSocketStillResolves, which asks only of the
-// credential that admitted it - a broker-issued token, or the browser credential (a sign-in
-// cookie, or an Identity-Aware Proxy assertion) - and never of a bearer sent beside the cookie. A
-// check that resolved anything the request carries would let a credential that admitted nothing
-// keep the socket open once the one that did had ended. The check runs beside the handler, which
+// admitted it, and the document socket's is documentSocketStillResolves, which checks only the
+// selected credential: a broker-issued token, a personal bearer, a cookie, or an Identity-Aware
+// Proxy assertion. A different credential cannot keep the socket open once the selected one
+// ends. The check runs beside the handler, which
 // holds pooled connections of its own while it admits and serves the socket, so it takes a mark of
 // its own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
 // hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
@@ -1969,6 +2017,13 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		go func() {
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
+			if recorded := socketAdmissionRecorded(check); recorded != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-recorded:
+				}
+			}
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
 				select {
@@ -2096,41 +2151,13 @@ func (credentialExpired) CloseCode() (int, string) {
 // signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
 // cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
-// that the API's caller (optionalActor), the document socket's credential rule
-// (refuseDocumentSocketCredential), that socket's checks (documentSocketStillResolves) and its
-// project reads (signInStillReadsRoom) make.
+// that the API's caller (optionalActor) and the document socket's credential check
+// (documentSocketStillResolves) make.
 func (s *server) signInLogin(r *http.Request) (string, error) {
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
 	}
 	return s.deps.Identity.Login(r)
-}
-
-// signInStillReadsRoom answers whether the browser credential a document socket was admitted with
-// still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
-// and whether the person it names still reads the project of the room's document (roomReadBy), the
-// rule the socket was opened by (seenDocumentSocket). It is the project read of a socket no
-// broker-issued token opened (documentSocketStillReadsRoom), at the first check from each
-// roomReadInterval on (roomReadDue), while the checks between resolve the credential alone from
-// the process's identity cache (documentSocketStillResolves): so a revoked sign-in closes the
-// socket within the credential's bound, and a lost read of the project at the interval after it,
-// with no statement at the checks between. The api package admits such a socket by that
-// credential and nothing else (refuseDocumentSocketCredential, signInLogin), and this asks the
-// same Identity the same question. It reads no Authorization header. A bearer sent beside the
-// cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold the
-// socket open for the bearer's whole life after the cookie ended, a read-only token's included,
-// which may read a document through the API's reads and never through this socket. A person taken
-// off a private project's access list, or whose project is made private, is refused as a sign-in
-// that no longer resolves is, so the socket closes as it does then, with no close frame.
-func (s *server) signInStillReadsRoom(r *http.Request) error {
-	login, err := s.signInLogin(r)
-	if err != nil {
-		return err
-	}
-	if !s.roomReadBy(r, model.BrowserActor(login)) {
-		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
-	}
-	return nil
 }
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
@@ -2262,10 +2289,14 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // refuseChangedLogin runs a write route's handler only for the person who pressed the write, when
 // the request names one in DispatchLoginHeader: the page sends the login of whoever was signed in
 // at the press with every write, retries included, and another tab may sign someone else in in
-// place, so a retry goes out on the new cookie before this tab knows. A request whose caller is
-// another person, or no person at all (a bearer), is answered 409 LOGIN_CHANGED before anything
-// runs - before its Idempotency-Key is read, so its key is untouched. A caller that resolves to
-// nobody (a lapsed cookie) is passed on to the 401 written further in - the keyed layer's for a
+// place, so a retry goes out on the new cookie before this tab knows. The person who pressed it is
+// the one the page's admission signs in (pageCallerOf), from the two credentials a page presents:
+// the person at a browser, or the owner of a personal token, which an agent's page sends as its
+// bearer. A broker token is no page's credential, since each of its requests needs a fresh proof
+// (ciphertoken.Presented), so it names nobody who pressed a write. A request whose caller is another
+// person, or no person at all, is answered 409 LOGIN_CHANGED before anything runs - before
+// its Idempotency-Key is read, so its key is untouched. A caller that resolves to nobody (a lapsed
+// cookie, a revoked token) is passed on to the 401 written further in - the keyed layer's for a
 // keyed write, the handler's for any other - so a write a session lapsed under waits for the
 // sign-in that follows. A request without the header - the dispatch command, an agent, a script -
 // is not checked. Logins are compared as model.CanonicalLogin compares them.
@@ -2276,15 +2307,15 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
+		page, err := s.pageCallerOf(r)
+		if err != nil && !errors.Is(err, errNoPagePerson) {
 			handler(w, r)
 			return
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: page.caller, human: page.human}))
 		login := strings.TrimSpace(pressed[0])
-		if len(pressed) == 1 && login != "" && human && model.CanonicalLogin(actor.ID) == model.CanonicalLogin(login) {
+		if err == nil && s.pressesOnAPage(r, page) && len(pressed) == 1 && login != "" && page.person().ID == model.CanonicalLogin(login) {
 			handler(w, r)
 			return
 		}
@@ -2292,6 +2323,13 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			"this write was pressed by %q and its request is not signed in as them: nothing ran; it goes only as the person who pressed it",
 			login))
 	}
+}
+
+// pressesOnAPage is whether page's credential is one a page presents: the browser's sign-in, or a
+// personal token.
+func (s *server) pressesOnAPage(r *http.Request, page pageCaller) bool {
+	presented, _ := s.credentialOf(r)
+	return page.human || presented == credentialPersonalToken
 }
 
 // optionalActor resolves the request's caller. The authentication scheme decides the credential
@@ -2336,7 +2374,11 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		if actor.Owner == nil {
 			return model.Actor{}, false, errorf(apicode.Unauthorized, "invalid bearer token")
 		}
-		accesslog.Note(r.Context(), accesslog.KindToken, *actor.Owner)
+		var tokenID string
+		if actor.Credential != nil {
+			tokenID = actor.Credential.TokenID
+		}
+		accesslog.NoteToken(r.Context(), accesslog.KindToken, *actor.Owner, tokenID)
 		return actor, false, nil
 	}
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
@@ -2410,6 +2452,36 @@ var (
 	personCredential         = &model.Credential{Scopes: model.Scopes}
 )
 
+// serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
+// service-account token to key its database-time charge: its jti, else the bound pod's uid
+// under kubernetes.io.
+type serviceTokenClaims struct {
+	JTI        string `json:"jti"`
+	Kubernetes struct {
+		Pod struct {
+			UID string `json:"uid"`
+		} `json:"pod"`
+	} `json:"kubernetes.io"`
+}
+
+// tokenID is the token's own key for database-time charging: its verified jti, else its bound
+// pod's uid, or "" when the token carries neither.
+func (c serviceTokenClaims) tokenID() string {
+	return cmp.Or(strings.TrimSpace(c.JTI), strings.TrimSpace(c.Kubernetes.Pod.UID))
+}
+
+// verifyServiceToken verifies raw with verifier and reads its registered and Kubernetes projected
+// token claims from the verified payload, with the name of the issuer that took it
+// (ServiceTokenVerifier).
+func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw string) (string, oidc.Claims, serviceTokenClaims, error) {
+	var extra serviceTokenClaims
+	issuer, claims, err := verifier.VerifyClaims(ctx, raw, &extra)
+	if err != nil {
+		return "", oidc.Claims{}, serviceTokenClaims{}, err
+	}
+	return issuer, claims, extra, nil
+}
+
 // serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
 // projected service-account token. A rejected token is a 401 of its own: it
 // never falls through to the personal-token lookup, so OIDC_TOKEN_INVALID tells
@@ -2421,7 +2493,7 @@ var (
 // subject alone, so a named issuer's token must match a listed issuer and subject even when the
 // lists are empty: two trusted clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
-	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
+	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
@@ -2436,7 +2508,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, errorf(apicode.OIDCTokenInvalid,
 			"service-account token rejected (%s)", reason)
 	}
-	accesslog.Note(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject))
+	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
 	lists := s.serviceSubjectLists()
 	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
@@ -2734,18 +2806,10 @@ func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.
 // read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
-// routes are the exception (routeRow.CallerIntrospection). name is the route as the gate names
-// it, in the refusal of a cut and in whether it refuses a cut at all. register wraps every route
-// of the table in it, both versions' alike, with the route's "<method> <pattern>" and the mounted
-// route, which carries all three: its read class (routeRow.Read: a row's own, or a route file's
-// routeDecl.Read, which v1Route copies), whether a results token may call it
-// (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope, which no /api/v2 row states) and
-// whether an approve-only token may (apiRoute.ApproveOnly, which applyApprovePolicy stamps); and
-// GET /ws/live with its own name (liveSocketRoute) and the empty route (apiRoute{}), which
-// classes nothing as a read and states neither, nor CallerIntrospection, so the exception never
-// applies to a socket. GET /ws/doc/{room} runs it with its own name (documentSocketRoute) and the
-// empty route too, but only on a request that presents a broker-issued token
-// (refuseDocumentSocketCredential), so there it resolves no personal token. It reads every
+// routes are the exception (routeRow.CallerIntrospection). name identifies the mounted route.
+// GET /ws/live and a broker-issued token on GET /ws/doc/{room} pass an empty route, so neither
+// is a read. A personal bearer on the document socket passes a read of the present, so an
+// otherwise eligible read-only personal bearer can join read-only. The gate reads every
 // credential that can be limited:
 //
 //   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
@@ -3178,20 +3242,17 @@ func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Reque
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	person, holds := personLogin(actor)
-	if !holds {
+	if !actor.Credential.Holds(model.ScopePerson) {
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
 	}
 	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
 	// all.
-	credential := actor.Credential
-	var act *model.ActorAct
-	if credential.TokenID != "" || credential.Session != "" {
+	session := actor.Credential.Session
+	if actor.Credential.TokenID != "" || session != "" {
 		sent := requestSessionSent(r)
 		warnOfALoneCR(r, "session", sent)
-		session := credential.Session
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
@@ -3201,6 +3262,25 @@ func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Reque
 			}
 			session = named
 		}
+	}
+	personWithCredential := personActor(actor, session)
+	personWithCredential.Credential = actor.Credential
+	return personWithCredential, true
+}
+
+// personActor is the actor of the person caller's credential acts for, as actingPerson answers
+// it: the cookie caller's own login, else the owner the credential names, in its canonical form,
+// with an act naming the credential that acted where that credential names an agent (a personal
+// token, or a broker-issued token's session), session the session the act records. The credential
+// holds the person scope, so it is not nil.
+func personActor(caller model.Actor, session string) model.Actor {
+	credential := caller.Credential
+	person := caller.ID
+	if caller.Owner != nil {
+		person = *caller.Owner
+	}
+	var act *model.ActorAct
+	if credential.TokenID != "" || credential.Session != "" {
 		act = &model.ActorAct{
 			Session: session,
 			// Only the session the credential itself proved; one a personal token's `?session=`
@@ -3213,7 +3293,7 @@ func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Reque
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: person, Act: act, Credential: credential, Proven: true}, true
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}
 }
 
 // personLogin is the person a credential acts for, as actingPerson records them: the cookie
@@ -3429,8 +3509,11 @@ type actorInput struct {
 // ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
 // calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
-// reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming
-// where it stands (unstorableJSON).
+// reads its body itself). So do the two Rewrite routes, since a Rewrite that dropped what its body
+// said would be applied with nothing to say so: POST /asks/{id}/rewrites takes no body
+// (plainRewriteBody), and POST /asks/{id}/instructed-rewrites takes instructions alone
+// (instructedRewriteBody), so a member either takes later ships as a new route. A string the body
+// holds anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }
@@ -3718,6 +3801,9 @@ func (s *server) pollClock() clock.Clock {
 	return clock.Real()
 }
 
+// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
+// Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
+// caller's first lock.
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
@@ -3725,6 +3811,10 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	if err := limitToTransactionBound(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
 }

@@ -1,6 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
@@ -88,8 +88,7 @@ _GO_TESTS = glob(
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
-    "extensions/controller-start-omp-records.test.ts",
-    "extensions/controller-start-omp-reread-refusal.test.ts",
+    "extensions/controller-start-omp-dispatch.test.ts",
 ]
 
 _PLUGIN_TESTS = glob(
@@ -241,6 +240,7 @@ bun_test(
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n",
     bun_args = ["--update-timings"],
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
@@ -260,19 +260,31 @@ bun_test(
     tools = _PLUGIN_TOOLS,
 )
 
+_RIG_CAP = go_case_cap(
+    "bun_test",
+    {"LEGION_GO_RIG_ADAPTER": "$(rlocationpath @rules_go//go/tools/bzltestutil/caprunner)"},
+    [
+        "//bazel/go:wrapper.sh",
+        "@rules_go//go/tools/bzltestutil/caprunner",
+    ],
+    "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
+    mixed = True,
+)
+
 bun_test(
     name = "bun_test",
     size = "medium",
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values(),
+    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data,
     deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
-    ),
+    ) | _RIG_CAP.env,
     git_index = "objects",
     output_files = ["test-timings.json"],
     overlay = API_GENERATED,
@@ -283,6 +295,7 @@ bun_test(
     ],
     tags = [
         "cpu:4",
+        "go-case-cap",
         "x86_64",
     ],
     tools = _GO_TOOLS,
@@ -319,6 +332,7 @@ bun_test(
         "//:.omp-pin",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+        "//scripts/e2e/lib:all_files",
     ]] + [
         ":repository_parser_docs_sources",
         ":repository_parsers",
@@ -370,7 +384,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _PLUGIN_SOURCES + _COMPILED + glob([
@@ -436,18 +451,18 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 exports_files(
     [".changie.yaml"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//:__pkg__"],
 )
 
 # keep
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep
@@ -482,9 +497,28 @@ all_files()
 
 workspace_sources(name = "tree")
 
-workspace_sources(
-    name = "context_tree",
-    kind = "context",
+bun_build(
+    name = "forward_count_proof_bundle",
+    srcs = [
+        "package.json",
+        "scripts/forward-count/forward-count.ts",
+        "scripts/forward-count/planted.jsonl",
+        "scripts/skill-scenarios/production-dispatch.ts",
+        "//packages/envoy-client:srcs",
+    ],
+    command = [
+        "bash",
+        "-ec",
+        "bun build packages/pi-legion/scripts/forward-count/forward-count.ts --target=bun --outfile=bundle/forward-count.js && cp packages/pi-legion/scripts/forward-count/planted.jsonl bundle/",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["scripts/forward-count/control-readings.jsonl"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 exports_files(

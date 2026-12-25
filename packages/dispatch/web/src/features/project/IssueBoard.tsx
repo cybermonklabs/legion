@@ -187,7 +187,7 @@ function IssueCard({
           issueKey={issue.key}
           priority={issuePriority(issue)}
         />
-        <ClaimChip claim={issue.claim} />
+        <ClaimChip claim={issue.claim} liveness={issue.claim_liveness ?? undefined} />
         <span className="flex flex-wrap items-center gap-2 empty:hidden">
           <ProgressChips progress={issue.progress} />
         </span>
@@ -220,16 +220,8 @@ const BoardColumnView = memo(function BoardColumnView({
   const { isOver, setNodeRef } = useDroppable({
     id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
   });
-  const root = useRef<HTMLElement>(null);
   const end = useRef<HTMLButtonElement>(null);
-  const setRoot = useCallback(
-    (node: HTMLElement | null) => {
-      root.current = node;
-      setNodeRef(node);
-    },
-    [setNodeRef]
-  );
-  const read = useBoardCellRead(root, end, scope.project, scope.filters, {
+  const read = useBoardCellRead(end, scope.project, scope.filters, {
     status: column.status,
     ...(lane === undefined ? {} : { lane }),
   });
@@ -240,7 +232,7 @@ const BoardColumnView = memo(function BoardColumnView({
       className={`w-72 shrink-0 snap-start ${boardFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
-      ref={setRoot}
+      ref={setNodeRef}
       tabIndex={-1}
     >
       <header
@@ -752,7 +744,7 @@ export function IssueBoard({
               (lane === undefined || issuePriority(issue).level === lane)
           );
         const position = column.findIndex((issue) => issue.key === key);
-        if (position !== -1) {
+        if (position !== -1 || target.status === "done") {
           setAnnouncement(announceMove(key, target.status, position + 1, column.length));
         }
       }

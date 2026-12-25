@@ -14,9 +14,9 @@ Secrets Manager or Google Cloud Secret Manager, and it starts nothing else.
 
 The broker ships as `envoy-broker` in `ghcr.io/cybermonklabs/legion/envoy:<commit>`. Run it with
 `--entrypoint envoy-broker`; the image's default entrypoint starts the Envoy listener.
-`.github/workflows/release.yaml` admits a tested `main` commit before calling
-`.github/workflows/release-envoy-listener.yaml` to publish and attest the image. A newer arrival
-can replace a pending release before it builds, so a commit on `main` may have no image tag.
+`.github/workflows/release.yaml` releases from a push to `main`.
+`.github/workflows/release-envoy-listener.yaml` publishes and attests the image.
+A newer push can replace a pending release before it builds, so a commit on `main` may have no image tag.
 Pin by digest and verify the Listener's attestation as [Running Dispatch](/legion/dispatch/running-dispatch/)
 shows. To build it yourself:
 
@@ -575,6 +575,8 @@ boots and still serves every other type. The policy loader reads the setting as 
 rule: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
 service among its `requesters`.
 
+Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token profiles that must call IAM as another service account. It takes whitespace-separated `PROFILE=account` entries. The profile must name a target in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from that target. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other profiles still use the broker's default Google credentials. The broker never returns the source token.
+
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated
 `<SECRET NAME>=<key version>` entries:
@@ -859,9 +861,32 @@ such a registrar cannot call the route, so it registers nothing, and the boot lo
 `pod-session registrars` line, with the number of `entries` and whether a `registration_audience` is
 set.
 
-Unset, the broker starts and the route admits no registration: it refuses every one
-`403 POD_REGISTRAR_NOT_LISTED`, the one `403` of this route that the Legion daemon retries. So
-a deployment sets `BROKER_POD_REGISTRARS` before its first daemon sets `exchange_audience`.
+The broker refuses an unlisted pair with `403 POD_REGISTRAR_NOT_LISTED`, which the Legion
+daemon retries. Configure either a legacy pair or a restricted entry before setting a daemon's
+`exchange_audience`.
+
+Use `BROKER_RESTRICTED_POD_SERVICES` when a worker account must enroll and register only through
+one daemon and one cluster issuer. Its entries are whitespace-separated `service=pod account=registrar
+account` triples. The service must already be registered by an independent `BROKER_SERVICES`
+entry or a service binding from an identity provider. `BROKER_SERVICE_LOGINS` alone does not
+register a service. For example, if `legion-daemon` already serves an existing worker account:
+
+```text
+BROKER_SERVICES=legion-daemon=system:serviceaccount:work:existing-worker
+BROKER_SERVICE_LOGINS=legion-daemon=system:serviceaccount:launch:daemon=first
+BROKER_RESTRICTED_POD_SERVICES=legion-daemon=system:serviceaccount:work:worker=system:serviceaccount:launch:daemon
+BROKER_EXCHANGE_K8S_ISSUER=first,second
+BROKER_EXCHANGE_ACCOUNTS=system:serviceaccount:work:worker=EXAMPLE=ada@example.com==second
+```
+
+This example assumes `BROKER_K8S_OIDC_ISSUER` names `first` and `second`, with the pod and exchange
+audiences configured. The registrar's token is subject to `BROKER_SERVICE_LOGINS`. When a worker's
+exchange entry omits its issuer field, it takes the first `BROKER_K8S_OIDC_ISSUER` entry, which must
+also be in `BROKER_EXCHANGE_K8S_ISSUER`. A missing exchange entry or multiple resolved issuers
+stops broker startup. The broker checks
+the verified worker issuer and both accounts before enrollment or session registration.
+Keep the restricted worker out of `BROKER_SERVICES` and `BROKER_POD_REGISTRARS`. Older brokers
+ignore this setting. It does not remove any independently authorized rule on an older broker.
 
 `BROKER_PANE_REGISTRARS` (optional) lists the machine identities whose box's daemon may register
 its tmux panes' sessions at `POST /v1/oauth/exchange/pane-sessions`, whitespace-separated

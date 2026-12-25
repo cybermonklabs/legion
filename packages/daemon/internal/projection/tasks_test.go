@@ -78,9 +78,9 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			}
 			branches[id] = branch
 		}
-		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
+		mustTaskWrite(t, recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
 		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
-		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
+		_, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
 		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
@@ -239,7 +239,7 @@ func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: role, Type: typ, AgentKey: "q", Agent: "builder"})
 		}
 		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
-		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), record.HoldEscalated))
+		mustTaskWrite(t, recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), record.HoldEscalated))
 		for task, agent := range map[string]claim.Agent{"d": "builder", "e": "tester", "g": "builder"} {
 			startStepRun(t, tx, records, key, 1, task, 1, token(agent), 1, now)
 		}
@@ -646,7 +646,7 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 
 func TestMergeWaitForJoinedReviewAtTesting(t *testing.T) {
 	reviewer := record.PhaseRow{Decision: &record.ReviewDecision{State: "approved", Head: "h1"}}
-	pr := &record.PullRequest{HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateBehind}
+	pr := &record.PullRequest{HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateDraft}
 	for _, tc := range []struct {
 		name  string
 		issue record.Issue
@@ -719,7 +719,7 @@ func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pr := &record.PullRequest{Issue: key, HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateBehind}
+	pr := &record.PullRequest{Issue: key, HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateDraft}
 	act := record.RunningStep{Phase: phase.Testing, Role: claim.RoleTester}
 	for i, want := range []bool{true, false} {
 		view := taskView(&issue, &tasks[i], act, pr, rows, runs, nil, "legion")

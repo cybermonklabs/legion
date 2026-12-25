@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const notificationStream = "ENVOY_NOTIFICATIONS"
+const copyStream = "ENVOY_CI_COPIES"
 
-const ciCopyFilter = "notifications.github.*.*.ci.>"
+const ciCopyFilter = "envoy.ci.copies.>"
 
 type copyLine struct {
 	GUID      string    `json:"guid"`
@@ -37,8 +37,8 @@ type copyLine struct {
 func copyFromMessage(subject string, data []byte, seq uint64) copyLine {
 	c := copyLine{Subject: subject, Sequence: seq}
 	tokens := strings.Split(subject, ".")
-	if len(tokens) != 7 || tokens[0] != "notifications" || tokens[1] != "github" || tokens[4] != "ci" {
-		c.Invalid = "the subject is not notifications.github.<owner>.<repo>.ci.<event>.<token>"
+	if len(tokens) != 7 || tokens[0] != "envoy" || tokens[1] != "ci" || tokens[2] != "copies" {
+		c.Invalid = "the subject is not envoy.ci.copies.<owner>.<repo>.<event>.<token>"
 		return c
 	}
 	c.Kind = tokens[5]
@@ -103,13 +103,13 @@ func observe(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	info, err := js.StreamInfo(notificationStream)
+	info, err := js.StreamInfo(copyStream)
 	if err != nil {
 		return err
 	}
 	epoch := info.Created.UnixMicro()
 	name := "ci-observer-" + uuid.NewString()
-	if _, err := js.AddConsumer(notificationStream, &nats.ConsumerConfig{
+	if _, err := js.AddConsumer(copyStream, &nats.ConsumerConfig{
 		Durable:       name,
 		FilterSubject: ciCopyFilter,
 		DeliverPolicy: nats.DeliverNewPolicy,
@@ -120,8 +120,8 @@ func observe(ctx context.Context, args []string) error {
 	}); err != nil {
 		return err
 	}
-	defer func() { _ = js.DeleteConsumer(notificationStream, name) }()
-	sub, err := js.PullSubscribe(ciCopyFilter, name, nats.Bind(notificationStream, name))
+	defer func() { _ = js.DeleteConsumer(copyStream, name) }()
+	sub, err := js.PullSubscribe(ciCopyFilter, name, nats.Bind(copyStream, name))
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func observe(ctx context.Context, args []string) error {
 	enc := json.NewEncoder(f)
 	for {
 		if ctx.Err() != nil {
-			consumer, err := js.ConsumerInfo(notificationStream, name)
+			consumer, err := js.ConsumerInfo(copyStream, name)
 			if err != nil {
 				return err
 			}

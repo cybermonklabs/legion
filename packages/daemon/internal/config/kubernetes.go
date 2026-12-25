@@ -165,6 +165,7 @@ type MicroVMConfig struct {
 type MetadataConfig struct {
 	WorkloadPool     string
 	IdentityProvider string
+	ServiceAccount   string
 }
 
 type VirtualConfig struct {
@@ -173,6 +174,7 @@ type VirtualConfig struct {
 	DiskSize     string
 	Listing      VirtualListing
 	GitCache     string
+	WarmPool     map[string]int
 }
 
 type VirtualListing string
@@ -912,6 +914,11 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 		}
 		block.GitCache = *gitCache
 	}
+	if pool := fields["warm_pool"]; pool != nil {
+		if block.WarmPool, err = readWarmPool(pool, block.Repositories); err != nil {
+			return nil, err
+		}
+	}
 	return block, nil
 }
 
@@ -948,6 +955,48 @@ func onlyOf(s string, allowed func(rune) bool) bool {
 
 func isASCIIAlnum(c rune) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// readWarmPool reads `runtime.kubernetes.sandbox.virtual.warm_pool`: a mapping of `owner/name` to
+// a positive count, each repository one that repositories names, in any case, since a warm pod
+// serves only an issue of its repository that mounts a virtual workspace, and named once. The map
+// it answers is keyed by the repository as repositories writes it. A repository is named as
+// written only where a refusal may name it (repositoryNamed).
+func readWarmPool(value *yaml.Node, repositories []string) (map[string]int, error) {
+	const key = virtualKey + ".warm_pool"
+	if value.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping of owner/name to a count", key)
+	}
+	pool := make(map[string]int, len(value.Content)/2)
+	for index := 0; index+1 < len(value.Content); index += 2 {
+		written, count := value.Content[index].Value, value.Content[index+1]
+		entry := fmt.Sprintf("%s[%d]", key, index/2)
+		if _, err := parseRepository(entry, written); err != nil {
+			return nil, err
+		}
+		named := slices.IndexFunc(repositories, func(repository string) bool { return strings.EqualFold(repository, written) })
+		switch {
+		case named < 0 && !repositoryNamed(written):
+			return nil, fmt.Errorf("%s names a repository that %s.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace", entry, virtualKey)
+		case named < 0:
+			return nil, fmt.Errorf("%s names %s, which %s.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace", key, written, virtualKey)
+		}
+		if _, twice := pool[repositories[named]]; twice {
+			if !repositoryNamed(written) {
+				return nil, fmt.Errorf("%s names a repository an earlier entry names: a repository is named once", entry)
+			}
+			return nil, fmt.Errorf("%s names %s twice", key, repositories[named])
+		}
+		read, err := readPositiveInteger(count, entry, 0)
+		if err != nil {
+			return nil, err
+		}
+		if read == nil {
+			return nil, fmt.Errorf("%s must be a positive integer", entry)
+		}
+		pool[repositories[named]] = *read
+	}
+	return pool, nil
 }
 
 func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) {
@@ -1020,6 +1069,16 @@ func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
 			return nil, fmt.Errorf("%s must be %s, %s", wordNamed(key, *member.into), member.what, member.form)
 		}
 	}
+	if node := fields["service_account"]; node != nil {
+		const key = metadataKey + ".service_account"
+		block.ServiceAccount, err = requiredString(node, key, ": a Google service account email")
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := ompsessions.ServiceAccountLogin(block.ServiceAccount); !ok {
+			return nil, fmt.Errorf("%s must be a Google service account email", key)
+		}
+	}
 	return block, nil
 }
 
@@ -1039,6 +1098,10 @@ func checkSandboxAgainstTheBlock(block *Kubernetes) error {
 	}
 	if sandbox.MicroVM == nil || sandbox.MicroVM.Metadata == nil {
 		return nil
+	}
+	if sandbox.MicroVM.Metadata.ServiceAccount != "" && block.SessionStore.Kind == ompsessions.StoreCloudSQLIAM &&
+		block.SessionStore.Database.WriterAudience == "" {
+		return fmt.Errorf("%s.service_account requires %s.writer_audience when using a Cloud SQL session store", metadataKey, sessionDatabaseKey)
 	}
 	for _, name := range metadataVariables {
 		if _, set := block.Pod.Env[name]; set {

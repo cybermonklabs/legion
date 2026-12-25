@@ -97,47 +97,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	return branch, nil
 }
 
-func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error {
-	describe := fmt.Sprintf("write the end of the join of task %s of %s at generation %d", task, issue, generation)
-	if needs == nil {
-		needs = []string{}
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = $4, join_unmerged = $5 where issue = $1 and generation = $2 and task = $3`,
-		issue, int64(generation), task, needs, unmerged)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
-func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
-	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task.id, task.issue, task.generation, reason)
-	if task.zero() {
-		return fmt.Errorf("%s: %w", describe, errNoTask)
-	}
-	switch reason {
-	case "", HoldEscalated, HoldForChildren:
-	case HoldTaskStopped:
-		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
-	default:
-		return fmt.Errorf("%s: a task is held for no such reason", describe)
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
-		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.issue, int64(task.generation), task.id, string(reason))
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
 func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error {
 	describe := fmt.Sprintf("release task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -156,12 +115,13 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 	return nil
 }
 
-func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
-	describe := fmt.Sprintf("write that the step of task %s of %s at generation %d waits for its join", task, issue, generation)
+// AdvanceJoinAttempt starts a new attestation attempt without changing the step's wait or saved start.
+func (s *Postgres) AdvanceJoinAttempt(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (int, error) {
+	describe := fmt.Sprintf("advance the attestation attempt of task %s of %s at generation %d", task, issue, generation)
 	var attempt int
-	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1
+	err := tx.QueryRow(ctx, `update plan_tasks set join_attempt = join_attempt + 1
 		where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
-		issue, int64(generation), task, string(StepWaitJoin), at).Scan(&attempt)
+		issue, int64(generation), task).Scan(&attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
@@ -170,6 +130,24 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 	}
 	noteRecordWrite(ctx)
 	return attempt, nil
+}
+
+// ParkLegacyJoin makes an implementation task eligible for startReady once its inputs pass.
+// It retains the start data and the attempt that the older release wrote before waiting.
+func (s *Postgres) ParkLegacyJoin(ctx context.Context, tx pgx.Tx, task TaskID) error {
+	description := fmt.Sprintf("return task %s of %s at generation %d to waiting for inputs", task.id, task.issue, task.generation)
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', running_kind = '', position = 0,
+		step_wait = '', step_wait_since = null
+		where issue = $1 and generation = $2 and task = $3 and state = 'running' and step_wait = 'join'`,
+		task.issue, int64(task.generation), task.id)
+	if err != nil {
+		return fmt.Errorf("%s: %w", description, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%s: the task is not waiting for its old join", description)
+	}
+	noteRecordWrite(ctx)
+	return nil
 }
 
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {

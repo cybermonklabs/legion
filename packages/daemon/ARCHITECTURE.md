@@ -17,8 +17,6 @@ The daemon is one pipeline, and each stage has one home:
 
 - Clients carry the daemon's own writes out to Dispatch, the Envoy listener and GitHub.
 
-One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the shim and helpers each pane and pod runs.
-
 ## Invariants
 
 - Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
@@ -79,7 +77,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
 - The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
   A controller may park merged verification and resume it without dropping checks.
@@ -102,25 +100,35 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
-  A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  A built-in tester, reviewer or acceptance step follows the implementer that opens its pull request.
+  A custom check can omit implementation when it reads one input and does not merge the issue's work.
   A plan may omit testing and review steps.
-  When a plan has them, the engine uses the stored step type to decide which steps attest; the owner's sign-off does not attest.
+  When a plan has them, the engine uses the stored step type to decide which steps attest.
+  The owner's sign-off does not attest.
 
-- The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done.
-  In a task with no implementer, each testing or review step except acceptance records the input commits it read.
-  In a task with an implementer, those steps attest only that task's own work.
+- The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own;
+  the issue's phase sums up where its tasks stand rather than naming one task its only work.
+  For a task with implementation, the daemon records the input revisions and names them in the implementation brief.
+  The implementer prepares the branch on origin and merges those revisions.
+  A custom check without implementation reads its pinned input in the issue's working copy without preparing a task branch.
+  An input's own last pass lets a dependent task start but does not make the input done.
+  In a task without implementation, each testing or review step records the input commits it reads.
+  In a task with implementation, those steps attest only that task's own work.
   A failed attestation sends back only the work it names that has not reached its protected base.
   For delivered work, the daemon keeps the failed verdict and report and records an issue defect instead.
   If a step has already ended, its late failure of delivered work does not send the reporting task back either.
+  The separate `task_attestation_read` outbox row checks which input revisions the head of the task's last pass contains.
+  It makes no GitHub writes.
   A failure of an input already reworking the head the attester read does not restart the input.
   The worker of its last implementation step gets the report in an Envoy message, and the report stays with that step's task text for the same head even if the input moves back again.
 
-- A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
+- A task's branch is given under a lock on its generation's task rows:
+  the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
-  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+  The one exception keeps a plan of one task on the issue's branch:
+  while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+  Assigning a branch name does not create the branch.
+  The default pull request base is the issue's default branch, but the implementation handoff does not refuse another base.
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
   The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
@@ -137,7 +145,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
-- The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+- The daemon submits no pull request merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+  The merging agent closes the issue's other open pull requests that its merge made obsolete and reports those closes.
+  The daemon neither closes those pull requests nor posts an automatic close comment.
   A merger report is a request to read GitHub, not merge evidence on its own.
   The read and GitHub's delivery apply the same merge fact.
   The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
@@ -158,11 +168,22 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
+  Supervision records that a role took its delivery before it asks admission to run another pass.
+  On a normal stop, supervision waits for this work before the daemon closes the store.
+  Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+
+- The daemon sends no task on its own because an agent is silent.
+  An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
+  So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
+  At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
+  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
+  An `owner-step` notice is an Envoy notice and carries no floor.
+  `worker_silence_minutes` bounds only the controller tick's `silent` list, the stalled-tree measure and the backstop of a released acceptance owner, whose pod runs no plugin to ask; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
-  While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
+  While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder and asks for no task (`packages/pi-shared/ARCHITECTURE.md`), the daemon answers no task to the plugin's ask before the wait's time, and the daemon sends no backstop wake.
   The wait survives a restart of the same session, an idle release and a pod update.
   News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
   The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.
@@ -171,7 +192,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.
 
-- Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
+- The roles of a prepared task share its branch's working copy.
+  The reviewer reads the head and base recorded at launch, not the working copy's moving head.
   The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
   The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
   When the reviewer names a pull request, a matching active assignment supplies the head.
@@ -182,16 +204,27 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
   An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
-  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
+  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder;
+  then the launch fails, charged, under the cause `assigned_head_moved`.
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
-  Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
+  Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
+  the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   The daemon's delivery of a task changes no working copy.
-  The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
-  Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
+  The daemon queues no standalone issue-branch creation or reset.
+  The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
+  The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
+  A next change's implementer on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
+  The commit is the merged pull request's final head, not the merge or squash commit.
+  The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors.
+  It refuses to move the working copy if the move would leave unpushed work behind.
+  The command reports branch creation and reset failures to the agent.
+  The issue record and `legion state` show no branch refusal.
+  The tester and reviewer reuse the working copy the implementer prepared.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
-  The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
+  Removing a task from a plan does not remove its working copy.
+  On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
 
@@ -206,6 +239,13 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
   Worker launches, prompts, releases, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+  A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
+  The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
+  The worker lane's five-minute tick also asks each machine to write its owed results that way, so an idle machine writes one within minutes of the store's recovery.
+  A machine keeps an owed result at most a day; after that it logs the result as dropped and never writes it.
+  The result carries an id that every write of it repeats, and the transaction that queues it records the id in `worker_event_ids` and queues nothing when the id is already there, so a write whose commit reply was lost and is made again queues one row.
+  The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
+  Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
@@ -246,7 +286,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`.
-`docker/worker.Dockerfile` builds the worker image, `ghcr.io/cybermonklabs/legion-worker` (`.github/workflows/worker-image.yaml`).
+`docker/worker.Dockerfile` builds `ghcr.io/cybermonklabs/legion-worker` in `release.yaml` for production and `worker-image-build.yaml` for tests.
 Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

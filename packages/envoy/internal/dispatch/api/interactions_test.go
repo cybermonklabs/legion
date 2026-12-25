@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -297,6 +297,53 @@ func TestAnchoredAskAnswerAndInbox(t *testing.T) {
 	}, "alice")
 	if closed.Code != http.StatusConflict || !strings.Contains(closed.Body.String(), `"code":"ASK_CLOSED"`) {
 		t.Fatalf("answer closed ask: status=%d body=%s", closed.Code, closed.Body.String())
+	}
+}
+
+func TestIssueAskDocumentReadKeepsOnlyAsksOnTheDocument(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "DOCASK", "Scope", "The quick brown fox")
+	path := "/api/v1/issues/" + issue.Key + "/asks"
+	create := func(question string, anchor map[string]any) model.Ask {
+		t.Helper()
+		body := map[string]any{"actor": sessionActor(), "question": question}
+		if anchor != nil {
+			body["anchor"] = anchor
+		}
+		response := sessionRequest(t, handler, http.MethodPost, path, body)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create ask: %d %s", response.Code, response.Body)
+		}
+		return decodeBody[model.Ask](t, response)
+	}
+	anchored := create("A question on the Spec", map[string]any{"artifact": "spec", "quote": "quick"})
+	unrelated := create("An issue-wide question", nil)
+	answered := create("An unrelated answered question", nil)
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+answered.ID+"/answer",
+		map[string]any{"text": "Already answered.", "expected_edited_at": nil}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("answer unrelated ask: %d %s", response.Code, response.Body)
+	}
+	full := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if full.Code != http.StatusOK || len(decodeBody[[]issueAskRow](t, full)) != 3 {
+		t.Fatalf("control: both the anchored ask %s and unrelated ask %s must exist: %s", anchored.ID, unrelated.ID, full.Body)
+	}
+	scoped := dispatchRequest(t, handler, http.MethodGet, path+"?document="+issue.PrimaryArtifactID, nil, "alice")
+	if scoped.Code != http.StatusOK {
+		t.Fatalf("read document asks: %d %s", scoped.Code, scoped.Body)
+	}
+	rows := decodeBody[[]issueAskRow](t, scoped)
+	if len(rows) != 1 || rows[0].ID != anchored.ID || scoped.Body.Len() >= full.Body.Len() {
+		t.Fatalf("document ask read must keep only %s and fewer than %d bytes: %s", anchored.ID, full.Body.Len(), scoped.Body)
+	}
+	withOpen := dispatchRequest(t, handler, http.MethodGet, path+"?document="+issue.PrimaryArtifactID+"&include_issue_open=1", nil, "alice")
+	if withOpen.Code != http.StatusOK {
+		t.Fatalf("read document and open asks: %d %s", withOpen.Code, withOpen.Body)
+	}
+	kept := decodeBody[[]issueAskRow](t, withOpen)
+	if len(kept) != 2 || kept[0].ID != anchored.ID || kept[1].ID != unrelated.ID {
+		t.Fatalf("Spec must also keep %s for Needs you without the unrelated answered ask: %s", unrelated.ID, withOpen.Body)
 	}
 }
 
@@ -1517,7 +1564,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 		t.Fatalf("replace the document with the upload: %v", err)
 	}
 	peer.appendParagraph(t, "Third, alice.")
-	peer.barrier(t)
+	waitForLiveText(t, documentService, issue.PrimaryArtifactID, "Third, alice.")
 	var nextNumber int
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&nextNumber); err != nil {
 		t.Fatalf("read next upload version number: %v", err)

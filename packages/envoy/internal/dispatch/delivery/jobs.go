@@ -5,14 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -124,7 +125,7 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		return
 	}
 	settings := j.settings.Load()
-	if settings == nil || job.Repo != settings.DeployRepo {
+	if settings == nil || !strings.EqualFold(job.Repo, settings.DeployRepo) {
 		return
 	}
 	runID, err := strconv.ParseInt(job.RunID, 10, 64)
@@ -132,15 +133,16 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		j.tuning.log.Warn("dispatch delivery: job event with a malformed run_id", "run_id", job.RunID)
 		return
 	}
-	tracked, err := RunTracked(ctx, j.pool, job.Repo, runID)
+	repo := settings.DeployRepo
+	tracked, err := RunTracked(ctx, j.pool, repo, runID)
 	if err != nil {
-		j.tuning.log.Error("dispatch delivery: read whether a job's run is tracked", "repo", job.Repo, "run_id", runID, "error", err)
+		j.tuning.log.Error("dispatch delivery: read whether a job's run is tracked", "repo", repo, "run_id", runID, "error", err)
 		return
 	}
 	if !tracked {
 		return
 	}
-	j.schedule(runKey{repo: job.Repo, runID: runID}, settings.Production())
+	j.schedule(runKey{repo: repo, runID: runID}, settings.Production())
 }
 
 func (j *JobIntake) schedule(key runKey, production Production) {

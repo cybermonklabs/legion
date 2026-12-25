@@ -15,8 +15,8 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -101,6 +101,8 @@ type heldDurable struct {
 	handle         func(delivery *intakeDelivery, message intakeMessage)
 	beforeTakeOver func(ctx context.Context) error
 	fallback       func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	createdAtTip   func(ctx context.Context) error
+	missed         func(missed, after, at uint64)
 
 	hold        *duty.Hold
 	settled     *atomic.Bool

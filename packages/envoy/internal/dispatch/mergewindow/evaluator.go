@@ -18,9 +18,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -69,6 +69,9 @@ type Evaluator struct {
 	WantsJudgement func(repo string) bool
 	OnPass         func(ctx context.Context, repo string)
 	Bot            BotView
+	CIGate         []string
+	Labels         LabelWrites
+	LabelBudget    time.Duration
 	Events         *events.Broker
 	leaseMu        sync.Mutex
 
@@ -80,6 +83,7 @@ type Evaluator struct {
 	asks             map[string]*askState
 	mintFailures     map[string]mintFailure
 	botInputs        map[string]string
+	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
 }
@@ -174,6 +178,8 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
+	labels := e.newLabelBudget()
+	e.removeOwnLabels(ctx, lease, &labels)
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -200,7 +206,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	for _, group := range groups {
 		var planned []*publication
 		for _, m := range group.members {
-			p, due := e.judge(lease, m, &reads)
+			p, due := e.judge(lease, m, &reads, &labels)
 			if p == nil {
 				next = sooner(next, due)
 				continue
@@ -209,6 +215,11 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 		e.publish(planned)
 		publications = append(publications, planned...)
+	}
+	for _, m := range members {
+		if !m.labelsSet && (m.class == classCurrent || m.class == classHeld) {
+			e.setRecordedLabels(m.ctx, lease, m, &labels)
+		}
 	}
 	e.patch(publications)
 	for _, p := range publications {
@@ -295,6 +306,7 @@ type member struct {
 	mintGiveWaySince time.Time
 	undecided        []int64
 	fill             bool
+	labelsSet        bool
 }
 
 func (m *member) logPass() {
@@ -400,6 +412,7 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 }
 
 type publication struct {
+	peerWake time.Time
 	*member
 	journal          publicationJournal
 	appID            int64
@@ -482,7 +495,11 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
 		m.class = classDue
 	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe:
-		m.class = classCurrent
+		if !state.retryAt.IsZero() && !m.now.Before(state.retryAt) {
+			m.class = classDue
+		} else {
+			m.class, m.wake = classCurrent, sooner(m.wake, state.retryAt)
+		}
 	case state.pending == m.fingerprint && m.now.Before(state.retryAt):
 		m.class, m.wake = classHeld, sooner(m.wake, state.retryAt)
 	case mintHeld:
@@ -504,7 +521,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	m.state = state
 }
 
-func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
+func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
@@ -548,8 +565,10 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisionsOf(s, evaluation), m.undecided, e.clock().Now()); err != nil {
-		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
+	decisionAt := e.clock().Now()
+	peerWake, peerErr := boundPeerReads(ctx, lease, s, evaluation, decisionAt)
+	if peerErr != nil {
+		log.Error("dispatch: merge window: read peer read deadlines", "error", peerErr)
 	}
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
 		evaluation.InputFingerprint = m.fingerprint
@@ -558,6 +577,22 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			log.Warn("dispatch: merge window: bot judgement unavailable; window publication continues", "error", err)
 		}
 	}
+	decisions := decisionsOf(s, evaluation)
+	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement); err != nil {
+		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
+		if !peerWake.IsZero() {
+			peerWake, peerErr = time.Time{}, err
+			for i := range evaluation.Heads {
+				for j := range evaluation.Heads[i].PullRequests {
+					evaluation.Heads[i].PullRequests[j].PeerReadUntil = time.Time{}
+				}
+			}
+		}
+	} else if !peerWake.IsZero() {
+		keepPeerReadPublications(s, evaluation, decisionAt)
+	}
+	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
+	m.labelsSet = true
 	if e.OnEvaluation != nil {
 		e.OnEvaluation(ctx, m.repo, s, evaluation)
 		if evaluation.Judgement > 0 && !evaluation.PassAt.IsZero() {
@@ -571,7 +606,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead, lending: w.stackLending(), journal: windowJournal}
+	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil, lending: w.stackLending(), journal: windowJournal, peerWake: peerWake}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -592,7 +627,16 @@ func (e *Evaluator) end(p *publication) time.Time {
 		}
 	}
 	p.logPass()
-	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, p.due, p.state.failures, p.lending)
+	due := p.due
+	if p.all {
+		due = p.peerWake
+	} else if !p.peerWake.IsZero() {
+		if due.IsZero() {
+			due = p.now.Add(passRetryAfter(p.state.failures))
+		}
+		due = sooner(due, p.peerWake)
+	}
+	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.lending)
 }
 
 func (e *Evaluator) logMintFailure(log *slog.Logger, repo string, err error) {
@@ -618,6 +662,7 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 
 func fingerprintOf(build string, s Snapshot) string {
 	s.readAt = nil
+	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
 	} else {
@@ -630,6 +675,8 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
+		s.PullRequests[k].GitHubReadiness = nil
+		s.PullRequests[k].Labels = nil
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -1048,6 +1095,10 @@ func falseFirst(a, b bool) int {
 func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[string]bool, stays map[string][]int) (creates, patches []change, kept, withheld int) {
 	for _, v := range verdicts {
 		row, ok := posted[v.Head]
+		if ok && v.keepForPeerRead {
+			kept++
+			continue
+		}
 		numbers := stays[v.Head]
 		if v.Kept || len(numbers) > 0 {
 			if !ok {
@@ -1104,7 +1155,7 @@ func (p *publication) logPlan(verdicts []HeadVerdict, rows map[string]verdictRow
 			log = log.With("queue_position", p.groupPosition(v.Head))
 		}
 		log.Info("dispatch: merge window: computed the check-run plan", "head", v.Head,
-			"conclusion", v.Conclusion, "title", v.Title, "group", group, "plan", plan, "kept", v.Kept,
+			"conclusion", v.Conclusion, "title", v.Title, "group", group, "plan", plan, "kept", v.Kept || recorded && v.keepForPeerRead,
 			"posted_verdicts_read", rows != nil, "recorded_check_run_id", row.id,
 			"recorded_conclusion", row.conclusion, "recorded_title", row.title, "recorded_confirmed", row.confirmed)
 	}

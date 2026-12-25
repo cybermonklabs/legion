@@ -150,6 +150,40 @@ var ListenerLogSignals = []LogSignal{
 			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
 			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
 	},
+	{
+		alarm:  "interest-row-held",
+		metric: "InterestRowsHeld",
+		filters: []struct{ name, pattern string }{
+			{"interest-row-held-filter", `{ $.level = "ERROR" && $.msg = "listener held a session consumer filter: the session's interest row is missing" }`},
+		},
+		description: "An Envoy listener held a session consumer's filter (`listener held a session consumer " +
+			"filter: the session's interest row is missing`): its rebuild found the session's row in " +
+			"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +
+			"had and starts no pull, skipping no followed-topic message. The line is logged at the held " +
+			"rebuild and each minute while the session stays held, so the alarm stays raised meanwhile. " +
+			"The hold ends within two heartbeats, or when the session is gone. Many sessions at once mean " +
+			"envoy_interests lost rows (a restore, an expiry, damage); during a rolling release a listener " +
+			"of the earlier build deletes the row at a deregistration, holding that session until its next " +
+			"registration, or until it is gone after an unclean stop. Read the session's registration " +
+			"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
+	},
+	{
+		alarm:  "handover-pending",
+		metric: "HandoversPending",
+		filters: []struct{ name, pattern string }{
+			{"handover-pending-filter", `{ $.level = "ERROR" && $.msg = "listener held a handover: the replaced session has no known-session record" }`},
+		},
+		description: "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
+			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
+			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
+			"principal, so the messages wait until the handover record ends or the replaced session " +
+			"registers again as the successor's principal; the successor was told once. Each five-minute " +
+			"pass that finds mail logs it again, so the alarm stays raised; mail_check \"did not finish\" " +
+			"means the pass could not read the subject in time: mail may wait, or a long subject with none " +
+			"repeats it until the record ends. Find why envoy_known_sessions lost the record, and write no " +
+			"known-session record by hand: nothing verifies that a written copy is the session's last " +
+			"registration. Read %s for the line's role, session ids, record_ends_at and mail_check.",
+	},
 }
 
 func (s LogSignal) AlarmName(name string) string { return name + "-" + s.alarm }
@@ -180,6 +214,40 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	var filters []MetricFilter
 	for _, s := range ListenerLogSignals {
 		filters = append(filters, s.MetricFilters(name, namespace)...)
+	}
+	return filters
+}
+
+// The stream warning is from Dispatch binaries that owned the stream; the pool
+// error is from Dispatch's text log. The broker caller writes an unstructured line.
+var dispatchMetricFilters = []struct {
+	name, pattern, metric string
+	broker                bool
+}{
+	{
+		name:    "stream-subject-dropped-filter",
+		pattern: "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]",
+		metric:  "StreamSubjectsDropped",
+	},
+	{
+		name:    "nested-pool-acquire-filter",
+		pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]",
+		metric:  "NestedPoolAcquire",
+	},
+	{name: "broker-caller-token-written-filter", pattern: `"dispatch-broker-caller: token written"`, metric: "BrokerCallerTokenWritten", broker: true},
+}
+
+// DispatchMetricFilters returns the log metric filters an aws:Dispatch named name, whose
+// metricNamespace is namespace, registers, in the order it registers them:
+// <name>-stream-subject-dropped-filter, <name>-nested-pool-acquire-filter and, when broker (the
+// component's broker input is set), <name>-broker-caller-token-written-filter.
+func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
+	var filters []MetricFilter
+	for _, f := range dispatchMetricFilters {
+		if f.broker && !broker {
+			continue
+		}
+		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace})
 	}
 	return filters
 }

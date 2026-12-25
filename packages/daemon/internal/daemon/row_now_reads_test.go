@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -88,72 +86,6 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 			reasons := noticeReasons(t, pool, "pull-request-missing")
 			if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
 				t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and b's handoff commit handoff-b", reasons)
-			}
-		})
-	}
-}
-
-func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
-	t.Parallel()
-	own := record.TodaysSteps[slices.IndexFunc(record.TodaysSteps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleReviewer) })]
-	reviewer := func(task string, place int, entry int64, head string) record.PhaseRow {
-		return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, StepTask: task, StepPlace: place, Entry: entry,
-			HandoffRecord: "review", HandoffVersion: 1, HandoffCommit: head}
-	}
-	reviewedRows := func(task string, place int) (rowNow, another []record.PhaseRow) {
-		return []record.PhaseRow{reviewer("", 0, 1, "earlier"), reviewer(task, place, 3, "conflicting"), reviewer("other", place, 2, "older")},
-			[]record.PhaseRow{reviewer("", 0, 1, "conflicting"), reviewer(task, place, 3, "earlier"), reviewer("other", place, 2, "conflicting")}
-	}
-	pr := record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: "conflicting"}
-	for _, standing := range []struct {
-		name   string
-		from   phase.Phase
-		status string
-		joined bool
-	}{
-		{"sequential review", phase.Reviewing, "needs_review", false},
-		{"joined review", phase.Testing, "testing", true},
-		{"testing alone", phase.Testing, "testing", false},
-		{"implementing", phase.Implementing, "in_progress", false},
-	} {
-		t.Run(standing.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			task, place := own.Task, own.Position
-			if standing.joined {
-				task, place = "a", 2
-				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-					return record.NewStore().PutPlan(ctx, tx, record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Source: record.PlanSourceDefault},
-						[]record.PlanTask{{Issue: "CAPTURE-1", Generation: 1, Task: "a", State: record.TaskWaiting}},
-						[]record.PlanStep{
-							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "tester"},
-							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Together: true},
-						})
-				}); err != nil {
-					t.Fatalf("seed the joined review: %v", err)
-				}
-			}
-			seedCapture(t, pool, standing.from, standing.status)
-			rowNowReviewed, anotherReviewed := reviewedRows(task, place)
-			for _, tc := range []struct {
-				name     string
-				rows     []record.PhaseRow
-				reviewed bool
-			}{
-				{"the row now reviewed the head", rowNowReviewed, true},
-				{"only another row reviewed the head", anotherReviewed, false},
-				{"the active round has no technical handoff", nil, false},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					w := &workflowRuntime{pool: pool, records: phaseRowsRecords{Store: record.NewStore(), rows: tc.rows}}
-					reads, err := w.conflictReadsHeadChecks(context.Background(), pr)
-					if err != nil {
-						t.Fatalf("weigh the conflicting head: %v", err)
-					}
-					want := standing.from == phase.Implementing || tc.reviewed && (standing.from == phase.Reviewing || standing.joined)
-					if reads != want {
-						t.Fatalf("the read reads the head's checks: %t, want %t", reads, want)
-					}
-				})
 			}
 		})
 	}

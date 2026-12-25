@@ -11,14 +11,14 @@ export interface StallExitsRecord {
   readonly who: string;
 }
 
-export function stallExitsFile(stateDir: string, session: LegionSessionKind): string {
+type StallExitSession = Exclude<LegionSessionKind, { kind: "controller" }>;
+
+export function stallExitsFile(stateDir: string, session: StallExitSession): string {
   return path.join(stateDir, `legion-stall-exits-${stallExitsOwner(session)}.json`);
 }
 
-function stallExitsOwner(session: LegionSessionKind): string {
+function stallExitsOwner(session: StallExitSession): string {
   switch (session.kind) {
-    case "controller":
-      return "controller";
     case "root-architect":
       return `${sanitizeToken(session.tree)}-architect`;
     case "phase-worker":
@@ -30,7 +30,7 @@ function stallExitsOwner(session: LegionSessionKind): string {
 
 export interface StallExitsDeps {
   readonly stateDir: string;
-  readonly session: LegionSessionKind;
+  readonly session: StallExitSession;
   readonly now: () => number;
   readonly log: StallWatchdogLog;
 }

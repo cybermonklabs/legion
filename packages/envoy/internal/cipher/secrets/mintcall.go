@@ -124,7 +124,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 	for attempt := 1; ; attempt++ {
-		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit)
+		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {
@@ -141,8 +141,23 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	}
 }
 
-func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64) ([]byte, http.Header, error) {
-	ctx, cancel := retry.attemptContext(request.Context())
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+
+func (arm WaitArm) within(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	if arm == nil {
+		return context.WithTimeout(ctx, bound)
+	}
+	return arm(ctx, bound)
+}
+
+func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64, arm WaitArm) ([]byte, http.Header, error) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if arm != nil {
+		ctx, cancel = arm(request.Context(), mintAttemptTimeout)
+	} else {
+		ctx, cancel = retry.attemptContext(request.Context())
+	}
 	defer cancel()
 	var askedConnection, gotConnection atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{

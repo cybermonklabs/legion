@@ -422,7 +422,7 @@ func (s *server) createStoredMessage(
 	}
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
-	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
+	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.mentionPeople != nil {
 		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.deps.Origins), nil)
@@ -437,7 +437,7 @@ func (s *server) createStoredMessage(
 			queueReplyParentMessageLock(b, parent.ID)
 		}
 		if marksAgentRead {
-			b.Queue("lock the Agent thread root", ownAgentReplyLockRoot, root)
+			queueOwnAgentReplyRootLock(b, root)
 		}
 		if block != nil {
 			parentRepair.Queue(b)

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,6 +147,10 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 		broker.Says(token, liveNamedToken(caller.jkt))
 		return token
 	}
+	withBadParameter := func(door socketDoor) socketDoor {
+		door.url += "?schema_version=%00"
+		return door
+	}
 
 	for _, row := range []struct {
 		name       string
@@ -158,6 +162,12 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	}{
 		{name: "no credential", door: door, headers: alone(http.Header{}),
 			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "no credential and an unstorable parameter", door: withBadParameter(door), headers: alone(http.Header{}),
+			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an ended cookie and an unstorable parameter", door: withBadParameter(door), headers: alone(ended),
+			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "a lapsed cookie and an unstorable parameter", door: withBadParameter(pooledDoor), headers: alone(lapsed),
+			status: http.StatusServiceUnavailable, code: "SIGNIN_UNAVAILABLE"},
 		{name: "a cookie whose session ended", door: door, headers: alone(ended),
 			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
 		{name: "a cookie whose lapsed confirmation the issuer cannot renew", door: pooledDoor, headers: alone(lapsed),
@@ -173,9 +183,9 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			"X-Dispatch-Actor": {`{"kind":"session","id":"ses_the_shared_bearer_names"}`},
 		}), status: http.StatusUnauthorized, code: "DOC_SOCKET_CREDENTIAL_REFUSED"},
 		{name: "a personal agent token that writes", door: door, headers: alone(http.Header{"Authorization": {"Bearer " + writer}}),
-			status: http.StatusUnauthorized, code: "DOC_SOCKET_CREDENTIAL_REFUSED"},
-		{name: "a read-only personal token", door: door, headers: alone(http.Header{"Authorization": {"Bearer " + reader}}),
-			status: http.StatusUnauthorized, code: "DOC_SOCKET_CREDENTIAL_REFUSED"},
+			status: http.StatusSwitchingProtocols},
+		{name: "a personal read-only token without person", door: door, headers: alone(http.Header{"Authorization": {"Bearer " + reader}}),
+			status: http.StatusUnauthorized, code: "UNAUTHORIZED"},
 		{name: "a service-account token on a server that verifies them", door: door, headers: alone(http.Header{"Authorization": {"Bearer " + serviceAccount}}),
 			status: http.StatusUnauthorized, code: "DOC_SOCKET_CREDENTIAL_REFUSED"},
 		{name: "a read-only broker token", door: door, headers: func(t *testing.T) http.Header {
@@ -250,6 +260,12 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			headers := row.headers(t)
 			answer := row.door.knock(t, headers)
+			if row.status == http.StatusSwitchingProtocols {
+				if !answer.opened || answer.header.Get(docs.ProcessHeader) != row.door.process {
+					t.Fatalf("the upgrade answered %d %s with process %q, want 101 naming %q", answer.status, answer.body, answer.header.Get(docs.ProcessHeader), row.door.process)
+				}
+				return
+			}
 			if answer.opened {
 				t.Fatalf("the socket opened (%d), want the upgrade refused %d %s", answer.status, row.status, row.code)
 			}
@@ -267,6 +283,52 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			}
 			if row.retryAfter != "" && answer.header.Get("Retry-After") != row.retryAfter {
 				t.Errorf("Retry-After = %q, want %q, the bucket's refill in whole seconds", answer.header.Get("Retry-After"), row.retryAfter)
+			}
+		})
+	}
+}
+
+func TestDocumentRoutesDoNotFallBackToTheCookie(t *testing.T) {
+	t.Parallel()
+	rig := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts)
+	rig.createSpec(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = $1 where key = 'TEST'`, documentSocketPerson); err != nil {
+		t.Fatal(err)
+	}
+	door := openedDoor(t, rig.server, rig.artifactID, rig.cookie)
+	cookie := rig.cookie.Name + "=" + rig.cookie.Value
+	read := func(headers http.Header) (int, string) {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+rig.artifactID+"/text", nil)
+		request.Header = headers
+		response := httptest.NewRecorder()
+		rig.api.ServeHTTP(response, request)
+		return response.Code, refusalCode(response.Body.Bytes())
+	}
+	if status, code := read(http.Header{"Cookie": {cookie}}); status != http.StatusOK {
+		t.Fatalf("cookie alone cannot read the fixture: %d %s, want 200", status, code)
+	}
+	for _, row := range []struct {
+		name, authorization string
+	}{
+		{"shared bearer", "Bearer agent-token"},
+		{"service account", "Bearer " + rig.serviceTokens.mint(t, serviceTokenAudience)},
+		{"unsupported scheme", "Basic eDp5"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := http.Header{"Authorization": {row.authorization}}
+			alone, aloneCode := read(header.Clone())
+			header.Set("Cookie", cookie)
+			status, code := read(header.Clone())
+			if alone == http.StatusOK || status != alone || code != aloneCode {
+				t.Fatalf("document read: credential alone %d %s, beside cookie %d %s; want the credential's refusal", alone, aloneCode, status, code)
+			}
+			wantStatus, wantCode := http.StatusUnauthorized, "DOC_SOCKET_CREDENTIAL_REFUSED"
+			if row.name == "unsupported scheme" {
+				wantStatus, wantCode = alone, aloneCode
+			}
+			answer := door.knock(t, header)
+			if answer.opened || answer.status != wantStatus || refusalCode([]byte(answer.body)) != wantCode {
+				t.Fatalf("socket beside cookie: %d %s, want %d %s", answer.status, answer.body, wantStatus, wantCode)
 			}
 		})
 	}

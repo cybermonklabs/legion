@@ -55,7 +55,6 @@ type IdleClaim struct {
 	RowEntry               int64
 	RowCompleted           bool
 	WaitStanding           bool
-	MergeForwardHeld       bool
 	MergedInMerging        bool
 	LastStartRow           int64
 	LastTurnAt             time.Time
@@ -189,7 +188,7 @@ func stepsColumn(key, generation, which, order string) string {
 			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
 			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
 			and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported)
-			or t.running_kind in ('retro', 'merge') and s.type = 'implementation' `) +
+			or t.running_kind = 'retro' and s.type = 'implementation' `) +
 		(`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
 			and r.type = 'implementation' and r.position > s.position))) a on true
 			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
