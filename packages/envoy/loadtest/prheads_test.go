@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -301,5 +302,81 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	}
 	if again, err := writeSeedCloneHeads(ctx, tx, spans, repos); err != nil || again != 0 {
 		t.Errorf("clone heads on a copy that holds heads: wrote %d (%v), want 0", again, err)
+	}
+}
+
+// Each listed head carries its pull request's base and head refs, title, merge commit and merge
+// time from its row, and whether its issue is closed; a replica of a merged source with a merge
+// commit gets the merge commit githubfake.MergeCommitSHA gives its own number, in its row and in
+// the list, so no two pull requests share one, and keeps the source's merge time.
+func TestTheHeadSeedListsEachPullAndGivesEachReplicaItsOwnMergeCommit(t *testing.T) {
+	t.Parallel()
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const multiple = 3
+	merged := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsFixture(t, tx, multiple)
+	for _, stmt := range []string{
+		`update pull_request_heads set merge_commit_sha = md5(repo || number::text || 'merge') || '01234567', merged_at = '2026-11-20T10:00:00Z' where state = 'merged'`,
+		`update issues set closed_at = now(), status = 'done' where key in ('PRH-2', 'PRH-14')`,
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, multiple, sample)
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	stored := map[string]string{}
+	rows, err := tx.Query(ctx, `select repo || '#' || number, merge_commit_sha from pull_request_heads`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id, merge string
+		if err := rows.Scan(&id, &merge); err != nil {
+			t.Fatal(err)
+		}
+		stored[id] = merge
+	}
+	rows.Close()
+	merges := map[string]string{}
+	for _, h := range seeded.Heads {
+		id := h.Repo + "#" + strconv.Itoa(h.Number)
+		if h.BaseRef != "main" || !strings.HasPrefix(h.HeadRef, "branch-") || !strings.HasPrefix(h.Title, "Pull ") {
+			t.Errorf("head %s lists base %q, head %q and title %q; want its row's", id, h.BaseRef, h.HeadRef, h.Title)
+		}
+		if h.IssueClosed != (h.IssueKey == "PRH-2" || h.IssueKey == "PRH-14") {
+			t.Errorf("head %s of %s lists its issue closed %t", id, h.IssueKey, h.IssueClosed)
+		}
+		if h.State != "merged" {
+			if h.MergeCommit != "" || !h.MergedAt.IsZero() {
+				t.Errorf("the %s head %s lists the merge commit %q at %s", h.State, id, h.MergeCommit, h.MergedAt)
+			}
+			continue
+		}
+		if h.MergeCommit == "" || h.MergeCommit != stored[id] || !h.MergedAt.Equal(merged) {
+			t.Errorf("merged head %s lists the merge commit %q at %s; its row holds %q, merged at %s", id, h.MergeCommit, h.MergedAt, stored[id], merged)
+		}
+		if h.Seeded && h.MergeCommit != githubfake.MergeCommitSHA(h.Repo, h.Number) {
+			t.Errorf("replica %s lists the merge commit %s; want githubfake.MergeCommitSHA's %s", id, h.MergeCommit, githubfake.MergeCommitSHA(h.Repo, h.Number))
+		}
+		if other, twice := merges[h.MergeCommit]; twice {
+			t.Errorf("heads %s and %s share the merge commit %s", other, id, h.MergeCommit)
+		}
+		merges[h.MergeCommit] = id
+	}
+	if len(merges) != 3*multiple {
+		t.Errorf("the seed lists %d merge commits; want one for each of the %d merged heads", len(merges), 3*multiple)
 	}
 }

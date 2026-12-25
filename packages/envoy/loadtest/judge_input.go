@@ -167,6 +167,8 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	keepOptionalJudgePart(unread, partBusStream, &busStream, err)
 	ciLane, err := readStepCILane(step)
 	keepOptionalJudgePart(unread, partCILane, &ciLane, err)
+	resultsHistory, err := readStepResultsHistory(step)
+	keepOptionalJudgePart(unread, partResultsHistory, &resultsHistory, err)
 	attribution, attributionFound, err := readStepFile[attributionPassesRecord](filepath.Join(step, attributionPassesFile), "attribution passes", "an attribution passes record", true)
 	attributionFound = keepOptionalJudgePart(unread, partAttribution, &attribution, err) && attributionFound
 	disturbed, err := readStepDisturbedPods(step, stepSpansBefore(meta, prewindow, bgStart, ws), ws, we)
@@ -234,6 +236,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	j.BusStream = busStream
 	j.CILane = ciLane
+	j.ResultsHistory = resultsHistory
 	if attributionFound {
 		attribution.withSentBatches(sentBatches)
 		j.AttributionPasses = &attribution
@@ -261,6 +264,13 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 			if j.Load != nil {
 				j.Load.SubscribersReason = reason
 			}
+			continue
+		}
+		if part == partResultsHistory {
+			if j.ResultsHistory == nil {
+				j.ResultsHistory = &resultsHistoryInput{}
+			}
+			j.ResultsHistory.Unread = reason
 			continue
 		}
 		if part == partPodRestarts && j.Restarts != nil {

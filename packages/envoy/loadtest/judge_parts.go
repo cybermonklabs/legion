@@ -12,27 +12,28 @@ import (
 )
 
 const (
-	partProbe         = "probe"
-	partGitHubFake    = "github_fake"
-	partMerges        = "merges"
-	partEffects       = "effects"
-	partPodRestarts   = "pod_restarts"
-	partPGStatements  = "pg_statements"
-	partHubStore      = "hub_store"
-	partPRSubscribers = "pr_subscribers"
-	partLayout        = "layout"
-	partRollout       = "rollout"
-	partBackground    = "background"
-	partPhase         = "phase"
-	partWebhooks      = "webhooks"
-	partStandIns      = "stand_ins"
-	partAttribution   = "attribution"
-	partBusStream     = "bus_stream"
-	partCILane        = "ci_lane"
+	partProbe          = "probe"
+	partGitHubFake     = "github_fake"
+	partMerges         = "merges"
+	partEffects        = "effects"
+	partPodRestarts    = "pod_restarts"
+	partPGStatements   = "pg_statements"
+	partHubStore       = "hub_store"
+	partPRSubscribers  = "pr_subscribers"
+	partLayout         = "layout"
+	partRollout        = "rollout"
+	partBackground     = "background"
+	partPhase          = "phase"
+	partWebhooks       = "webhooks"
+	partStandIns       = "stand_ins"
+	partAttribution    = "attribution"
+	partBusStream      = "bus_stream"
+	partCILane         = "ci_lane"
+	partResultsHistory = "results_history"
 )
 
 var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers,
-	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane}
+	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane, partResultsHistory}
 
 const (
 	podsWindowStartFile = "pods-window-start.json"
@@ -50,23 +51,24 @@ const ciLaneFile = "ci-lane.json"
 const measureCILaneMode = "ci_lane.mode"
 
 var stepPartFiles = map[string][]string{
-	partProbe:         {probeFile},
-	partGitHubFake:    {githubFakeFile},
-	partMerges:        {mergesFile},
-	partEffects:       {effectsInputFile},
-	partPodRestarts:   {podsWindowStartFile, podsWindowEndFile},
-	partPGStatements:  {pgStatementsFileName},
-	partHubStore:      {hubStoreFile},
-	partPRSubscribers: {prSubscribersFile},
-	partLayout:        {layoutFileName},
-	partRollout:       {rolloutFileName},
-	partBackground:    {backgroundStartFile, backgroundEndFile},
-	partPhase:         {prewindowFile},
-	partWebhooks:      {webhooksFile},
-	partStandIns:      {standInsFileName},
-	partAttribution:   {attributionPassesFile},
-	partBusStream:     {busStreamFile},
-	partCILane:        {ciLaneFile},
+	partProbe:          {probeFile},
+	partGitHubFake:     {githubFakeFile},
+	partMerges:         {mergesFile},
+	partEffects:        {effectsInputFile},
+	partPodRestarts:    {podsWindowStartFile, podsWindowEndFile},
+	partPGStatements:   {pgStatementsFileName},
+	partHubStore:       {hubStoreFile},
+	partPRSubscribers:  {prSubscribersFile},
+	partLayout:         {layoutFileName},
+	partRollout:        {rolloutFileName},
+	partBackground:     {backgroundStartFile, backgroundEndFile},
+	partPhase:          {prewindowFile},
+	partWebhooks:       {webhooksFile},
+	partStandIns:       {standInsFileName},
+	partAttribution:    {attributionPassesFile},
+	partBusStream:      {busStreamFile},
+	partCILane:         {ciLaneFile},
+	partResultsHistory: resultsHistoryRequiredFiles(),
 }
 
 const measurePartFormat = "part.%s"

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,13 +18,31 @@ import (
 )
 
 type prHead struct {
-	Repo      string `json:"repo"`
-	Number    int    `json:"number"`
-	SHA       string `json:"sha"`
-	State     string `json:"state"`
-	IssueKey  string `json:"issue_key,omitempty"`
-	CheckRuns int    `json:"check_runs"`
-	Seeded    bool   `json:"seeded"`
+	Repo        string    `json:"repo"`
+	Number      int       `json:"number"`
+	SHA         string    `json:"sha"`
+	State       string    `json:"state"`
+	IssueKey    string    `json:"issue_key,omitempty"`
+	IssueClosed bool      `json:"issue_closed,omitempty"`
+	BaseRef     string    `json:"base_ref,omitempty"`
+	HeadRef     string    `json:"head_ref,omitempty"`
+	Title       string    `json:"title,omitempty"`
+	MergeCommit string    `json:"merge_commit,omitempty"`
+	MergedAt    time.Time `json:"merged_at,omitzero"`
+	CheckRuns   int       `json:"check_runs"`
+	Seeded      bool      `json:"seeded"`
+}
+
+func (h *prHead) readRow(row map[string]any) {
+	h.BaseRef, _ = row["base_ref"].(string)
+	h.HeadRef, _ = row["head_ref"].(string)
+	h.Title, _ = row["title"].(string)
+	h.MergeCommit, _ = row["merge_commit_sha"].(string)
+	if at, ok := row["merged_at"].(string); ok {
+		if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
+			h.MergedAt = t.UTC()
+		}
+	}
 }
 
 type seededHeads struct {
@@ -131,6 +150,7 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 			return seededHeads{}, fmt.Errorf("read pull_request_heads %s#%d: %w", h.head.Repo, h.head.Number, err)
 		}
 		h.seededAlready = h.head.SHA == githubfake.HeadSHA(h.head.Repo, h.head.Number)
+		h.head.readRow(h.row)
 		seeded = seeded || h.seededAlready
 		largest[h.head.Repo] = max(largest[h.head.Repo], h.head.Number)
 		heads = append(heads, h)
@@ -149,6 +169,9 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 		list(h.head, h.seededAlready)
 	}
 	if seeded {
+		if err := markClosedIssues(ctx, tx, out.Heads); err != nil {
+			return seededHeads{}, err
+		}
 		return out, nil
 	}
 
@@ -193,11 +216,15 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 			if source.row["ci_read_sha"] == source.head.SHA {
 				row["ci_read_sha"] = sha
 			}
+			if merge, _ := source.row["merge_commit_sha"].(string); merge != "" {
+				row["merge_commit_sha"] = githubfake.MergeCommitSHA(source.head.Repo, number)
+			}
 			head := prHead{Repo: source.head.Repo, Number: number, SHA: sha, State: source.head.State}
 			if replicaKey != "" {
 				row["issue_key"] = replicaKey
 				head.IssueKey = replicaKey
 			}
+			head.readRow(row)
 			batch = append(batch, row)
 			list(head, true)
 			out.Written++
@@ -211,7 +238,38 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	if err := flush(); err != nil {
 		return seededHeads{}, err
 	}
+	if err := markClosedIssues(ctx, tx, out.Heads); err != nil {
+		return seededHeads{}, err
+	}
 	return out, nil
+}
+
+func markClosedIssues(ctx context.Context, tx pgx.Tx, heads []prHead) error {
+	keys := make([]string, 0, len(heads))
+	for _, h := range heads {
+		if h.IssueKey != "" {
+			keys = append(keys, h.IssueKey)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `select key from issues where closed_at is not null and key = any($1::text[])`, keys)
+	if err != nil {
+		return fmt.Errorf("read which issues of the heads are closed: %w", err)
+	}
+	closed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which issues of the heads are closed: %w", err)
+	}
+	held := make(map[string]bool, len(closed))
+	for _, key := range closed {
+		held[key] = true
+	}
+	for i := range heads {
+		heads[i].IssueClosed = held[heads[i].IssueKey]
+	}
+	return nil
 }
 
 func runPRHeads(args []string) error {
@@ -226,7 +284,9 @@ func runPRHeads(args []string) error {
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pr-heads (-pg <postgres url> | -pg-file <path>) -copy copy.json -out seeded-heads.json [-seed-repos owner/name,...]")
 		_, _ = fmt.Fprintln(fs.Output(), "Writes, in one transaction, the pull request heads of each replica of the copy as its clone issue")
-		_, _ = fmt.Fprintln(fs.Output(), "holds them, at the shas the GitHub fake answers, and lists every head with its check runs. A copy")
+		_, _ = fmt.Fprintln(fs.Output(), "holds them, at the shas the GitHub fake answers, a replica of a head with a merge commit at the one")
+		_, _ = fmt.Fprintln(fs.Output(), "githubfake.MergeCommitSHA gives its own number, and lists every head with its check runs, its pull")
+		_, _ = fmt.Fprintln(fs.Output(), "request's base and head refs, title, merge commit and merge time, and whether its issue is closed. A copy")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again. On the copy of a seed (copy.json's source), which")
 		_, _ = fmt.Fprintln(fs.Output(), "holds no head since no GitHub intake ran on it, it first writes one head for each clone issue in the")
 		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed.")

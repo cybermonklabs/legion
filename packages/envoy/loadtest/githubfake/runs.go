@@ -12,42 +12,55 @@ const headWorkflowPath = ".github/workflows/ci.yaml"
 
 const ciTook = time.Minute
 
-type headCI struct {
-	repository, sha string
-	suite           int64
-	made            time.Time
-	runs            []CheckRun
+// HeadCI is the CI the fake answers for one head: one completed GitHub Actions check suite, whose
+// id is also its workflow run's, the workflow run's one attempt, and the suite's check runs, all
+// made at Made and completed a minute later. A head that draws no check run has no suite.
+type HeadCI struct {
+	Repository, SHA string
+	Suite           int64
+	WorkflowPath    string
+	Made, Completed time.Time
+	Runs            []CheckRun
 }
 
-func (f *Fake) headCI(repository, sha string) headCI {
+// HeadCIOf is the CI the fake answers for the head at sha of repository (owner/name) when every
+// head's CI was made at made (CIMadePath): the check-run count is sample's (Sample.CheckRunCount),
+// so a load test that feeds a head's CI as events feeds exactly the runs the fake answers.
+func HeadCIOf(sample *Sample, repository, sha string, made time.Time) HeadCI {
+	return headCIOf(sample.checkRunCounts(), repository, sha, made)
+}
+
+func headCIOf(counts []int, repository, sha string, made time.Time) HeadCI {
 	seed := sha256.Sum256([]byte(repository + "@" + sha))
-	ci := headCI{
-		repository: repository, sha: sha, suite: int64(binary.BigEndian.Uint64(seed[:8]) >> 24),
-		made: time.Unix(f.ciMade.Load(), 0).UTC(),
+	ci := HeadCI{
+		Repository: repository, SHA: sha, Suite: int64(binary.BigEndian.Uint64(seed[:8]) >> 24), WorkflowPath: headWorkflowPath,
+		Made: made.UTC(), Completed: made.UTC().Add(ciTook),
 	}
-	count := drawCount(f.checkRuns, sha)
-	ci.runs = make([]CheckRun, 0, count)
+	count := drawCount(counts, sha)
+	ci.Runs = make([]CheckRun, 0, count)
 	for i := range count {
 		name := "check-" + strconv.Itoa(i+1)
-		ci.runs = append(ci.runs, CheckRun{
-			ID: ci.suite*1000 + int64(i+1), Name: name, Status: "completed", Conclusion: "success",
-			StartedAt: ci.made, CompletedAt: ci.completedAt(), URL: ci.runURL(),
-			CheckSuiteID: ci.suite, AppID: actionsAppID, AppSlug: actionsAppSlug, Title: name,
+		ci.Runs = append(ci.Runs, CheckRun{
+			ID: ci.Suite*1000 + int64(i+1), Name: name, Status: "completed", Conclusion: "success",
+			StartedAt: ci.Made, CompletedAt: ci.Completed, URL: ci.RunURL(),
+			CheckSuiteID: ci.Suite, AppID: actionsAppID, AppSlug: actionsAppSlug, Title: name,
 		})
 	}
 	return ci
 }
 
-func (ci headCI) runURL() string {
-	return "https://github.com/" + ci.repository + "/actions/runs/" + strconv.FormatInt(ci.suite, 10)
+func (f *Fake) headCI(repository, sha string) HeadCI {
+	return headCIOf(f.checkRuns, repository, sha, time.Unix(f.ciMade.Load(), 0))
 }
 
-func (ci headCI) completedAt() time.Time {
-	return ci.made.Add(ciTook)
+// RunURL is the html_url of the head's workflow run, which each of its check runs names as its
+// details_url.
+func (ci HeadCI) RunURL() string {
+	return "https://github.com/" + ci.Repository + "/actions/runs/" + strconv.FormatInt(ci.Suite, 10)
 }
 
-func (ci headCI) repositoryPayload() map[string]any {
-	return map[string]any{"id": repositoryID(ci.repository), "full_name": ci.repository}
+func (ci HeadCI) repositoryPayload() map[string]any {
+	return map[string]any{"id": repositoryID(ci.Repository), "full_name": ci.Repository}
 }
 
 func actionsApp() map[string]any {
@@ -57,11 +70,11 @@ func actionsApp() map[string]any {
 func (c *call) checkSuites() answer {
 	ci := c.fake.headCI(c.repository(), c.params["sha"])
 	suites := []any{}
-	if len(ci.runs) > 0 {
+	if len(ci.Runs) > 0 {
 		suites = append(suites, map[string]any{
-			"id": ci.suite, "head_sha": ci.sha, "head_branch": nil, "after": ci.sha, "status": "completed", "conclusion": "success",
-			"app": actionsApp(), "latest_check_runs_count": len(ci.runs), "pull_requests": []any{},
-			"created_at": ci.made, "updated_at": ci.completedAt(), "repository": ci.repositoryPayload(),
+			"id": ci.Suite, "head_sha": ci.SHA, "head_branch": nil, "after": ci.SHA, "status": "completed", "conclusion": "success",
+			"app": actionsApp(), "latest_check_runs_count": len(ci.Runs), "pull_requests": []any{},
+			"created_at": ci.Made, "updated_at": ci.Completed, "repository": ci.repositoryPayload(),
 		})
 	}
 	from, to, link := paginate(c.request, len(suites))
@@ -71,11 +84,11 @@ func (c *call) checkSuites() answer {
 func (c *call) commitWorkflowRuns() answer {
 	runs := []any{}
 	if head := c.request.URL.Query().Get("head_sha"); head != "" {
-		if ci := c.fake.headCI(c.repository(), head); len(ci.runs) > 0 {
+		if ci := c.fake.headCI(c.repository(), head); len(ci.Runs) > 0 {
 			runs = append(runs, map[string]any{
-				"id": ci.suite, "name": "ci", "path": headWorkflowPath, "run_attempt": 1, "check_suite_id": ci.suite,
-				"head_sha": ci.sha, "head_branch": nil, "event": "pull_request", "status": "completed", "conclusion": "success",
-				"created_at": ci.made, "run_started_at": ci.made, "updated_at": ci.completedAt(), "html_url": ci.runURL(),
+				"id": ci.Suite, "name": "ci", "path": ci.WorkflowPath, "run_attempt": 1, "check_suite_id": ci.Suite,
+				"head_sha": ci.SHA, "head_branch": nil, "event": "pull_request", "status": "completed", "conclusion": "success",
+				"created_at": ci.Made, "run_started_at": ci.Made, "updated_at": ci.Completed, "html_url": ci.RunURL(),
 				"repository": ci.repositoryPayload(), "head_repository": ci.repositoryPayload(), "pull_requests": []any{},
 			})
 		}

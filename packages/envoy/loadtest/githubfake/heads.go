@@ -121,6 +121,15 @@ type pull struct {
 func (f *Fake) pullOf(full string, number int) pull {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
+	if h := f.histories[strings.ToLower(full)]; h != nil && h.pulls[number] != nil {
+		told := h.pulls[number]
+		answer := pull{head: h.head(told).sha, closed: told.state == pullClosed}
+		if told.state == pullMerged {
+			fact := h.merged(told)
+			answer.merged = &fact
+		}
+		return answer
+	}
 	held := f.heads[strings.ToLower(full)]
 	answer := pull{head: held.shaOf(full, number)}
 	if held != nil {
@@ -135,6 +144,16 @@ func (f *Fake) pullOf(full string, number int) pull {
 func (f *Fake) openPulls(full string) []int {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
+	if h := f.histories[strings.ToLower(full)]; h != nil {
+		var open []int
+		for number, told := range h.pulls {
+			if told.state == pullOpen {
+				open = append(open, number)
+			}
+		}
+		slices.Sort(open)
+		return open
+	}
 	if held := f.heads[strings.ToLower(full)]; held != nil {
 		return slices.Clone(held.open)
 	}
@@ -144,6 +163,17 @@ func (f *Fake) openPulls(full string) []int {
 func (f *Fake) mergedPulls(full string) (numbers []int, facts map[int]merged) {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
+	if h := f.histories[strings.ToLower(full)]; h != nil {
+		facts = map[int]merged{}
+		for number, told := range h.pulls {
+			if told.state == pullMerged {
+				numbers = append(numbers, number)
+				facts[number] = h.merged(told)
+			}
+		}
+		slices.Sort(numbers)
+		return numbers, facts
+	}
 	held := f.heads[strings.ToLower(full)]
 	if held == nil {
 		return nil, nil
@@ -158,12 +188,15 @@ func (f *Fake) mergedPulls(full string) (numbers []int, facts map[int]merged) {
 }
 
 func (f *Fake) branchSHA(full, branch string) string {
-	if branch == defaultBranch {
-		f.headsMu.RLock()
-		defer f.headsMu.RUnlock()
-		if held := f.heads[strings.ToLower(full)]; held != nil {
-			return held.tip
+	f.headsMu.RLock()
+	defer f.headsMu.RUnlock()
+	if h := f.histories[strings.ToLower(full)]; h != nil {
+		if tip, held := h.branches[branch]; held {
+			return tip
 		}
+	}
+	if held := f.heads[strings.ToLower(full)]; held != nil && branch == defaultBranch {
+		return held.tip
 	}
 	return shaOf(full + "@" + branch)
 }
@@ -258,6 +291,13 @@ func (f *Fake) merge(told Merge) error {
 	}
 	f.headsMu.Lock()
 	defer f.headsMu.Unlock()
+	if h := f.histories[strings.ToLower(told.Repository)]; h != nil {
+		branch, err := h.merge(told)
+		if err == nil && branch != "" {
+			f.moves = append(f.moves, MoveRecord{Repository: h.name, Branch: branch, Tip: h.branches[branch], Merge: told.Number, At: time.Now().UTC()})
+		}
+		return err
+	}
 	held := f.repositoryOf(told.Repository)
 	head := held.shaOf(told.Repository, told.Number)
 	fact := merged{at: told.MergedAt, commit: MergeCommitSHA(told.Repository, told.Number), author: told.Author, labels: slices.Clone(told.Labels)}
@@ -275,6 +315,7 @@ func (f *Fake) merge(told Merge) error {
 	held.line[head] = 2*held.told - 1
 	held.line[fact.commit] = 2 * held.told
 	held.tip = fact.commit
+	f.moves = append(f.moves, MoveRecord{Repository: held.name, Branch: defaultBranch, Tip: fact.commit, Merge: told.Number, At: time.Now().UTC()})
 	return nil
 }
 

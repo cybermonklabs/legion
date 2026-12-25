@@ -18,14 +18,15 @@ import (
 )
 
 type route struct {
-	method   string
-	pattern  string
-	sample   string
-	resource string
-	free     bool
-	answer   func(c *call) answer
-	class    string
-	segments []string
+	method     string
+	pattern    string
+	sample     string
+	resource   string
+	free       bool
+	answer     func(c *call) answer
+	dependency func(r *http.Request, params map[string]string) string
+	class      string
+	segments   []string
 }
 
 type call struct {
@@ -57,7 +58,7 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/app", answer: func(*call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{"id": appID, "slug": appSlug, "name": appSlug, "owner": map[string]string{"login": appSlug}})
 	}},
-	{method: "GET", pattern: "/app/installations", answer: func(c *call) answer {
+	{method: "GET", pattern: "/app/installations", dependency: dependsOn(DependencyToken), answer: func(c *call) answer {
 		from, to, link := paginate(c.request, len(c.fake.installations))
 		list := []any{}
 		for _, held := range c.fake.installations[from:to] {
@@ -65,15 +66,15 @@ var routes = compile([]route{
 		}
 		return withLink(jsonAnswer(http.StatusOK, list), link)
 	}},
-	{method: "GET", pattern: "/app/installations/{installation}", answer: func(c *call) answer {
+	{method: "GET", pattern: "/app/installations/{installation}", dependency: dependsOn(DependencyToken), answer: func(c *call) answer {
 		held := c.fake.installationByID(c.params["installation"])
 		if held == nil {
 			return notFound()
 		}
 		return jsonAnswer(http.StatusOK, held.payload())
 	}},
-	{method: "POST", pattern: "/app/installations/{installation}/access_tokens", answer: (*call).mint},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/installation", answer: func(c *call) answer {
+	{method: "POST", pattern: "/app/installations/{installation}/access_tokens", dependency: dependsOn(DependencyToken), answer: (*call).mint},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/installation", dependency: dependsOn(DependencyToken), answer: func(c *call) answer {
 		held := c.fake.byOwner[strings.ToLower(c.params["owner"])]
 		if held == nil {
 			return notFound()
@@ -99,10 +100,16 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/rate_limit", free: true, answer: (*call).rateLimit},
 	{method: "GET", pattern: "/user", answer: (*call).user},
 	{method: "DELETE", pattern: "/applications/{client_id}/token", answer: func(*call) answer { return noContent() }},
-	{method: "GET", pattern: "/repos/{owner}/{repo}", sample: repositoryClass, answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}", sample: repositoryClass, dependency: dependsOn(DependencyDefaultBranch), answer: func(c *call) answer {
+		if told, ok := c.toldRepository(); ok {
+			return told
+		}
 		return jsonAnswer(http.StatusOK, repositoryPayload(c.repository()))
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{ref}", answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{ref}", dependency: dependsOn(DependencyCommitMessages), answer: func(c *call) answer {
+		if told, ok := c.toldCommit(); ok {
+			return told
+		}
 		sha := c.params["ref"]
 		if !wholeSHA.MatchString(sha) {
 			sha = c.fake.branchSHA(c.repository(), sha)
@@ -112,16 +119,24 @@ var routes = compile([]route{
 		}
 		return jsonAnswer(http.StatusOK, commitPayload(sha))
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/check-runs", sample: checkRunsClass, answer: (*call).checkRuns},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/check-suites", answer: (*call).checkSuites},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/status", answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/check-runs", sample: checkRunsClass, dependency: dependsOn(DependencyCI), answer: (*call).checkRuns},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/check-suites", dependency: dependsOn(DependencyCI), answer: (*call).checkSuites},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/status", dependency: dependsOn(DependencyCI), answer: func(c *call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{"state": "success", "sha": c.params["sha"], "total_count": 0, "statuses": []any{}})
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/statuses", answer: emptyListAnswer},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/check-suites/{suite}", answer: func(*call) answer { return notFound() }},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/check-suites/{suite}/check-runs", answer: emptyListOf("check_runs")},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/pulls", sample: commitPullsClass, answer: emptyListAnswer},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/compare/{basehead}", sample: compareClass, answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/statuses", dependency: dependsOn(DependencyCI), answer: emptyListAnswer},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/check-suites/{suite}", dependency: dependsOn(DependencyCI), answer: func(*call) answer { return notFound() }},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/check-suites/{suite}/check-runs", dependency: dependsOn(DependencyCI), answer: emptyListOf("check_runs")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/pulls", sample: commitPullsClass, dependency: dependsOn(DependencyCommitPulls), answer: func(c *call) answer {
+		if told, ok := c.toldCommitPulls(); ok {
+			return told
+		}
+		return emptyListAnswer(c)
+	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/compare/{basehead}", sample: compareClass, dependency: comparisonDependency, answer: func(c *call) answer {
+		if told, ok := c.toldComparison(); ok {
+			return told
+		}
 		base, head, _ := strings.Cut(c.params["basehead"], "...")
 		status := c.fake.compare(c.repository(), base, head)
 		ahead, behind := 0, 0
@@ -143,12 +158,18 @@ var routes = compile([]route{
 		})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/git/ref/heads/{branch...}", answer: func(c *call) answer {
+		if told, ok := c.toldBranch(); ok {
+			return told
+		}
 		return jsonAnswer(http.StatusOK, map[string]any{
 			"ref":    "refs/heads/" + c.params["branch"],
 			"object": map[string]string{"sha": c.fake.branchSHA(c.repository(), c.params["branch"]), "type": "commit"},
 		})
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/git/commits/{sha}", answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/git/commits/{sha}", dependency: dependsOn(DependencyCommitMessages), answer: func(c *call) answer {
+		if told, ok := c.toldGitCommit(); ok {
+			return told
+		}
 		sha := c.params["sha"]
 		return jsonAnswer(http.StatusOK, map[string]any{
 			"sha": sha, "tree": map[string]string{"sha": shaOf(c.repository() + ":" + sha)}, "message": "Commit " + sha,
@@ -168,7 +189,10 @@ var routes = compile([]route{
 		})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/rules/branches/{branch...}", answer: emptyListAnswer},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}", sample: pullRequestClass, answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}", sample: pullRequestClass, dependency: dependsOn(DependencyMergeState), answer: func(c *call) answer {
+		if told, ok := c.toldPull(); ok {
+			return told
+		}
 		return c.pullRequest("")
 	}},
 	{method: "PATCH", pattern: "/repos/{owner}/{repo}/pulls/{number}", answer: func(c *call) answer {
@@ -195,7 +219,10 @@ var routes = compile([]route{
 		}
 		return jsonAnswer(http.StatusOK, map[string]any{"status": "merged", "details": map[string]any{"sha": commit, "message": ""}})
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}/commits", answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}/commits", dependency: dependsOn(DependencyCommitMessages), answer: func(c *call) answer {
+		if told, ok := c.toldPullCommits(); ok {
+			return told
+		}
 		number, err := strconv.Atoi(c.params["number"])
 		if err != nil {
 			return notFound()
@@ -245,7 +272,7 @@ var routes = compile([]route{
 		return jsonAnswer(http.StatusOK, labels)
 	}},
 	{method: "DELETE", pattern: "/repos/{owner}/{repo}/issues/{number}/labels/{name}", answer: emptyListAnswer},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/check-runs/{id}", answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/check-runs/{id}", dependency: dependsOn(DependencyCI), answer: func(c *call) answer {
 		id, err := strconv.ParseInt(c.params["id"], 10, 64)
 		if err != nil {
 			return notFound()
@@ -255,7 +282,7 @@ var routes = compile([]route{
 			"status": "completed", "conclusion": "success", "app": map[string]int{"id": appID},
 		})
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/check-runs/{id}/annotations", answer: emptyListAnswer},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/check-runs/{id}/annotations", dependency: dependsOn(DependencyCI), answer: emptyListAnswer},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/check-runs", answer: func(c *call) answer {
 		var run struct {
 			Name    string `json:"name"`
@@ -281,18 +308,18 @@ var routes = compile([]route{
 		}
 		return jsonAnswer(http.StatusOK, map[string]any{"path": path})
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", answer: (*call).workflowRuns},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs", answer: (*call).commitWorkflowRuns},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}", answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", dependency: dependsOn(DependencyCI), answer: (*call).workflowRuns},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs", dependency: dependsOn(DependencyCI), answer: (*call).commitWorkflowRuns},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}", dependency: dependsOn(DependencyCI), answer: func(c *call) answer {
 		return c.workflowRun("1")
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/jobs", answer: emptyListOf("jobs")},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}", answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/jobs", dependency: dependsOn(DependencyCI), answer: emptyListOf("jobs")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}", dependency: dependsOn(DependencyCI), answer: func(c *call) answer {
 		return c.workflowRun(c.params["attempt"])
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}/jobs", answer: emptyListOf("jobs")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}/jobs", dependency: dependsOn(DependencyCI), answer: emptyListOf("jobs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/artifacts", answer: emptyListOf("artifacts")},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/jobs/{job}", answer: (*call).workflowJob},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/jobs/{job}", dependency: dependsOn(DependencyCI), answer: (*call).workflowJob},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", answer: func(*call) answer { return notFound() }},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/force-cancel", answer: acceptedAnswer},
 })
@@ -359,12 +386,16 @@ func matchSegments(pattern, segments []string) (map[string]string, bool) {
 var wholeSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func paginate(r *http.Request, total int) (from, to int, link string) {
+	return paginateBy(r, total, 30, 100)
+}
+
+func paginateBy(r *http.Request, total, perPageDefault, perPageMax int) (from, to int, link string) {
 	query := r.URL.Query()
 	perPage, err := strconv.Atoi(query.Get("per_page"))
 	if err != nil || perPage < 1 {
-		perPage = 30
+		perPage = perPageDefault
 	}
-	perPage = min(perPage, 100)
+	perPage = min(perPage, perPageMax)
 	page, err := strconv.Atoi(query.Get("page"))
 	if err != nil || page < 1 {
 		page = 1
@@ -561,7 +592,7 @@ func (c *call) checkRuns() answer {
 	query := c.request.URL.Query()
 	ci := c.fake.headCI(c.repository(), sha)
 	runs := []any{}
-	for _, run := range ci.runs {
+	for _, run := range ci.Runs {
 		if wanted := query.Get("check_name"); wanted != "" && wanted != run.Name {
 			continue
 		}

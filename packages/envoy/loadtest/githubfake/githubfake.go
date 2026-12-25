@@ -2,8 +2,9 @@
 // server it measures, whose DISPATCH_GITHUB_API_BASE names it. It answers each REST path and each
 // GraphQL query the server sends (routes, graphQL), after the time a real read of the same
 // endpoint class took (the latency sample, github-latency.json), and counts each request
-// by endpoint class and token class, and each installation's charged calls by counter and hour.
-// The load test's judge reads those counts at CountsPath.
+// by endpoint class and token class, and by the dependency of a results answer it reads
+// (DependencyOf), and each installation's charged calls by counter and hour. The load test's judge
+// reads those counts at CountsPath.
 //
 // It answers the X-RateLimit-* headers the server's counter (githubrate.Counter) reads, with the
 // limits of production's installation, to each token that spends a budget of its own: an
@@ -31,6 +32,28 @@
 // are each made at the second the fake is read for it, in whole seconds as GitHub's createdAt
 // is, and the server journals a queue move by its kind, head and time: so two moves of one kind
 // and head read in one second are one row, as two such moves GitHub made in one second are.
+//
+// A repository the fake is told a history of (HistoryPath, History) answers from that history in
+// place of the heads, as GitHub answers: its default branch; a commit's message, parents and date
+// (GET .../commits/{ref}, a branch naming its tip, and .../git/commits/{sha}); a branch's tip; a
+// pull request's title, author, head and base, state and merge, and its commits with their
+// messages; a commit's pull requests, those whose commits hold it and the merged one whose merge
+// commit it is; and a comparison of base...head, each a commit or a branch of the history, by
+// their merge base (Ancestry), the commits head holds that base does not (ahead_by, listed oldest
+// first, 250 a page) and those base holds that head does not (behind_by), and its status,
+// identical, ahead, behind or diverged. A commit, a pull request or a side of a comparison the
+// history does not hold is answered from the heads, as in a repository without a history. A move
+// (MovesPath, Move) puts a branch at a commit of the history, and the merge it carries merges its
+// pull request there; a merge told at MergesPath merges the pull request at its planned merge
+// commit, else MergeCommitSHA, with the base's tip and the head as its parents, and moves the base
+// there; a GET of MovesPath lists each move the fake took, a merge's included (MoveRecord).
+//
+// A rule (RulesPath, Rule) counts the requests of one endpoint class to one repository whose path
+// after the repository names its names: a name is named where it is one of the path's segments
+// whole, or a run of them joined by slashes, and each side of a comparison's three dots is such a
+// segment. The first rule with a Status to match a request, while it has answered fewer than its
+// Times, answers that Status in its place, which the fake counts under the request's classes and
+// charges no installation. A GET of CIMadePath answers when every head's CI was last made.
 //
 // It shares no code with internal/githubtest, whose server lives and closes with one test.
 package githubfake
@@ -64,8 +87,9 @@ import (
 // head's check suites, check runs and workflow runs is made (created_at, started_at and
 // run_started_at) a minute before the fake's clock, in whole seconds, which it answers as
 // {"made_at": T}, and completed (completed_at and updated_at) at that clock, so no time it answers
-// is after the call, and the same on every read from then on. GitHub has none of these paths, so
-// no request of the server's reaches them, and the fake counts no request to them.
+// is after the call, and the same on every read from then on; a GET answers that T, or 2026-12-01
+// until a POST, as {"made_at": T}. GitHub has none of these paths, so no request of the server's
+// reaches them, and the fake counts no request to them.
 const (
 	CountsPath = "/_githubfake/counts"
 	MergesPath = "/_githubfake/merges"
@@ -144,17 +168,24 @@ type Fake struct {
 	types         map[string]*graphQLObject
 	headsMu       sync.RWMutex
 	heads         map[string]*repositoryHeads
+	histories     map[string]*historyModel
+	moves         []MoveRecord
 	ciMade        atomic.Int64
+	armedRules    atomic.Int64
 
-	mu        sync.Mutex
-	draws     *rand.Rand
-	tokens    map[string]*installation
-	requests  map[string]map[string]int
-	unhandled int
-	created   int64
-	users     map[string]budgets
-	tokenApps map[string]string
-	apps      map[string]int
+	mu           sync.Mutex
+	draws        *rand.Rand
+	tokens       map[string]*installation
+	requests     map[string]map[string]int
+	dependencies map[string]int
+	unhandled    int
+	created      int64
+	users        map[string]budgets
+	tokenApps    map[string]string
+	apps         map[string]int
+	rules        map[string]*armedRule
+	ruleShelves  map[string]*ruleShelf
+	ruleSeq      int
 }
 
 type budgets map[string]*budget
@@ -196,18 +227,22 @@ func New(options Options) (*Fake, error) {
 		return nil, fmt.Errorf("githubfake: latency %q is neither %q nor %q", options.Latency, LatencySample, LatencyNone)
 	}
 	fake := &Fake{
-		log:       options.Log,
-		started:   time.Now().Truncate(time.Second),
-		byOwner:   map[string]*installation{},
-		byID:      map[int64]*installation{},
-		checkRuns: sample.checkRunCounts(),
-		heads:     map[string]*repositoryHeads{},
-		draws:     rand.New(rand.NewPCG(drawSeed, drawSeed)),
-		tokens:    map[string]*installation{},
-		requests:  map[string]map[string]int{},
-		users:     map[string]budgets{},
-		tokenApps: map[string]string{},
-		apps:      map[string]int{},
+		log:          options.Log,
+		started:      time.Now().Truncate(time.Second),
+		byOwner:      map[string]*installation{},
+		byID:         map[int64]*installation{},
+		checkRuns:    sample.checkRunCounts(),
+		heads:        map[string]*repositoryHeads{},
+		histories:    map[string]*historyModel{},
+		draws:        rand.New(rand.NewPCG(drawSeed, drawSeed)),
+		tokens:       map[string]*installation{},
+		requests:     map[string]map[string]int{},
+		dependencies: map[string]int{},
+		users:        map[string]budgets{},
+		tokenApps:    map[string]string{},
+		apps:         map[string]int{},
+		rules:        map[string]*armedRule{},
+		ruleShelves:  map[string]*ruleShelf{},
 	}
 	fake.ciMade.Store(recorded.Unix())
 	fake.seedHeads(options.Heads)
@@ -255,8 +290,10 @@ func ownerOf(repository string) (string, error) {
 }
 
 // ServeHTTP answers r as GitHub would, in the shape the server reads, after the sample's time,
-// counted; or answers the counts at CountsPath, takes a merge at MergesPath, switches the limits
-// it answers at LimitsPath, or makes every head's CI anew at CIMadePath.
+// counted, or the Status of the first rule (RulesPath) that refuses it; or answers the counts at
+// CountsPath, takes a merge at MergesPath, switches the limits it answers at LimitsPath, makes
+// every head's CI anew or answers when it last did at CIMadePath, takes a history at HistoryPath,
+// takes a move or answers the moves it took at MovesPath, or arms a rule at RulesPath.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == CountsPath {
 		writeAnswer(w, jsonAnswer(http.StatusOK, f.Counts()))
@@ -273,6 +310,15 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case CIMadePath:
 		writeAnswer(w, f.makeCI(r))
 		return
+	case HistoryPath:
+		writeAnswer(w, f.takeHistory(r))
+		return
+	case MovesPath:
+		writeAnswer(w, f.takeMove(r))
+		return
+	case RulesPath:
+		writeAnswer(w, f.armRule(r))
+		return
 	}
 	matched, params, ok := match(r)
 	if !ok {
@@ -281,6 +327,12 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	token, held, spends := f.tokenOf(r)
 	app := f.appOf(r)
+	if refusal, refused := f.applyRules(matched, params, r); refused {
+		f.count(matched, params, r, token, app)
+		f.wait(r.Context(), matched.sample)
+		writeAnswer(w, refusal)
+		return
+	}
 	answer := matched.answer(&call{fake: f, request: r, params: params, installation: held, budgets: spends})
 	if answer.unhandled != "" {
 		f.refuse(w, r, answer.unhandled)
@@ -304,17 +356,23 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer.header.Set("X-RateLimit-Used", strconv.Itoa(used))
 		answer.header.Set("X-RateLimit-Resource", resource)
 	}
+	f.count(matched, params, r, token, app)
+	f.wait(r.Context(), matched.sample)
+	writeAnswer(w, answer)
+}
+
+func (f *Fake) count(matched route, params map[string]string, r *http.Request, token, app string) {
+	dependency := matched.dependencyOf(r, params)
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.requests[matched.class] == nil {
 		f.requests[matched.class] = map[string]int{}
 	}
 	f.requests[matched.class][token]++
+	f.dependencies[dependency]++
 	if app != "" {
 		f.apps[app]++
 	}
-	f.mu.Unlock()
-	f.wait(r.Context(), matched.sample)
-	writeAnswer(w, answer)
 }
 
 func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
@@ -372,8 +430,11 @@ func (f *Fake) switchLimits(r *http.Request) answer {
 }
 
 func (f *Fake) makeCI(r *http.Request) answer {
+	if r.Method == http.MethodGet {
+		return jsonAnswer(http.StatusOK, map[string]time.Time{"made_at": time.Unix(f.ciMade.Load(), 0).UTC()})
+	}
 	if r.Method != http.MethodPost {
-		return methodNotAllowed(http.MethodPost)
+		return methodNotAllowed(http.MethodGet, http.MethodPost)
 	}
 	made := time.Now().UTC().Truncate(time.Second).Add(-ciTook)
 	f.ciMade.Store(made.Unix())
@@ -458,10 +519,15 @@ func (f *Fake) wait(ctx context.Context, class string) {
 	}
 }
 
-// Counts is what the fake has counted since it started.
+// Counts is what the fake has counted since it started: each request by endpoint class and token
+// class, and by the dependency of a results answer it reads (Dependencies, each of the Dependency*
+// keys present, DependencyOf), each armed rule's counts by its ID (Rules), and each installation's
+// charged calls.
 type Counts struct {
 	Started       time.Time                     `json:"started"`
 	Requests      map[string]map[string]int     `json:"requests"`
+	Dependencies  map[string]int                `json:"dependencies"`
+	Rules         map[string]RuleCounts         `json:"rules,omitempty"`
 	Apps          map[string]int                `json:"apps,omitempty"`
 	Unhandled     int                           `json:"unhandled"`
 	Installations map[string]InstallationCounts `json:"installations"`
@@ -496,7 +562,17 @@ func (f *Fake) Counts() Counts {
 	defer f.mu.Unlock()
 	counts := Counts{
 		Started: f.started, Requests: make(map[string]map[string]int, len(f.requests)), Unhandled: f.unhandled,
+		Dependencies:  make(map[string]int, len(dependencies)),
 		Installations: make(map[string]InstallationCounts, len(f.installations)), Apps: maps.Clone(f.apps),
+	}
+	for _, dependency := range dependencies {
+		counts.Dependencies[dependency] = f.dependencies[dependency]
+	}
+	if len(f.rules) > 0 {
+		counts.Rules = make(map[string]RuleCounts, len(f.rules))
+		for id, armed := range f.rules {
+			counts.Rules[id] = armed.counts
+		}
 	}
 	for class, byToken := range f.requests {
 		counts.Requests[class] = make(map[string]int, len(byToken))

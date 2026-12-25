@@ -59,6 +59,7 @@ go_test(
         "//packages/envoy/loadtest:cluster/cilane.sh",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:cluster/prewindow.sh",  # keep
+        "//packages/envoy/loadtest:cluster/results_history.sh",  # keep
         "//packages/envoy/loadtest:cluster/standins.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
         "@dispatch_migrations_base//:base",  # keep

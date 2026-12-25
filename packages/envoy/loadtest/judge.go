@@ -86,6 +86,7 @@ type judgeInput struct {
 	AttributionPasses     *attributionPassesRecord
 	BusStream             *busStreamReading
 	CILane                *ciLaneRecord
+	ResultsHistory        *resultsHistoryInput
 	NamedChanges          []heldChange
 }
 
@@ -149,6 +150,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	}
 
 	measures = append(measures, unmeasuredWhere(resultsMeasures(in), in.shortOf(keepResults))...)
+	measures = append(measures, resultsHistoryMeasures(in)...)
 	if in.GitHubFake != nil {
 		measures = append(measures, githubBudgetMeasures(in.GitHubFake, in.Measured)...)
 	}
@@ -610,6 +612,7 @@ type judgeInputJSON struct {
 	AttributionPasses     *attributionPassesRecord `json:"attribution_passes,omitempty"`
 	BusStream             *busStreamReading        `json:"bus_stream,omitempty"`
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
+	ResultsHistory        *resultsHistoryInput     `json:"results_history,omitempty"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -663,6 +666,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		AttributionPasses:     j.AttributionPasses,
 		BusStream:             j.BusStream,
 		CILane:                j.CILane,
+		ResultsHistory:        j.ResultsHistory,
 		FixturePreparation:    j.FixturePreparation,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
