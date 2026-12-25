@@ -45,7 +45,7 @@ const verdictSpare = 5 * time.Second
 
 func judgingContext(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 24*time.Hour, verdictSpare))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	t.Cleanup(cancel)
 	return ctx
 }
