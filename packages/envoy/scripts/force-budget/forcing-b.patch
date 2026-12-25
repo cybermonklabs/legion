@@ -1,0 +1,293 @@
+diff --git a/packages/envoy/internal/lastseqfault/force_apply.go b/packages/envoy/internal/lastseqfault/force_apply.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..723cdb0da388f1fefb2988c645b16d5b12f4b02a
+--- /dev/null
++++ b/packages/envoy/internal/lastseqfault/force_apply.go
+@@ -0,0 +1,236 @@
++//go:build odatrace
++
++package lastseqfault
++
++import (
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	natsserver "github.com/nats-io/nats-server/v2/server"
++
++	"github.com/sjawhar/envoy/internal/testnats"
++)
++
++// ForceApplyHoldEnv, set to 1, forces the head's check (b), scratch-only, in the one trial it names:
++// row A4's before-landing case (the role claim) under the transient fault, with Envoy's code.
++//
++// Two holds on the stream leader (member 0), armed just before the release. The released write's
++// apply (stream.apply, just before processJetStreamMsg, which sends the acknowledgement only on the
++// leader) is held, so no acknowledgement reaches the writer and its send gives up; its check ran
++// before the proposal. The claim then reads its record back from the leader on its cleanup
++// context (store.Registry.SetRoleWithPrevious), a $JS.API.STREAM.MSG.GET that the leader's API
++// worker takes (api.worker), which is held too: its arrival is the event that the send gave up.
++// Once it is held, the apply is let go, and once member 0's own store holds the write, the read is
++// let go. It reads the claim the write stored, so the claim answers success after its send gave up.
++const ForceApplyHoldEnv = "LASTSEQFAULT_FORCE_APPLY_HOLD"
++
++type applyForcing struct {
++	t         *testing.T
++	rig       *Rig
++	c         Case
++	answered  chan struct{}
++	answer    sync.Once
++	readSeen  chan struct{}
++	readOnce  sync.Once
++	letGo     chan struct{}
++	apply     *testnats.Hold
++	read      *testnats.Hold
++	stamp     *testnats.Hold
++	storedWas uint64
++
++	mu           sync.Mutex
++	start        time.Time
++	sendDeadline time.Time
++	deadline     time.Time
++	released     time.Time
++	checkAt      time.Time
++	appliedAt    time.Time
++	readAt       time.Time
++	storedAt     time.Time
++	answeredAt   time.Time
++	letGoAt      time.Time
++	letGoReason  string
++	mark         int
++}
++
++func forceApplyHold(t *testing.T, rig *Rig, c Case, run Trial) *applyForcing {
++	t.Helper()
++	switch value := os.Getenv(ForceApplyHoldEnv); value {
++	case "":
++		return nil
++	case "1":
++	default:
++		t.Fatalf("forcing: %s=%q: set it to 1 or leave it unset", ForceApplyHoldEnv, value)
++	}
++	if c.Row != "A4" || c.Shape != BeforeLanding || run != (Trial{Fault: Transient, Variant: Envoy}) {
++		return nil
++	}
++	f := &applyForcing{t: t, rig: rig, c: c, answered: make(chan struct{}), readSeen: make(chan struct{}), letGo: make(chan struct{})}
++	t.Cleanup(f.report)
++	return f
++}
++
++func (f *applyForcing) secondStarted(start, deadline, sendDeadline time.Time) {
++	if f == nil {
++		return
++	}
++	f.mu.Lock()
++	f.start, f.deadline, f.sendDeadline = start, deadline, sendDeadline
++	f.mu.Unlock()
++}
++
++func (f *applyForcing) secondAnswered() {
++	if f == nil {
++		return
++	}
++	f.answer.Do(func() {
++		f.mu.Lock()
++		f.answeredAt = time.Now()
++		f.mu.Unlock()
++		close(f.answered)
++	})
++}
++
++func (f *applyForcing) leaderStored() (uint64, bool) {
++	srv := f.rig.Cluster.Servers[leaderMember].NATSServer()
++	if srv == nil {
++		return 0, false
++	}
++	info, err := srv.Jsz(&natsserver.JSzOptions{Account: f.c.Account, Streams: true})
++	if err != nil {
++		return 0, false
++	}
++	for _, detail := range info.AccountDetails {
++		for _, held := range detail.Streams {
++			if held.Name == f.c.Stream {
++				return held.State.LastSeq, true
++			}
++		}
++	}
++	return 0, false
++}
++
++func (f *applyForcing) beforeRelease(t *testing.T) {
++	if f == nil {
++		return
++	}
++	t.Helper()
++	f.mu.Lock()
++	deadline := f.deadline
++	f.mu.Unlock()
++	if deadline.IsZero() {
++		t.Fatalf("forcing: the trial came to its release with no second writer started")
++	}
++	stored, ok := f.leaderStored()
++	if !ok {
++		t.Fatalf("forcing: member 0's own state of %s could not be read", f.c.Stream)
++	}
++	f.storedWas = stored
++	f.mark = f.rig.Hooks.Mark()
++	leader := testnats.OnServer(f.rig.Cluster.Servers[leaderMember])
++	f.stamp = f.rig.Hooks.Hold(testnats.LastSeqCheck, testnats.After(f.mark), testnats.Subject(f.c.Subject), testnats.Stream(f.c.Stream), leader)
++	testnats.SetOnReached(f.stamp, func() {
++		f.mu.Lock()
++		f.checkAt = time.Now()
++		f.mu.Unlock()
++	})
++	f.stamp.Release()
++	f.apply = f.rig.Hooks.Hold(testnats.StreamApply, testnats.After(f.mark), testnats.Subject(f.c.Subject), testnats.Stream(f.c.Stream), leader)
++	testnats.SetOnReached(f.apply, func() {
++		f.mu.Lock()
++		f.appliedAt = time.Now()
++		f.mu.Unlock()
++	})
++	f.read = f.rig.Hooks.Hold(testnats.APIWorker, testnats.After(f.mark), testnats.Subject(natsserver.JSApiMsgGetT[:len(natsserver.JSApiMsgGetT)-2]+f.c.Stream), leader)
++	testnats.SetOnReached(f.read, func() {
++		f.mu.Lock()
++		f.readAt = time.Now()
++		f.mu.Unlock()
++		f.readOnce.Do(func() { close(f.readSeen) })
++	})
++	f.mu.Lock()
++	f.released = time.Now()
++	f.mu.Unlock()
++	go f.letThrough(deadline)
++}
++
++func (f *applyForcing) letThrough(deadline time.Time) {
++	defer close(f.letGo)
++	reason := "the writer's cleanup read reached member 0's API worker"
++	select {
++	case <-f.readSeen:
++	case <-f.answered:
++		reason = "the writer answered before its cleanup read reached member 0"
++	case <-time.After(time.Until(deadline.Add(5 * time.Second))):
++		reason = "neither the cleanup read nor the answer came 5 s after the writer's deadline"
++	}
++	f.apply.Release()
++	wait := time.Now().Add(5 * time.Second)
++	for time.Now().Before(wait) {
++		if stored, ok := f.leaderStored(); ok && stored > f.storedWas {
++			f.mu.Lock()
++			f.storedAt = time.Now()
++			f.mu.Unlock()
++			break
++		}
++		time.Sleep(time.Millisecond)
++	}
++	f.read.Release()
++	f.mu.Lock()
++	f.letGoAt, f.letGoReason = time.Now(), reason
++	f.mu.Unlock()
++}
++
++func (f *applyForcing) report() {
++	t := f.t
++	f.mu.Lock()
++	released, deadline := f.released, f.deadline
++	f.mu.Unlock()
++	if released.IsZero() {
++		t.Logf("forcing: the trial ended before the release")
++		return
++	}
++	select {
++	case <-f.letGo:
++	case <-time.After(time.Until(deadline.Add(10 * time.Second))):
++	}
++	f.mu.Lock()
++	start, sendDeadline, checkAt, appliedAt, readAt, storedAt, answeredAt, letGoAt, reason := f.start, f.sendDeadline, f.checkAt, f.appliedAt, f.readAt, f.storedAt, f.answeredAt, f.letGoAt, f.letGoReason
++	f.mu.Unlock()
++	for _, hold := range []struct {
++		hold *testnats.Hold
++		seen time.Time
++	}{{f.stamp, checkAt}, {f.apply, appliedAt}, {f.read, readAt}} {
++		if hold.seen.IsZero() {
++			hold.hold.Disarm()
++		}
++	}
++	at := func(when time.Time) string {
++		if when.IsZero() {
++			return "never"
++		}
++		return "+" + when.Sub(start).Round(time.Millisecond).String()
++	}
++	t.Logf("forcing: apply hold: the second writer's send deadline %s and deadline %s after its start; released at %s, %s before the send deadline",
++		at(sendDeadline), at(deadline), at(released), sendDeadline.Sub(released).Round(time.Millisecond))
++	t.Logf("forcing: apply hold: member 0 checked the released write at %s and held its apply at %s; the cleanup read reached member 0's API worker at %s; member 0 stored the write at %s; the read was let go at %s because %s; the writer answered at %s",
++		at(checkAt), at(appliedAt), at(readAt), at(storedAt), at(letGoAt), reason, at(answeredAt))
++	leader := testnats.OnServer(f.rig.Cluster.Servers[leaderMember])
++	for _, held := range []struct {
++		what  string
++		point testnats.Point
++		match []testnats.Match
++	}{
++		{"applies of the subject", testnats.StreamApply, []testnats.Match{testnats.Subject(f.c.Subject), testnats.Stream(f.c.Stream)}},
++		{"API worker reads of the stream", testnats.APIWorker, []testnats.Match{testnats.Subject(natsserver.JSApiMsgGetT[:len(natsserver.JSApiMsgGetT)-2] + f.c.Stream)}},
++	} {
++		events := f.rig.Hooks.Events(held.point, append([]testnats.Match{testnats.After(f.mark), leader}, held.match...)...)
++		first := "none"
++		if len(events) > 0 {
++			first = events[0].String()
++		}
++		t.Logf("forcing: apply hold: member 0's %s after the release: %d, the held one %s", held.what, len(events), first)
++	}
++}
+diff --git a/packages/envoy/internal/lastseqfault/lastseqfault.go b/packages/envoy/internal/lastseqfault/lastseqfault.go
+index 3c6a608936c2d705b76a73af56dca875b7ba0fbd..d6673203724cefcc73525586aa8bdd26f4bb0342 100644
+--- a/packages/envoy/internal/lastseqfault/lastseqfault.go
++++ b/packages/envoy/internal/lastseqfault/lastseqfault.go
+@@ -134,8 +134,9 @@ type Rig struct {
+ 	Cluster *testnats.Cluster
+ 	Hooks   *testnats.Hooks
+ 
+-	mu     sync.Mutex
+-	broken []string
++	mu         sync.Mutex
++	broken     []string
++	applyForce *applyForcing
+ }
+ 
+ // The members a run uses: the stream's leader, and the member each contender connects to, so the
+@@ -172,6 +173,7 @@ func start(t *testing.T) *Rig {
+ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 	t.Helper()
+ 	rig := start(t)
++	rig.applyForce = forceApplyHold(t, rig, c, run)
+ 	c.Provision(t, rig)
+ 	rig.Cluster.MoveAgreedStreamLeader(t, c.Stream, leaderMember)
+ 	a, b := c.Contenders(t, rig, run)
+@@ -194,12 +196,18 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 				who.sendDeadline = inner
+ 			}
+ 		}
++		if who == second {
++			rig.applyForce.secondStarted(who.start, who.deadline, who.sendDeadline)
++		}
+ 		return wctx, cancel
+ 	}
+ 	finish := func(who *entrant, wctx context.Context) {
+ 		who.answer = who.Write(wctx)
+ 		who.answeredAt = time.Now()
+ 		who.answered = true
++		if who == second {
++			rig.applyForce.secondAnswered()
++		}
+ 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
+ 			who.planted = true
+ 		}
+@@ -235,6 +243,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 					testnats.OnServer(rig.Cluster.Servers[leaderMember]))
+ 			}
+ 		}
++		rig.applyForce.beforeRelease(t)
+ 	}
+ 
+ 	// Except at the BeforeReads placement, which only an AfterLanding case runs (trialSets), the
