@@ -299,7 +299,8 @@ export async function readFleetTranscripts(
     for (const row of rows) {
       if (!keep.has(sessionKey(row)) && !sessions.has(sessionKey(row))) continue;
       const { host, id, title, parentId, startedAt, endedAt, batch } = row;
-      admit({ host, id, title, parentId, startedAt, endedAt, batch });
+      // The member read's batch counts resets, so prepared prices match it even for a live session.
+      admit({ host, id, title, parentId, startedAt, endedAt, batch }).batch = batch;
       if (row.changed) {
         changed.push({ host, id, batch });
         if (row.inWindow) priceable.push({ host, id });
