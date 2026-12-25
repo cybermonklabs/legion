@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-func TestReturningToBusyAgentOpensBoundedStartObligation(t *testing.T) {
+func TestReturningToBusyAgentOpensAStartObligation(t *testing.T) {
 	const owner = "LEG-1/architect"
 	const implementer = "LEG-7/implementer"
 	line := []workflow.LineStep{
@@ -57,10 +57,10 @@ func TestReturningToBusyAgentOpensBoundedStartObligation(t *testing.T) {
 		t.Fatalf("effects = %+v, want await_agent for the returned task a and implementer", effects)
 	}
 	if len(opens) != 1 {
-		t.Fatalf("start opens = %d, want one bounded obligation for task a's returned start; effects = %+v", len(opens), effects)
+		t.Fatalf("start opens = %d, want one obligation for task a's returned start; effects = %+v", len(opens), effects)
 	}
 	open := opens[0]
-	if !strings.HasPrefix(open.Subject, "LEG-7/a/2/") || open.Owner != owner || (open.WorkLimit == "" && open.Until == 0) {
-		t.Fatalf("start open = %+v, want task a at implementation, owner %q, and a nonzero bound", open, owner)
+	if !strings.HasPrefix(open.Subject, "LEG-7/a/2/") || open.Owner != owner || open.Until != 0 {
+		t.Fatalf("start open = %+v, want task a at implementation, owner %q, and no deadline", open, owner)
 	}
 }
