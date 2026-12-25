@@ -37,6 +37,9 @@ export interface WriterHost {
 
 interface WatchedRow {
   turnId?: string
+  /** Claude Code builds a turn's first request as the turn starts, so a row stored after that and
+   *  before the request is read by the turn's next request, or by the pointer at the turn's end. */
+  afterStart?: true
   readonly at: number
   readonly message: ModUnreadMessage
 }
@@ -98,6 +101,7 @@ export interface MessageWriter {
 export function createMessageWriter(options: MessageWriterOptions): MessageWriter {
   const { send, sleep } = options
   let turn: string | undefined
+  let requested = false
   let prompting = false
   let promptEpoch = 0
   const watched = new Map<string, WatchedRow>()
@@ -160,6 +164,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const [uuid, row] = entry
       if (!leaves(uuid, row)) continue
       delete row.turnId
+      delete row.afterStart
       unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
@@ -274,6 +279,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message: args.message,
       at: Date.now(),
       ...(turn === undefined ? {} : { turnId: turn }),
+      ...(turn !== undefined && !requested ? { afterStart: true as const } : {}),
     })
     if (turn === undefined && !prompting && !stoppedCard) {
       pointAtUnread((uuid) => uuid === answer.uuid)
@@ -384,6 +390,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     writeOnce,
     turnStarted: (turnId: string): void => {
       turn = turnId
+      requested = false
       prompting = false
       promptEpoch += 1
       for (const row of watched.values()) row.turnId ??= turnId
@@ -392,8 +399,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     pointAtTurnEnd: (turnId) => pointAtUnread((_, row) => row.turnId === turnId),
     stepRequested: (): void => {
       for (const [uuid, row] of watched) {
-        if (row.turnId === turn || row.turnId === undefined) watched.delete(uuid)
+        if (row.afterStart && row.turnId === turn) delete row.afterStart
+        else if (row.turnId === turn || row.turnId === undefined) watched.delete(uuid)
       }
+      requested = true
     },
     claimRow,
     turn: () => turn,

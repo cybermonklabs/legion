@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A post that a Claude Code session stores after a turn starts but before the turn's first
+  request is built is no longer counted as read by that request: the turn's next request reads
+  it, or the pointer at the turn's end does, so the session answers it instead of dropping it.
+time: 2026-12-25T08:30:00Z
+custom:
+  Issue: INFRA-9373
