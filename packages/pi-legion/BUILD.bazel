@@ -181,7 +181,6 @@ _SCENARIO_CONTRACTS = [
     "scripts/skill-scenarios/record-values.ts",
     "scripts/skill-scenarios/scored-runs-contracts.ts",
     "scripts/skill-scenarios/scored-scenarios.ts",
-    "scripts/skill-scenarios/test-limit.ts",
 ]
 
 _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO_CONTRACTS + [
@@ -195,6 +194,7 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO
     "scripts/skill-scenarios/production-dispatch.ts",
     "scripts/skill-scenarios/served-checkout.ts",
     "scripts/skill-scenarios/served-parsers.ts",
+    "scripts/skill-scenarios/test-limit.ts",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
@@ -434,6 +434,7 @@ filegroup(
     srcs = _SCENARIO_CONTRACTS + [
         ".env.test",
         "bunfig.toml",
+        "scripts/skill-scenarios/test-limit.ts",
         "scripts/skill-scenarios/testdata/owner-cases.json",
         "test-timeout-preload.ts",
         "test/omp-logs.ts",
