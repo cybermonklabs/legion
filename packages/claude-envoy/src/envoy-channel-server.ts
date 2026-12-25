@@ -286,7 +286,6 @@ interface ChannelNotificationOf<Take, Block> {
   readonly carried?: string
 }
 
-/** The channel's notification, with Dispatch's take record and the mod's content blocks. */
 export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
 
 export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
@@ -315,7 +314,6 @@ interface ChannelNotifierOf<Notification> {
   card?(notification: Notification): Promise<ChannelNotificationOutcome | undefined>
 }
 
-/** The notifier of the channel's notifications, as Dispatch fills them in. */
 export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
 
 export type RoleRegainReason = "reclaimed" | "reregistered"
@@ -415,7 +413,7 @@ interface ChannelTurnStop {
   ) => () => void
 }
 
-interface ChannelTurnStopParts<Host, Mod> {
+interface ChannelTurnStopParts<Host extends object, Mod> {
   readonly terminalMod: (context: {
     readonly options: { readonly claudeStop?: Host }
   }) => Mod | undefined
@@ -452,7 +450,6 @@ interface ChannelSessionOf<Event> {
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
 }
 
-/** The shared channel session, observing the mod's live-view events. */
 export type ChannelSession = ChannelSessionOf<ModEvent>
 
 interface ChannelSessionOptionsOf<Notification, Router, Title> {
@@ -1531,7 +1528,6 @@ interface ClaudeStopOption {
   readonly claudeStop?: ClaudeStopHost
 }
 
-/** The options a Claude Code session passes: the shared options, and the host of its turn stop. */
 export type ChannelSessionOptions = DispatchSessionOptions & ClaudeStopOption
 
 interface TerminalModContext {
@@ -1605,7 +1601,6 @@ function startTurnStop(context: TurnStopContext) {
   return { turnStopLifetime, turnStop }
 }
 
-/** Claude Code's turn stop, as the parts that `runEnvoyChannelServer` passes into `startChannelSession`. */
 export const claudeTurnStopParts: ChannelTurnStopParts<ClaudeStopHost, ModStopSession> = {
   terminalMod: terminalModOf,
   stopInput: personStopInput,
@@ -1623,7 +1618,7 @@ function handoffFileOf(context: HandoffFileContext): string | undefined {
     : sessionHandoffFile(options.stateDirectory, options.handoffPid)
 }
 
-function installChannelSetup<Host, Mod>(
+function installChannelSetup<Host extends object, Mod>(
   options: DispatchSessionOptions & { readonly claudeStop?: Host },
   later: ChannelSessionLater,
   turnStopParts: ChannelTurnStopParts<Host, Mod> | undefined,
@@ -2717,7 +2712,12 @@ function* dispatchIdles(context: DispatchIdleContext): Generator<Promise<void>> 
   yield landing.idle()
 }
 
-export async function startChannelSession<Host = never, Mod = never>(
+export async function startChannelSession(options: DispatchSessionOptions): Promise<ChannelSession>
+export async function startChannelSession<Host extends object, Mod>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  turnStopParts: ChannelTurnStopParts<Host, Mod>,
+): Promise<ChannelSession>
+export async function startChannelSession<Host extends object = never, Mod = never>(
   options: DispatchSessionOptions & { readonly claudeStop?: Host },
   turnStopParts?: ChannelTurnStopParts<Host, Mod>,
 ): Promise<ChannelSession> {
