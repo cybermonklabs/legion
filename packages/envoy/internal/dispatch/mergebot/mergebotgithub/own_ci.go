@@ -35,9 +35,12 @@ const (
 	ownCIStreamLineMost = 64 << 20
 )
 
+const ownCIKeptMost = 4096
+
 type ownCIKept struct {
 	mu    sync.Mutex
 	facts map[ownCIKey]mergebot.OwnCI
+	order []ownCIKey
 }
 
 type ownCIKey struct {
@@ -65,6 +68,13 @@ func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
 	defer k.mu.Unlock()
 	if k.facts == nil {
 		k.facts = map[ownCIKey]mergebot.OwnCI{}
+	}
+	if _, held := k.facts[key]; !held {
+		k.order = append(k.order, key)
+		if len(k.order) > ownCIKeptMost {
+			delete(k.facts, k.order[0])
+			k.order = slices.Delete(k.order, 0, 1)
+		}
 	}
 	k.facts[key] = fact
 }
@@ -369,8 +379,7 @@ type ownCIStream struct {
 
 type ownCIBazelEvent struct {
 	ID struct {
-		TargetConfigured *struct{} `json:"targetConfigured"`
-		TargetCompleted  *struct {
+		TargetCompleted *struct {
 			Aspect string `json:"aspect"`
 		} `json:"targetCompleted"`
 	} `json:"id"`
@@ -389,7 +398,12 @@ type ownCIBazelEvent struct {
 	Completed *struct {
 		Success bool `json:"success"`
 	} `json:"completed"`
-	Aborted    *json.RawMessage `json:"aborted"`
+	Aborted *struct {
+		Reason string `json:"reason"`
+	} `json:"aborted"`
+	Action *struct {
+		Success bool `json:"success"`
+	} `json:"action"`
 	TestResult *struct {
 		Status string `json:"status"`
 	} `json:"testResult"`
@@ -435,9 +449,9 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 				}
 			}
 		}
-		target := event.ID.TargetConfigured != nil || event.ID.TargetCompleted != nil && event.ID.TargetCompleted.Aspect == ""
 		switch {
-		case target && event.Aborted != nil,
+		case event.Aborted != nil && event.Aborted.Reason != "SKIPPED",
+			event.Action != nil && !event.Action.Success,
 			event.ID.TargetCompleted != nil && event.ID.TargetCompleted.Aspect == "" && event.Completed != nil && !event.Completed.Success,
 			event.TestResult != nil && slices.Contains(failedTestStatus, event.TestResult.Status),
 			event.TestSummary != nil && slices.Contains(failedTestStatus, event.TestSummary.OverallStatus):

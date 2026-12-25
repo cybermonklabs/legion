@@ -215,6 +215,8 @@ func withLines(stream []byte, lines ...string) []byte {
 	return stream
 }
 
+const ownCIBuildSucceeded = `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}`
+
 const cutLine = `{"id":{"progress":{"opaqueCount":99999}},"progress":{"stderr":"[2,800 / 9,144] Compiling`
 
 func ownCITestStream(lines ...string) []byte {
@@ -567,6 +569,51 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 					t.Fatalf("Ready answered %+v for #7011; want ready", r)
 				}
 			}},
+		{name: "failed_action", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),
+				`{"id":{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/packages/envoy/x/x.a","label":"//packages/envoy/x:x","configuration":{"id":"k8"}}},"action":{"success":false,"label":"//packages/envoy/x:x","exitCode":1,"type":"GoCompilePkg"}}`)})
+		}},
+		{name: "aborted_pattern", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),
+				`{"id":{"pattern":{"pattern":["//packages/envoy/gone/..."]}},"aborted":{"reason":"LOADING_FAILURE","description":"no such package"}}`)})
+		}},
+		{name: "annotation_not_failure", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.annotations[ownCICheckRun] = []any{map[string]any{"annotation_level": "warning", "message": ownCITimeoutNote}}
+		}},
+		{name: "base_not_merge_base", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.mergeBases[ownCIBase+"..."+ownCIHead] = ownCILowerBase
+		}},
+		{name: "last_stream_finished", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),
+				`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}`)})
+		}},
+		{name: "base_kind_merged_range", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte("pull-request"), []byte("merged-range"))})
+		}},
+		{name: "failed_test_result", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+				"bep.json": ownCITestStream(`{"id":{"testResult":{"label":"//packages/envoy/x:x_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":"FAILED"}}`)})
+		}},
+		{name: "failed_test_summary", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+				"bep.json": ownCITestStream(`{"id":{"testSummary":{"label":"//packages/envoy/x:x_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"FAILED"}}`)})
+		}},
+		{name: "build_stream_finished_without_success", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCITestStream(),
+				"build.json": withLines(ownCIBuildStream(t), `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`)})
+		}},
+		{name: "build_stream_unfinished", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": ownCIBuildStream(t), "bep.json": ownCITestStream()})
+		}},
+		{name: "two_artifacts", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			second := maps.Clone(w.artifacts[ownCIRun][0])
+			second["id"] = ownCIArtifact + 1
+			w.artifacts[ownCIRun] = append(w.artifacts[ownCIRun], second)
+			w.zips[ownCIArtifact+1] = w.zips[ownCIArtifact]
+		}},
 		{name: "ci_check_names_ci", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			pr:      func(p *mergewindow.PullRequest) { p.Rank.HasIssue, p.Rank.IssueKey = true, "INFRA-7964" },
 			results: mergebot.IssueResults{Read: true, Failing: []string{"c-ci-reaches"}}},
