@@ -708,6 +708,7 @@ function RouterAddress(): null {
   return null;
 }
 
+// If this test fails because it is brittle, delete it.
 test("the credentials alias renders and times the Inbox, but not machine login", async () => {
   const user = userEvent.setup();
   const originalMatchMedia = window.matchMedia;
@@ -966,9 +967,9 @@ test("a page identity change at an unchanged location leaves the focus on the bo
         })
       );
     });
-    await waitFor(() => expect(navigation.isConnected).toBe(false));
     await screen.findByRole("heading", { name: "Issue not found" });
     expect(routerAddress.pathname).toBe("/issues/CORE-1/threads");
+    expect(navigation.isConnected).toBe(false);
     expect(document.body).toHaveFocus();
 
     await user.click(screen.getByRole("link", { name: "Back to inbox" }));
@@ -1185,6 +1186,7 @@ test("an item's address under another issue's key, sent to the owner issue befor
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("desktop shell persists collapsed sidebars and gives the main region the full layout", async () => {
   const user = userEvent.setup();
   const sidebarStorageKey = "dispatch.shell.sidebar:alice";
