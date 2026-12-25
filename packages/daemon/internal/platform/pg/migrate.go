@@ -158,16 +158,16 @@ func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, e
 // statement at read committed reads afresh, so under the migration lock it sees a schema_version
 // that another process committed while this one waited; to_regclass can answer from this backend's
 // catalog cache, which waiting on an advisory lock does not refresh.
-func SchemaVersionExists(ctx context.Context, q interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}) (bool, error) {
+func SchemaVersionExists(ctx context.Context, q rowQuerier) (bool, error) {
 	_, exists, err := schemaVersionSchema(ctx, q)
 	return exists, err
 }
 
-func schemaVersionSchema(ctx context.Context, q interface {
+type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}) (string, bool, error) {
+}
+
+func schemaVersionSchema(ctx context.Context, q rowQuerier) (string, bool, error) {
 	var schema string
 	err := q.QueryRow(ctx, `select schemaname::text from pg_catalog.pg_tables
 		where tablename = 'schema_version' and schemaname = any (current_schemas(true))

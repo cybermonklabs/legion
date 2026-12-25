@@ -308,9 +308,7 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 }
 
 // RecordBaseline records, in q, the files baseline covers, each earlier baseline of migrations and
-// baseline itself, and answers their versions in that order. It refuses an insert that writes fewer
-// rows than it names, which a trigger or rule on the table can cause, so a caller reports no version
-// it did not record. On an error it answers no versions: the caller's transaction rolls back.
+// baseline itself, and answers their versions in that order.
 func RecordBaseline(ctx context.Context, q versionTable, table string, migrations []Migration, baseline Migration) ([]int, error) {
 	if baseline.Baseline == nil {
 		return nil, fmt.Errorf("migration %s is no baseline", baseline.Name)

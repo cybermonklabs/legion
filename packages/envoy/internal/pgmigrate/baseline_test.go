@@ -457,14 +457,14 @@ func TestALedgerInsertThatRecordsNoRowIsRefused(t *testing.T) {
 	const table = "schema_migrations"
 	for _, statement := range []string{
 		"create table " + table + " (version bigint primary key, applied_at timestamptz not null default now(), " + IdentityColumns + ")",
-		`create function suppress_versions_two_and_four() returns trigger language plpgsql as $$
+		`create function suppress_version_two() returns trigger language plpgsql as $$
 		begin
-			if new.version in (2, 4) then
+			if new.version = 2 then
 				return null;
 			end if;
 			return new;
 		end $$`,
-		"create trigger suppress_versions_two_and_four before insert on " + table + " for each row execute function suppress_versions_two_and_four()",
+		"create trigger suppress_version_two before insert on " + table + " for each row execute function suppress_version_two()",
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatal(err)

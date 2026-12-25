@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -144,12 +143,7 @@ var sessionSettings = map[string]string{"jit": "off", "default_transaction_isola
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
-		for key := range config.RuntimeParams {
-			if strings.EqualFold(key, name) {
-				delete(config.RuntimeParams, key)
-			}
-		}
-		config.RuntimeParams[name] = value
+		pgdsn.SetRuntimeParam(config.RuntimeParams, name, value)
 	}
 }
 
@@ -760,9 +754,8 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
 	}
 	var fixes []pgmigrate.Fix
-	var records bool
+	var ran bool
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		records = false
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
@@ -774,7 +767,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if applied {
 			return nil
 		}
-		records = true
+		ran = true
 		if migration.Baseline != nil {
 			missing, err := pgmigrate.UnrecordedCovers(ctx, tx, versionTable, migration)
 			if err != nil {
@@ -802,7 +795,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		return false, err
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
-	return records, nil
+	return ran, nil
 }
 
 type executeError struct{ err error }
