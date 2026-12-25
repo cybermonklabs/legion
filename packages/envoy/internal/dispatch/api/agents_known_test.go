@@ -219,6 +219,32 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	}
 }
 
+func TestKnownSessionWithoutCredentialScopeIsVisibleOnlyToItself(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	seedExec(t, rig.database, "a private project exists", `insert into projects (key, name, default_assignee, owner, visibility)
+		values ('PRIV', 'Private', 'alice', 'alice', 'private')`)
+	seedExec(t, rig.database, "the sessions' projects filled", `insert into session_projects_filled default values`)
+	seedExec(t, rig.database, "a fresh registration with no credential scope", `
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'title', 'unscoped registration')), now(), now()+interval '1 hour')`,
+		brokerTestSession)
+	route := knownSessionsPath(brokerTestSession)
+	caller := newBrokerCaller(t)
+	const token = "own-registry-scope"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	own := rig.serve(caller.presenting(t, http.MethodGet, route, token, nil))
+	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), "unscoped registration") {
+		t.Fatalf("own session: %d %s", own.Code, own.Body.String())
+	}
+	barred := httptest.NewRequest(http.MethodGet, route, nil)
+	barred.Header.Set("X-Dispatch-User", "alice")
+	other := rig.serve(barred)
+	if other.Code != http.StatusOK || strings.Contains(other.Body.String(), brokerTestSession) {
+		t.Fatalf("another viewer saw the unscoped registration: %d %s", other.Code, other.Body.String())
+	}
+}
+
 // id is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: a
 // value that is no session id, one byte longer than any reference in text names, no id at all,
 // and one more than the bound. Each bound itself is admitted, and so is the whole API's session

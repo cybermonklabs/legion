@@ -421,6 +421,7 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 	served := stateRosterServer(t, []map[string]any{
 		{"session_id": "ses-live", "state": "live", "last_seen": 1700000000000, "roles": []string{"legion-merger"}},
 		{"session_id": "ses-stalled", "state": "unresponsive", "last_seen": 1699999000000, "roles": []string{"legion-planner"}},
+		{"session_id": "ses-suspended", "state": "suspended", "roles": []string{"legion-reviewer"}},
 	})
 	roster := listedRoster(t, served)
 	if !roster.answered {
@@ -433,6 +434,8 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 	}{
 		{route: "session:ses-stalled", status: "holder_unresponsive", holder: "ses-stalled"},
 		{route: "role:legion-planner", status: "holder_unresponsive", holder: "ses-stalled"},
+		{route: "session:ses-suspended", status: "holder_unresponsive", holder: "ses-suspended"},
+		{route: "role:legion-reviewer", status: "holder_unresponsive", holder: "ses-suspended"},
 		{route: "session:ses-live", status: "live", holder: "ses-live"},
 		{route: "role:legion-merger", status: "live", holder: "ses-live"},
 		{route: "session:ses-ended", status: "no_holder", holder: "null"},
@@ -531,7 +534,7 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 		 "last_seen":1700000000000,"state":"unresponsive"}
 	]`)
 	cache := &rosterCache{}
-	roster, err := cache.remember(time.UnixMilli(lastSeen), true, "", "", stored)
+	roster, err := cache.remember(time.UnixMilli(lastSeen), true, "", "", envoy.MarksNotAsked, stored)
 	if err != nil {
 		t.Fatalf("read the stored answer: %v", err)
 	}

@@ -17,6 +17,7 @@ import {
   agentsQuery,
   chunkValues,
   EMPTY_AGENTS,
+  listedAgentState,
   namesValues,
   type RegistryNames,
   ROLE,
@@ -480,7 +481,7 @@ function listSettled(
 
 function rowState(row: AgentRow | undefined): AgentState {
   if (row === undefined) return "not-running";
-  return row.state === "unresponsive" ? "unresponsive" : "running";
+  return listedAgentState(row.state);
 }
 
 function listRegistry(agents: readonly Agent[] | undefined, settled: Settled): AgentRegistry {

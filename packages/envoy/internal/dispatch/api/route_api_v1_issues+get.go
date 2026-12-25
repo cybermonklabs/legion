@@ -46,8 +46,10 @@ var _ = declareRoute(routeDecl{
 		"seconds to answer. A failed fetch serves unknown for %d seconds before another fetch, unless the "+
 		"caller requests a filter that needs a listener answer. The status is live when a live session "+
 		"receives the route. route_holder names the session for live or holder_unresponsive. route_status is "+
-		"holder_unresponsive when the session that receives the route missed its heartbeats. It is no_holder "+
-		"when the route has no listed holder. It is unknown if the listener gave no list, and null if the "+
+		"holder_unresponsive when the session that receives the route missed its heartbeats or is suspended. "+
+		"It is no_holder when the route has no listed holder and the list leaves out no standing mark "+
+		"it was asked for. It is unknown if the listener gave no list, if the list may leave out a suspended "+
+		"holder, or if the caller may not see the holder's current state, and null if the "+
 		"issue has no route. route_status_reason is refilling when the listener cannot yet provide its list. "+
 		"It is unreachable when the listener is not configured, times out, or otherwise fails. The reason is "+
 		"null unless route_status is unknown. A refilling list never means no_holder. The issue list and "+

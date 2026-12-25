@@ -168,6 +168,7 @@ func (e *RefillingError) Is(target error) bool { return target == ErrRefilling }
 const (
 	StateLive         = "live"
 	StateUnresponsive = "unresponsive"
+	StateSuspended    = string(listenerwire.SessionSuspended)
 	StateGone         = "gone"
 	StateStopped      = "stopped"
 )
@@ -207,6 +208,8 @@ type Session struct {
 	Capabilities []string                `json:"capabilities"`
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
+	Projects     *[]string               `json:"projects,omitempty"`
+	MarkedAt     string                  `json:"marked_at,omitempty"`
 }
 
 func (s *Session) normalize(sessionID string) {
@@ -237,6 +240,8 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		Capabilities: info.Capabilities,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
+		Projects:     info.Projects,
+		MarkedAt:     info.MarkedAt,
 	}
 	session.normalize(sessionID)
 	return session
@@ -282,14 +287,15 @@ type SendResult struct {
 
 // Client reads live session metadata from the Envoy listener.
 type Client struct {
-	baseURL      string
-	apiToken     string
-	identity     listenerIdentity
-	httpClient   *http.Client
-	window       time.Duration
-	clock        clock.Clock
-	callDeadline clock.Deadline
-	logger       *slog.Logger
+	baseURL          string
+	apiToken         string
+	includeSuspended bool
+	identity         listenerIdentity
+	httpClient       *http.Client
+	window           time.Duration
+	clock            clock.Clock
+	callDeadline     clock.Deadline
+	logger           *slog.Logger
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -584,31 +590,76 @@ func closeBody(response *http.Response) {
 	}
 }
 
+// WithSuspendedRoster lets a Dispatch process that checks marks also ask Envoy to list them.
+func WithSuspendedRoster() Option {
+	return func(c *Client) { c.includeSuspended = true }
+}
+
+// IncludesSuspended says whether Sessions asks the listener for standing marks.
+func (c *Client) IncludesSuspended() bool {
+	return c.includeSuspended
+}
+
+// Marks says what a session list holds of the standing marks.
+type Marks string
+
+const (
+	// MarksNotAsked: the list holds registrations alone, so a session missing from it has none.
+	MarksNotAsked Marks = ""
+	// MarksComplete: the list also holds every standing mark the listener read.
+	MarksComplete Marks = "complete"
+	// MarksPartial: the list may leave out a standing mark, so a missing session may be suspended.
+	MarksPartial Marks = "partial"
+)
+
+// SessionList is one answer of the listener's session list.
+type SessionList struct {
+	Sessions []Session
+	Marks    Marks
+}
+
 // Sessions returns every session the listener holds a registration for, live and unresponsive
 // alike, each carrying its own State; ErrRefilling (a *RefillingError) while the listener
 // refuses the list as refilling, or ErrUnavailable. A caller tests each row's State, never its
 // membership of the list: a list without the unresponsive rows reads every stalled session as
 // ended, which is the whole of dispatch://INFRA-392.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
+	listed, err := c.SessionListing(ctx)
+	return listed.Sessions, err
+}
+
+// SessionListing is Sessions with what the list holds of the standing marks. A listener that
+// does not say its list of marks is complete may have left one out.
+func (c *Client) SessionListing(ctx context.Context) (SessionList, error) {
 	const route = "/v1/sessions"
-	response, err := c.get(ctx, route, includeUnresponsive)
+	include := includeUnresponsive
+	if c.includeSuspended {
+		include += "," + StateSuspended
+	}
+	response, err := c.get(ctx, route, include)
 	if err != nil {
-		return nil, err
+		return SessionList{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, listFailure(response, "GET "+route)
+		return SessionList{}, listFailure(response, "GET "+route)
 	}
 
 	var rows []listenerwire.SessionInfo
 	if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
-		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return SessionList{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
-	sessions := make([]Session, len(rows))
+	listed := SessionList{Sessions: make([]Session, len(rows))}
 	for index, row := range rows {
-		sessions[index] = sessionOf(row, row.SessionID)
+		listed.Sessions[index] = sessionOf(row, row.SessionID)
 	}
-	return sessions, nil
+	if c.includeSuspended {
+		listed.Marks = MarksPartial
+		if response.Header.Get(listenerwire.SuspendedListingHeader) == listenerwire.SuspendedListingComplete {
+			listed.Marks = MarksComplete
+		}
+	}
+	return listed, nil
 }
 
 // ListInterests returns persisted topic subscriptions, live or not. An empty subject asks for

@@ -287,7 +287,13 @@ func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Act
 }
 
 func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
-	resolveRoute := s.askRouteReachReader(ctx)
+	resolveRoute := s.askRouteReachReader(ctx, func(yield func(*string) bool) {
+		for index := range rows {
+			if thread := rows[index].Thread; thread != nil && !yield(thread.Route) {
+				return
+			}
+		}
+	})
 	for index := range rows {
 		if thread := rows[index].Thread; thread != nil {
 			resolveRoute(&thread.askReach)

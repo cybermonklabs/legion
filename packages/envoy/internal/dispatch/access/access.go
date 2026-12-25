@@ -303,6 +303,18 @@ func SessionClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
+// RosterFieldsClause limits which identities admitted by SessionClause can carry the current
+// registry row's fields. Pass the verified projects from the row being displayed, not a separate
+// roster snapshot. Prior activity does not authorize a newer title, host, or state.
+func RosterFieldsClause(sessionExpr, projectsExpr, viewerParam string) string {
+	return clause("RosterFieldsClause", fmt.Sprintf(`(%[4]s or (%[1]s) = %[3]s::jsonb->>'session'
+		or case
+			when %[2]s is null then not %[5]s
+			when jsonb_typeof(%[2]s) = 'array' then %[2]s <@ (%[3]s::jsonb->'sees')
+			else false end)`, sessionExpr, projectsExpr, viewerParam,
+		ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "private")))
+}
+
 // RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
 // stays in place for indexed callers; a roster can group its project pairs
 // and unpack the listener's single JSON record once instead.

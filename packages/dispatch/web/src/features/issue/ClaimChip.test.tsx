@@ -28,6 +28,30 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+test("an untitled suspended session retains its claim on a registry-only read", () => {
+  const registered = Date.parse(claim.at);
+  const registry = {
+    state: () => "suspended" as const,
+    titles: new Map<string, string>(),
+    lastSeen: () => registered,
+  };
+  expect(claimIsTakeable(claim, registry, registered + ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 1)).toBe(
+    false
+  );
+});
+
+test("a suspended detail read keeps the claim over an older unresponsive registry entry", () => {
+  const registered = Date.parse(claim.at);
+  const registry = {
+    state: () => "unresponsive" as const,
+    titles: new Map<string, string>(),
+    lastSeen: () => registered,
+  };
+  const now = registered + ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 1;
+  expect(claimIsTakeable(claim, registry, now, { holder_state: "unresponsive" })).toBe(true);
+  expect(claimIsTakeable(claim, registry, now, { holder_state: "suspended" })).toBe(false);
+});
+
 function header(
   issue: Issue,
   liveness: ClaimHolderLiveness = {}

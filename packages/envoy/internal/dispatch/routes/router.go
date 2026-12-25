@@ -143,6 +143,8 @@ type AppContextOptions struct {
 	BrokerTokens                 *ciphertoken.Verifier
 	AgentStream                  agentstream.Source
 	AgentPublisher               api.AgentPublisher
+	SessionSuspension            func(context.Context, string) (bool, string, error)
+	LeaderSuspension             func(context.Context, string) (bool, error)
 	Lifetime                     context.Context
 	MergeWindowRepos             []string
 	MergeWindowQueueCaps         mergewindow.QueueCaps
@@ -280,6 +282,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BrokerTokens:                 opts.BrokerTokens,
 		AgentStream:                  opts.AgentStream,
 		AgentPublisher:               opts.AgentPublisher,
+		SessionSuspension:            opts.SessionSuspension,
+		LeaderSuspension:             opts.LeaderSuspension,
 		AgentSecretsURL:              opts.AgentSecretsURL,
 		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
 		IssueCreateScope:             opts.IssueCreateScope,

@@ -187,8 +187,13 @@ type Deps struct {
 	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
 	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
 	// header; nil names none.
-	TestModels               map[string]reviewer.Model
-	Envoy                    *envoy.Client
+	TestModels map[string]reviewer.Model
+	Envoy      *envoy.Client
+	// SessionSuspension reads a mark by direct get, which any replica answers, for display alone.
+	SessionSuspension func(context.Context, string) (bool, string, error)
+	// LeaderSuspension reads a mark at the stream leader: a claim write that a mark's
+	// absence or end permits needs an answer no replica that is behind gave.
+	LeaderSuspension         func(context.Context, string) (bool, error)
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
@@ -669,7 +674,9 @@ type DepsInput struct {
 	AgentStream agentstream.Source
 	// AgentPublisher queues a targeted message for a session no store of the listener's holds;
 	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
-	AgentPublisher AgentPublisher
+	AgentPublisher    AgentPublisher
+	SessionSuspension func(context.Context, string) (bool, string, error)
+	LeaderSuspension  func(context.Context, string) (bool, error)
 	// AgentSecretsURL is the secrets broker's API base URL (DISPATCH_AGENT_SECRETS_URL); empty
 	// means the feature is off. AgentSecretsTokenFile is the file holding Dispatch's own
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
@@ -799,6 +806,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 	var envoyClient *envoy.Client
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
 		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
+		if input.SessionSuspension != nil {
+			options = append(options, envoy.WithSuspendedRoster())
+		}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -893,6 +903,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		BrokerTokens:                 input.BrokerTokens,
 		AgentStream:                  input.AgentStream,
 		AgentPublisher:               input.AgentPublisher,
+		SessionSuspension:            input.SessionSuspension,
+		LeaderSuspension:             input.LeaderSuspension,
 		AgentSecrets:                 agentSecretsClient,
 		IssueCreateScope:             input.IssueCreateScope,
 		OutageIssueProjects:          input.OutageIssueProjects,

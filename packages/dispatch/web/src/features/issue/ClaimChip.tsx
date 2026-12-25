@@ -23,6 +23,11 @@ function currentClaimEvidence(
   if (read?.holder_state === "gone") return read;
   const state = registry.state(session);
   if (state === "running") return { holder_state: "live" };
+  // A registry poll can trail the mark the detail read found, and an unresponsive entry would
+  // let the claim lapse while the mark stands.
+  if (state === "suspended" || read?.holder_state === "suspended") {
+    return { holder_state: "suspended" };
+  }
   if (state === "unresponsive") {
     const polledAt = registry.lastSeen(session);
     const readAt = read?.last_seen == null ? NaN : Date.parse(read.last_seen);
@@ -148,7 +153,7 @@ export function ClaimChip({
     <span
       className={
         inDetails
-          ? `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
+          ? `block min-w-0 max-w-full py-1 text-sm [overflow-wrap:anywhere] xl:py-0 ${pageInkText}`
           : `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
       }
       data-testid="issue-claim"

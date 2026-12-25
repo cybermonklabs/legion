@@ -254,7 +254,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.primeDisplayTrees(stored)
 		}
-		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		asks, askRanks = s.shapeInboxAsks(groupCtx, reads, reader), ranks
 		reader.resolve()
 		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})

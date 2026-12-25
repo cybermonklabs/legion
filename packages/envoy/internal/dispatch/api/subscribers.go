@@ -194,16 +194,27 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			}
 		}
 	}
-	sessions, err := s.deps.Envoy.Sessions(r.Context())
-	if err != nil {
-		s.writeEnvoyError(w, r, err)
+	sessions, ok := s.rosterSessions(w, r)
+	if !ok {
 		return nil, false
 	}
 	registered := make(map[string]envoy.Session, len(sessions))
 	for _, session := range sessions {
 		registered[session.SessionID] = session
 	}
-
+	candidates := make([]rosterCandidate, 0, len(interests))
+	for id := range interests {
+		if session, hasRosterRow := registered[id]; hasRosterRow {
+			candidates = append(candidates, rosterCandidate{ID: id, Projects: session.Projects})
+		}
+	}
+	visible, err := s.visibleRosterFields(r, candidates)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	view := rosterView{server: s, request: r}
+	defer view.close()
 	result := make([]subscriber, 0, len(interests))
 	for _, interest := range interests {
 		matched := matchingTopics(interest.Topics, bases...)
@@ -220,10 +231,18 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			entry.Via = matched[0]
 		}
 		if session, ok := registered[interest.SessionID]; ok {
-			entry.Title = session.Title
-			entry.State = session.State
-			entry.Live = session.State == envoy.StateLive
-			entry.LastSeen = session.LastSeen
+			fields, allowed := visible[interest.SessionID]
+			if !allowed {
+				continue
+			}
+			if fields && view.confirm(session.SessionID, session.State, session.MarkedAt) {
+				entry.Title = session.Title
+				entry.State = session.State
+				entry.Live = session.State == envoy.StateLive
+				if session.State != envoy.StateSuspended || session.LastSeen != 0 {
+					entry.LastSeen = session.LastSeen
+				}
+			}
 		}
 		result = append(result, entry)
 	}

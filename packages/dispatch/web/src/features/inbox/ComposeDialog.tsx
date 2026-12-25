@@ -74,8 +74,8 @@ import {
   sendKind,
   sendMethod,
 } from "../conversation/send-request";
-import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
-import { useAgentRows } from "../refs/agent-registry";
+import { AgentAvailabilityNote, AgentName, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
+import { listedAgentState, useAgentRows } from "../refs/agent-registry";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
@@ -300,6 +300,7 @@ function SentOutcomes({
 
 type RecipientState =
   | "running"
+  | "suspended"
   | "unresponsive"
   | "unlisted"
   | "unlisted alone"
@@ -308,6 +309,7 @@ type RecipientState =
 
 const STATE_WORDS: Record<RecipientState, string> = {
   running: "Running",
+  suspended: "A message can wake this session",
   unknown: "Running state unknown",
   unlisted:
     "Not listed: the message is stored for it if the Envoy listener knows it; otherwise the send leaves it out",
@@ -406,7 +408,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       if (commentOwner !== undefined) return "unlisted on issue";
       return recipients.length > 1 ? "unlisted" : "unlisted alone";
     }
-    return agent.state === "unresponsive" ? "unresponsive" : "running";
+    return listedAgentState(agent.state);
   };
 
   const beginSend = (key: string) => {
@@ -637,7 +639,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           ref={dialog.containerRef}
           role="dialog"
         >
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
+          <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>New message</h2>
           {sent !== null ? (
             <SentOutcomes
               doneRef={doneRef}
@@ -669,12 +671,10 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                           sessionId={sessionId}
                           storedTitle={titleOf(sessionId)}
                         />{" "}
-                        <AgentUnresponsiveNote
+                        <AgentAvailabilityNote
                           lastSeen={listed.get(sessionId)?.last_seen}
                           state={
-                            listed.get(sessionId)?.state === "unresponsive"
-                              ? "unresponsive"
-                              : "running"
+                            state === "unresponsive" || state === "suspended" ? state : "unknown"
                           }
                         />
                         <span>

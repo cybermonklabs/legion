@@ -244,6 +244,38 @@ test.describe("@machines-honesty", () => {
     scene,
   }) => {
     const host = scene.clusterHost;
+    const markedAt = "2026-12-22T08:09:10.123456789Z";
+    const now = Date.now();
+    const running = {
+      ...machineSession(honestyIds.kubeOne, "Runner one", { host, lastSeen: now - 30_000 }),
+      last_activity: null,
+      open_asks: 0,
+      state: "live",
+    };
+    const other = {
+      ...machineSession(scene.elsewhere, "Devbox planner", {
+        host: "some-devbox",
+        lastSeen: now - 30_000,
+      }),
+      last_activity: null,
+      open_asks: 0,
+      state: "live",
+    };
+    const marked = {
+      ...machineSession(honestyIds.kubeTwo, "Runner two", {
+        host,
+        lastSeen: now - 2 * 60 * 60_000,
+      }),
+      last_activity: null,
+      open_asks: 0,
+      state: "suspended",
+      suspended_since: markedAt,
+    };
+    let markStands = true;
+    await page.route(
+      (url) => url.pathname === "/api/v1/agents",
+      (route) => route.fulfill({ json: markStands ? [running, other, marked] : [running, other] })
+    );
     await openMachine(page, host);
 
     const outside = page.locator('[data-testid="machine-outside-tmux"]');
@@ -254,6 +286,11 @@ test.describe("@machines-honesty", () => {
     await expect(rows.nth(0).getByRole("link", { name: "Runner one" })).toBeVisible();
     await expect(rows.nth(1)).toHaveAttribute("data-agent", honestyIds.kubeTwo);
     await expect(rows.nth(1).getByRole("link", { name: "Runner two" })).toBeVisible();
+    await expect(rows.nth(0).getByTestId("machine-outside-session-state")).toHaveText("Idle");
+    await expect(rows.nth(1).getByTestId("machine-outside-session-state")).toContainText(
+      "Suspended since"
+    );
+    await expect(rows.nth(1).locator("time")).toHaveAttribute("datetime", markedAt);
     await expect(page.locator('[data-testid="machine-server"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="window-drawing"]')).toHaveCount(0);
 
@@ -267,6 +304,64 @@ test.describe("@machines-honesty", () => {
     await expect(agentFilter(page, "machine")).toContainText("1");
     await expect(page.locator(`[data-agent-row="${scene.elsewhere}"]`)).toBeHidden();
     await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeAttached();
+    const suspendedAgent = page.locator(`[data-agent-row="${honestyIds.kubeTwo}"]`);
+    await expect(suspendedAgent.getByTestId("agent-suspended")).toHaveText("Suspended");
+    await expect(suspendedAgent.locator('[data-agent-state="running"]')).toHaveCount(0);
+
+    markStands = false;
+    await openMachine(page, host);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0)).toHaveAttribute("data-agent", scene.kubeOne);
+  });
+
+  test("a suspended session whose registration keeps its tmux pane shows there since when it suspended", async ({
+    page,
+    scene,
+  }) => {
+    const host = scene.clusterHost;
+    const markedAt = "2026-12-22T08:09:10.123456789Z";
+    const now = Date.now();
+    const running = {
+      ...machineSession(honestyIds.kubeOne, "Runner one", {
+        host,
+        lastSeen: now - 30_000,
+        place: tmuxPlace({ pane_id: "%0", pane_index: 0 }),
+      }),
+      last_activity: null,
+      open_asks: 0,
+      state: "live",
+    };
+    const marked = {
+      ...machineSession(honestyIds.kubeTwo, "Runner two", {
+        host,
+        lastSeen: now - 2 * 60 * 60_000,
+        place: tmuxPlace({ pane_id: "%1", pane_index: 1 }),
+      }),
+      last_activity: null,
+      open_asks: 0,
+      state: "suspended",
+      suspended_since: markedAt,
+    };
+    await page.route(
+      (url) => url.pathname === "/api/v1/agents",
+      (route) => route.fulfill({ json: [running, marked] })
+    );
+    await openMachine(page, host);
+
+    const drawing = page.locator('[data-testid="window-drawing"]');
+    const awake = drawing.locator('[data-testid="window-pane"][data-pane="%0"]');
+    const asleep = drawing.locator('[data-testid="window-pane"][data-pane="%1"]');
+    await expect(asleep).toHaveAttribute("data-agent", honestyIds.kubeTwo);
+    await expect(awake.getByTestId("window-pane-state")).toHaveText("Idle");
+    await expect(asleep.getByTestId("window-pane-state")).toHaveAttribute(
+      "data-state",
+      "suspended"
+    );
+    await expect(asleep.getByTestId("window-pane-state")).toContainText("Suspended since");
+    await expect(asleep.getByTestId("window-pane-state").locator("time")).toHaveAttribute(
+      "datetime",
+      markedAt
+    );
   });
 
   test("a machine name several sessions share with different directories is marked a logical name", async ({

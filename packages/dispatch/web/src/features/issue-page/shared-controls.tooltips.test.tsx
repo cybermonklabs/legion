@@ -38,7 +38,7 @@ import {
 } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
+import { AgentAvailabilityNote, AgentName } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp } from "../refs/Timestamp";
@@ -722,7 +722,7 @@ const MOUNTS: readonly Mount[] = [
           kind="control"
         />
         <AgentName actor={{ id: "alice", kind: "user" }} />
-        <AgentUnresponsiveNote lastSeen={Date.now() - 10 * 60_000} state="unresponsive" />
+        <AgentAvailabilityNote lastSeen={Date.now() - 10 * 60_000} state="unresponsive" />
       </>
     ),
     settle: async (view) => {
@@ -1081,7 +1081,7 @@ const agentsAtHeartbeat: Mount = {
         control={(name) => <button type="button">{name}</button>}
         kind="control"
       />
-      <AgentUnresponsiveNote lastSeen={Date.parse(HEARD_AT)} state="unresponsive" />
+      <AgentAvailabilityNote lastSeen={Date.parse(HEARD_AT)} state="unresponsive" />
     </>
   ),
   settle: async (view) => {

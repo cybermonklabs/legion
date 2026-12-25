@@ -10,6 +10,7 @@ export type ClaimHolderLiveness = Partial<
 const HOLDING_OF: Record<IssueClaimHolderState, ClaimHolding> = {
   gone: "lapsed",
   live: "holds",
+  suspended: "holds",
   unknown: "unknown",
   unresponsive: "unresponsive",
 };

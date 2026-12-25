@@ -915,8 +915,8 @@ const (
 	// RouteNoHolder is a role nobody holds (unclaimed, or its holder gone), or a session the
 	// registry holds no live or unresponsive record of.
 	RouteNoHolder = "no_holder"
-	// RouteUnknown is a route read while the listener gave no list to judge it by; it is never
-	// read as live, nor as no_holder.
+	// RouteUnknown does not distinguish a route we cannot judge from one the reader cannot see.
+	// It is never read as live or as no_holder.
 	RouteUnknown = "unknown"
 )
 
@@ -935,17 +935,14 @@ const (
 // stored on the issue and never part of an event payload, which is why it sits beside Issue in a
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
-// that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
+// that session either way. A withheld state has no RouteStatusReason.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
 	RouteStatusReason *string `json:"route_status_reason"`
 }
 
-// ClaimHolderUnknown is what an issue read says about the session holding its claim when it
-// cannot judge: the listener gave it no list. It is this read's own answer and never a state the
-// registry reports - those are the registry's own three, which a reader names through the
-// listener client (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
+// ClaimHolderUnknown means the read could not determine or could not disclose the holder's state.
 const ClaimHolderUnknown = "unknown"
 
 // IssueClaimLiveness is what an issue read says about the session holding its claim: its state,
@@ -953,13 +950,12 @@ const ClaimHolderUnknown = "unknown"
 // person's force. Like IssueRouteReach it is resolved on read from the server's copy of the
 // listener's session list, at most 5 s old, stored in no table and never part of an event
 // payload - which is why it sits beside Issue rather than in IssueClaim, the payload of every
-// issue.claimed and issue.released event. A claim write judges the holder again, against the
-// listener's authoritative per-session read, so a read and a write of the same moment can
-// disagree by the age of that copy.
+// issue.claimed and issue.released event. A claim write checks the registration and suspension
+// mark again, so a read and a write of the same moment can disagree by the age of the copy.
 //
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
-// holder, which no waiting frees, and for an unknown one, which the read cannot judge.
+// or suspended holder, which no waiting frees, and for an unknown one, which the read cannot judge.
 type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`

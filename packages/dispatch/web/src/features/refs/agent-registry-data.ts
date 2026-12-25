@@ -5,7 +5,11 @@ import { api } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { partyOfAddress, sessionOfAddress } from "./party-mention";
 
-export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
+export type AgentState = "running" | "unresponsive" | "suspended" | "not-running" | "unknown";
+
+export function listedAgentState(state: string): "running" | "unresponsive" | "suspended" {
+  return state === "unresponsive" || state === "suspended" ? state : "running";
+}
 
 export type AgentRow = Pick<
   AgentStateRow,

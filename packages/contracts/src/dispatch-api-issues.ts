@@ -34,7 +34,7 @@ export const IssueClaimSchema = z
   })
   .readonly();
 
-export type IssueClaimHolderState = "live" | "unresponsive" | "gone" | "unknown";
+export type IssueClaimHolderState = "live" | "unresponsive" | "suspended" | "gone" | "unknown";
 
 export interface IssueClaimLiveness {
   readonly holder_state: IssueClaimHolderState | null;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -157,7 +158,13 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	if err != nil {
 		return nil, err
 	}
-	resolveRoute := s.askRouteReachReader(ctx)
+	resolveRoute := s.askRouteReachReader(ctx, func(yield func(*string) bool) {
+		for _, thread := range threads {
+			if !yield(thread.Route) {
+				return
+			}
+		}
+	})
 	for askID, thread := range threads {
 		resolveRoute(&thread.askReach)
 		threads[askID] = thread
@@ -170,7 +177,13 @@ func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	resolveRoute := s.askRouteReachReader(ctx)
+	resolveRoute := s.askRouteReachReader(ctx, func(yield func(*string) bool) {
+		for _, reach := range reaches {
+			if !yield(reach.Route) {
+				return
+			}
+		}
+	})
 	for askID, reach := range reaches {
 		resolveRoute(&reach)
 		reaches[askID] = reach
@@ -178,7 +191,7 @@ func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[strin
 	return reaches, nil
 }
 
-func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
+func (s *server) askRouteReachReader(ctx context.Context, routes iter.Seq[*string]) func(*askReach) {
 	_, atCut := asof.CutFrom(ctx)
 	var roster routeRoster
 	loaded := false
@@ -187,7 +200,7 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 			return
 		}
 		if !loaded {
-			roster = s.routeRosterOrUnknown(ctx)
+			roster = s.routeRosterOrUnknown(ctx, &routeSelection{routes: routes})
 			loaded = true
 		}
 		reach.IssueRouteReach = roster.reach(reach.Route)

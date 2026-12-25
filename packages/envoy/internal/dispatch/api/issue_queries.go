@@ -316,8 +316,10 @@ const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilter
 		    where mark.issue_key = i.key and mark.login = $22
 		  ), 0))
 		  and (not $23::boolean or i.parent_key is null)
-		  and ($24::text[] is null or i.claimed_by is null
-		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and ($24::jsonb is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and case
+		      when $24::jsonb->'listed' ? (i.claimed_by->>'id') then not ($24::jsonb->'blocked' ? (i.claimed_by->>'id'))
+		      else ($24::jsonb->>'unlisted_takeable')::boolean end))
 		  and (not $25::boolean or i.claimed_by is null)`
 
 const issueListFiltersV2Parameters = 25
@@ -989,15 +991,28 @@ func (s *server) finishIssueListing(
 	} else if issueSummariesNeedRoster(issues) {
 		judged := routeStatus != "" && routeStatus != model.RouteUnknown
 		var roster routeRoster
+		selected := &routeSelection{routes: func(yield func(*string) bool) {
+			for i := range issues {
+				if !yield(issues[i].Route) {
+					return
+				}
+			}
+		}, claimants: func(yield func(string) bool) {
+			for i := range issues {
+				if !yield(issueClaimSession(issues[i].Claim)) {
+					return
+				}
+			}
+		}}
 		if listed != nil {
 			roster = *listed
 		} else if judged {
-			if roster, err = s.readRouteRoster(r.Context()); err != nil {
+			if roster, err = s.readRouteRosterForViewer(r.Context(), selected); err != nil {
 				s.writeHandlerError(w, r, err)
 				return nil, false
 			}
 		} else {
-			roster = s.routeRosterOrUnknown(r.Context())
+			roster = s.routeRosterOrUnknown(r.Context(), selected)
 		}
 		if judged && !roster.answered {
 			if roster.reason == model.RouteReasonRefilling {
@@ -1587,7 +1602,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
-		roster := s.routeRosterOrUnknown(r.Context())
+		roster := s.issueRouteRoster(r.Context(), read.Route, read.Claim)
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}

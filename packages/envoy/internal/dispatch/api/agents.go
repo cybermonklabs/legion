@@ -17,12 +17,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type agentResponse struct {
-	envoy.Session
-	OpenAsks     int     `json:"open_asks"`
-	LastActivity *string `json:"last_activity"`
+	SessionID      string                  `json:"session_id"`
+	Title          string                  `json:"title"`
+	Dir            string                  `json:"dir"`
+	MachineID      string                  `json:"machine_id"`
+	Host           string                  `json:"host"`
+	MachineLabel   string                  `json:"machine_label,omitempty"`
+	TmuxPlace      *listenerwire.TmuxPlace `json:"tmux_place,omitempty"`
+	Roles          []string                `json:"roles"`
+	Capabilities   []string                `json:"capabilities"`
+	LastSeen       int64                   `json:"last_seen"`
+	State          string                  `json:"state"`
+	OpenAsks       int                     `json:"open_asks"`
+	LastActivity   *string                 `json:"last_activity"`
+	SuspendedSince string                  `json:"suspended_since,omitempty"`
 }
 
 func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
@@ -109,16 +121,11 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if len(listed) == 0 {
 		return []agentResponse{}, true
 	}
-	listedIDs := make([]string, len(listed))
-	for index, session := range listed {
-		listedIDs[index] = session.SessionID
-	}
-	visibility, err := s.agentRosterVisibility(r.Context(), listedIDs, false)
+	sessions, err := s.shownRosterRows(r, listed)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	sessions := slices.DeleteFunc(slices.Clone(listed), func(session envoy.Session) bool { return !visibility.seen[session.SessionID] })
 	if len(sessions) == 0 {
 		return []agentResponse{}, true
 	}
@@ -146,14 +153,21 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	rows := make([]agentResponse, 0, len(sessions))
 	for _, session := range sessions {
 		var lastActivity *string
+		var suspendedSince string
+		if session.State == envoy.StateSuspended {
+			suspendedSince = session.MarkedAt
+		}
 		if createdAt, ok := activity[session.SessionID]; ok {
 			lastActivity = timestampPtr(&createdAt)
 		}
-		session.Host = cmp.Or(session.Host, session.MachineID)
 		rows = append(rows, agentResponse{
-			Session:      session,
-			OpenAsks:     openAsks[session.SessionID],
-			LastActivity: lastActivity,
+			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir,
+			MachineID: session.MachineID, Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel,
+			TmuxPlace: session.TmuxPlace, Roles: session.Roles, Capabilities: session.Capabilities,
+			LastSeen: session.LastSeen, State: session.State,
+			OpenAsks:       openAsks[session.SessionID],
+			LastActivity:   lastActivity,
+			SuspendedSince: suspendedSince,
 		})
 	}
 	return rows, true
@@ -184,6 +198,86 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
+type rosterCandidate struct {
+	ID       string    `json:"id"`
+	Projects *[]string `json:"projects,omitempty"`
+}
+
+func rosterCandidates(sessions []envoy.Session) []rosterCandidate {
+	candidates := make([]rosterCandidate, len(sessions))
+	for i, session := range sessions {
+		candidates[i] = rosterCandidate{ID: session.SessionID, Projects: session.Projects}
+	}
+	return candidates
+}
+
+// A map entry admits the session's identity. Its value says whether the viewer can also see
+// the fields of this particular roster row.
+func (s *server) visibleRosterFields(r *http.Request, candidates []rosterCandidate) (map[string]bool, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	r, viewer, _, err := s.requestViewerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.readRosterFieldVisibility(r.Context(), viewer, candidates)
+}
+
+func (s *server) readRosterFieldVisibility(ctx context.Context, viewer model.Viewer, candidates []rosterCandidate) (map[string]bool, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select candidate.id, `+access.RosterFieldsClause("candidate.id", "candidate.projects", "$2")+`
+		from jsonb_to_recordset($1::jsonb) as candidate(id text, projects jsonb)
+		where `+access.SessionClause("candidate.id", "$2"), candidates, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	visible := make(map[string]bool, len(candidates))
+	for rows.Next() {
+		var id string
+		var fields bool
+		if err := rows.Scan(&id, &fields); err != nil {
+			return nil, err
+		}
+		visible[id] = fields
+	}
+	return visible, rows.Err()
+}
+
+// rosterView confirms marks only for rows admitted by the viewer's session access clause.
+// Display reads omit unavailable marks; a claim write makes its own authoritative read.
+type rosterView struct {
+	server  *server
+	request *http.Request
+	marks   context.Context
+	cancel  context.CancelFunc
+}
+
+func (v *rosterView) close() {
+	if v.cancel != nil {
+		v.cancel()
+	}
+}
+
+func (v *rosterView) confirm(id, state, markedAt string) bool {
+	if state != envoy.StateSuspended {
+		return true
+	}
+	read := v.server.deps.SessionSuspension
+	if read == nil || markedAt == "" {
+		return false
+	}
+	if v.marks == nil {
+		v.marks, v.cancel = v.server.clock().WithTimeout(v.request.Context(), routeRosterTimeout)
+	}
+	if v.marks.Err() != nil {
+		return false
+	}
+	standing, stamp, err := read(v.marks, id)
+	return err == nil && standing && stamp == markedAt
+}
+
 const agentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
 	"backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding " +
 	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
@@ -191,6 +285,7 @@ const agentRosterScope = "Project-based visibility fails closed while private pr
 
 type rosterVisibility struct {
 	seen       map[string]bool
+	owned      map[string]bool // seen only through the viewer's own pod binding
 	bindings   map[string]podview.Binding
 	bindingErr error
 }
@@ -204,7 +299,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	if err != nil {
 		return rosterVisibility{}, err
 	}
-	result := rosterVisibility{seen: seen}
+	result := rosterVisibility{seen: seen, owned: map[string]bool{}}
 	canOwn := viewer.Person != "" && viewer.Session == "" && !viewerSeesEveryRow(viewer) && len(seen) < len(ids)
 	if s.deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
 		return result, nil
@@ -279,8 +374,62 @@ func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 			return fmt.Errorf("scan a caller's unprojected pod session: %w", err)
 		}
 		visibility.seen[id] = true
+		visibility.owned[id] = true
 	}
 	return rows.Err()
+}
+
+// shownRosterRows keeps the roster rows the viewer may see with their current fields. The
+// session's identity must pass agentRosterVisibility. The row's verified projects must pass
+// access.RosterFieldsClause, except for the viewer's own pod session while its registration names
+// no project (agentRosterScope). A suspended row's mark must still stand at the row's marked_at.
+func (s *server) shownRosterRows(r *http.Request, sessions []envoy.Session) ([]envoy.Session, error) {
+	ids := make([]string, len(sessions))
+	for index, session := range sessions {
+		ids[index] = session.SessionID
+	}
+	visibility, err := s.agentRosterVisibility(r.Context(), ids, false)
+	if err != nil {
+		return nil, err
+	}
+	admitted := slices.DeleteFunc(slices.Clone(sessions), func(session envoy.Session) bool { return !visibility.seen[session.SessionID] })
+	fields, err := s.rosterFieldsVisible(r.Context(), rosterCandidates(admitted))
+	if err != nil {
+		return nil, err
+	}
+	view := rosterView{server: s, request: r}
+	defer view.close()
+	return slices.DeleteFunc(admitted, func(session envoy.Session) bool {
+		ownUnprojected := visibility.owned[session.SessionID] && session.Projects == nil
+		return !fields[session.SessionID] && !ownUnprojected || !view.confirm(session.SessionID, session.State, session.MarkedAt)
+	}), nil
+}
+
+// rosterFieldsVisible applies access.RosterFieldsClause to rows whose identity the viewer already sees.
+func (s *server) rosterFieldsVisible(ctx context.Context, candidates []rosterCandidate) (map[string]bool, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select candidate.id
+		from jsonb_to_recordset($1::jsonb) as candidate(id text, projects jsonb)
+		where `+access.RosterFieldsClause("candidate.id", "candidate.projects", "$2"), candidates, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("query the roster rows whose fields the caller sees: %w", err)
+	}
+	defer rows.Close()
+	visible := make(map[string]bool, len(candidates))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan a roster row whose fields the caller sees: %w", err)
+		}
+		visible[id] = true
+	}
+	return visible, rows.Err()
 }
 
 type agentStateRow struct {
@@ -292,7 +441,7 @@ type agentStateRow struct {
 	MachineLabel string   `json:"machine_label,omitempty"`
 	Roles        []string `json:"roles"`
 	Capabilities []string `json:"capabilities"`
-	State        string   `json:"state" enum:"live,unresponsive"`
+	State        string   `json:"state" enum:"live,unresponsive,suspended"`
 	LastSeen     *int64   `json:"last_seen"`
 }
 
@@ -327,7 +476,6 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		_, named := roles[role]
 		return named
 	}
-	rows := []agentStateRow{}
 	var matched []envoy.Session
 	for _, session := range sessions {
 		if _, named := ids[session.SessionID]; !named && !slices.ContainsFunc(session.Roles, holdsNamedRole) {
@@ -335,25 +483,19 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		}
 		matched = append(matched, session)
 	}
-	matchedIDs := make([]string, len(matched))
-	for index, session := range matched {
-		matchedIDs[index] = session.SessionID
-	}
-	visibility, err := s.agentRosterVisibility(r.Context(), matchedIDs, false)
+	shown, err := s.shownRosterRows(r, matched)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	for _, session := range matched {
-		if !visibility.seen[session.SessionID] {
-			continue
-		}
+	rows := []agentStateRow{}
+	for _, session := range shown {
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
 			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: session.Roles,
 			Capabilities: session.Capabilities, State: session.State,
 		}
-		if session.State != envoy.StateLive {
+		if session.State == envoy.StateUnresponsive || (session.State == envoy.StateSuspended && session.LastSeen != 0) {
 			row.LastSeen = &session.LastSeen
 		}
 		rows = append(rows, row)

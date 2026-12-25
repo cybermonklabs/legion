@@ -98,7 +98,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
+	asks := s.shapeInboxAsks(r.Context(), reads, reader)
 	reader.resolve()
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -120,7 +120,14 @@ type inboxAskRead struct {
 	thread askThreadParts
 }
 
-func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
+func (s *server) shapeInboxAsks(ctx context.Context, reads []inboxAskRead, reader *displayTreeReader) []inboxAsk {
+	resolveRoute := s.askRouteReachReader(ctx, func(yield func(*string) bool) {
+		for i := range reads {
+			if !yield(reads[i].thread.reach.Route) {
+				return
+			}
+		}
+	})
 	asks := make([]inboxAsk, len(reads))
 	for index := range reads {
 		asks[index] = reads[index].ask

@@ -48,6 +48,7 @@ type listenerDeps struct {
 	client                       *bus.Client
 	registry                     *store.Registry
 	sessions                     *session.SessionRegistry
+	suspendedRoster              bool
 	checkCounters                productionCheckCounters
 	clock                        clock.Clock
 	known                        *session.KnownSessions
@@ -1514,22 +1515,23 @@ func main() {
 
 	sessionLive, _ := sessions.Windows()
 	ready := &listenerDeps{
-		client:        client,
-		roleLane:      lane.client,
-		consumers:     delivery,
-		registry:      registry,
-		sessions:      sessions,
-		known:         known,
-		checkCounters: checkCounters,
-		legionAgents:  legionAgents,
-		handoff:       handoff,
-		ciStore:       ciStore,
-		caches:        caches,
-		consumer:      consumer,
-		streamName:    bus.Stream,
-		wakes:         wakes,
-		delivery:      &deliveryConfig,
-		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
+		client:          client,
+		roleLane:        lane.client,
+		consumers:       delivery,
+		registry:        registry,
+		sessions:        sessions,
+		suspendedRoster: cfg.SuspendedRoster,
+		known:           known,
+		checkCounters:   checkCounters,
+		legionAgents:    legionAgents,
+		handoff:         handoff,
+		ciStore:         ciStore,
+		caches:          caches,
+		consumer:        consumer,
+		streamName:      bus.Stream,
+		wakes:           wakes,
+		delivery:        &deliveryConfig,
+		confirmed:       dedupe.New[bus.MsgKey](10 * time.Minute),
 
 		sendsToUnresponsive:  sendsToUnresponsive,
 		registrationRefusals: registrationRefusals,

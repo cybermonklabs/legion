@@ -539,20 +539,25 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	unclaimed := filters.Claim == "unclaimed"
 	open := filters.Open || routeStatus != ""
 	var claimRoster *routeRoster
-	var blockingClaimHolders []string
+	var claimFilter *string
 	if takeable {
 		roster, ok := s.boardClaimRoster(w, r)
 		if !ok {
 			return
 		}
 		claimRoster = &roster
-		blockingClaimHolders = roster.blockingClaimHolders(time.Now())
+		encoded, err := roster.takeableClaimFilter(time.Now())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		claimFilter = new(string(encoded))
 	}
 	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
-		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed}
+		q, filters.OpenAsks, unreadLogin, filters.Roots, claimFilter, unclaimed}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
@@ -686,7 +691,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("reach") {
 		reach := issueReachV2{}
 		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
-			roster := s.routeRosterOrUnknown(r.Context())
+			roster := s.issueRouteRoster(r.Context(), parts.issue.Route, parts.issue.Claim)
 			reach.IssueRouteReach = roster.reach(parts.issue.Route)
 			reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
 		}

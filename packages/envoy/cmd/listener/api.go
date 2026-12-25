@@ -1325,6 +1325,7 @@ func includes(selector, value string) bool {
 }
 
 func sessionQueryIDs(selector string) (ids []string, ok bool) {
+	ids = []string{}
 	seen := map[string]struct{}{}
 	for field := range strings.SplitSeq(selector, ",") {
 		id := strings.TrimSpace(field)
@@ -1343,22 +1344,25 @@ func sessionQueryIDs(selector string) (ids []string, ok bool) {
 	return ids, true
 }
 
-func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, private *privateProjects) http.HandlerFunc {
+func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, private *privateProjects, opted sessionListingOptions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 		query := r.URL.Query()
+		showProjects := opted.dispatchPrincipal != "" && verifiedPrincipal(r) == opted.dispatchPrincipal
 		list := sessions.List
 		readRoles := registry.RolesBySession
+		var ids []string
 		if query.Has("ids") {
 			values := query["ids"]
 			if len(values) != 1 {
 				writeJSONError(w, http.StatusBadRequest, "send the ids parameter once", "ids")
 				return
 			}
-			ids, ok := sessionQueryIDs(values[0])
+			var ok bool
+			ids, ok = sessionQueryIDs(values[0])
 			if !ok {
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("ids may name at most %d sessions", listenerwire.MaxSessionQueryIDs), "ids")
 				return
@@ -1369,6 +1373,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
 		}
 		include := sessionsListing
+		includeMarks := opted.marks != nil && includes(query.Get("include"), string(listenerwire.SessionSuspended))
 		if includes(query.Get("include"), string(session.Unresponsive)) {
 			include = append(slices.Clip(include), session.IncludeUnresponsive())
 		}
@@ -1396,7 +1401,8 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
 				continue
 			}
-			hidden, err := hold.hidesScope(entryScope(entry.SessionEntry))
+			projects := entryScope(entry.SessionEntry)
+			hidden, err := hold.hidesScope(projects)
 			if err != nil {
 				writePrivateHoldError(w, err)
 				return
@@ -1422,7 +1428,36 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
+			if (showProjects || includeMarks) && entry.BrokerToken && projects.known {
+				if projects.projects == nil {
+					projects.projects = []string{}
+				}
+				info.Projects = new(projects.projects)
+			}
 			result = append(result, info)
+		}
+		if includeMarks {
+			listing := listenerwire.SuspendedListingPartial
+			marked, err := opted.marks(ctx, ids)
+			if err == nil {
+				var complete bool
+				result, complete, err = mergeSuspendedRows(result, marked, held, scope, hold, titleFilter, dirFilter == "")
+				if err != nil {
+					writePrivateHoldError(w, err)
+					return
+				}
+				if complete {
+					listing = listenerwire.SuspendedListingComplete
+				}
+			} else {
+				registry.Logger().Warn("session roster answered without suspension marks", slog.String("error", err.Error()))
+			}
+			w.Header().Set(listenerwire.SuspendedListingHeader, listing)
+			if !showProjects {
+				for i := range result {
+					result[i].Projects = nil
+				}
+			}
 		}
 		writeJSON(w, http.StatusOK, result)
 	}
@@ -3629,7 +3664,12 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known))
-	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories, d.privateProjects))
+	listing := sessionListingOptions{dispatchPrincipal: d.dispatchPrincipal}
+	if d.suspendedRoster && d.client != nil {
+		marks := sessionMarkStore{keys: d.client.StoredBucketKeys, request: d.client.APIRequester().RequestWithContext}
+		listing.marks = marks.list
+	}
+	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories, d.privateProjects, listing))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))

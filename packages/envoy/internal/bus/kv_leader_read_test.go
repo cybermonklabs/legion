@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,6 +33,191 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 	return uri, kv
+}
+
+func TestSessionMarkMustDecodeToDecideWhetherClaimIsHeld(t *testing.T) {
+	t.Parallel()
+	uri, kv := leaderReadBucket(t, "envoy_session_marks")
+	client, err := Connect([]string{uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	const id = "test-session"
+	const stamp = "2026-12-22T08:09:10.123456789Z"
+	check := func(body, want string, standing, unavailable bool) {
+		t.Helper()
+		if _, err := kv.Put("mark."+id, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		active, got, err := client.SessionSuspension(ctx, id)
+		if active != standing || got != want || (err != nil) != unavailable {
+			t.Errorf("%s: standing=%t, time=%q, err=%v; want %t, %q, unavailable=%t", body, active, got, err, standing, want, unavailable)
+		}
+	}
+	check(`{"state":{"standing":{}},"marked_at":"`+stamp+`"}`, stamp, true, false)
+	check(`{"state":{"standing":{}}}`, "", true, false)
+	check(`{"state":{"standing":{}},"marked_at":"not a time"}`, "", true, false)
+	check(`{"state":{"ended":{"case":"a","n":1,"applied":{"stream_id":"source","seq":3},"at":"2026-12-22T12:00:00Z","snapshot":{}}},"marked_at":"`+stamp+`"}`, "", false, false)
+	check(`{"state":{"standing":{},"ended":{}}}`, "", false, true)
+	check(`{"state":{"ended":{}}}`, "", false, true)
+	check(`{"state":{"removing":{}}}`, "", false, true)
+	check(`{"state":{},"marked_at":"`+stamp+`"}`, "", false, true)
+	check(`{`, "", false, true)
+}
+
+// A claim write acts on a mark's absence or end, which a replica that is behind can answer, so the
+// claim read asks the stream leader and refuses an answer it cannot read.
+func TestTheClaimsMarkReadAsksTheStreamLeader(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_session_marks"
+	stream := "KV_" + bucket
+	uri, kv := leaderReadBucket(t, bucket)
+	client, err := Connect([]string{uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	watcher, err := Connect([]string{uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(watcher.Close)
+	directGets, err := watcher.Conn.SubscribeSync("$JS.API.DIRECT.GET.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamMsgGets, err := watcher.Conn.SubscribeSync("$JS.API.STREAM.MSG.GET.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	const standing = `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z"}`
+	const ended = `{"state":{"ended":{"case":"a","n":1,"applied":{"stream_id":"source","seq":3},"at":"2026-12-22T12:00:00Z","snapshot":{}}}}`
+	put := func(id, body string) {
+		t.Helper()
+		if _, err := kv.Put("mark."+id, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("standing", standing)
+	put("ended", ended)
+	put("unreadable", `{`)
+	put("deleted", standing)
+	if err := kv.Delete("mark.deleted"); err != nil {
+		t.Fatal(err)
+	}
+	put("purged", standing)
+	if err := kv.Purge("mark.purged"); err != nil {
+		t.Fatal(err)
+	}
+	js, err := JetStreamOn(kv.Streams().Conn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := nats.NewMsg("$KV." + bucket + ".mark.unknown-operation")
+	unknown.Header.Set("KV-Operation", "ROLLUP")
+	unknown.Data = []byte(standing)
+	if _, err := js.PublishMsg(unknown); err != nil {
+		t.Fatal(err)
+	}
+
+	held, err := client.SessionSuspensionAtLeader(ctx, "standing")
+	if err != nil || !held {
+		t.Fatalf("leader read of a standing mark = %t, %v; want standing", held, err)
+	}
+	// The read returned, so a request it sent has reached the server; a missing one is not late.
+	leader := requestFor(t, streamMsgGets, stream, 10*time.Second)
+	if leader == nil {
+		t.Fatalf("the claim's mark read sent no stream message get of %s; a replica that is behind answers a direct get", stream)
+	}
+	if want := `"last_by_subj":"$KV.` + bucket + `.mark.standing"`; leader.Subject != "$JS.API.STREAM.MSG.GET."+stream || !strings.Contains(string(leader.Data), want) {
+		t.Errorf("the claim's mark read sent %s %s, want $JS.API.STREAM.MSG.GET.%s carrying %s", leader.Subject, leader.Data, stream, want)
+	}
+	if sent := requestBeforeMarker(t, client.Connection(), watcher.Connection(), directGets, stream); sent != nil {
+		t.Errorf("the claim's mark read sent %s too, want no direct get", sent.Subject)
+	}
+
+	for _, tc := range []struct {
+		id          string
+		held        bool
+		unavailable bool
+	}{
+		{"ended", false, false},
+		{"missing", false, false},
+		{"deleted", false, false},
+		{"purged", false, false},
+		{"unreadable", false, true},
+		{"unknown-operation", false, true},
+	} {
+		held, err := client.SessionSuspensionAtLeader(ctx, tc.id)
+		if held != tc.held || (err != nil) != tc.unavailable {
+			t.Errorf("leader read of mark.%s = %t, %v; want standing=%t, unavailable=%t", tc.id, held, err, tc.held, tc.unavailable)
+		}
+	}
+	if standing, _, err := client.SessionSuspension(ctx, "unknown-operation"); standing || err == nil {
+		t.Errorf("display read of an unknown KV operation = %t, %v; want an error, not an absent mark", standing, err)
+	}
+}
+
+// A leader's "no message" for a mark is no proof of absence: its store can list the subject and
+// fail to read it. The claim read takes the absence only where the leader's index of exactly that
+// subject lists nothing, and answers an error that frees no claim where it lists one.
+func TestTheClaimsMarkReadTakesAnAbsenceOnlyWhereTheLeaderListsNoMessage(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_envoy_session_marks"
+	const subject = "$KV.envoy_session_marks.mark.ses-checked"
+	const (
+		get  = "$JS.API.STREAM.MSG.GET." + stream
+		info = "$JS.API.STREAM.INFO." + stream
+
+		noMessage  = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+		listed     = `{"total":1,"state":{"messages":1,"subjects":{"` + subject + `":1}},"cluster":{"leader":"n1"}}`
+		notListed  = `{"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}}`
+		leaderless = `{"total":0,"state":{"messages":0},"cluster":{"leader":""}}`
+	)
+	for _, row := range []struct {
+		name        string
+		answers     []string
+		unreadable  bool
+		unavailable bool
+	}{
+		{"the leader lists no message", []string{noMessage, notListed}, false, false},
+		{"the leader lists a message it cannot read", []string{noMessage, listed}, true, true},
+		{"a copy that is not the leader answers the listing", []string{noMessage, leaderless}, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requests := &scriptedRequests{answers: row.answers}
+			held, err := readSessionMarkAtLeader(testwait.Context(t), JetStreamAPI{Requests: requests}, "ses-checked")
+			if want := []string{get, info}; !slices.Equal(requests.sent, want) {
+				t.Fatalf("the claim's mark read sent %v, want %v", requests.sent, want)
+			}
+			if held || (err != nil) != row.unavailable || errors.Is(err, ErrUnreadableSubject) != row.unreadable {
+				t.Fatalf("the claim's mark read = %t, %v; want standing=false, unavailable=%t, unreadable=%t", held, err, row.unavailable, row.unreadable)
+			}
+		})
+	}
+}
+
+// A NATS user without the leader-read grant is refused; the refusal is no answer about the mark.
+func TestTheClaimsMarkReadTakesARefusedGrantForNoAnswer(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []error{nats.ErrPermissionViolation, nats.ErrTimeout, nats.ErrNoResponders} {
+		held, err := readSessionMarkAtLeader(testwait.Context(t), JetStreamAPI{Requests: refusingRequests{refused}}, "ses-checked")
+		if held || !errors.Is(err, refused) {
+			t.Errorf("the claim's mark read over %v = %t, %v; want an error naming it, never an absent mark", refused, held, err)
+		}
+	}
+}
+
+type refusingRequests struct{ err error }
+
+func (r refusingRequests) RequestWithContext(context.Context, string, []byte) (*nats.Msg, error) {
+	return nil, r.err
 }
 
 func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {

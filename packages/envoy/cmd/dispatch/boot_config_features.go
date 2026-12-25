@@ -188,6 +188,21 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	} else {
 		boot.EnvoyURL = value
 	}
+	for _, setting := range []struct {
+		name   string
+		target *bool
+	}{
+		{"ENVOY_SUSPENDED_ROSTER", &boot.SuspendedRoster},
+		{"ENVOY_MARK_LEADER_READ", &boot.MarkLeaderRead},
+	} {
+		switch value := env.get(setting.name); value {
+		case "":
+		case "1":
+			*setting.target = true
+		default:
+			problems.invalid(setting.name, fmt.Errorf("%s=%q (expected 1 or unset)", setting.name, value))
+		}
+	}
 
 	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
 	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no

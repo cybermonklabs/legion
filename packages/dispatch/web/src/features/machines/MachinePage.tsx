@@ -21,11 +21,11 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { AGENT_GROUP_LABELS, AGENT_GROUPS, groupAgents } from "../agents/agent-groups";
+import { AGENT_GROUPS, groupAgents } from "../agents/agent-groups";
 import { agentsAddress } from "../agents/agent-search";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
-import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
-import { useAgentRows } from "../refs/agent-registry";
+import { AgentAvailabilityNote, AgentName } from "../refs/AgentName";
+import { listedAgentState, useAgentRows } from "../refs/agent-registry";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { parseMachinePath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -40,6 +40,7 @@ import {
   sessionCountSentence,
   windowChoice,
 } from "./machine-model";
+import { SessionActivity } from "./SessionActivity";
 import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
 
 const NO_SESSION_REPORTS_IT = "No live session reports this machine, so there is nothing to draw.";
@@ -108,12 +109,12 @@ function MachineView({ machine }: { machine: string }): ReactNode {
 
   return (
     <section aria-label={`Machine ${machine}`} data-machine={machine} data-testid="machine-page">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/machines">
           ← Machines
         </Link>
         <h1
-          className={`mt-1 min-w-0 break-words text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+          className={`mt-1 min-w-0 break-words text-xl font-semibold tracking-tight ${textPrimaryOnCanvas}`}
         >
           {machine}
         </h1>
@@ -146,7 +147,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
           {NO_SESSION_REPORTS_IT}
         </p>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-6">
           {model.servers.map((server) => (
             <ServerPart
               counts={counts}
@@ -199,17 +200,18 @@ function OutsideTmuxPart({
               key={agent.session_id}
             >
               <AgentName sessionId={agent.session_id} storedTitle={agent.title} />
-              <span
+              <SessionActivity
+                agent={agent}
                 className={`text-xs ${textMutedOnCanvas}`}
-                data-state={group}
-                data-testid="machine-outside-session-state"
-              >
-                {AGENT_GROUP_LABELS[group]}
-              </span>
-              <AgentUnresponsiveNote
-                lastSeen={agent.last_seen}
-                state={agent.state === "unresponsive" ? "unresponsive" : "running"}
+                group={group}
+                testId="machine-outside-session-state"
               />
+              {agent.suspended_since ? null : (
+                <AgentAvailabilityNote
+                  lastSeen={agent.last_seen}
+                  state={listedAgentState(agent.state)}
+                />
+              )}
             </li>
           ))
         )}

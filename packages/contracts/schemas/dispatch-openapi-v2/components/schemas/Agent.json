@@ -50,6 +50,9 @@
     "state": {
       "type": "string"
     },
+    "suspended_since": {
+      "type": "string"
+    },
     "title": {
       "type": "string"
     },

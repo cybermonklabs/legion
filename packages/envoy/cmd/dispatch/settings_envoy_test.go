@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,6 +23,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("EnvoyURL = %q", boot.EnvoyURL)
 		}
 		refusedWith(t, map[string]string{"ENVOY_URL": "listener.example:9020"}, "ENVOY_URL")
+	},
+	"ENVOY_SUSPENDED_ROSTER": func(t *testing.T) {
+		readsOneOrUnset(t, "ENVOY_SUSPENDED_ROSTER", func(boot bootConfig) bool { return boot.SuspendedRoster })
+	},
+	"ENVOY_MARK_LEADER_READ": func(t *testing.T) {
+		readsOneOrUnset(t, "ENVOY_MARK_LEADER_READ", func(boot bootConfig) bool { return boot.MarkLeaderRead })
 	},
 	"ENVOY_SESSION_LIVE_WINDOW": func(t *testing.T) {
 		holder := session.SessionEntry{UpdatedAt: time.Now().Add(-10 * time.Minute).UnixMilli()}
@@ -109,3 +116,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "envoy-listener", "ENVOY_ACCOUNT_TOKEN_FILE": "/run/token"}, "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	},
 })
+
+func readsOneOrUnset(t *testing.T, name string, on func(bootConfig) bool) {
+	t.Helper()
+	if on(resolveWith(t, nil)) || on(resolveWith(t, map[string]string{name: ""})) {
+		t.Errorf("%s unset or empty: on, want off", name)
+	}
+	if !on(resolveWith(t, map[string]string{name: "1"})) {
+		t.Errorf("%s=1: off, want on", name)
+	}
+	for _, value := range []string{"true", "on", "yes", "0", "off", " 1", "1 ", "2"} {
+		refusedWith(t, map[string]string{name: value}, fmt.Sprintf("%s=%q (expected 1 or unset)", name, value))
+	}
+}

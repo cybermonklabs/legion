@@ -8,17 +8,18 @@ import { agentStatesQuery, chunkNames } from "../features/refs/agent-registry";
 import { answerRequests } from "./network";
 
 export function stateRow(agent: Agent): AgentStateRow {
-  const unresponsive = agent.state === "unresponsive";
+  const state =
+    agent.state === "unresponsive" || agent.state === "suspended" ? agent.state : "live";
   return {
     capabilities: agent.capabilities,
     dir: agent.dir,
     host: agent.host,
-    last_seen: unresponsive ? agent.last_seen : null,
+    last_seen: state !== "live" && agent.last_seen !== 0 ? agent.last_seen : null,
     machine_id: agent.machine_id,
     ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
     roles: agent.roles,
     session_id: agent.session_id,
-    state: unresponsive ? "unresponsive" : "live",
+    state,
     title: agent.title,
   };
 }

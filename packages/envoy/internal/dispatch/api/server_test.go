@@ -220,6 +220,8 @@ type testServerOptions struct {
 	agentStream              agentstream.Source
 	agentPublisher           AgentPublisher
 	noAgentPublisher         bool
+	sessionMarks             *testSessionMarks
+	leaderMarks              *testSessionMarks
 	podView                  PodReader
 	embedder                 embed.Embedder
 	answerer                 Answerer
@@ -492,6 +494,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
 		AgentStream:              options.agentStream,
 		AgentPublisher:           agentPublisher,
+		SessionSuspension:        options.sessionMarks.display(),
+		LeaderSuspension:         options.leaderMarks.leader(),
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,

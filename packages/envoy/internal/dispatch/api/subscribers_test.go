@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,6 +79,10 @@ type fakeListener struct {
 	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	refuseList func(w http.ResponseWriter, path string) bool
+	// registry, when set, answers GET /v1/registry/<id> from sessions, as a claim's holder read.
+	registry bool
+	// listing, when set, is the suspended listing header the session list carries.
+	listing string
 }
 
 type unsubscribeCall struct {
@@ -172,7 +175,22 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		if state.refuseList != nil && state.refuseList(w, r.URL.Path) {
 			return
 		}
+		if state.listing != "" {
+			w.Header().Set("Envoy-Suspended-Listing", state.listing)
+		}
 		WriteJSON(w, http.StatusOK, state.sessions)
+	})
+	mux.HandleFunc("/v1/registry/", func(w http.ResponseWriter, r *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+		for _, session := range state.sessions {
+			if state.registry && session["session_id"] == id {
+				WriteJSON(w, http.StatusOK, session)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
 	})
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
@@ -372,10 +390,10 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 		{"session_id": "live", "title": "planner", "last_seen": 1800000000000},
 	})
 	listener.lastSeen = map[string]int64{"live": 1700000100000, "known_dead": 1700000200000}
-	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
-
-	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	database := storetest.Open(t)
+	bootstrap := newSubscribersHandler(t, database, "")
+	key := createTestIssue(t, bootstrap, "TEST", "has subscribers")
+	response := dispatchRequest(t, newSubscribersHandler(t, database, envoyURL), http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -536,6 +554,7 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 	}, []map[string]any{{"session_id": "planner", "title": "planner", "last_seen": 200}})
 	handler := newSubscribersHandler(t, database, envoyURL)
 	refuse := func(path string, answer func(http.ResponseWriter)) {
+		seedExec(t, database, "expire any stored listener answer", `update route_roster set expires_at = now() - interval '1 minute'`)
 		listener.mu.Lock()
 		defer listener.mu.Unlock()
 		listener.refuseList = func(w http.ResponseWriter, read string) bool {

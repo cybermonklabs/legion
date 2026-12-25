@@ -62,6 +62,7 @@ go_library(
         "rooms_subscription.go",
         "session_consumers.go",
         "session_fresh.go",
+        "session_marks.go",
         "session_pull.go",
         "session_resume.go",
         "settings.go",

@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch agent state responses can report suspended sessions. The agents list can include their suspension time, and a suspended issue holder keeps its claim.
+time: 2026-12-23T12:08:57Z
+custom:
+    Issue: INFRA-9380

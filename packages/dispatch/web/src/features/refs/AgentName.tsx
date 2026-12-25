@@ -44,7 +44,7 @@ type AgentNameProps = AgentSubject &
 
 export const UNRESPONSIVE_KEEPS_MESSAGES = "messages sent to it are stored until it answers";
 
-export function AgentUnresponsiveNote({
+export function AgentAvailabilityNote({
   className,
   lastSeen,
   state,
@@ -54,6 +54,16 @@ export function AgentUnresponsiveNote({
   state: AgentState;
 }): ReactNode {
   const tooltips = useTooltips();
+  if (state === "suspended") {
+    return (
+      <span
+        className={`${className ?? ""} shrink-0 text-xs ${tooltips ? inlineWarningText : pageStateText.waiting}`}
+        data-testid="agent-suspended"
+      >
+        Suspended
+      </span>
+    );
+  }
   if (state !== "unresponsive") {
     return null;
   }

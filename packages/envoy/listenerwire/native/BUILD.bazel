@@ -19,6 +19,7 @@ go_library(
         "gap.go",
         "header.go",
         "json.go",
+        "mark_display.go",
         "position.go",
         "presence.go",
         "receipt.go",

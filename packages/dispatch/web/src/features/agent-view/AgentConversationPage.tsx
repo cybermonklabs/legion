@@ -35,8 +35,8 @@ import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
 import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
-import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
-import { useAgentStates } from "../refs/agent-registry";
+import { AgentAvailabilityNote, AgentName, useAgentText } from "../refs/AgentName";
+import { listedAgentState, useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
@@ -92,14 +92,14 @@ const STATUS: Record<Presence, PresenceView> = {
   ),
 };
 
-type ListFact = "gone" | "unresponsive";
+type ListFact = "gone" | "unresponsive" | "suspended";
 
 function livePresence(
   status: AgentStreamStatus,
   listFact: ListFact | undefined
 ): Presence | undefined {
   if (status !== "live" && status !== "connecting") return status;
-  if (listFact === "unresponsive") return undefined;
+  if (listFact === "unresponsive" || listFact === "suspended") return undefined;
   return listFact === "gone" ? "not-listed" : status;
 }
 
@@ -126,6 +126,7 @@ interface SilenceTexts {
 
 const LIST_FACT_TEXT: Record<ListFact, string> = {
   gone: LEFT_LIST_TEXT,
+  suspended: "This session is suspended. A message can wake it.",
   unresponsive: MISSED_HEARTBEATS_TEXT,
 };
 
@@ -188,8 +189,8 @@ export function AgentConversationPage({
         : turn?.reason;
   }
   const listFact: ListFact | undefined =
-    agent?.state === "unresponsive"
-      ? "unresponsive"
+    agent?.state === "unresponsive" || agent?.state === "suspended"
+      ? agent.state
       : agent === undefined && seenListed === sessionId
         ? "gone"
         : undefined;
@@ -373,11 +374,11 @@ export function AgentConversationPage({
           ← Agents
         </Link>
         {}
-        <h1 className={`min-w-0 truncate text-lg font-semibold ${textPrimaryOnCanvas}`}>
+        <h1 className={`min-w-0 truncate text-xl font-semibold ${textPrimaryOnCanvas}`}>
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </h1>
         {presence === undefined ? null : (
-          <span className="flex items-center gap-1.5" title={presence.title}>
+          <span className="flex items-center gap-1" title={presence.title}>
             <span
               aria-hidden="true"
               className={`inline-block h-2 w-2 rounded-full ${presence.dot}`}
@@ -402,9 +403,9 @@ export function AgentConversationPage({
           </span>
         )}
         {agent === undefined ? null : (
-          <AgentUnresponsiveNote
+          <AgentAvailabilityNote
             lastSeen={agent.last_seen ?? undefined}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
+            state={listedAgentState(agent.state)}
           />
         )}
         <PinButton

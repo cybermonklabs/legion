@@ -15,15 +15,19 @@ type routeStatusArgument struct {
 	Answered     bool     `json:"answered"`
 	Live         []string `json:"live"`
 	Unresponsive []string `json:"unresponsive"`
+	Unknown      []string `json:"unknown"`
+	// Unlisted is the status of a route whose holder the roster does not name.
+	Unlisted string `json:"unlisted"`
 }
 
 func routeStatusPredicate(parameter int) string {
 	roster := fmt.Sprintf("$%d::jsonb", parameter)
 	return `(i.route is not null and (case
 			when not (` + roster + `->>'answered')::boolean then '` + model.RouteUnknown + `'
+			when ` + roster + `->'unknown' ? i.route then '` + model.RouteUnknown + `'
 			when ` + roster + `->'live' ? i.route then '` + model.RouteLive + `'
 			when ` + roster + `->'unresponsive' ? i.route then '` + model.RouteHolderUnresponsive + `'
-			else '` + model.RouteNoHolder + `' end) = ` + roster + `->>'status')`
+			else ` + roster + `->>'unlisted' end) = ` + roster + `->>'status')`
 }
 
 func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string, known *routeRoster) (*routeRoster, []byte, bool) {
@@ -32,13 +36,16 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 		roster = *known
 	} else if routeStatus != model.RouteUnknown {
 		var err error
-		if roster, err = s.readRouteRoster(r.Context()); err != nil || !roster.answered {
+		if roster, err = s.readRouteRosterForViewer(r.Context(), nil); err != nil || !roster.answered {
 			return nil, nil, true
 		}
 	} else {
-		roster = s.routeRosterOrUnknown(r.Context())
+		roster = s.routeRosterOrUnknown(r.Context(), nil)
 	}
-	argument := routeStatusArgument{Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}}
+	argument := routeStatusArgument{
+		Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}, Unknown: []string{},
+		Unlisted: roster.unlistedRoute(),
+	}
 	if roster.answered {
 		reachable := make([]string, 0, len(roster.sessions)+len(roster.holders))
 		for _, session := range roster.sessions {
@@ -53,6 +60,8 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 				argument.Live = append(argument.Live, route)
 			case model.RouteHolderUnresponsive:
 				argument.Unresponsive = append(argument.Unresponsive, route)
+			case model.RouteUnknown:
+				argument.Unknown = append(argument.Unknown, route)
 			}
 		}
 	}
@@ -65,7 +74,7 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 }
 
 func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
-	roster, err := s.readRouteRoster(r.Context())
+	roster, err := s.readRouteRosterForViewer(r.Context(), nil)
 	switch {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -80,13 +89,25 @@ func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (route
 	return routeRoster{}, false
 }
 
-func (r routeRoster) blockingClaimHolders(now time.Time) []string {
-	blocked := make([]string, 0, len(r.entries))
+// claimFilterArgument is the Board's takeable filter: a claim whose session holder the roster
+// lists is takeable unless it is blocked, and one it does not list is takeable only where the
+// list shows that such a holder is gone.
+type claimFilterArgument struct {
+	Listed           []string `json:"listed"`
+	Blocked          []string `json:"blocked"`
+	UnlistedTakeable bool     `json:"unlisted_takeable"`
+}
+
+func (r routeRoster) takeableClaimFilter(now time.Time) ([]byte, error) {
+	argument := claimFilterArgument{
+		Listed: make([]string, 0, len(r.entries)), Blocked: make([]string, 0, len(r.entries)),
+		UnlistedTakeable: judgeClaim(r.unlisted(), 0, now).takeable,
+	}
 	for id, index := range r.entries {
-		session := r.sessions[index]
-		if !judgeClaim(session.State, session.LastSeen, now).takeable {
-			blocked = append(blocked, id)
+		argument.Listed = append(argument.Listed, id)
+		if !judgeClaim(r.state(id), r.sessions[index].LastSeen, now).takeable {
+			argument.Blocked = append(argument.Blocked, id)
 		}
 	}
-	return blocked
+	return json.Marshal(argument)
 }
