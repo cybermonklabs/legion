@@ -156,6 +156,7 @@ type AppContextOptions struct {
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
 	SearchAddedIssues            bool
+	SearchReranking              api.SearchReranking
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	PodView                      api.PodReader
@@ -290,6 +291,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
 		SearchAddedIssues:            opts.SearchAddedIssues,
+		SearchReranking:              opts.SearchReranking,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,

@@ -169,6 +169,7 @@ type bootConfig struct {
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
 	SearchAddedIssues         bool
+	Reranker                  api.SearchReranking
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig
 	Decision                  decisionConfig

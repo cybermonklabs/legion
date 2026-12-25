@@ -3,6 +3,7 @@ package api
 import (
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -20,6 +21,10 @@ var searchPipelineChanges = map[string]func(*searchPipelineInputs){
 		inputs.EmbedderIdentity = "azure:example.openai.azure.com/text-embedding-3-large"
 	},
 	"EmbeddedTextVersion": func(inputs *searchPipelineInputs) { inputs.EmbeddedTextVersion = refs.EmbeddedTextVersion + 1 },
+	"RerankerIdentity":    func(inputs *searchPipelineInputs) { inputs.RerankerIdentity = "reverse" },
+	"RerankerTimeout":     func(inputs *searchPipelineInputs) { inputs.RerankerTimeout = time.Second },
+	"RerankerDepth":       func(inputs *searchPipelineInputs) { inputs.RerankerDepth = searchRerankDepth },
+	"RerankerCharacters":  func(inputs *searchPipelineInputs) { inputs.RerankerCharacters = searchRerankCharacters },
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {

@@ -278,6 +278,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.SearchAddedIssues = boot.SearchAddedIssues
+	built.SearchReranking = boot.Reranker
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.SafeDeleteHooks = boot.SafeDeleteHooks

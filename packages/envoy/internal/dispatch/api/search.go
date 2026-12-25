@@ -388,12 +388,28 @@ func searchSnippetLaterals(texts string, seen int) string {
 `, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
 }
 
-func searchPresentPageAndTail(seen int) string {
+func searchPresentPageAndTail(seen int, rerank bool) string {
+	pageStart, pageEnd := "", "limit $3 offset $6"
+	snippetColumns, lookup, payload, payloadInner, passagePage := "", "", "", "", ""
+	if rerank {
+		pageStart = "select h.*, row_number() over (order by " + searchPresentOrder("h") + ") as position from (\n  "
+		pageEnd = fmt.Sprintf("limit greatest(%d, $3::bigint + $6::bigint)) h", searchRerankDepth)
+		snippetColumns = "r.position, indexed.rerank_text, "
+		payload, payloadInner = ", p.rerank_text, p.passage_id", ", x.rerank_text"
+		passagePage = " and false"
+		lookup = fmt.Sprintf(`    left join lateral (
+      select regexp_replace(left(si.text, %d), '\s+', ' ', 'g') as rerank_text
+        from search_items si
+       where r.position <= %d and si.kind = r.kind and si.id = r.id
+       limit 1
+    ) indexed on true
+`, searchRerankCharacters, searchRerankDepth)
+	}
 	return fmt.Sprintf(`page as (
-  select * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
+  %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
                    from legs_unique l join fused f using (kind, id)) h
    order by %[1]s
-   limit $3 offset $6
+   %[7]s
 ),
 snippets as (
   select r.kind, r.id, r.issue_key, r.issue_title, r.issue_status,
@@ -401,17 +417,17 @@ snippets as (
          r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
          ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
          hit.block_id as match_block_id,
-         %[3]s
+         %[8]s%[3]s
     from page r cross join q
     left join artifacts ar on ar.id = r.artifact_id
-%[4]s)
+%[9]s%[4]s)
 select p.total, p.reachable, p.kind, p.owner_kind,
        p.issue_key, p.issue_title, p.issue_status,
        p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
        p.ar_slug, p.ar_name, p.ar_is_primary, p.id, p.block_id, p.hit_block_id, p.score,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
-       %[5]s, p.capped
+       %[5]s, p.capped%[10]s
   from (
 select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
        x.issue_key, x.issue_title, x.issue_status,
@@ -432,13 +448,14 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
        case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
        case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
-       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at
+       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at%[11]s
   from totals t cross join q
   left join snippets x on true
-  left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
+  left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'%[12]s
   ) p
  order by %[2]s
-`, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen), searchPartsSelectSQL)
+`, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen), searchPartsSelectSQL,
+		pageStart, pageEnd, snippetColumns, lookup, payload, payloadInner, passagePage)
 }
 
 func searchPresentOrder(a string) string {
@@ -625,7 +642,7 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
-	pair.once.Do(func() { pair.build(k, 0) })
+	pair.once.Do(func() { pair.build(k, 0, false) })
 	return pair
 }
 
@@ -634,32 +651,35 @@ var searchStatementsAround sync.Map
 type searchStatementsAroundKey struct {
 	kinds   searchKinds
 	missing store.SearchIndexSet
+	rerank  bool
 }
 
-func (k searchKinds) statementsAround(missing store.SearchIndexSet) *searchStatements {
-	if missing == 0 {
+func (k searchKinds) statementsFor(missing store.SearchIndexSet, rerank bool) *searchStatements {
+	if missing == 0 && !rerank {
 		return k.statements()
 	}
-	key := searchStatementsAroundKey{kinds: k, missing: missing}
+	key := searchStatementsAroundKey{kinds: k, missing: missing, rerank: rerank}
 	if built, ok := searchStatementsAround.Load(key); ok {
 		return built.(*searchStatements)
 	}
 	built := &searchStatements{}
-	built.build(k, missing)
+	built.build(k, missing, rerank)
 	kept, _ := searchStatementsAround.LoadOrStore(key, built)
 	return kept.(*searchStatements)
 }
 
 func (p searchParameters) statements() *searchStatements {
-	return p.kinds.statementsAround(p.missingIndexes)
+	return p.kinds.statementsFor(p.missingIndexes, p.rerank)
 }
 
-func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
+func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet, rerank bool) {
 	exclude := k.exclusion()
 	k = k.candidateKinds()
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
+		p := searchBM25ParamsFor(9, seen, window)
+		p.rerank = rerank
 		return searchQOpenerIn(9, window, false, projects) +
-			searchBM25QueryBody(projects, window, k, exclude, searchBM25ParamsFor(9, seen, window), missing)
+			searchBM25QueryBody(projects, window, k, exclude, p, missing)
 	}
 	pair.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
 	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
@@ -683,8 +703,10 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
+		p := searchBM25ParamsFor(12, seen, window)
+		p.rerank = rerank
 		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds) +
-			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
+			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, p, missing)
 	}
 	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
 	pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
@@ -1648,6 +1670,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 		}
 	}
+	reranking := s.deps.SearchReranking
+	parameters.rerank = reranking.Client != nil && !parameters.keywordsOnly && parameters.versions == nil && parameters.offset < searchRerankDepth
+	var releaseMeaning func()
 	run := s.runKeywordOnlyDegraded
 	busy := false
 	switch {
@@ -1686,7 +1711,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			}
 		}
 		if held {
-			defer slots.release()
+			releaseMeaning = slots.release
+			defer func() {
+				if releaseMeaning != nil {
+					releaseMeaning()
+				}
+			}()
 			var embedding *queryEmbedding
 			if parameters.versions == nil {
 				embedding = s.startQueryEmbedding(ctx, parameters.text)
@@ -1698,14 +1728,14 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 				embedding = readyEmbedding(vector)
 			}
 			if embedding != nil {
-				run = func(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+				run = func(ctx context.Context, parameters searchParameters) (searchPage, error) {
 					return s.runMeaningSearchWithFallback(ctx, parameters, embedding)
 				}
 			}
 		}
 	}
 	trace.startStatement(searchStepStatement)
-	response, err = run(ctx, parameters)
+	page, err := run(ctx, parameters)
 	if err != nil {
 		err = searchFailed(ctx, err)
 	}
@@ -1713,11 +1743,23 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
+	response = page.SearchResponse
 	if busy && response.Total == 0 {
 		return displaymodel.SearchResponse{}, searchBusyError()
 	}
 	if parameters.missingIndexes != 0 && response.Degraded == "" {
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
+	}
+	if parameters.rerank {
+		if releaseMeaning != nil {
+			releaseMeaning()
+			releaseMeaning = nil
+		}
+		page.SearchResponse = response
+		if err := reranking.finishPage(ctx, parameters, &page); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+		response = page.SearchResponse
 	}
 	step = trace.start(searchStepPostMarks)
 	err = s.stampSearchPostMarks(ctx, response.Results)
@@ -1728,7 +1770,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	return response, nil
 }
 
-func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
+func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (searchPage, error) {
 	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
@@ -1745,7 +1787,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	bound := time.Until(deadline)
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	if bound < time.Millisecond {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	if parameters.logKey != "" {
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
@@ -1759,7 +1801,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if fallbackErr != nil || len(response.Results) == 0 || fallbackCtx.Err() != nil {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
 	response.TookMS = time.Since(started).Milliseconds()
@@ -1775,14 +1817,14 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 	return shape
 }
 
-func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
+func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (searchPage, error) {
 	meaningCtx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	keywordRead, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	started := time.Now()
 	deadline := started.Add(cmp.Or(s.searchFallbackBudget, s.statementBound()))
@@ -1822,7 +1864,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	startKeyword()
 	if cancelKeyword == nil {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	defer cancelKeyword()
 	if parameters.logKey != "" {
@@ -1837,7 +1879,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if keyword.err != nil || len(keyword.response.Results) == 0 {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
 	keyword.response.TookMS = time.Since(started).Milliseconds()
@@ -1845,7 +1887,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 }
 
 type hedgedKeywordRead struct {
-	response displaymodel.SearchResponse
+	response searchPage
 	err      error
 	outcome  string
 }
@@ -1903,15 +1945,15 @@ func (s *server) stampSearchPostMarks(ctx context.Context, results []displaymode
 	return nil
 }
 
-func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (searchPage, error) {
 	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordDegraded)
 }
 
-func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters) (searchPage, error) {
 	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordBusy)
 }
 
-func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (searchPage, error) {
 	parameters.noteShape(ctx, shape)
 	response, err := s.runKeywordSearch(ctx, parameters, s.statementBound())
 	if err == nil {
@@ -1920,23 +1962,23 @@ func (s *server) runKeywordFallback(ctx context.Context, parameters searchParame
 	return response, err
 }
 
-func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (searchPage, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
 	return s.runKeywordSearch(ctx, parameters, s.statementBound())
 }
 
-func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (searchPage, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	started := time.Now()
 	tx, err := s.beginKeywordRead(ctx, parameters, bound)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
@@ -1946,23 +1988,23 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		read, err := readBM25(ctx, tx, parameters, bound)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return searchPage{}, searchEndedAt(err, bound)
 		}
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return searchPage{}, searchEndedAt(err, bound)
 		}
 		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees, parameters.rerank)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	response.Query.Broadened = broadened
 	response.TookMS = time.Since(started).Milliseconds()
@@ -1988,26 +2030,26 @@ func (p searchParameters) keywordStatement() string {
 	return statements.keyword
 }
 
-func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
+func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (searchPage, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
 	tx, err := s.beginMeaningRead(ctx, parameters, bound)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	var statement, shape string
 	if parameters.versions != nil {
 		filled := false
 		if parameters.project != "" {
 			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+				return searchPage{}, searchEndedAt(err, bound)
 			}
 		}
 		statement, shape = meaningStatementAtACut(parameters, filled)
@@ -2018,7 +2060,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filled := false
 		if !filtered && parameters.namesProjects() {
 			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+				return searchPage{}, searchEndedAt(err, bound)
 			}
 		}
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
@@ -2039,10 +2081,10 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		read, err = readBM25(ctx, tx, parameters, bound)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return searchPage{}, searchEndedAt(err, bound)
 		}
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return searchPage{}, searchEndedAt(err, bound)
 		}
 	}
 	degraded := ""
@@ -2059,7 +2101,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	if waited {
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return searchPage{}, searchEndedAt(err, bound)
 		}
 	}
 	if parameters.versions == nil {
@@ -2067,17 +2109,17 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees, parameters.rerank)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	response.Query.Broadened = read.broadened
 	if s.searchScanned != nil {
-		s.searchScanned(response)
+		s.searchScanned(response.SearchResponse)
 	}
 	response.Degraded = degraded
 	response.TookMS = time.Since(started).Milliseconds()
@@ -2157,10 +2199,15 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
-	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
+	page, err := scanSearchPage(rows, q, limit, offset, trees, false)
+	return page.SearchResponse, err
+}
+
+func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bool) (searchPage, error) {
+	response := searchPage{SearchResponse: displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}}
 	for rows.Next() {
 		var result displaymodel.SearchResult
-		var kind, ownerKind, id, headline, source *string
+		var kind, ownerKind, id, headline, source, indexed, passageID *string
 		var start, stop string
 		var pairFree bool
 		var windowStart int
@@ -2172,7 +2219,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		var blockID *string
 		var matchBlockID *string
 		var rank *float64
-		if err := rows.Scan(
+		fields := [...]any{
 			&response.Total,
 			&response.Reachable,
 			&kind,
@@ -2202,11 +2249,24 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&headlineParts,
 			&textParts,
 			&response.TotalCapped,
-		); err != nil {
-			return displaymodel.SearchResponse{}, err
+			&indexed,
+			&passageID,
+		}
+		n := len(fields)
+		if !rerank {
+			n -= 2
+		}
+		if err := rows.Scan(fields[:n]...); err != nil {
+			return searchPage{}, err
 		}
 		if kind == nil {
 			continue
+		}
+		if rerank {
+			response.passageIDs = append(response.passageIDs, deref(passageID))
+		}
+		if rerank && len(response.Results) < searchRerankDepth {
+			response.addRerankInput(*kind, deref(ownerKey), deref(ownerTitle), cmp.Or(deref(name), deref(ownerName)), deref(indexed))
 		}
 		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
 		if *ownerKind == "issue" {
@@ -2258,7 +2318,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		response.Results = append(response.Results, result)
 	}
 	if err := rows.Err(); err != nil {
-		return displaymodel.SearchResponse{}, err
+		return searchPage{}, err
 	}
 	return response, nil
 }
