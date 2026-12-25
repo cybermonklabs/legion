@@ -1,0 +1,18 @@
+Control mm-vcopy-cr64-branch-stops-wakes of marks-v-copy (15), CR64: the branch before the mark
+buckets exist drops the project wakes a decided source owes while the gate answers off for the
+missing buckets, so a session absent past protocol.WakeAfter is never woken on such a stack.
+It must fail TestBeforeTheBucketsMarksAreRefusedOff, then TestMarksVCopy15CR64:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_wakes.go
++++ b/packages/envoy/internal/fanout/scan/marks_wakes.go
+@@ -27,6 +27,9 @@ func (p *Partition) routeWakes(o *owed, writes []protocol.Write) {
+ 		case protocol.WriteMarkWake:
+ 			o.wakes = append(o.wakes, w)
+ 		case protocol.WriteWake:
++			if g, ok := p.marks.markState(context.Background()).(Off); ok && g.Reason == offNoBuckets {
++				continue
++			}
+ 			if decided := p.cfg.MarksHooks.ProjectWakeDecided; decided != nil {
+ 				decided(w)
+ 			}

@@ -1,0 +1,18 @@
+Control mm-vproduction-standin-lag-absent of marks-v-production (1): the rig's stand-in of INFRA-8633's
+export (markcheck's FanoutTarget) serves no envoy_fanout_partition_lag_seconds for any partition, as a
+fan-out whose lag gauge is absent.
+The stand-in lives only in the case's rig, so its lowest test is the case itself. It must fail
+TestMarksVProduction1 at its first turn-on's read, whose series check of the partition lag fails:
+  packages/envoy/internal/fanout/markcheck/remote-case.sh Production1 scaled
+
+--- a/packages/envoy/internal/fanout/markcheck/fanout_target.go
++++ b/packages/envoy/internal/fanout/markcheck/fanout_target.go
+@@ -78,7 +78,7 @@
+ 		}
+ 		fmt.Fprintf(&b, "%s %d\n%s %g\n", listenerwire.FanoutStandingMarksSeries, len(marks), listenerwire.FanoutStandingMarkOldestAgeSeries, oldest.Seconds())
+ 	}
+-	for _, p := range x.f.Owned() {
++	for _, p := range x.f.Owned()[:0] {
+ 		owner := x.f.Owner(p)
+ 		if owner == nil {
+ 			continue

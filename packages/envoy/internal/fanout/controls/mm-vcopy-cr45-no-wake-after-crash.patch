@@ -1,0 +1,38 @@
+Control mm-vcopy-cr45-no-wake-after-crash of marks-v-copy (15), CR45: partition 0 stores the restore
+wake first_wake_owed owes only for a wake-key it created itself, so the next owner after a crash
+between the create and the wake clears the flag with no wake.
+It must fail TestEachWakeKeyCreateStoresTheRestoreWake, then TestMarksVCopy15CR45:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestEachWakeKeyCreateStoresTheRestoreWake$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -454,13 +454,16 @@ func (l *marksLoop) payFirstWake(ctx context.Context, w wakeKeyRead) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	if err := l.storeRestoreWake(ctx, w.value.Key[:], native.FanoutBucket, fanout); err != nil {
+-		return err
+-	}
+ 	z := &l.zero
+ 	z.mu.Lock()
++	created := z.flagPaid[w.value.Key]
+ 	z.flagPaid[w.value.Key] = true
+ 	z.mu.Unlock()
++	if created {
++		if err := l.storeRestoreWake(ctx, w.value.Key[:], native.FanoutBucket, fanout); err != nil {
++			return err
++		}
++	}
+ 	l.atZeroStep(stepFlagClear)
+ 	cleared := w.value
+ 	cleared.FirstWakeOwed = false
+@@ -535,6 +538,9 @@ func (l *marksLoop) createWakeKey(ctx context.Context) (wakeKeyRead, error) {
+ 		return wakeKeyRead{}, fmt.Errorf("scan: create wake-key: %w", err)
+ 	}
+ 	l.p.log.Info("partition 0 created wake-key", "revision", seq)
++	l.zero.mu.Lock()
++	l.zero.flagPaid[v.Key] = true
++	l.zero.mu.Unlock()
+ 	return wakeKeyRead{state: wakeReads, value: v, revision: seq}, nil
+ }
+ 

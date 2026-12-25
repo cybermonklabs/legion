@@ -1,5 +1,6 @@
-Control mm-vcopy-cr37-retire-pending of marks-v-copy (15), CR37: a core that retires a context of a
-session whose mark is pending for absence, as it retires an unmarked session's.
+Control mm-vcopy-cr37-retire-pending of marks-v-copy (15), CR37: a build that retires a context of a
+session whose mark is pending for absence, as it retires an unmarked session's: the core owes it and
+the owner sends it while the session's own put is in flight.
 It must fail TestAPendingMarkStopsOnlyItsSessionsRetirements:
   go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAPendingMarkStopsOnlyItsSessionsRetirements$' ./internal/fanout/protocol/
 
@@ -13,3 +14,14 @@ It must fail TestAPendingMarkStopsOnlyItsSessionsRetirements:
  	case Ended:
  		absence = p.absenceSince(key.Session, absence, v.Record.Ended.At, now)
  	case Standing:
+--- a/packages/envoy/internal/fanout/scan/marks_absence.go
++++ b/packages/envoy/internal/fanout/scan/marks_absence.go
+@@ -61,7 +61,7 @@
+ 			if i < len(queued) && !p.core.AbsenceRetirementOwed(key, w.Revision) {
+ 				continue
+ 			}
+-			if _, pending := p.pending[w.Session]; pending || p.marks.absenceHeld(w.Session) {
++			if p.marks.absenceHeld(w.Session) {
+ 				p.retirements = append(p.retirements, w)
+ 				continue
+ 			}

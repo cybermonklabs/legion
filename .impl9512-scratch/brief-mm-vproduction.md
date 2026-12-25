@@ -1,0 +1,16 @@
+# Brief: block mm-turnon, the rig cases (INFRA-9512)
+
+Read `/legion/scratch/tmp/impl9512/brief-common.md` first (rules, comment rule, pod limits, report), then the block `blocks/mm-turnon.md` (plan v66; read every line whole with `read` `:raw`), `blocks/rows-header.md` and `blocks/rows-mm-turnon.md`, Verification v17 (`verification-v17.md`) `marks-v-production`'s check (its cases, pass clauses, left-out list and negative controls), spec v19 component 8 and Decision 3 (`spec-v19.md`), and `report-mm-turnon.md` whole: the judge, the command, the adapters, the stand-ins (`fanouttest.ScrapeTarget`, `PolicyStore`, `turnon.BusStores`), the 24 controls under `controls/mm-vproduction-*.patch` (each proven against its lowest test; its header's second test is your case), and the "Where to resume" list of what your cases need.
+
+## Your share
+The rig cases `TestMarksVProduction1`, `TestMarksVProduction2` and `TestMarksVProductionObject` in `markcheck/marks_vproduction_live_test.go`, as the block and the Verification state them, then each control's second run against its case on the remote route.
+
+## The rig
+MmVmailC keeps the rig and added for you, in the shared tree: `markcheck/turnon.go` (`(*Rig).StartRoleServices(t, n)`, `OlderRoleService() http.Handler`), `fanouttest.Options.FanoutMaxBytes` and `RigOptions.FanoutMaxBytes`, and `turnOnLimits(p turnon.Population, owners uint64, partitions uint32) (marks, ends, fanout int64)` (file-backed stores, never `StoreRoom`'s /dev/shm). The listener helper `StartListener(t, member, ListenerOptions) *Listener` with `MetricsURL()` and `Restart(t)` is being written by MmVmailE in `markcheck/listener.go`; ask it (`write agent://MmVmailE`) when it compiles, and write the parts that need no listener first. Ask MmVmailC (`write agent://MmVmailC`) for any other rig change. The bucket sizes are large (about 0.71 GB, 0.14 GB and 1.5 GB per server at the smallest population): check the remote runner's disk in your first run's output.
+
+## The remote route
+Cases run only on the remote route through `markcheck/remote-case.sh Production1 [scaled]` (and `Production2`, `ProductionObject`), as `--sh` jobs: `"$LEGION_REMOTE_TEST" --ref <sha> --class build-nosandbox-spot --mem 8Gi --sh 'packages/envoy/internal/fanout/markcheck/remote-case.sh Production1 scaled'`, at a pushed commit of your own worktree under `$TMPDIR` made from the latest snapshot on origin's `scratch/INFRA-9512-implementer` (now bede3ae0297fc250fa3606cea9efe7e713ee5226; fetch first), your files copied in, committed, pushed alone to `refs/heads/scratch/INFRA-9512-vproduction`. At most two remote runs in flight; chain cases in one `--sh` job; run them as background jobs and wait for each before your turn ends. The pod has 2.5 CPUs shared by ten workers: pod `go test`/`go vet` only through `/legion/scratch/tmp/impl9512/podgo.sh <command...>`, vet once per push.
+
+Writable paths: `markcheck/marks_vproduction_live_test.go` (new), helpers of your own in markcheck, and a control's header line only where its second test's name must change. A change you need in `turnon`, `fanoutcmd` or fan-out's code goes to your caller first.
+
+Report path: `/legion/scratch/tmp/impl9512/report-mm-vproduction.md`, kept current, ending with "Where to resume".

@@ -214,6 +214,10 @@ func TestEachWakeKeyCreateStoresTheRestoreWake(t *testing.T) {
 	t.Run("an owner's loop and its reconcile race the create", func(t *testing.T) {
 		t.Parallel()
 		w := startZeroWorld(t, zeroOptions{marks: true, ends: true, object: http.StatusOK})
+		// With reconcile-gen standing, the reconcile's first pass reaches its create beside the loop's;
+		// otherwise it waits for partition 0's create of reconcile-gen, and the loop settles the
+		// never-on stack before the reconcile sees a change, so no second create comes.
+		w.put(t, native.MarksBucket, native.ReconcileGenKey, genValue(t, 0, true))
 		hold := &zeroStepHold{step: "wake-key-create", reached: make(chan struct{})}
 		release := make(chan struct{})
 		hold.crashed = func() <-chan struct{} { return release }

@@ -144,6 +144,9 @@ type hooks struct {
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
+	// retentionMarginsScaled shrinks the retention rule's margins, its multiples of S and
+	// clockStepBack, in the ratio retentionTTL has to native.FanoutCopyTTL (SetCopyTTL).
+	retentionMarginsScaled bool
 	// pinnedURLs and answerURLs are the URLs the pinned and the answering connections dial in
 	// place of Settings.NATSURLs, so a test puts each kind of connection behind a proxy of its own.
 	pinnedURLs []string

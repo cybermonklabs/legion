@@ -79,6 +79,24 @@ func TestEarliestFrontierAtIsOneNanosecondAfterTheZeroTime(t *testing.T) {
 	}
 }
 
+// A re-store in interval i and a copy wake whose lowest unhandled record is i, of one session, lane
+// and P, get different ids: the re-store's id word, marked_mail_rewake, stands in its HMAC input and
+// its prefix, while the message it stores stays a marked_mail.
+func TestARestoreAndACopyWakeOfOneIndexGetDifferentIDs(t *testing.T) {
+	t.Parallel()
+	rows := laneMsgIDVectors(t)
+	restore, key := vectorRow(t, rows, "a re-store", native.LaneKindMarkedMailRewake, 4)
+	equal, _ := vectorRow(t, rows, "a copy wake whose lowest unhandled record equals", native.LaneKindMarkedMail, 4)
+	if !slices.Equal(equal.Inputs, restore.Inputs) {
+		t.Fatalf("vector %q has the inputs %q, want the re-store's %q", equal.Name, equal.Inputs, restore.Inputs)
+	}
+	sid, lane, p, index := restore.Inputs[0], restore.Inputs[1], number(t, restore.Inputs[2]), number(t, restore.Inputs[3])
+	rewake, copyWake := marks.RewakeID(key, sid, lane, p, int64(index)), marks.WakeID(key, sid, lane, p, index)
+	if rewake != restore.ID || copyWake != equal.ID || rewake == copyWake {
+		t.Errorf("the re-store in interval %d has the id %s (vector %s) and the copy wake of lowest record %d %s (vector %s), want each its vector's, apart", index, rewake, restore.ID, index, copyWake, equal.ID)
+	}
+}
+
 func TestWakeIDsAreKeyedAndStable(t *testing.T) {
 	t.Parallel()
 	rows := laneMsgIDVectors(t)
@@ -98,10 +116,14 @@ func TestWakeIDsAreKeyedAndStable(t *testing.T) {
 	if got := marks.LapseWakeID(key, sid, lane, p, oldest, presenceRev); got != lapse.ID {
 		t.Errorf("LapseWakeID of %q = %s, want %s", lapse.Name, got, lapse.ID)
 	}
-	restore, _ := vectorRow(t, rows, "a re-store", native.LaneKindMarkedMail, 3)
-	interval := int64(number(t, restore.Inputs[2]))
-	if got := marks.RewakeID(key, sid, lane, interval); got != restore.ID {
+	restore, _ := vectorRow(t, rows, "a re-store", native.LaneKindMarkedMailRewake, 4)
+	restoreP, interval := number(t, restore.Inputs[2]), int64(number(t, restore.Inputs[3]))
+	if got := marks.RewakeID(key, restore.Inputs[0], restore.Inputs[1], restoreP, interval); got != restore.ID {
 		t.Errorf("RewakeID of %q = %s, want %s", restore.Name, got, restore.ID)
+	}
+	equal, _ := vectorRow(t, rows, "a copy wake whose lowest unhandled record equals", native.LaneKindMarkedMail, 4)
+	if got := marks.WakeID(key, equal.Inputs[0], equal.Inputs[1], number(t, equal.Inputs[2]), number(t, equal.Inputs[3])); got != equal.ID || got == restore.ID {
+		t.Errorf("WakeID of %q = %s, want %s, not the re-store's %s", equal.Name, got, equal.ID, restore.ID)
 	}
 	restored, _ := vectorRow(t, rows, "a restore wake", native.LaneKindMarksRestored, 3)
 	wakeOwner, ok := strings.CutPrefix(restored.Inputs[0], native.OwnerWakePrefix)
@@ -147,7 +169,7 @@ func TestWakeIDsAreKeyedAndStable(t *testing.T) {
 	ids := map[string]func(key []byte) string{
 		"WakeID":        func(k []byte) string { return marks.WakeID(k, sid, lane, p, oldest) },
 		"LapseWakeID":   func(k []byte) string { return marks.LapseWakeID(k, sid, lane, p, oldest, presenceRev) },
-		"RewakeID":      func(k []byte) string { return marks.RewakeID(k, sid, lane, interval) },
+		"RewakeID":      func(k []byte) string { return marks.RewakeID(k, sid, lane, restoreP, interval) },
 		"RestoreWakeID": func(k []byte) string { return marks.RestoreWakeID(k, wakeOwner, bucket, identity) },
 		"MarkAnswerID":  func(k []byte) string { return marks.MarkAnswerID(k, sid, lane, n, publication) },
 		"EndAnswerID of a keyed end": func(k []byte) string {
@@ -158,7 +180,7 @@ func TestWakeIDsAreKeyedAndStable(t *testing.T) {
 		},
 	}
 	kinds := map[string]string{
-		"WakeID": native.LaneKindMarkedMail, "LapseWakeID": native.LaneKindMarkedMail, "RewakeID": native.LaneKindMarkedMail,
+		"WakeID": native.LaneKindMarkedMail, "LapseWakeID": native.LaneKindMarkedMail, "RewakeID": native.LaneKindMarkedMailRewake,
 		"RestoreWakeID": native.LaneKindMarksRestored, "MarkAnswerID": native.LaneKindMarkAnswer,
 		"EndAnswerID of a keyed end": native.LaneKindEndAnswer, "EndAnswerID of an unkeyed end": native.LaneKindEndAnswer,
 	}

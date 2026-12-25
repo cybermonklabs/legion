@@ -197,12 +197,19 @@ func (w *zeroWorld) generation(t *testing.T) (native.ReconcileGen, uint64, bool)
 	return g, seq, true
 }
 
-// identity is the identity record key of bucket names, "" where it holds none.
+// identity is the stream identity the identity record key of bucket names, "" where it holds none.
 func (w *zeroWorld) identity(t *testing.T, bucket, key string) string {
 	t.Helper()
 	data, _, ok := w.key(t, bucket, key)
 	if !ok {
 		return ""
+	}
+	if key == native.FanoutIdentityKey {
+		rec, err := native.DecodeFanoutIdentityRecord(data)
+		if err != nil {
+			t.Fatalf("decode %s of %s: %v", key, bucket, err)
+		}
+		return rec.StreamID
 	}
 	rec, err := native.DecodeIdentityRecord(data)
 	if err != nil {
@@ -344,7 +351,7 @@ type keyWatch struct {
 }
 
 // watchKeys watches keys of bucket from now on, through an ordered consumer of the bucket's stream.
-func (w *zeroWorld) watchKeys(t *testing.T, kw *keyWatch, bucket string, keys ...string) {
+func (w *marksWorld) watchKeys(t *testing.T, kw *keyWatch, bucket string, keys ...string) {
 	t.Helper()
 	stream := "KV_" + bucket
 	var filters []string

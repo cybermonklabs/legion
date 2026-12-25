@@ -144,6 +144,7 @@ go_test(
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/router",
         "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/turnon",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/lastseqfault",

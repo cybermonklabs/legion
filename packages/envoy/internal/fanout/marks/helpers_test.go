@@ -32,7 +32,7 @@ func publication(i int) string {
 }
 
 func source(o string, binding, n uint64) native.MarkSource {
-	return native.MarkSource{Owner: o, Session: session, PublicationID: publication(int(n)), Actor: "actor-" + o, N: n, BindingGeneration: binding, Host: "host-a", Title: "a title"}
+	return native.MarkSource{Owner: o, Session: session, PublicationID: publication(int(n)), Actor: "actor-" + o, N: n, BindingGeneration: binding, Host: new("host-a"), Title: new("a title")}
 }
 
 func projects(keys ...string) *native.Visibility {

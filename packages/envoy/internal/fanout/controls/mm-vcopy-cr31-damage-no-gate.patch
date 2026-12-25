@@ -1,0 +1,18 @@
+Control mm-vcopy-cr31-damage-no-gate of marks-v-copy (15), CR31: an owner whose partition a damage
+holds records no gate, so partition 0 never counts the damaged partition's gate and never writes
+marks-reconciled for the new identities.
+It must fail TestPartitionZeroCountsOnlyCurrentGates, then TestMarksVCopy15CR31:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestPartitionZeroCountsOnlyCurrentGates$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/owner_marks.go
++++ b/packages/envoy/internal/fanout/store/owner_marks.go
+@@ -166,6 +166,9 @@
+ 	if err := o.writableLocked(); err != nil {
+ 		return err
+ 	}
++	if o.record.Phase == listenerwire.FanoutPhaseDamaged {
++		return nil
++	}
+ 	record := o.record
+ 	gate.Term = o.term
+ 	record.Gate = &gate

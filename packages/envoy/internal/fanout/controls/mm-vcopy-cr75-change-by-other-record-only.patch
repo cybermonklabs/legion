@@ -1,0 +1,21 @@
+Control mm-vcopy-cr75-change-by-other-record-only of marks-v-copy (15), CR75: the change of
+envoy_session_marks is judged only by marks-identity, the other store's record, as before, so after a
+repair of envoy_session_marks and then a restore of envoy_fanout from the same backup the restored
+marks-identity reads as a change of both stores: the deleted record comes back ended, a restored
+tombstone deletes a later standing record and a refused raise is written forward.
+It must fail TestTheReconcileChangeDecisionTable (its CR75 rows) and
+TestAHeldSessionsStoredChangeAgreesWithItsIdentities, then TestMarksVCopy15CR75:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^(TestTheReconcileChangeDecisionTable|TestAHeldSessionsStoredChangeAgreesWithItsIdentities)$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_restore.go
++++ b/packages/envoy/internal/fanout/scan/marks_restore.go
+@@ -273,8 +273,7 @@
+ // fanout-identity stands in the store that was not restored.
+ func (ids identities) changed() string {
+ 	missing := ids.recorded.Marks == ""
+-	writtenUnderNow := ids.fanoutUnder != "" && ids.fanoutUnder == ids.now.Marks
+-	inMarks := missing || (ids.recorded.Marks != ids.now.Marks && !writtenUnderNow)
++	inMarks := missing || ids.recorded.Marks != ids.now.Marks
+ 	inFanout := missing || ids.recorded.Fanout != ids.now.Fanout
+ 	switch {
+ 	case inMarks && inFanout:

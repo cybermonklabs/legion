@@ -63,7 +63,7 @@ func TestTheStandingCountCountsStandingRecordsAlone(t *testing.T) {
 		return native.EncodeMarkRecord(standing(t0.Add(5 * time.Hour)))
 	}))
 	w.put(t, native.MarksBucket, native.HeldKeyPrefix+held, encodedOrFatal(t, "a held key", func() ([]byte, error) {
-		return native.EncodeHeld(native.Held{HeldAt: t0})
+		return native.EncodeHeld(native.Held{})
 	}))
 	w.put(t, native.MarksBucket, native.FanoutFenceKey, encodedOrFatal(t, "fanout-fence", func() ([]byte, error) {
 		return native.EncodeFanoutFence(native.FanoutFence{Partition: 0, PutAt: t0})

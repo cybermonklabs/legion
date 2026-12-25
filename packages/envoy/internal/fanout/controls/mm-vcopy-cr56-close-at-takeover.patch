@@ -1,6 +1,6 @@
 Control mm-vcopy-cr56-close-at-takeover of marks-v-copy (CR56): a new owner after a takeover closes the open window at once.
 It must fail TestTheRepairReportSumsEachPartitionsCounts:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

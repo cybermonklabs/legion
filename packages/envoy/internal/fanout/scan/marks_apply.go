@@ -260,11 +260,13 @@ func (l *marksLoop) apply(ctx context.Context, job *markJob) {
 	}
 	s, err := l.markStore(ctx)
 	if err != nil {
+		p.log.Warn("the owner could not open its mark store for a mark; the owner's retry decides the mark", "session", job.sid, "seq", job.src.Seq, "error", err)
 		l.setBack(job)
 		return
 	}
 	key, err := l.wakeKey(ctx, s)
 	if err != nil {
+		p.log.Warn("the owner could not read wake-key for a mark; the owner's retry decides the mark", "session", job.sid, "seq", job.src.Seq, "error", err)
 		l.setBack(job)
 		return
 	}

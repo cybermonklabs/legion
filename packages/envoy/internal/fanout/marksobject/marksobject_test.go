@@ -190,3 +190,118 @@ func TestTheMarksOnObjectReadRule(t *testing.T) {
 		}
 	})
 }
+
+// A read the storage answers 503, which the client retries until its context ends, holds nothing
+// Series waits on: while that read retries, Series answers within a second, no series, as for a
+// failed read; and the read ends with its context.
+func TestTheSeriesAnswersWhileAReadRetries(t *testing.T) {
+	t.Parallel()
+	s := newObjectServer(t, http.StatusServiceUnavailable)
+	r := s.reader(t, "gs://marks/on", clocktest.New(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)), time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	read := make(chan error, 1)
+	go func() {
+		_, err := r.Read(ctx)
+		read <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); s.count() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the read reached no storage within 10 s")
+		}
+	}
+	answered := make(chan bool, 1)
+	go func() {
+		_, ok := r.Series()
+		answered <- ok
+	}()
+	select {
+	case ok := <-answered:
+		if ok {
+			t.Errorf("while the first read retries Series answers a series, want none")
+		}
+	case <-time.After(time.Second):
+		t.Errorf("Series did not answer within a second while a read retries a 503")
+	}
+	cancel()
+	select {
+	case err := <-read:
+		if err == nil {
+			t.Errorf("the read ended by its context answered no error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the retrying read did not end within 10 s of its context")
+	}
+}
+
+// A read under a context with no deadline ends with an error within ReadTimeout, both where the
+// storage answers 503, which the client retries, and where it never answers; the next read reads the
+// storage again.
+func TestAReadEndsWithinReadTimeout(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name  string
+		serve func(t *testing.T) (url string, reads func() int)
+	}{
+		{"a 503 retried", func(t *testing.T) (string, func() int) {
+			s := newObjectServer(t, http.StatusServiceUnavailable)
+			return s.server.URL, s.count
+		}},
+		{"no answer", func(t *testing.T) (string, func() int) {
+			var mu sync.Mutex
+			reads := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				reads++
+				mu.Unlock()
+				<-r.Context().Done()
+			}))
+			t.Cleanup(server.Close)
+			return server.URL, func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return reads
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url, reads := row.serve(t)
+			r, err := marksobject.New("gs://marks/on", option.WithEndpoint(url+"/storage/v1/"), option.WithoutAuthentication())
+			if err != nil {
+				t.Fatalf("marksobject.New: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			r.Pace(clocktest.New(start), time.Hour)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			type result struct {
+				state marksobject.State
+				err   error
+			}
+			for i := 1; i <= 2; i++ {
+				done := make(chan result, 1)
+				go func() {
+					state, err := r.Read(ctx)
+					done <- result{state, err}
+				}()
+				var got result
+				select {
+				case got = <-done:
+				case <-time.After(marksobject.ReadTimeout + 2*time.Second):
+					t.Fatalf("read %d, under a context with no deadline, still runs %s on, want it cut at ReadTimeout %s", i, marksobject.ReadTimeout+2*time.Second, marksobject.ReadTimeout)
+				}
+				if got.err == nil || got.state == marksobject.Present || got.state == marksobject.Absent {
+					t.Errorf("read %d reads %v, %v; want an error, neither present nor absent", i, got.state, got.err)
+				}
+				if n := reads(); n < i {
+					t.Errorf("after read %d the storage was read %d times, want each read to reach it", i, n)
+				}
+			}
+			if v, ok := r.Series(); ok {
+				t.Errorf("envoy_fanout_marks_on_object reads %v after reads cut at ReadTimeout, want no series", v)
+			}
+		})
+	}
+}

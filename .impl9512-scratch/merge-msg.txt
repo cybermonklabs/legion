@@ -1,0 +1,31 @@
+chore(merge): merge main a1e28d8b into legion/INFRA-9512 (INFRA-9512)
+
+The branch's hooked build could not pass: INFRA-8633 stage-b's forced-order.sh, merged in here,
+sourced forced-order-prepare.sh while keeping its inline setup, hardcoded -race and trapped an
+undefined cleanup. main's forced-order.sh is self-contained and main runs the last-sequence
+campaign with lastseqfault_tests (#13382), which mm-faults uses. The architect's decision:
+dispatch://INFRA-9512/comment/54b1b787-7a17-47c0-9bc9-9b8113db8319 (plan v64).
+
+Resolutions:
+- packages/envoy/scripts/forced-order.sh: main's, as is.
+- packages/envoy/scripts/forced-order-prepare.sh: kept, unsourced, with its entries in
+  forced_order_intake_tree and forced_order_linked_tree, because envoy-role-proof's library runs
+  it directly (scripts/e2e/lib/role-proof/load.go, base.go); run alone on this tree it prepares
+  the hooked nats-server v2.15.4 and exits 0.
+- packages/envoy/scripts/BUILD.bazel: main's deletion of the exports_files block that the
+  branch had extended with forced-order-prepare.sh.
+- .github/e2e-scripts.json and .github/scripts/families/tree_checks.bzl: main's deletions
+  (#11787). The branch's additions there (an envoy-role-proof.sh entry, a forced-order-prepare.sh
+  entry) need no home: main lists e2e scripts nowhere but scripts/e2e, whose only check is that
+  the guide's links land.
+- .dispatch/architecture/release-engineering.md: the branch's paths (.gitattributes,
+  biome.json) without tools/bazelci, which main removed.
+- packages/envoy/BUILD.bazel: main's two tag lines, which hold the branch's hubruletest and
+  main's envoy_observation_test.
+- packages/envoy/topology/BUILD.bazel: the branch's deps, contracts and fanout/store; main
+  added contracts alone.
+- packages/envoy/infra/gcp/testdata/cloud-config.golden: the branch's line, which holds main's
+  ENVOY_CI_COPIES grants and the branch's catch-up grants.
+
+Legion-Role: implementer
+Omp-Session: 01a2a6e7-47b0-78ae-828a-ed0b6a4b7939

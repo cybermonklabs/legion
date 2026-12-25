@@ -60,9 +60,11 @@ func LapseWakeID(key []byte, sid, lane string, p, lowest, presenceRev uint64) st
 	return native.LaneMsgID(key, native.LaneKindMarkedMail, sid, lane, decimal(p), decimal(lowest), decimal(presenceRev))
 }
 
-// RewakeID is the Nats-Msg-Id of a wake stored again in re-wake interval number interval.
-func RewakeID(key []byte, sid, lane string, interval int64) string {
-	return native.LaneMsgID(key, native.LaneKindMarkedMail, sid, lane, strconv.FormatInt(interval, 10))
+// RewakeID is the Nats-Msg-Id of a wake stored again in re-wake interval number interval, over P
+// and that interval, so a repeat within one interval collapses and each interval is fresh, under its
+// own id word, so no copy wake whose lowest record equals the interval's index shares it.
+func RewakeID(key []byte, sid, lane string, p uint64, interval int64) string {
+	return native.LaneMsgID(key, native.LaneKindMarkedMailRewake, sid, lane, decimal(p), strconv.FormatInt(interval, 10))
 }
 
 // RestoreWakeID is the Nats-Msg-Id of the restore wake on owner's lane for bucket's new identity.
