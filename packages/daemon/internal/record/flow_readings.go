@@ -92,6 +92,20 @@ func (s FlowSnapshot) SetTargetHours(targets map[string]*big.Rat) map[string]*bi
 	return targets
 }
 
+func (s FlowSnapshot) NextAgeOut(targets map[string]*big.Rat, at time.Time) time.Time {
+	var deadline time.Time
+	for _, run := range s.Runs {
+		if run.DeliveredAt == nil || run.DeliveryRepo == nil || targets[strings.ToLower(*run.DeliveryRepo)] == nil {
+			continue
+		}
+		next := run.DeliveredAt.Add(FlowDeliveryWindow)
+		if at.Before(next) && (deadline.IsZero() || next.Before(deadline)) {
+			deadline = next
+		}
+	}
+	return deadline
+}
+
 func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) (FlowSnapshot, error) {
 	runs, err := s.FlowRunsTx(ctx, tx, project, at)
 	if err != nil {

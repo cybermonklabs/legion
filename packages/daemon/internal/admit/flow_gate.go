@@ -73,7 +73,7 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 		return nil, err
 	}
 	targets := snapshot.SetTargetHours(a.flow.targets)
-	gate := &flowPassGate{deadline: a.flowAgeOut(snapshot.Runs, targets, at), holds: holds, names: snapshot}
+	gate := &flowPassGate{deadline: a.flowAgeOut(snapshot, targets, at), holds: holds, names: snapshot}
 	gate.readings = make(map[string]record.FlowReading, len(snapshot.Readings))
 	needsOpenings := false
 	for _, reading := range snapshot.Readings {
@@ -89,21 +89,11 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 	return gate, nil
 }
 
-func (a *Admission) flowAgeOut(runs []record.FlowRun, targets map[string]*big.Rat, at time.Time) time.Time {
-	var deadline time.Time
+func (a *Admission) flowAgeOut(snapshot record.FlowSnapshot, targets map[string]*big.Rat, at time.Time) time.Time {
 	if a.flow.wake == nil {
-		return deadline
+		return time.Time{}
 	}
-	for _, run := range runs {
-		if run.DeliveredAt == nil || run.DeliveryRepo == nil || targets[strings.ToLower(*run.DeliveryRepo)] == nil {
-			continue
-		}
-		next := run.DeliveredAt.Add(record.FlowDeliveryWindow)
-		if at.Before(next) && (deadline.IsZero() || next.Before(deadline)) {
-			deadline = next
-		}
-	}
-	return deadline
+	return snapshot.NextAgeOut(targets, at)
 }
 
 func (a *Admission) reportPausedFlowWake(ctx context.Context, tx pgx.Tx, kind signals.PassKind) error {
@@ -117,7 +107,7 @@ func (a *Admission) reportPausedFlowWake(ctx context.Context, tx pgx.Tx, kind si
 		if err != nil {
 			return err
 		}
-		gate.deadline = a.flowAgeOut(snapshot.Runs, snapshot.SetTargetHours(a.flow.targets), at)
+		gate.deadline = a.flowAgeOut(snapshot, snapshot.SetTargetHours(a.flow.targets), at)
 	}
 	a.reportFlowWake(ctx, gate)
 	return nil
