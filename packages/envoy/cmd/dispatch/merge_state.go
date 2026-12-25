@@ -22,6 +22,7 @@ import (
 const mergeStateCaller = "merge_state"
 
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
+	natsClient = nil
 	if natsClient == nil {
 		return nil, nil
 	}
