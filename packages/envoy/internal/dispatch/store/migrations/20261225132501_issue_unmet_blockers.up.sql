@@ -5,7 +5,8 @@
 -- An issue is eligible exactly when the answer is empty.
 --
 -- Each read and event that carries unmet_blockers or eligible calls it: the issue reads, the rows of
--- the issue list and of a priority's list, the issue events and issue.eligibility_changed.
+-- the issue list and of a priority's list, the workflow read's admission, the issue events and
+-- issue.eligibility_changed.
 -- store.IssueUnmetBlockersOf writes the call for one issue; a list reads the statuses of its page's
 -- blockers once and calls it for each listed issue that has blockers.
 --
