@@ -219,7 +219,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // (answerDeadline): an answer that ran out while the row was read admits nobody, since the
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's life bounded: every answer passes the guard and the cap of
-// natscred.CalloutUserLife in admit (callout.go), whatever decided it.
+// natsgrant.CalloutUserLife in admit (callout.go), whatever decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:

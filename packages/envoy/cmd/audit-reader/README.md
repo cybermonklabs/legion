@@ -86,25 +86,56 @@ One for each clock minute, from the first that the reader reads whole, also for 
 | --- | --- |
 | `start`, `end` | the minute |
 | `events_read` | how many audit events of every kind the reader read in it |
-| `events_dropped` | how many events reached the reader and were lost there: those that a full buffer dropped and those that it could not decode |
+| `events_dropped` | how many events reached the reader and were lost there: those that a full buffer dropped and those that it could not decode; it can be above the true count, as below |
 | `makers_digest` | the digest of the reader's makers |
 
 A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
 
+The reader reads its buffer's count of drops several times a second.
+Where it could not, as while its output takes no line, it cannot tell which of the minutes since its last look lost the events.
+Then it shares them out over those minutes, at least one to each, so none of them counts as read.
+
 ### `gap`
 
-One for each disconnect, and one for each minute and cause in which events were lost.
+One or more for each disconnect, and one for each minute and cause in which events were lost.
 
 | Key | Value |
 | --- | --- |
-| `cause` | `disconnect`: no connection read; `drop`: the reader was slower than the events came; `undecoded`: an event had a form that the reader does not know |
+| `cause` | `disconnect`: no connection counted as reading; `drop`: the reader was slower than the events came; `undecoded`: an event had a form that the reader does not know |
 | `start`, `end` | the span |
 | `events_dropped` | how many events were lost; absent on a disconnect, whose count nobody knows |
 
 A disconnect's gap starts when the connection closed.
 Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
-It ends at the first event read 2 seconds or more after the hub confirmed the new subscription: by then each server of the hub knows of it.
+It ends at the first event read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
+
+A gap that lasts over a minute's end has a line for each part.
+The reader writes the part up to a minute's end before that minute's heartbeat, and the next part starts at the time at which that one ends.
+Where a gap starts in an earlier minute than the one in which the reader notices it, the part up to this minute's start is written at once.
+So lines of the cause `disconnect` in which one's `end` is the next one's `start` are one gap, and a reader that is killed in a gap has already shown the minutes that it closed.
+
 A connection that the reader replaces before its user ends, or because its server shuts down for an update, gives no gap.
+
+### Losses that no line shows
+
+A deployment runs two readers or more, so that one covers these losses of another:
+
+1. A connection is silent for less than 5 seconds and then closes, whatever closed it.
+   Those seconds come before the gap's start.
+
+2. The hub cuts a reader that is too slow, whose last event is at most 5 seconds old.
+   Up to 5 seconds come before the gap's start.
+
+3. A reader is killed before it notices that its connection went silent, which takes up to 10 seconds.
+   They are at the end of its last minute that counts.
+
+4. A server of the hub learns of the new subscription more than 2 seconds after the hub confirmed it.
+   Its answers from then until it does are lost after the gap's end, or after the first heartbeat's start.
+
+5. The same happens at a renewal, and that server answers nothing in the last 2 seconds in which both connections stand, so the reader does not see that the new one lacks its events.
+
+The minute in which a reader dies has no heartbeat, and neither has a minute in which no process runs.
+A route that breaks between two servers of the hub hides each one's events from the readers on the other.
 
 ## Test it against a hub
 

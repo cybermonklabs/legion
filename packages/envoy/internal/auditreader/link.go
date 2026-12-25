@@ -2,6 +2,8 @@ package auditreader
 
 import (
 	"cmp"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -54,7 +56,7 @@ func (r *Reader) dial() (*link, error) {
 		events: make(chan *nats.Msg, r.buffer), closed: make(chan closure, 1), lame: make(chan struct{}, 1),
 		started: time.Now(), ids: map[string]struct{}{}, missing: map[string]struct{}{},
 	}
-	l.tokenExpiry, _ = natscred.TokenExpiry(token)
+	l.tokenExpiry = tokenEnd(token)
 	l.conn, err = nats.Connect(strings.Join(r.config.Servers, ","),
 		nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-audit-reader "+r.config.Replica),
 		nats.Timeout(connectTimeout), nats.NoReconnect(), nats.DontRandomize(),
@@ -95,6 +97,24 @@ func (l *link) lostFrom(c closure) time.Time {
 }
 
 const silence = 5 * time.Second
+
+func tokenEnd(token string) time.Time {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return time.Time{}
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}
+	}
+	var claims struct {
+		Expiry int64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Expiry <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(claims.Expiry, 0)
+}
 
 func (l *link) settled(at time.Time, settle time.Duration) bool {
 	return l != nil && !at.Before(l.confirmed.Add(settle))

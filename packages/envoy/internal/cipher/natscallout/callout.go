@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -469,7 +469,7 @@ func admit(account string, req Request, anchor time.Time, decision Decision, ref
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(natscred.CalloutUserLife)
+	expires := anchor.Add(natsgrant.CalloutUserLife)
 	if decision.Expires.Before(expires) {
 		expires = decision.Expires
 	}

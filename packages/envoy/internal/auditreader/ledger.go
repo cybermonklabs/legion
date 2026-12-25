@@ -18,7 +18,8 @@ type ledger struct {
 	heartbeatFrom time.Time
 	counting      time.Time
 	eventsRead    int
-	losses        [2]loss
+	losses        map[int64]*[2]loss
+	readDrops     func(at time.Time)
 
 	seen, seenBefore map[string]struct{}
 	lastRead         time.Time
@@ -54,8 +55,18 @@ func (l *ledger) roll(at time.Time) {
 	if l.counting.IsZero() {
 		l.counting = at.Truncate(l.minute)
 	}
+	if l.counting.Add(l.minute).After(at) {
+		return
+	}
+	if l.readDrops != nil {
+		l.readDrops(at)
+	}
 	for end := l.counting.Add(l.minute); !end.After(at); end = l.counting.Add(l.minute) {
-		lost := l.writeLosses()
+		if !l.lostSince.IsZero() && l.lostSince.Before(end) {
+			l.writeDisconnect(end)
+			l.lostSince = end
+		}
+		lost := l.writeLosses(l.counting)
 		if !l.heartbeatFrom.IsZero() && !l.counting.Before(l.heartbeatFrom) {
 			l.write(heartbeatLine{
 				head: l.line(kindHeartbeat), Start: l.counting.UTC(), End: end.UTC(),
@@ -68,14 +79,22 @@ func (l *ledger) roll(at time.Time) {
 	}
 }
 
-func (l *ledger) writeLosses() (events int) {
-	for i, lost := range l.losses {
+func (l *ledger) writeDisconnect(end time.Time) {
+	l.write(gapLine{head: l.line(kindGap), Cause: causeDisconnect, Start: l.lostSince.UTC(), End: end.UTC()})
+}
+
+func (l *ledger) writeLosses(minute time.Time) (events int) {
+	losses := l.losses[minute.UnixNano()]
+	delete(l.losses, minute.UnixNano())
+	if losses == nil {
+		return 0
+	}
+	for i, lost := range losses {
 		if lost.events > 0 {
 			l.write(gapLine{head: l.line(kindGap), Cause: lossCauses[i], Start: lost.from.UTC(), End: lost.to.UTC(), EventsDropped: lost.events})
 			events += lost.events
 		}
 	}
-	l.losses = [2]loss{}
 	return events
 }
 
@@ -117,20 +136,48 @@ func (l *ledger) has(id string) bool {
 }
 
 func (l *ledger) undecoded(at time.Time) {
+	l.roll(at)
 	from := l.lastRead
 	if from.IsZero() {
 		from = at
 	}
-	l.lose(lossUndecoded, from, at, 1)
+	l.lose(lossUndecoded, l.counting, from, at, 1)
 }
 
 func (l *ledger) dropped(from, to time.Time, events int) {
-	l.lose(lossDrop, from, to, events)
+	if from.Before(l.counting) {
+		from = l.counting
+	}
+	first := from.Truncate(l.minute)
+	minutes := 1
+	if to.After(first) {
+		minutes = int((to.Sub(first) + l.minute - 1) / l.minute)
+	}
+	for i := range minutes {
+		minute := first.Add(time.Duration(i) * l.minute)
+		start, end := minute, minute.Add(l.minute)
+		if start.Before(from) {
+			start = from
+		}
+		if end.After(to) {
+			end = to
+		}
+		share := events / minutes
+		if i < events%minutes {
+			share++
+		}
+		l.lose(lossDrop, minute, start, end, max(1, share))
+	}
 }
 
-func (l *ledger) lose(cause int, from, to time.Time, events int) {
-	l.roll(to)
-	lost := &l.losses[cause]
+func (l *ledger) lose(cause int, minute, from, to time.Time, events int) {
+	if l.losses == nil {
+		l.losses = map[int64]*[2]loss{}
+	}
+	if l.losses[minute.UnixNano()] == nil {
+		l.losses[minute.UnixNano()] = new([2]loss)
+	}
+	lost := &l.losses[minute.UnixNano()][cause]
 	if lost.events == 0 {
 		lost.from = from
 	}
@@ -151,7 +198,9 @@ func (l *ledger) reading(at time.Time) {
 		}
 	}
 	if !l.lostSince.IsZero() {
-		l.write(gapLine{head: l.line(kindGap), Cause: causeDisconnect, Start: l.lostSince.UTC(), End: at.UTC()})
+		if at.After(l.lostSince) {
+			l.writeDisconnect(at)
+		}
 		l.lostSince = time.Time{}
 	}
 	l.readingSince = at
@@ -159,15 +208,20 @@ func (l *ledger) reading(at time.Time) {
 }
 
 func (l *ledger) lost(from time.Time) {
-	if l.isReading() {
-		l.lostSince = from
-		l.counted = false
+	if !l.isReading() {
+		return
+	}
+	l.lostSince = from
+	l.counted = false
+	if from.Before(l.counting) {
+		l.writeDisconnect(l.counting)
+		l.lostSince = l.counting
 	}
 }
 
 func (l *ledger) stopped(at time.Time) {
 	l.roll(at)
-	l.writeLosses()
+	l.writeLosses(l.counting)
 	if !l.lostSince.IsZero() {
 		l.reading(at)
 	}

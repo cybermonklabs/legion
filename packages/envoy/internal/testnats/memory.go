@@ -2,30 +2,9 @@
 
 package testnats
 
-import (
-	"os"
-	"testing"
-)
+import "testing"
 
 const memoryRoot = "/dev/shm"
-
-// MemoryDir is a directory of t's own on a memory filesystem, for the stores of servers that t
-// starts itself. nats-server syncs the Raft state of each replicated stream to its store, so on a
-// slow disk a test that makes many of them waits for the disk.
-func MemoryDir(t testing.TB) string {
-	t.Helper()
-	requireMemoryFilesystem(t, memoryRoot)
-	dir, err := os.MkdirTemp(memoryRoot, "testnats")
-	if err != nil {
-		t.Fatalf("testnats: make a directory on the memory filesystem: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("testnats: remove %s: %v", dir, err)
-		}
-	})
-	return dir
-}
 
 func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 	t.Helper()

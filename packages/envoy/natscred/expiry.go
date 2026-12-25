@@ -32,8 +32,7 @@ func claimsOf(raw string) (claims, error) {
 	return read, nil
 }
 
-// TokenExpiry is when the platform token raw ends, by its own exp claim, which is not verified.
-func TokenExpiry(raw string) (time.Time, error) {
+func expiryOf(raw string) (time.Time, error) {
 	read, err := claimsOf(raw)
 	if err != nil {
 		return time.Time{}, err

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -48,6 +49,8 @@ type Settings struct {
 	Granted map[string]natsgrant.Permissions
 	// Static are the users the hub admits by their keys alone.
 	Static []testnats.StaticUser
+	// System are the users the hub admits to its system account by their keys alone.
+	System []testnats.StaticUser
 	// UserLife, where it is set, is how long the callout keeps a user, below its own cap.
 	UserLife time.Duration
 	// LameDuck and LameDuckGrace are the servers' spans of that mode: a server closes its clients
@@ -110,6 +113,23 @@ func Start(ctx context.Context, settings Settings) (_ *Hub, err error) {
 	return h, nil
 }
 
+// MemoryDir is a directory of t's own on a memory filesystem, for Settings.Dir. nats-server syncs the
+// Raft state of each replicated stream to its store, so on a slow disk a test that makes many of them
+// waits for the disk.
+func MemoryDir(t testing.TB) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "audithub-")
+	if err != nil {
+		t.Fatalf("audithub: make a directory on the memory filesystem: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("audithub: remove %s: %v", dir, err)
+		}
+	})
+	return dir
+}
+
 func (h *Hub) Close() {
 	for _, callout := range h.callouts {
 		callout.Close()
@@ -164,6 +184,7 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 		options.Host, options.Port, options.NoSigs = h.host, h.clients[i], true
 		options.LameDuckDuration, options.LameDuckGracePeriod = h.settings.LameDuck, h.settings.LameDuckGrace
 		options.NoLog = true
+		h.admitSystem(options)
 		server, err := natsserver.NewServer(options)
 		if err != nil {
 			return fmt.Errorf("make %s: %w", Name(i), err)
@@ -185,6 +206,21 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 		}
 		return leaders == 1 && len(running) > Servers/2
 	})
+}
+
+func (h *Hub) admitSystem(options *natsserver.Options) {
+	if len(h.settings.System) == 0 {
+		return
+	}
+	account := natsserver.NewAccount(natsserver.DEFAULT_SYSTEM_ACCOUNT)
+	options.Accounts = append(options.Accounts, account)
+	for _, user := range h.settings.System {
+		options.AuthCallout.AuthUsers = append(options.AuthCallout.AuthUsers, user.NKey)
+		options.Nkeys = append(options.Nkeys, &natsserver.NkeyUser{Nkey: user.NKey, Account: account, Permissions: &natsserver.Permissions{
+			Publish:   &natsserver.SubjectPermission{Allow: user.Publish},
+			Subscribe: &natsserver.SubjectPermission{Allow: user.Subscribe},
+		}})
+	}
 }
 
 const poll = 20 * time.Millisecond

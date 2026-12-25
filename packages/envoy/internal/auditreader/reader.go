@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // Timing holds the reader's spans. A test on a hub whose users live for seconds shortens them.
@@ -39,7 +40,7 @@ type Timing struct {
 
 func Deployed() Timing {
 	return Timing{
-		Minute: time.Minute, UserLife: natscred.CalloutUserLife, RenewBefore: 5 * time.Minute,
+		Minute: time.Minute, UserLife: natsgrant.CalloutUserLife, RenewBefore: 5 * time.Minute,
 		Retry: 5 * time.Second, Settle: 2 * time.Second, Ping: 2 * time.Second,
 	}
 }
@@ -77,13 +78,15 @@ type dialled struct {
 }
 
 func New(config Config) *Reader {
-	return &Reader{
+	r := &Reader{
 		config:  config,
 		ledger:  ledger{out: config.Out, replica: config.Replica, makers: config.Makers, minute: config.Timing.Minute},
 		dialled: make(chan dialled),
 		asks:    make(chan chan error),
 		buffer:  eventBuffer,
 	}
+	r.ledger.readDrops = r.readDrops
+	return r
 }
 
 const (
@@ -150,9 +153,8 @@ func (r *Reader) Ready(ctx context.Context) error {
 }
 
 func (r *Reader) tend(ctx context.Context, now time.Time) {
+	r.readDrops(now)
 	r.ledger.roll(now)
-	r.countDrops(r.current, now)
-	r.countDrops(r.next, now)
 	if r.next != nil {
 		overlap := 2 * r.config.Timing.Settle
 		switch open := now.Sub(r.next.confirmed); {
@@ -193,8 +195,7 @@ func (r *Reader) wantsConnection(now time.Time) bool {
 		r.complain("the audit reader keeps its connection", err)
 		return false
 	}
-	expiry, err := natscred.TokenExpiry(token)
-	return err == nil && expiry.After(l.tokenExpiry)
+	return tokenEnd(token).After(l.tokenExpiry)
 }
 
 var errNoToken = errors.New("the token could not be read")
@@ -278,7 +279,7 @@ func (r *Reader) retire(l *link, now time.Time) {
 
 func (r *Reader) finish(l *link) {
 	r.drain(l)
-	r.noteDrops(l, int(l.conn.Stats().InMsgs)-l.taken, time.Now())
+	r.countDrops(l, time.Now())
 }
 
 func (r *Reader) drain(l *link) {
@@ -292,18 +293,19 @@ func (r *Reader) drain(l *link) {
 	}
 }
 
+func (r *Reader) readDrops(now time.Time) {
+	r.countDrops(r.current, now)
+	r.countDrops(r.next, now)
+}
+
 func (r *Reader) countDrops(l *link, now time.Time) {
 	if l == nil {
 		return
 	}
 	dropped, err := l.sub.Dropped()
 	if err != nil {
-		return
+		dropped = int(l.conn.Stats().InMsgs) - l.taken - len(l.events)
 	}
-	r.noteDrops(l, dropped, now)
-}
-
-func (r *Reader) noteDrops(l *link, dropped int, now time.Time) {
 	if dropped > l.dropped {
 		r.ledger.dropped(l.checked, now, dropped-l.dropped)
 		l.dropped = dropped

@@ -1,7 +1,10 @@
 package auditreader
 
 import (
+	"encoding/base64"
 	"fmt"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -9,13 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 	t.Parallel()
 	makers, err := NewMakers([]string{"dispatch/example"})
 	require.NoError(t, err)
-	r := New(Config{Out: &written{}, Replica: "reader-0", Makers: makers, Timing: Deployed()})
+	r := New(Config{Out: &written{}, Replica: "reader-0", Makers: makers, Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
 	_, url := testnats.Start(t)
 	made := func(at time.Time) *link {
 		return &link{
@@ -34,7 +38,9 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 	before, after := made(at("0s")), made(at("60s"))
 	r.current = before
 	reads(before, "10s", "first")
-	r.next, r.dialNext = after, at("24h")
+	r.dialNext = at("24h")
+	r.adopt(dialled{link: after})
+	require.Same(t, before, r.current, "the reader closed its old connection before the new one read an event")
 
 	stays := func(clock, why string) {
 		t.Helper()
@@ -53,4 +59,57 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 	r.tend(t.Context(), at("65.4s"))
 	require.Same(t, after, r.current, "the reader keeps its old connection once the new one read each of its events")
 	require.Nil(t, r.next)
+}
+
+func TestAGapStartsAtTheLastEventOnceItIsFiveSecondsOldOrTheConnectionWasSilent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		sent, read string
+		err        error
+		want       string
+	}{
+		{"an ordinary close", "57s", "57s", io.EOF, "60s"},
+		{"a close of a reader the hub found slow", "53s", "53s", io.EOF, "53s"},
+		{"a slow reader that read its last event just before the close", "53s", "59s", io.EOF, "53s"},
+		{"a silent connection", "57s", "57s", nats.ErrStaleConnection, "57s"},
+	} {
+		l := &link{confirmed: at("0s")}
+		l.read(at(row.read), at(row.sent))
+		require.Equal(t, at(row.want), l.lostFrom(closure{at: at("60s"), err: row.err}), row.name)
+	}
+}
+
+type closedOutput struct{}
+
+func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestALineThatCannotBeWrittenEndsTheReader(t *testing.T) {
+	t.Parallel()
+	makers, err := NewMakers([]string{"dispatch/example"})
+	require.NoError(t, err)
+	r := New(Config{Out: closedOutput{}, Replica: "reader-0", Makers: makers, Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+	_, url := testnats.Start(t)
+	r.current = &link{conn: testnats.Connect(t, url), events: make(chan *nats.Msg, 1), started: time.Now(), confirmed: time.Now()}
+	r.current.events <- &nats.Msg{Data: []byte(`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"e-1","subject":"$JS.API.STREAM.DELETE.ONE","response":"{}"}`)}
+	ctx := testwait.Context(t)
+	require.ErrorIs(t, r.Run(ctx), io.ErrClosedPipe)
+	require.NoError(t, ctx.Err(), "the reader read on after a line that it could not write")
+}
+
+type tokenText string
+
+func (text tokenText) Read() (string, error) { return string(text), nil }
+
+func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
+	t.Parallel()
+	token := func(end string) tokenText {
+		return tokenText("e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, at(end).Unix())) + ".c2ln")
+	}
+	for held, want := range map[string]bool{"420s": false, "400s": false, "421s": true} {
+		r := New(Config{Out: &written{}, Token: token(held), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+		r.current = &link{started: at("0s"), confirmed: at("0s"), tokenExpiry: at("420s")}
+		require.False(t, r.wantsConnection(at("119s")), "more than the margin before the token's end")
+		require.Equal(t, want, r.wantsConnection(at("121s")), "the file holds a token that ends at %s", held)
+	}
 }

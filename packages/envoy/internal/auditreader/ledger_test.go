@@ -121,7 +121,10 @@ func TestAMinuteWithNoConnectionHasItsHeartbeatToo(t *testing.T) {
 		"12:03:00 to 12:04:00 read 0 dropped 0",
 		"12:04:00 to 12:05:00 read 1 dropped 0",
 	}, out.heartbeats(t))
-	require.Equal(t, []string{"disconnect 12:01:20 to 12:04:10"}, out.gaps(t))
+	require.Equal(t, []string{
+		"disconnect 12:01:20 to 12:02:00", "disconnect 12:02:00 to 12:03:00", "disconnect 12:03:00 to 12:04:00", "disconnect 12:04:00 to 12:04:10",
+	}, out.gaps(t), "the lines of one gap, each of which starts where the last one ended")
+	require.Regexp(t, `(?s)"kind":"gap"[^\n]*"end":"2026-12-25T12:02:00Z"[^\n]*\n[^\n]*"kind":"heartbeat"[^\n]*"end":"2026-12-25T12:02:00Z"`, out.String(), "a minute's gap goes before its heartbeat")
 	for _, line := range out.lines(t, "heartbeat") {
 		require.Equal(t, l.makers.Digest(), line["makers_digest"])
 	}
@@ -187,8 +190,74 @@ func TestTheDropsOfAMinuteGiveOneGapAndItsHeartbeatCountsThem(t *testing.T) {
 	l.dropped(at("8s"), at("9s"), 2)
 	l.dropped(at("59s"), at("61s"), 4)
 	l.roll(at("120s"))
-	require.Equal(t, []string{"drop 12:00:06 to 12:00:09 dropped 5", "drop 12:00:59 to 12:01:01 dropped 4"}, out.gaps(t))
-	require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 5", "12:01:00 to 12:02:00 read 0 dropped 4"}, out.heartbeats(t))
+	require.Equal(t, []string{"drop 12:00:06 to 12:01:00 dropped 7", "drop 12:01:00 to 12:01:01 dropped 2"}, out.gaps(t))
+	require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 7", "12:01:00 to 12:02:00 read 0 dropped 2"}, out.heartbeats(t))
+}
+
+func TestEachMinuteThatMayHaveLostAnEventCountsOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		events int
+		want   []string
+	}{
+		{1, []string{"read 1 dropped 1", "read 0 dropped 1", "read 0 dropped 1"}},
+		{8, []string{"read 1 dropped 3", "read 0 dropped 3", "read 0 dropped 2"}},
+	} {
+		l, out := newLedger(t)
+		l.reading(at("0s"))
+		l.event(at("5s"), anEvent())
+		read := false
+		l.readDrops = func(now time.Time) {
+			if !read {
+				read = true
+				l.dropped(at("59s"), now, row.events)
+			}
+		}
+		l.event(at("121s"), anEvent())
+		l.roll(at("180s"))
+		beats := out.heartbeats(t)
+		require.Len(t, beats, 3)
+		row.want[2] = strings.Replace(row.want[2], "read 0", "read 1", 1)
+		for i, want := range row.want {
+			require.True(t, strings.HasSuffix(beats[i], want), "%d events lost at some time from 12:00:59 to 12:02:01: minute %d says %q, want %q", row.events, i, beats[i], want)
+		}
+	}
+}
+
+func TestDropsSinceAMinuteThatIsClosedCountInThisOne(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	l.event(at("5s"), anEvent())
+	l.roll(at("61s"))
+	l.dropped(at("59s"), at("62s"), 5)
+	l.roll(at("120s"))
+	require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0", "12:01:00 to 12:02:00 read 0 dropped 5"}, out.heartbeats(t))
+}
+
+func TestAGapThatStartsInAnEarlierMinuteIsWrittenAtOnceUpToThisOne(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	l.event(at("57s"), anEvent())
+	l.roll(at("62s"))
+	l.lost(at("57s"))
+	require.Equal(t, []string{"disconnect 12:00:57 to 12:01:00"}, out.gaps(t), "the heartbeat of the minute that the gap starts in is written")
+	l.roll(at("120s"))
+	l.reading(at("130s"))
+	require.Equal(t, []string{"disconnect 12:00:57 to 12:01:00", "disconnect 12:01:00 to 12:02:00", "disconnect 12:02:00 to 12:02:10"}, out.gaps(t))
+}
+
+func TestAGapThatStartsAfterTheMinuteBeingClosedIsNotPartOfIt(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	l.event(at("50s"), anEvent())
+	l.lost(at("61s"))
+	l.roll(at("62s"))
+	require.Empty(t, out.gaps(t))
+	l.reading(at("70s"))
+	require.Equal(t, []string{"disconnect 12:01:01 to 12:01:10"}, out.gaps(t))
 }
 
 func TestAnUndecodedEventIsADrop(t *testing.T) {

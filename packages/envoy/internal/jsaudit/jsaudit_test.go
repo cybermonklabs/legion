@@ -54,6 +54,8 @@ func TestAStreamWriteIsReadFromItsSubjectOrElseFromItsAnswer(t *testing.T) {
 			jsaudit.StreamWrite{Verb: jsaudit.Delete}},
 		{"an account purge's delete of one of its streams", "$JS.API.ACCOUNT.PURGE.$G", natsserver.JSApiStreamDeleteResponse{ApiResponse: of(natsserver.JSApiStreamDeleteResponseType), Success: true},
 			jsaudit.StreamWrite{Verb: jsaudit.Delete, ByAccount: true}},
+		{"a move of an account's stream", "$JS.API.ACCOUNT.STREAM.MOVE.$G.ONE", natsserver.JSApiStreamUpdateResponse{ApiResponse: of(natsserver.JSApiStreamUpdateResponseType), StreamInfo: config("ONE")},
+			jsaudit.StreamWrite{Verb: jsaudit.Update, Stream: "ONE", ByAccount: true}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			event, err := jsaudit.Read(audited(t, row.subject, row.response))

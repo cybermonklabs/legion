@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,7 +57,7 @@ func startHub(t *testing.T, change func(*audithub.Settings)) hub {
 	require.NoError(t, err)
 	anyStream := natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.>", "$JS.SNAPSHOT.>"}, Subscribe: []string{"_INBOX.>"}}
 	settings := audithub.Settings{
-		Dir: testnats.MemoryDir(t), Services: services,
+		Dir: audithub.MemoryDir(t), Services: services,
 		Granted: map[string]natsgrant.Permissions{maker: anyStream, outsider: anyStream},
 		Static:  []testnats.StaticUser{audithub.Flow(), {NKey: audithub.StaticPublic(writer), Publish: anyStream.Publish, Subscribe: anyStream.Subscribe}},
 	}
@@ -136,6 +137,19 @@ func (o *output) lines(t testing.TB, kind string) []line {
 		}
 	}
 	return lines
+}
+
+func (o *output) gaps(t testing.TB) []line {
+	t.Helper()
+	var whole []line
+	for _, gap := range o.lines(t, "gap") {
+		if last := len(whole) - 1; last >= 0 && gap.Cause == "disconnect" && whole[last].Cause == gap.Cause && whole[last].End.Equal(gap.Start) {
+			whole[last].End = gap.End
+			continue
+		}
+		whole = append(whole, gap)
+	}
+	return whole
 }
 
 type running struct {
@@ -362,9 +376,8 @@ func TestTheHubsOwnAnswersAreWrittenAsTheyCome(t *testing.T) {
 	t.Parallel()
 	const system, observer = "system", "observer"
 	h := startHub(t, func(settings *audithub.Settings) {
-		settings.Static = append(settings.Static,
-			testnats.StaticUser{NKey: audithub.StaticPublic(system), System: true, Publish: []string{"$JS.API.ACCOUNT.PURGE.$G"}, Subscribe: []string{"_INBOX.>"}},
-			testnats.StaticUser{NKey: audithub.StaticPublic(observer), Publish: []string{"_INBOX.>"}, Subscribe: []string{natsgrant.AuditSubject}})
+		settings.System = []testnats.StaticUser{{NKey: audithub.StaticPublic(system), Publish: []string{"$JS.API.ACCOUNT.PURGE.$G"}, Subscribe: []string{"_INBOX.>"}}}
+		settings.Static = append(settings.Static, testnats.StaticUser{NKey: audithub.StaticPublic(observer), Publish: []string{"_INBOX.>"}, Subscribe: []string{natsgrant.AuditSubject}})
 	})
 	h.flow(t)
 	own := h.hubsOwnAnswers(t, observer)
@@ -553,6 +566,32 @@ func TestAReaderThatTheHubRefusesReadsOnceAdmitted(t *testing.T) {
 	require.Empty(t, r.out.lines(t, "gap"), "a reader that has not read yet is in no gap")
 }
 
+func TestARefusedRenewalIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	const life = 9 * time.Second
+	h := startHub(t, func(settings *audithub.Settings) { settings.UserLife = life })
+	h.flow(t)
+	timing := quick
+	timing.UserLife, timing.RenewBefore = life, life-2*time.Second
+	r := h.read(t, "reader-0", timing, h.URLs(0), time.Hour)
+	connections := func() int { return strings.Count(r.log.String(), "connected to the hub") }
+	testwait.Until(t, "the reader's connection", func() (string, bool) { return r.log.String(), connections() == 1 })
+	ends := h.LastStart("envoy-audit-reader reader-0").Add(life)
+	service, _ := h.Service(config.NATSAuditRead)
+	h.Refuse(service.Name())
+	testwait.Until(t, "three refused renewals", func() (int, bool) { return h.Refusals(), h.Refusals() >= 3 })
+	r.awaitReady(t)
+	require.Equal(t, 1, connections(), "the hub refused each renewal")
+
+	h.Refuse("")
+	testwait.Until(t, "the renewal, and the old connection's end", func() (string, bool) {
+		return r.log.String(), connections() == 2 && len(h.ClientsOf("envoy-audit-reader reader-0")) == 1
+	})
+	require.True(t, time.Now().Before(ends), "the reader has another connection at %s, after its first user ended at %s", time.Now(), ends)
+	require.Empty(t, r.ready(), "%s", &r.log)
+	require.Empty(t, r.out.lines(t, "gap"))
+}
+
 func TestAReaderWaitsForItsTokensFile(t *testing.T) {
 	t.Parallel()
 	h := startHub(t, nil)
@@ -588,7 +627,7 @@ func TestAReaderWhoseServerStopsAndStartsWritesOneGap(t *testing.T) {
 	require.NoError(t, h.StartServers(h.ctx, 2))
 	there.awaitReady(t)
 
-	gaps := there.out.lines(t, "gap")
+	gaps := there.out.gaps(t)
 	require.Len(t, gaps, 1, "%s", &there.out)
 	require.Equal(t, []string{"there", "disconnect"}, []string{gaps[0].Replica, gaps[0].Cause})
 	require.False(t, gaps[0].Start.Before(stopped) || gaps[0].Start.After(started), "the gap starts at %s, not in the stop [%s, %s]", gaps[0].Start, stopped, started)
@@ -710,10 +749,14 @@ func TestEveryDroppedEventIsCountedInItsMinute(t *testing.T) {
 	h.StopServers(0)
 	testwait.Until(t, "the connection's close", func() (string, bool) { return link.Status().String(), link.IsClosed() })
 	received := int(link.Stats().InMsgs - receivedBefore)
-	testwait.Until(t, "heartbeats that count every event the connection received", func() (string, bool) {
-		read, dropped, _ := counted()
-		return fmt.Sprintf("read %d and dropped %d of %d", read-readBefore, dropped, received), read-readBefore+dropped == received
+	closed := time.Now()
+	beats := testwait.Until(t, "the heartbeat of a minute after the connection's close", func() ([]line, bool) {
+		beats := out.lines(t, "heartbeat")
+		return beats, beats[len(beats)-1].Start.After(closed)
 	})
+	read, dropped, _ := counted()
+	require.GreaterOrEqual(t, read-readBefore+dropped, received, "read %d and dropped %d events", read-readBefore, dropped)
+	require.LessOrEqual(t, read-readBefore+dropped, received+len(beats), "an event whose minute is not known counts in each minute that may have lost it")
 	var inGaps int
 	for _, gap := range out.lines(t, "gap") {
 		if gap.Cause == "drop" {
@@ -721,7 +764,6 @@ func TestEveryDroppedEventIsCountedInItsMinute(t *testing.T) {
 			require.False(t, gap.Start.Before(began.Add(-time.Second)) || gap.End.Before(gap.Start), "a gap from %s to %s, of drops since %s", gap.Start, gap.End, began)
 		}
 	}
-	_, dropped, _ := counted()
 	require.Equal(t, dropped, inGaps, "the drops that the gap lines hold")
 }
 
@@ -782,7 +824,7 @@ func TestTheReaderIsReadyOnlyWhileItReads(t *testing.T) {
 	h.StopServers(server)
 	lost := time.Now()
 	require.NoError(t, h.StartServers(h.ctx, server))
-	testwait.Until(t, "the gap", func() (string, bool) { return out.String(), len(out.lines(t, "gap")) == 1 })
+	testwait.Until(t, "the gap", func() (string, bool) { return out.String(), len(out.lines(t, "gap")) > 0 })
 	becomes("after a gap", lost)
 
 	server = slices.Index([]string{"n1", "n2", "n3"}, h.ClientsOf("envoy-audit-reader reader-0")[0])
@@ -798,7 +840,7 @@ func TestTheReaderIsReadyOnlyWhileItReads(t *testing.T) {
 	})
 	testwait.Receive(t, "the server's end", retired)
 	require.NoError(t, ready())
-	require.Len(t, out.lines(t, "gap"), 1)
+	require.Len(t, out.gaps(t), 1)
 
 	out.shut.Lock()
 	testwait.Until(t, "the reader to be unready while its output takes no line", func() (error, bool) {
@@ -807,6 +849,40 @@ func TestTheReaderIsReadyOnlyWhileItReads(t *testing.T) {
 	})
 	out.shut.Unlock()
 	becomes("once its output takes lines", time.Time{})
+}
+
+func TestNoMinuteOfOneEpisodeOfDropsCounts(t *testing.T) {
+	t.Parallel()
+	h := startHub(t, nil)
+	h.flow(t)
+	out := &gate{}
+	reader := h.reader(t, out, h.URLs(0)[:1], 8)
+	testwait.Until(t, "the reader to be ready", func() (error, bool) {
+		err := reader.Ready(h.ctx)
+		return err, err == nil
+	})
+	conn := h.connect(t, 1, "writer", audithub.AsStatic(writer))
+	middle := time.Now().Truncate(quick.Minute).Add(quick.Minute + quick.Minute/4)
+	testwait.Until(t, "the first quarter of a minute", func() (time.Time, bool) { return middle, time.Now().After(middle) })
+	out.shut.Lock()
+	blocked, last := time.Now(), middle.Add(quick.Minute)
+	testwait.Until(t, "one episode of drops from one minute into the next", func() (int, bool) {
+		for range 20 {
+			_ = conn.PublishRequest("$JS.API.STREAM.DELETE.NONE", "_INBOX.ignored", nil)
+		}
+		return 0, time.Now().After(last)
+	})
+	out.shut.Unlock()
+	freed := time.Now()
+	testwait.Until(t, "the heartbeats of both minutes", func() (string, bool) {
+		beats := out.lines(t, "heartbeat")
+		return out.String(), beats[len(beats)-1].Start.After(freed)
+	})
+	for _, beat := range out.lines(t, "heartbeat") {
+		if beat.End.After(blocked) && beat.Start.Before(freed) {
+			require.False(t, beat.EventsRead > 0 && beat.EventsDropped == 0, "the minute from %s counts, with %d events read and none dropped, and the reader dropped events from %s to %s", beat.Start, beat.EventsRead, blocked, freed)
+		}
+	}
 }
 
 type proxy struct {
@@ -867,13 +943,121 @@ func TestASilentConnectionsGapStartsAtTheLastEvent(t *testing.T) {
 	between.passes.Lock()
 	frozen := time.Now()
 	t.Cleanup(between.passes.Unlock)
-	gap := testwait.Until(t, "the gap", func() (line, bool) {
-		for _, gap := range r.out.lines(t, "gap") {
-			return gap, true
-		}
-		return line{}, false
-	})
+	testwait.Until(t, "the gap", func() (string, bool) { return r.log.String(), len(r.out.lines(t, "gap")) > 0 })
+	r.awaitReady(t)
+	gaps := r.out.gaps(t)
+	require.Len(t, gaps, 1)
+	gap := gaps[0]
 	require.False(t, gap.Start.After(frozen), "the gap starts at %s, after the connection froze at %s: the events between them are lost unseen", gap.Start, frozen)
 	require.WithinDuration(t, frozen, gap.Start, time.Second)
 	require.True(t, gap.End.After(frozen.Add(quick.Ping)), "the gap ends at %s, before a silent connection can be told", gap.End)
+}
+
+const processArguments = "AUDIT_READER_PROCESS"
+
+type process struct {
+	out, log output
+	kill     func()
+}
+
+func (h hub) process(t *testing.T, servers ...string) *process {
+	t.Helper()
+	service, _ := h.Service(config.NATSAuditRead)
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte(h.Token(service, time.Hour)), 0o600))
+	binary, err := os.Executable()
+	require.NoError(t, err)
+	p := &process{}
+	cmd := exec.Command(binary, "-test.run=^TestAKilledReaderLeavesTheGapOfEachMinuteItEndedDisconnected$")
+	cmd.Env = append(os.Environ(), processArguments+"="+strings.Join([]string{
+		"--servers", strings.Join(servers, ","), "--service-token-file", token, "--replica", "killed", "--listen", "127.0.0.1:0", "--maker", maker,
+	}, "\n"))
+	cmd.Stdout, cmd.Stderr = &p.out, &p.log
+	require.NoError(t, cmd.Start())
+	p.kill = sync.OnceFunc(func() {
+		assert.NoError(t, cmd.Process.Kill())
+		assert.ErrorContains(t, cmd.Wait(), "killed")
+	})
+	t.Cleanup(p.kill)
+	testwait.Until(t, "a heartbeat that counts", func() (string, bool) {
+		beats := p.out.lines(t, "heartbeat")
+		return p.log.String(), len(beats) > 0 && beats[len(beats)-1].EventsRead > 0
+	})
+	return p
+}
+
+func TestAKilledReaderLeavesTheGapOfEachMinuteItEndedDisconnected(t *testing.T) {
+	if arguments := os.Getenv(processArguments); arguments != "" {
+		os.Exit(Command{Stdout: os.Stdout, Stderr: os.Stderr, Timing: quick}.Run(t.Context(), strings.Split(arguments, "\n")))
+	}
+	t.Parallel()
+	const minutes = 2
+	left := func(t *testing.T, p *process, stopped time.Time) {
+		t.Helper()
+		after := func() (beats []line) {
+			for _, beat := range p.out.lines(t, "heartbeat") {
+				if beat.End.After(stopped) {
+					beats = append(beats, beat)
+				}
+			}
+			return beats
+		}
+		testwait.Until(t, "minutes that end in the gap", func() (string, bool) { return p.log.String(), len(after()) >= minutes })
+		p.kill()
+		beats, gaps := after(), p.out.gaps(t)
+		require.Len(t, gaps, 1, "%s", &p.out)
+		require.WithinDuration(t, stopped, gaps[0].Start, time.Second)
+		require.False(t, gaps[0].End.Before(beats[len(beats)-1].End), "the gap's lines end at %s, and the reader closed the minute to %s in the gap", gaps[0].End, beats[len(beats)-1].End)
+	}
+
+	t.Run("no connection", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t, nil)
+		h.flow(t)
+		p := h.process(t, h.URLs(0)...)
+		service, _ := h.Service(config.NATSAuditRead)
+		h.Refuse(service.Name())
+		stopped := time.Now()
+		h.StopServers(0)
+		left(t, p, stopped)
+	})
+
+	t.Run("a new connection that reads nothing yet", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t, nil)
+		stopAsking, err := h.KeepAsking()
+		require.NoError(t, err)
+		t.Cleanup(stopAsking)
+		p := h.process(t, h.URLs(0)...)
+		stopAsking()
+		stopped := time.Now()
+		h.StopServers(0)
+		testwait.Until(t, "the new connection", func() (string, bool) {
+			return p.log.String(), strings.Count(p.log.String(), "connected to the hub") == 2
+		})
+		left(t, p, stopped)
+	})
+
+	t.Run("a gap that starts before the minute it is noticed in", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t, nil)
+		h.flow(t)
+		between := startProxy(t, h.URLs(0)[0])
+		p := h.process(t, "nats://"+between.listener.Addr().String())
+		require.NoError(t, between.listener.Close())
+		between.passes.Lock()
+		t.Cleanup(between.passes.Unlock)
+		frozen := time.Now()
+		testwait.Until(t, "the gap", func() (string, bool) { return p.log.String(), len(p.out.lines(t, "gap")) > 0 })
+		p.kill()
+		var noticed struct{ Time time.Time }
+		for entry := range strings.Lines(p.log.String()) {
+			if strings.Contains(entry, "lost its connection") {
+				require.NoError(t, json.Unmarshal([]byte(entry), &noticed))
+			}
+		}
+		gap := p.out.lines(t, "gap")[0]
+		require.WithinDuration(t, frozen, gap.Start, time.Second)
+		require.True(t, gap.End.Before(noticed.Time), "the reader noticed the close at %s, and waited with the line of the earlier minutes to %s", noticed.Time, gap.End)
+	})
 }

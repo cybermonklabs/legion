@@ -15,9 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/auditreader"
 	"github.com/sjawhar/envoy/internal/auditreader/audithub"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type received struct {
@@ -54,10 +53,22 @@ func readLines[T any](t *testing.T, path string) []T {
 	return all
 }
 
+func joined(gaps []line) []line {
+	var whole []line
+	for _, gap := range gaps {
+		if last := len(whole) - 1; last >= 0 && whole[last].End.Equal(gap.Start) {
+			whole[last].End = gap.End
+			continue
+		}
+		whole = append(whole, gap)
+	}
+	return whole
+}
+
 func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 	t.Parallel()
 	timing := auditreader.Timing{
-		Minute: time.Second, UserLife: natscred.CalloutUserLife, RenewBefore: 5 * time.Minute,
+		Minute: time.Second, UserLife: natsgrant.CalloutUserLife, RenewBefore: 5 * time.Minute,
 		Retry: 500 * time.Millisecond, Settle: 300 * time.Millisecond, Ping: 500 * time.Millisecond,
 	}
 	const worker = "system:serviceaccount:example:worker"
@@ -66,7 +77,7 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 	out := t.TempDir()
 	var printed bytes.Buffer
 	args := append([]string{"run", "--out", out, "--outage", "3s", "--after", "4s", "--", "--replica", "a deployment's own", "--listen", ":1"}, set...)
-	require.NoError(t, command(testwait.Context(t), args, &printed, timing, testnats.MemoryDir(t)))
+	require.NoError(t, command(testwait.Context(t), args, &printed, timing, audithub.MemoryDir(t)))
 	var digest bytes.Buffer
 	require.Zero(t, auditreader.Command{Stdout: &digest, Stderr: &digest}.Run(t.Context(), append([]string{"--digest"}, set...)))
 
@@ -135,10 +146,10 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 		}
 
 		gaps := ofKind("gap")
-		overOutage := slices.DeleteFunc(slices.Clone(gaps), func(l line) bool { return l.Start.Before(stops[1].At) })
+		overOutage := joined(slices.DeleteFunc(slices.Clone(gaps), func(l line) bool { return l.Start.Before(stops[1].At) }))
 		require.Len(t, overOutage, 1, "%s's gaps of the outage: %v", name, gaps)
 		require.False(t, overOutage[0].End.Before(starts[len(starts)-1].At))
-		overStop := slices.DeleteFunc(slices.Clone(gaps), func(l line) bool { return !l.Start.Before(stops[1].At) })
+		overStop := joined(slices.DeleteFunc(slices.Clone(gaps), func(l line) bool { return !l.Start.Before(stops[1].At) }))
 		if name == "a" {
 			require.Len(t, overStop, 1)
 			require.False(t, overStop[0].Start.Before(stops[0].At))

@@ -87,7 +87,7 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.ElementsMatch(t, natsgrant.ClickHouse().Subscribe, []string(user.Sub.Allow))
 		require.Empty(t, user.Pub.Deny)
 		require.Empty(t, user.Sub.Deny)
-		require.Equal(t, now.Add(natscred.CalloutUserLife).Unix(), user.Expires)
+		require.Equal(t, now.Add(natsgrant.CalloutUserLife).Unix(), user.Expires)
 	})
 
 	t.Run("the hub", func(t *testing.T) {

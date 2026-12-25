@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -836,6 +837,10 @@ func CaptureRead() Permissions {
 		Subscribe: []string{CaptureReadInbox + ".>"},
 	}
 }
+
+// CalloutUserLife is the longest the hub's auth callout keeps a user it admits, whatever its
+// credential allows. nats-server closes a connection when its user ends.
+const CalloutUserLife = 900 * time.Second
 
 // AuditSubject is the subject nats-server publishes an event on for each JetStream API answer, in
 // the requester's account.

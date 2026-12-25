@@ -1,6 +1,6 @@
 // Command harness runs two audit readers on a hub of three in-process servers, does writes of a
 // stream as each identity that a deployment's hub knows, stops and starts servers, and keeps each
-// reader's lines beside its own steps. ../../../../cmd/audit-reader/README.md says how to use it.
+// reader's lines beside its own steps. The README.md beside it says how to use it.
 package main
 
 import (
