@@ -75,7 +75,8 @@
           "name": "replay",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel"
+          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel",
+          "parallel": 5
         },
         {
           "name": "model",

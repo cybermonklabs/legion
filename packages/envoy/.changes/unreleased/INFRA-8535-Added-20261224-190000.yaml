@@ -5,8 +5,9 @@ body: |-
   generation, recovery and succession decisions that the role service runs. It makes no NATS call
   and no serving binary links it yet. The one-holder model in `tests/models/role-epoch/` covers the
   lease, and its Go replay drives these decisions from the model's traces. `listenerwire/native`
-  decodes and encodes the role chain declaration's new `sweep_watermark` kind, which carries a role
-  mailbox subject's sweep watermark and its stream identity.
+  (`role_chain.go`) decodes and encodes the role chain declaration's new `sweep_watermark` kind:
+  its request names a `role`, one subject token, and a `subject`, that role's mailbox subject, and
+  its answer `watermark` holds the mailbox stream's `stream_id` and the watermark's `sequence`.
 time: 2026-12-24T19:00:00Z
 custom:
   Issue: INFRA-8535
