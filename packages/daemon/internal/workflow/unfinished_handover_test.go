@@ -59,15 +59,6 @@ func TestLingerExpiryHandsOverAnUnstartedGrandchildWhetherItsParentLeavesOrStays
 				recordTheStatusAMoveShows(t, pool, child, "done")
 			},
 		},
-		{
-			name: "a-person-moves-the-parent-to-backlog",
-			close: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
-				t.Helper()
-				apply("child-parked", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated",
-					Status: "backlog", Title: "child", Rank: "V1"})
-				recordTheStatusAMoveShows(t, pool, child, "backlog")
-			},
-		},
 	} {
 		t.Run(during.name, func(t *testing.T) {
 			pool := migratedPool(t)

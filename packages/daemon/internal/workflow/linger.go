@@ -68,7 +68,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), ""); err != nil {
 				return err
 			}
-			if status != record.DoneStatus {
+			if stopsWork(status) {
 				if err := e.stopUnder(ctx, tx, issue, status, by, cutsTurn); err != nil {
 					return err
 				}
@@ -94,7 +94,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
 			return err
 		}
-		if status != "done" {
+		if stopsWork(status) {
 			return e.stopTreesBeneath(ctx, tx, issue, status, by, cutsTurn)
 		}
 		pr, err := e.taskPullRequest(ctx, tx, issue, plan)
@@ -187,7 +187,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
-	stops := cutsTurn && status != record.DoneStatus
+	stops := cutsTurn && stopsWork(status)
 	if err := e.everyClaimReleasing(ctx, tx, issue, op, stops, stops && op == "end_session", leftReason(issue.Key, status), spared...); err != nil {
 		return err
 	}
@@ -219,7 +219,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	if status != record.DoneStatus {
+	if stopsWork(status) {
 		if err := e.stopBeneath(ctx, tx, issue, *root, members, status, cutsTurn); err != nil {
 			return err
 		}
@@ -380,6 +380,10 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 	}
 	return open, nil
+}
+
+func stopsWork(status string) bool {
+	return status == labelRemovedLeave || record.OutOfWorkflow(status) && status != record.DoneStatus
 }
 
 const labelRemovedLeave = "unlabelled"
@@ -864,7 +868,7 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	cutsTurn bool, spared map[string][]claim.Token, stoppedBy string) error {
 	var stopped []string
 	for _, member := range members {
-		if status != record.DoneStatus && member.Key != root.Key && !record.OutOfWorkflow(member.Status) {
+		if stopsWork(status) && member.Key != root.Key && !record.OutOfWorkflow(member.Status) {
 			stopped = append(stopped, member.Key)
 		}
 		if !record.RunsAgain(member) {
@@ -883,7 +887,7 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				spared[member.Key] = spareClaim(spared[member.Key], worker)
 			}
 		}
-		if member.Key != root.Key && status != record.DoneStatus && record.InWorkflow(member) {
+		if member.Key != root.Key && stopsWork(status) && record.InWorkflow(member) {
 			if err := e.store.EndFlowRun(ctx, tx, member, e.now(), status); err != nil {
 				return err
 			}
@@ -891,7 +895,7 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				return err
 			}
 		}
-		stops := cutsTurn && status != record.DoneStatus
+		stops := cutsTurn && stopsWork(status)
 		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, stops, reason, spared[member.Key]...); err != nil {
 			return err
 		}

@@ -1,11 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -100,6 +102,8 @@ func TestAMemberAStopLeftIsNotHandedOverAtADoneRootsLingerEnd(t *testing.T) {
 			order: []string{"root-done", "child-backlog"}},
 		{name: "a grandchild that waits at admitted, its parent's backlog before the root's done", at: phase.Admitted, status: "todo",
 			order: []string{"child-backlog", "root-done"}},
+		{name: "a grandchild that waits at admitted, the root's done before its parent's backlog", at: phase.Admitted, status: "todo",
+			order: []string{"root-done", "child-backlog"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -184,6 +188,27 @@ func TestALabelRemovalSaysTheLabelWasRemoved(t *testing.T) {
 	for _, words := range said {
 		if !strings.Contains(words, "the legion label was removed") || strings.Contains(words, stopChild+" is ") {
 			t.Errorf("the label removal said %q, want it to say the legion label was removed and to name no status the person did not set", words)
+		}
+	}
+}
+
+func TestARootReleasedForWantOfASlotStopsNoMember(t *testing.T) {
+	t.Parallel()
+	rig := newStopRig(t, phase.Implementing, "in_progress", false)
+	root := issueRecord(t, rig.pool, stopRoot)
+	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.LeaveUnslotted(ctx, tx, *root)
+	})
+	for _, key := range []string{stopChild, stopGrandchild} {
+		got := issueRecord(t, rig.pool, key)
+		if got.StoppedBy != "" || got.Phase == phase.Done {
+			t.Errorf("%s after its labelled root lost its slot stands at %s, stopped by %q; want its run kept for the root's return: capacity is no stop",
+				key, got.Phase, got.StoppedBy)
+		}
+		for _, end := range superviseRowsOf(t, rig.pool, key, "end_session") {
+			if end.Release {
+				t.Errorf("the end of %s's %s after the root lost its slot asks for a release, want a plain stop", key, end.Role)
+			}
 		}
 	}
 }
