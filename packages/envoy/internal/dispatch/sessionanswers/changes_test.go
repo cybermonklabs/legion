@@ -539,12 +539,11 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 }
 
 // touchedItemIndexes are the indexes an after read's render may read events through: each kind's
-// index of its events' payload ids (touchedEvents), the asks' own for answer_events too, and the
-// session's failed receipts (failed_receipt_ids). The comment arm's type matches
-// events_comment_state's predicate as well as events_comment_created_id's, so it may take either.
+// index of its events' payload ids (touchedEvents), and the asks' own for answer_events too. The
+// comment arm's type matches events_comment_state's predicate as well as
+// events_comment_created_id's, so it may take either.
 var touchedItemIndexes = []string{
 	askPayloadIndex, "events_comment_created_id", "events_comment_state", "events_message_state",
-	"events_session_failed_message_deliveries",
 }
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
@@ -644,24 +643,7 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 		{"the full read", query, full, true},
 		{"a render that reads the events after its position", scansAfterItsPosition, rendered, true},
 	} {
-		literalArguments := slices.Clone(text.arguments)
-		fromNoStart := literalArguments[1] == unbounded
-		if fromNoStart {
-			literalArguments[1] = time.Time{}
-		}
-		parameters, literals := benchtime.PreparedArguments(t, text.name, literalArguments...)
-		if fromNoStart {
-			literals[1] = "'-infinity'::timestamptz"
-		}
-		for _, plan := range []struct {
-			name string
-			plan json.RawMessage
-		}{
-			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("after_read_%d", number),
-				text.statement, parameters, literals, "set local enable_seqscan = off")},
-			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
-				[]string{"set local enable_seqscan = off"}, text.arguments...)},
-		} {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("after_read_%d", number), text.name, text.statement, text.arguments) {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
 			if text.control {
 				explaintest.RequireControlFails(t, subject, "the control", "a read of the session's window or of the log after the position from a read of the touched items",
@@ -674,6 +656,157 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 				t.Errorf("%s reads the touched posts' receipts by no read of %s that names the post and bounds the id from above and one from below:\n%s",
 					subject, receiptsIndex, plan.plan)
 			}
+		}
+	}
+}
+
+// afterReadPlan is a plan of an after read's statement, named for the planning that made it.
+type afterReadPlan struct {
+	name string
+	plan json.RawMessage
+}
+
+// afterReadPlans is statement's plans for arguments with sequential scans off, both run: the
+// generic plan a prepared statement settles on, prepared on connection as prepared, and the plan
+// made for the values on pool. benchtime writes no literal of an unbounded start ($2, unbounded),
+// so the generic plan's is -infinity.
+func afterReadPlans(t *testing.T, ctx context.Context, connection explaintest.Session, pool explaintest.Beginner, prepared, name, statement string, arguments []any) []afterReadPlan {
+	t.Helper()
+	literalArguments := slices.Clone(arguments)
+	fromNoStart := literalArguments[1] == unbounded
+	if fromNoStart {
+		literalArguments[1] = time.Time{}
+	}
+	parameters, literals := benchtime.PreparedArguments(t, name, literalArguments...)
+	if fromNoStart {
+		literals[1] = "'-infinity'::timestamptz"
+	}
+	return []afterReadPlan{
+		{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, prepared, statement, parameters, literals, "set local enable_seqscan = off")},
+		{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, pool, statement, []string{"set local enable_seqscan = off"}, arguments...)},
+	}
+}
+
+// failedReceiptAlias is the alias under which an after read reads the failed receipts of the
+// messages it touched (failedReceiptIDs).
+const failedReceiptAlias = "failed_receipt"
+
+// scanAlias is the alias of the relation the scan nodes[at] reads: its own, or, for a Bitmap Index
+// Scan and a BitmapAnd or BitmapOr above it, that of the Bitmap Heap Scan they feed.
+func scanAlias(nodes []explaintest.Node, at int) string {
+	for at >= 0 && strings.HasPrefix(nodes[at].Type, "Bitmap") && nodes[at].Type != "Bitmap Heap Scan" {
+		at = nodes[at].Parent
+	}
+	if at < 0 {
+		return ""
+	}
+	return nodes[at].Alias
+}
+
+// readsTheTouchedMessagesFailedReceipts holds plan, an after read's with command outcomes, to
+// reading the session's failed receipts by the touched messages alone: under failedReceiptAlias,
+// through receiptsIndex by an index condition that names the message and bounds the id from above
+// (isReceiptLookup), at most maxRows rows in all, and never through
+// events_session_failed_message_deliveries, keyed by the session and the time, which from no
+// window's start reads every failed receipt the session wrote. Each failure names subject and
+// prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+func readsTheTouchedMessagesFailedReceipts(t testing.TB, plan json.RawMessage, subject string, maxRows float64) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	lookups, rows := 0, 0.0
+	for at, node := range nodes {
+		if node.Index == "events_session_failed_message_deliveries" {
+			t.Errorf("%s reads failed receipts by %s on `%s`, want the touched messages' receipts read through %s:\n%s",
+				subject, node, node.IndexCond, receiptsIndex, plan)
+		}
+		if scanAlias(nodes, at) != failedReceiptAlias {
+			continue
+		}
+		if node.Relation != "" {
+			rows += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+		}
+		if node.Index == "" {
+			continue
+		}
+		lookups++
+		if !isReceiptLookup(node) {
+			t.Errorf("%s reads the touched messages' failed receipts by %s on `%s`, want a read of %s whose condition names the message and bounds the id from above:\n%s",
+				subject, node, node.IndexCond, receiptsIndex, plan)
+		}
+	}
+	if lookups == 0 {
+		t.Errorf("%s reads no failed receipt through an index under the alias %s:\n%s", subject, failedReceiptAlias, plan)
+	}
+	if rows > maxRows {
+		t.Errorf("%s reads %.0f rows of the touched messages' receipts, want at most %.0f:\n%s", subject, rows, maxRows, plan)
+	}
+}
+
+// An after read with command outcomes reads the failed receipts of the messages it touched by those
+// messages, so its cost follows them, not how long the session has run: with 3,000 failed receipts
+// of the reader's from one to five months old, before any window, and one touched command whose
+// attempt the reader failed with the stopped error, the render as of the newest event and the reach
+// as of it from no window's start, under the generic plan and under the plan for its values, both
+// run, read failed receipts only through receiptsIndex by the touched message and at or below the
+// position, a few rows in all (readsTheTouchedMessagesFailedReceipts). The control, the reach with
+// the full read's read of the session's failed receipts by the session and their time, narrowed to
+// the touched messages by their payloads' message_id, which from no window's start reads every
+// failed receipt of the session's, must fail the same check.
+func TestAnAfterReadReadsTheFailedReceiptsOfTheMessagesItTouched(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		select 0, 'message.delivery', $1::jsonb,
+		       jsonb_build_object('message_id', gen_random_uuid()::text, 'attempt', 1, 'delivery', 'steer',
+		                          'session_id', $2::text, 'state', 'failed', 'error', 'The listener could not be reached.'),
+		       false, at, at
+		from generate_series(1, 3000) n
+		cross join lateral (select now() - interval '30 days' - make_interval(hours => n) as at) old
+	`, f.encode(reader), answersReader)
+	target := "session:" + answersReader
+	at := time.Now()
+	command := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
+	f.commandDelivery(command, 1, commandAttempt{
+		mode: "steer", state: "failed", failure: stoppedBeforeCommand, acceptedAt: new(at.Add(time.Second)), receiptAt: at.Add(2 * time.Second),
+	})
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	messages := []string{command.ID}
+	newest := f.newest(t)
+	touched := func(start any) []any {
+		return []any{answersReader, start, []string{}, []string{}, messages, []string{}, messages, serverVisibility, newest}
+	}
+	sessionsFailedReceipts := strings.Replace(commandReachQuery, failedReceiptIDs(touchedFilter.failedMessages, false, "$9"),
+		failedReceiptIDs("", false, "$9")+` and e.payload->>'message_id' = any($5::text[])`, 1)
+	if sessionsFailedReceipts == commandReachQuery {
+		t.Fatal("the reach names no read of its touched messages' failed receipts to replace")
+	}
+	for number, text := range []struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}{
+		{"an after read's render with command outcomes", commandRenderQuery, touched(time.Now().Add(-7 * 24 * time.Hour)), false},
+		{"an after read's reach with command outcomes", commandReachQuery, touched(unbounded), false},
+		{"a reach that reads the session's failed receipts", sessionsFailedReceipts, touched(unbounded), true},
+	} {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("failed_receipts_%d", number), text.name, text.statement, text.arguments) {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a read of the session's failed receipts from a read of the touched messages'",
+					plan.plan, func(t testing.TB) { readsTheTouchedMessagesFailedReceipts(t, plan.plan, subject, 8) })
+				continue
+			}
+			readsTheTouchedMessagesFailedReceipts(t, plan.plan, subject, 8)
 		}
 	}
 }

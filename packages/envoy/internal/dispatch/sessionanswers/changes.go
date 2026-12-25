@@ -349,14 +349,15 @@ func touchedEventsOf(types, ids string) string {
 // mentions to the touched comments $6, read by comment_deliveries' primary key, the message
 // deliveries to the touched messages $7, read by message_deliveries' primary key, the attempts
 // that receipts after the position name to those of the touched comments $4 and messages $5, read
-// by their posts through events_delivery_receipts (movedAttempts), the failed receipts to the
-// touched messages $5, and the pending intents to the touched comments $6 and messages $7, read by
+// by their posts through events_delivery_receipts (movedAttempts), the failed receipts to those of
+// the touched messages $5, read by their messages through events_delivery_receipts
+// (failedReceiptIDs), and the pending intents to the touched comments $6 and messages $7, read by
 // delivery_intents_attempt.
 var touchedFilter = sourceFilter{
 	mentions:       ` and cd.comment_id = any($6::uuid[])`,
 	deliveries:     ` and md.message_id = any($7::uuid[])`,
 	movedPosts:     `$4::text[] || $5::text[]`,
-	failedReceipts: ` and e.payload->>'message_id' = any($5::text[])`,
+	failedMessages: `$5::text[]`,
 	mentionIntents: ` and i.post_id = any($6::uuid[])`,
 	messageIntents: ` and i.post_id = any($7::uuid[])`,
 }
@@ -415,7 +416,7 @@ func reachStatement(commandOutcomes bool) string {
 	  and (x.id is not null or exists (
 		select from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and d.session_id = $1
-		  and ` + failedCommandAt("m.id::text", "d.attempt::text", "d.command_outcome", "$9") + `
+		  and ` + failedCommandAt("m.id::text", "d.attempt::text", "d.command_outcome_at", "$9") + `
 		  and m.issue_key is null and m.broadcast_id is null and m.target = 'session:' || $1
 		  and not (m.author ? 'act') and ` + model.CommandHeadSQL("m.body") + ` is not null))
 	  and ` + readableMessage("$8", false)

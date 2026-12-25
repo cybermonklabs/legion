@@ -165,7 +165,8 @@ At a cut that route answers no `cursor`, and a read with `after` answers no chan
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
 
 **Cursor recovery during a rollout.**
-At the present, a v1 answers read with no `max_chars` returns an opaque cursor whose format identifies the membership rules.
+At the present, a v1 answers read with no `max_chars` returns an opaque cursor whose format identifies the membership rules, where its wait of up to a second for the event log's horizon proved that horizon.
+Otherwise it answers its present list with no cursor, and the consumer reads the whole list again for its next read.
 A server refuses a well-formed cursor from the older rules with `409 ANSWERS_CURSOR_STALE`; malformed input remains `400 INVALID_QUERY`.
 An older server refuses a cursor from these rules with `400 INVALID_QUERY`.
 After either incompatible-cursor refusal, the consumer reads the whole list without `after` and replaces its cached items and cursor with that response, rather than merging it into the previous list.

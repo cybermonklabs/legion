@@ -175,15 +175,22 @@ var (
 	}
 )
 
+// postReceipts is the from item and where clause, under the alias alias, of the receipts of the
+// kind of the post that the SQL expression post (text) names, as their payloads carry it. They are
+// read through events_delivery_receipts (migration 20261224210000) by the post, and by the id
+// where the caller bounds it, whose predicate the where clause states.
+func (k attemptKind) postReceipts(alias, post string) string {
+	return `events ` + alias + `
+			where ` + alias + `.type = '` + k.receipt + `' and ` + receiptPost(alias) + ` is not null
+			  and ` + receiptPost(alias) + ` = ` + post
+}
+
 // receipts is the from item and where clause, under the alias alias, of the receipts at or below
 // the event id bound of the attempt that the SQL expressions post, target and attempt key, each
-// as its receipt's payload carries it (text), target read only of a kind keyed by it. They are read
-// through events_delivery_receipts (migration 20261224210000) by the post and the id, whose
-// predicate the where clause states.
+// as its receipt's payload carries it (text), target read only of a kind keyed by it
+// (postReceipts).
 func (k attemptKind) receipts(alias, post, target, attempt, bound string) string {
-	from := `events ` + alias + `
-			where ` + alias + `.type = '` + k.receipt + `' and ` + receiptPost(alias) + ` is not null
-			  and ` + receiptPost(alias) + ` = ` + post + ` and ` + alias + `.payload->>'attempt' = ` + attempt
+	from := k.postReceipts(alias, post) + ` and ` + alias + `.payload->>'attempt' = ` + attempt
 	if k.keyedByTarget {
 		from += ` and ` + alias + `.payload->>'target' = ` + target
 	}
@@ -247,16 +254,17 @@ func (k attemptKind) takenAtBound(bound string) string {
 }
 
 // failedCommandAt is the SQL predicate that the accepted attempt of a command, which the SQL
-// expressions post and attempt key (text) and whose command_outcome now is the expression outcome,
+// expressions post and attempt key (text) and whose command_outcome_at is the expression outcomeAt,
 // had failed with an outcome or stopped as of the event id bound: its latest receipt at or below
-// bound is failed, and the attempt carries an outcome or that receipt's error is the stopped one.
-// The session's failure records the outcome in the transaction that commits its receipt, and a
-// later reply that sends the attempt again keeps it (api's answerMessageDelivery), so the outcome
-// is read as the attempt holds it now.
-func failedCommandAt(post, attempt, outcome, bound string) string {
+// bound is failed, and that receipt's error is the stopped one or the attempt's outcome dates at or
+// before that receipt. The session's failure records its outcome in the transaction that commits
+// its receipt, and both take that transaction's now() (api's answerMessageDelivery), so an outcome
+// dated after the receipt is one a later write recorded, which the attempt did not hold when that
+// receipt failed it.
+func failedCommandAt(post, attempt, outcomeAt, bound string) string {
 	return `coalesce((
 			select command_receipt.payload->>'state' = 'failed'
-			       and (` + outcome + ` is not null or command_receipt.payload->>'error' = '` + stoppedBeforeCommand + `')
+			       and (` + outcomeAt + ` <= command_receipt.created_at or command_receipt.payload->>'error' = '` + stoppedBeforeCommand + `')
 			from ` + messageAttempts.receipts("command_receipt", post, "", attempt, bound) + `
 			order by command_receipt.id desc limit 1), false)`
 }
@@ -436,14 +444,7 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 func itemSources(answerEvents string, commandOutcomes, atCut bool, filter sourceFilter, bound string) string {
 	failedReceipts := `select null::text as id where false`
 	if commandOutcomes {
-		failedReceipts = `select distinct e.payload->>'message_id' as id
-		from events e
-		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
-		  and e.created_at >= $2 - interval '1 hour'
-		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'` + filter.failedReceipts
-		if !atCut {
-			failedReceipts += ` and e.id <= ` + bound
-		}
+		failedReceipts = failedReceiptIDs(filter.failedMessages, atCut, bound)
 	}
 	mentionsTaken := `
 		select cd.comment_id::text as id
@@ -519,15 +520,52 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 	)`
 }
 
+// failedReceiptIDs is the select of failed_receipt_ids: the messages that a failed receipt the
+// session $1 wrote (message.delivery) names, of which itemRows lists those whose accepted attempt
+// had failed with an outcome or stopped. Where messages is empty, as every full read's is, it reads
+// the session's failed receipts created since an hour before the window's start $2 through
+// events_session_failed_message_deliveries, keyed by the session and the time, and at the present
+// those at or below the event id bound. Where messages, a text[] expression, names the messages an
+// after read touched, it reads each one's receipts at or below bound through
+// events_delivery_receipts, so its cost follows the touched messages whatever start its caller
+// passes: from the reach's start, -infinity (unbounded), a read of the session's index would take
+// every failed receipt the session ever wrote. The offset keeps that read a lookup of each
+// message's receipts: with the tests of the session and the state inside it, its where clause
+// implies the predicate of events_session_failed_message_deliveries, which the planner can read by
+// the session alone instead.
+func failedReceiptIDs(messages string, atCut bool, bound string) string {
+	if messages == "" {
+		ids := `select distinct e.payload->>'message_id' as id
+		from events e
+		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
+		  and e.created_at >= $2 - interval '1 hour'
+		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
+		if !atCut {
+			ids += ` and e.id <= ` + bound
+		}
+		return ids
+	}
+	return `select failed_message.id
+		from unnest(` + messages + `) failed_message(id)
+		where exists (
+			select from (
+				select failed_receipt.actor, failed_receipt.payload->>'state' as state
+				from ` + messageAttempts.postReceipts("failed_receipt", "failed_message.id") + ` and failed_receipt.id <= ` + bound + `
+				offset 0
+			) failure
+			where failure.state = 'failed' and failure.actor->>'kind' = 'session' and failure.actor->>'id' = $1)`
+}
+
 // sourceFilter narrows the delivery and intent arms of itemSources, each to a condition appended to
 // its where clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message
-// arm's message_deliveries md, failedReceipts to the failed receipts' events e, and mentionIntents
-// and messageIntents to the pending intents i of the mention arm and of the message arm; and
-// movedPosts, a text[] expression of the posts whose attempts moved after the position the arms
-// read (movedAttempts). The zero value narrows nothing, which every statement of List takes; an
-// after read narrows each to the items it touched (touchedFilter).
+// arm's message_deliveries md, and mentionIntents and messageIntents to the pending intents i of the
+// mention arm and of the message arm; movedPosts, a text[] expression of the posts whose attempts
+// moved after the position the arms read (movedAttempts); and failedMessages, a text[] expression of
+// the messages whose failed receipts the arms read (failedReceiptIDs). The zero value narrows
+// nothing, which every statement of List takes; an after read narrows each to the items it touched
+// (touchedFilter).
 type sourceFilter struct {
-	mentions, deliveries, movedPosts, failedReceipts, mentionIntents, messageIntents string
+	mentions, deliveries, movedPosts, failedMessages, mentionIntents, messageIntents string
 }
 
 // movedAttempts is the CTE moved_attempts: each delivery attempt that a receipt after the event id
@@ -630,7 +668,7 @@ func readableMessage(viewer string, atCut bool) string {
 func itemRows(viewer string, atCut bool, bound string) string {
 	failedCommand := `accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)`
 	if !atCut {
-		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome", bound)
+		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome_at", bound)
 	}
 	return `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
@@ -692,7 +730,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	) cmd
 	left join lateral (
 		-- The one accepted attempt wins, even if someone later tried a different mode.
-		select d.session_id, d.attempt, d.state, d.reply_id, d.command_outcome,
+		select d.session_id, d.attempt, d.state, d.reply_id, d.command_outcome, d.command_outcome_at,
 		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
 		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null

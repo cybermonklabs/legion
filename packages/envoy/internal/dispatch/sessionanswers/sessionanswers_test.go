@@ -782,3 +782,76 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 		t.Errorf("the after read names %v removed, want nothing, since the list held none of the four at its cursor", change.Removed)
 	}
 }
+
+// A failed command counts with its outcome only where the outcome dates at or before its failed
+// receipt (failedCommandAt): the session's failure records the outcome in the receipt's own
+// transaction, and an outcome a later reply records is none the attempt held at the failure. Two
+// commands the session accepted eight days ago and failed, neither with the stopped error: one
+// whose failure recorded not_sent, and one whose failure recorded nothing. The read from no start
+// at a cursor after both lists the first and not the second (the control). Once the session's
+// later reply sends the second and records that it ran, the list as of that cursor is still the
+// same, and the after read from it names nothing removed, since the list as of the cursor never
+// held the second; the reply leaves it past the week the after read renders.
+func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-8 * 24 * time.Hour)
+	failedAt := at.Add(2 * time.Second)
+	target := "session:" + answersReader
+	failure := commandAttempt{
+		mode: "steer", state: "failed", failure: "The session's turn ended in an error.", acceptedAt: new(at.Add(time.Second)), receiptAt: failedAt,
+	}
+	withOutcome := f.message(fixtureMessage{author: alice, body: "/context", target: &target, at: at})
+	f.commandDelivery(withOutcome, 1, failure)
+	f.exec(`update message_deliveries set command_outcome = 'not_sent', command_outcome_at = $2 where message_id = $1`, withOutcome.ID, failedAt)
+	laterOutcome := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
+	f.commandDelivery(laterOutcome, 1, failure)
+	f.send()
+	cursor := f.position(t)
+	held := func(items []model.SessionAnswer) []string {
+		var ids []string
+		for _, item := range items {
+			if item.Kind == model.SessionAnswerKindMessage {
+				ids = append(ids, item.ID)
+			}
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	atTheCursor, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, time.Time{}, true)
+	if err != nil {
+		t.Fatalf("read the list at the cursor: %v", err)
+	}
+	if got := held(atTheCursor); !slices.Equal(got, []string{withOutcome.ID}) {
+		t.Fatalf("control: the read from no start at the cursor lists messages %v, want only the command whose failure recorded its outcome, %s", got, withOutcome.ID)
+	}
+
+	repliedAt := time.Now()
+	reply := f.message(fixtureMessage{author: reader, body: "/cost ran in this session and printed nothing.", target: &target, inReplyTo: laterOutcome, at: repliedAt})
+	f.exec(`
+		update message_deliveries set state = 'sent', error = null, reply_id = $2, command_outcome = 'ran', command_outcome_at = $3
+		where message_id = $1 and attempt = 1
+	`, laterOutcome.ID, reply.ID, repliedAt)
+	f.messageCreated(reply)
+	f.event(laterOutcome.owner, "message.delivery", alice, model.MessageDeliveryEventPayload{
+		MessageID: laterOutcome.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, State: model.DeliveryStateSent,
+	}, repliedAt)
+	f.send()
+
+	asOfTheCursor, err := list(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, time.Time{}, cursor.ID, true)
+	if err != nil {
+		t.Fatalf("read the list as of the cursor: %v", err)
+	}
+	if got, want := held(asOfTheCursor), held(atTheCursor); !slices.Equal(got, want) {
+		t.Errorf("once a reply after the cursor records the outcome of %s, the list as of the cursor lists messages %v, want %v as the read at the cursor did",
+			laterOutcome.ID, got, want)
+	}
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true)
+	if err != nil {
+		t.Fatalf("read the after read: %v", err)
+	}
+	if len(change.Removed) != 0 {
+		t.Errorf("the after read names %v removed, want nothing: the list as of its cursor held no failed %s, whose outcome a reply recorded after it",
+			change.Removed, laterOutcome.ID)
+	}
+}
