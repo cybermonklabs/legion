@@ -446,3 +446,40 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 		})
 	}
 }
+
+// Activation's age fill tries each window's owner before it takes the windows' upkeep slots, so it
+// never holds one window's slot while it waits for another's behind a block-index pass that holds
+// that window's document. It fills the ages of the windows whose owner it took and leaves the held
+// one to the recount, which repairs every window whose age is missing.
+func TestTheAgeFillLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := openFixture(t, false)
+	f.api(t)
+	free := f.create(t, "An issue whose window the age fill fills", "A paragraph of the free document.")
+	held := f.create(t, "An issue whose document a pass windows", "A paragraph of the held document.")
+	freeWindow, heldWindow := free.PrimaryArtifactID+"#b1", held.PrimaryArtifactID+"#b1"
+	for _, window := range []string{freeWindow, heldWindow} {
+		exec(t, f.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
+	}
+	exec(t, f.Pool, `update embeddings set embedding = $1::text::vector, embedded_hash = content_hash, model = 'test-model'
+		where embedded_hash is distinct from content_hash`, vector)
+	exec(t, f.Pool, `delete from embedding_queue`)
+	exec(t, f.Pool, `delete from search_upkeep_window_ages`)
+
+	pass := begin(t, f, pgx.ReadCommitted)
+	must(t, store.LockOwners(ctx, pass, store.IssueOwner(held.Key)))
+	must(t, upkeep.LockSlots(ctx, pass, upkeep.ItemSlot("document_block", heldWindow)))
+	w, _ := f.worker(t)
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
+		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, pass)))
+	must(t, testwait.Receive(t, "the activation to finish while "+held.Key+"'s pass holds its document",
+		async(func() error { return w.Activate(ctx) })))
+	aged := func(window string) int {
+		return number(t, f, `select count(*) from search_upkeep_window_ages where kind = 'document_block' and id = $1`, window)
+	}
+	if aged(freeWindow) != 1 || aged(heldWindow) != 0 {
+		t.Fatalf("after the activation the free window has %d age rows and the held one %d, want 1 and 0: the fill takes only the windows whose owner it took",
+			aged(freeWindow), aged(heldWindow))
+	}
+}

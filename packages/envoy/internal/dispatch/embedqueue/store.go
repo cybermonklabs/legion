@@ -63,34 +63,11 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 }
 
 func takeItemOwners(ctx context.Context, q store.OwnerLocker, rows []pendingRow) ([]int, error) {
-	kinds, ids, _ := itemKeys(rows)
-	owners, err := upkeep.ItemOwners(ctx, q, kinds, ids)
-	if err != nil {
-		return nil, err
+	kinds, ids := make([]string, len(rows)), make([]string, len(rows))
+	for i, row := range rows {
+		kinds[i], ids[i] = row.kind, row.id
 	}
-	wanted := make([]store.Owner, 0, len(owners))
-	listed := make(map[store.Owner]bool, len(owners))
-	for _, owner := range owners {
-		if owner.Key != "" && !listed[owner] {
-			listed[owner] = true
-			wanted = append(wanted, owner)
-		}
-	}
-	took, err := store.TryLockOwners(ctx, q, wanted...)
-	if err != nil {
-		return nil, err
-	}
-	taken := make(map[store.Owner]bool, len(took))
-	for _, owner := range took {
-		taken[owner] = true
-	}
-	kept := make([]int, 0, len(rows))
-	for i, owner := range owners {
-		if owner.Key == "" || taken[owner] {
-			kept = append(kept, i)
-		}
-	}
-	return kept, nil
+	return upkeep.TakeItemOwners(ctx, q, kinds, ids)
 }
 
 func keepOnly[T any](values []T, kept []int) []T {

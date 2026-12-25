@@ -401,14 +401,22 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 			return err
 		}
 		if len(items) != 0 {
-			kinds, ids, slots := itemInputs(items)
+			kinds, ids, _ := itemInputs(items)
+			kept, err := TakeItemOwners(ctx, tx, kinds, ids)
+			if err != nil {
+				return err
+			}
+			keptKinds, keptIDs, slots := make([]string, len(kept)), make([]string, len(kept)), make([]Slot, len(kept))
+			for i, k := range kept {
+				keptKinds[i], keptIDs[i], slots[i] = kinds[k], ids[k], ItemSlot(kinds[k], ids[k])
+			}
 			if err := LockSlots(ctx, tx, slots...); err != nil {
 				return err
 			}
 			if err := r.requireActivation(ctx, tx, true); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, RefreshWindowAges, kinds, ids); err != nil {
+			if _, err := tx.Exec(ctx, RefreshWindowAges, keptKinds, keptIDs); err != nil {
 				return err
 			}
 			last := items[len(items)-1]

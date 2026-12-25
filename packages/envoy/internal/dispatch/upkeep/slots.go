@@ -77,6 +77,40 @@ func ItemOwners(ctx context.Context, q store.OwnerLocker, kinds, ids []string) (
 	return owners, nil
 }
 
+// TakeItemOwners tries, on q and without waiting, the owner lock of each item of kinds and ids (see
+// ItemOwners), and answers the indices of the items a write may touch: each item whose owner it took
+// and each item that has no owner. On a pool each try's lock ends with its statement, so there it
+// only reads which owners another writer holds.
+func TakeItemOwners(ctx context.Context, q store.OwnerLocker, kinds, ids []string) ([]int, error) {
+	owners, err := ItemOwners(ctx, q, kinds, ids)
+	if err != nil {
+		return nil, err
+	}
+	wanted := make([]store.Owner, 0, len(owners))
+	listed := make(map[store.Owner]bool, len(owners))
+	for _, owner := range owners {
+		if owner.Key != "" && !listed[owner] {
+			listed[owner] = true
+			wanted = append(wanted, owner)
+		}
+	}
+	took, err := store.TryLockOwners(ctx, q, wanted...)
+	if err != nil {
+		return nil, err
+	}
+	taken := make(map[store.Owner]bool, len(took))
+	for _, owner := range took {
+		taken[owner] = true
+	}
+	kept := make([]int, 0, len(owners))
+	for i, owner := range owners {
+		if owner.Key == "" || taken[owner] {
+			kept = append(kept, i)
+		}
+	}
+	return kept, nil
+}
+
 type slotWriter interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
