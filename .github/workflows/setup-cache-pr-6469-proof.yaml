@@ -1,4 +1,4 @@
-name: Ordinary pull-request repository cache proof
+name: Narrow pull-request repository cache proof
 'on':
   push:
     branches:
@@ -116,6 +116,32 @@ jobs:
             ;;
           *) exit 2 ;;
         esac
+        mkdir -p -- "$BEP_DIR"
+        python3 - "$CACHE_DIR" "$BEP_DIR" <<'PY'
+        from pathlib import Path
+        import re
+        import sys
+
+        cache, evidence = map(Path, sys.argv[1:])
+        manifest = Path('bazel/dispatch_release_archives.bzl').read_text()
+        wanted = {f'dispatch_{recipe}_release_source' for recipe in (
+            'first_rollout', 'include_parent', 'previous', 'rank_first', 'retry_rollback', 'rollback_floor',
+        )}
+        rows = [row for row in re.findall(
+            r'(?ms)^    "(dispatch_[a-z_]+)": struct\(\n'
+            r'        commit = "([a-f0-9]{40})",\n'
+            r'        variant = "without-pi-shared",\n'
+            r'        sha256 = \{\n'
+            r'            "linux-amd64": "([a-f0-9]{64})",',
+            manifest,
+        ) if row[0] in wanted]
+        assert len(rows) == 6 and {name for name, _, _ in rows} == wanted, rows
+        with (evidence / 'release-pins.tsv').open('w') as receipt:
+            for name, commit, digest in sorted(rows):
+                present = (cache / 'content_addressable' / 'sha256' / digest / 'file').is_file()
+                print(f'PR_CACHE_RELEASE_INITIAL recipe={name} present={int(present)}')
+                print(name, commit, digest, int(present), sep='\t', file=receipt)
+        PY
         python3 - <<'PY'
         from pathlib import Path
         path = Path('.github/actions/setup-bazel/action.yml')
@@ -223,10 +249,14 @@ jobs:
         fi
         grep -Fxq -- "$REPLAY_LABEL" "$selected"
         mkdir -p -- "$BEP_DIR"
-        LC_ALL=C sort -u -- "$selected" > "$BEP_DIR/targets.txt"
-        [[ $(wc -l < "$BEP_DIR/targets.txt") == "$selected_count" ]]
+        LC_ALL=C sort -u -- "$selected" > "$BEP_DIR/ordinary-targets.txt"
+        [[ $(wc -l < "$BEP_DIR/ordinary-targets.txt") == 205 && "$selected_count" == 205 ]]
+        ordinary=$(sha256sum -- "$BEP_DIR/ordinary-targets.txt")
+        [[ ${ordinary%% *} == 731c8eb1f0548177c725edbe9491ebad9740f320cad5babec8d9f98be0350745 ]]
+        printf 'PR_CACHE_ORDINARY count=%s sha256=%s\n' "$selected_count" "${ordinary%% *}"
+        printf '%s\n' "$REPLAY_LABEL" > "$BEP_DIR/targets.txt"
         selection=$(sha256sum -- "$BEP_DIR/targets.txt")
-        printf 'PR_CACHE_SELECTION count=%s sha256=%s\n' "$selected_count" "${selection%% *}"
+        printf 'PR_CACHE_SELECTION count=1 sha256=%s\n' "${selection%% *}"
       env:
         REPLAY_LABEL: //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
     - name: Locate Bazel test reports
@@ -266,13 +296,31 @@ jobs:
           "--build_metadata=COMMIT_SHA=$TESTED_SHA"
           --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
           --jobs=64)
-        selected="$RUNNER_TEMP/affected-targets.txt"
-        # A selection that the selector step did not complete for this head may miss a test, and
-        # "no eligible tests" from it would pass. Without a complete one, test every target.
-        if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
-          echo '::warning::No complete selection of affected targets for this head; test every target.'
-          printf '//...\n' > "$selected"
-        fi
+        selected="$BEP_DIR/targets.txt"
+        [[ "${LEGION_SELECTION_COMPLETE:-}" == "$TESTED_SHA" &&
+           $(<"$selected") == '//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test' ]]
+        output_base=$(bazel info --config=ci output_base)
+        archive_cache=/tmp/legion-bazel/repository-cache/content_addressable/sha256
+        repos=()
+        while IFS=$'\t' read -r name _ digest _; do
+          repos+=("--repo=@$name")
+          present=0
+          [[ ! -f "$archive_cache/$digest/file" ]] || present=1
+          materialized=0
+          [[ ! -s "$output_base/external/+dispatch_release_sources+$name/source.tar" ]] || materialized=1
+          printf 'PR_CACHE_RELEASE_BEFORE_FETCH recipe=%s present=%s materialized=%s\n' "$name" "$present" "$materialized"
+        done < "$BEP_DIR/release-pins.tsv"
+        [[ ${#repos[@]} == 6 ]]
+        printf 'PR_CACHE_FETCH_START\n'
+        bazel fetch --config=ci "${repos[@]}"
+        printf 'PR_CACHE_FETCH_DONE\n'
+        while IFS=$'\t' read -r name commit digest _; do
+          release="$output_base/external/+dispatch_release_sources+$name"
+          [[ -s "$archive_cache/$digest/file" && -s "$release/source.tar" &&
+             -s "$release/node_modules.tar" && -d "$release/goproxy" ]]
+          [[ $(git get-tar-commit-id < "$release/source.tar") == "$commit" ]]
+          printf 'PR_CACHE_FETCH_INPUT recipe=%s commit=%s\n' "$name" "$commit"
+        done < "$BEP_DIR/release-pins.tsv"
         patterns="--target_pattern_file=$selected"
         # Affected labels can include native Arm tests not runnable on this x86 runner.
         # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
@@ -429,7 +477,7 @@ jobs:
         [[ -s $release/source.tar && -s $release/node_modules.tar && -d $release/goproxy ]]
         [[ $(git get-tar-commit-id < "$release/source.tar") == "$PREVIOUS_COMMIT" ]]
         printf 'PR_CACHE_PREVIOUS recipe=%s commit=%s archive=true\n' "$PREVIOUS_REPO" "$PREVIOUS_COMMIT"
-        (cd "$BEP_DIR" && sha256sum -- targets.txt build.json bep.json previous-repo.log)
+        (cd "$BEP_DIR" && sha256sum -- ordinary-targets.txt targets.txt release-pins.tsv build.json bep.json previous-repo.log)
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
       if: always()
       with:
