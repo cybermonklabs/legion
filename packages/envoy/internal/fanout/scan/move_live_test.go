@@ -5,6 +5,7 @@ package scan_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -120,6 +122,13 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 	sid := w.sessionIn(t, "ses_moved", 0)
 	w.register(t, sid, ctxN(1), alpha)
 	cfg := w.config("replica-a")
+	var logs logtest.Buffer
+	cfg.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the owner's log:\n%s", logs.String())
+		}
+	})
 	// A write of a pass that a hold cuts goes unanswered, which stops the owner
 	// (store.ErrUnanswered), and only a takeover, which no arm here makes, would resume the
 	// partition. The owner runs its first pass before its run takes a source, and its next an hour
