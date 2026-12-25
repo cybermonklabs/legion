@@ -386,8 +386,24 @@ def check_model_legs(label, package, args, data, held, inners, raw):
         binaries = {}
         for name, entry in declaration["go_tests"].items():
             binaries[name] = absolute(LABEL_VARIABLE.fullmatch(entry["binary"]).group(1), package)
-        fault_binaries = {absolute(LABEL_VARIABLE.fullmatch(entry["binary"]).group(1), package)
-                          for entry in declaration["go_faults"].values()}
+        fault_binaries = []
+        for fault, entry in declaration["go_faults"].items():
+            label = absolute(LABEL_VARIABLE.fullmatch(entry["binary"]).group(1), package)
+            # A compiled fault's binary is its own, held by this test; a file-only fault runs the
+            # baseline's binary with patched copies in the data. Either way the entry names the
+            # patch it was built from and the baseline's go_test, so no two faults can share one
+            # output unknowingly: the runner refuses an output whose patch is not that fault's.
+            if "files" in entry:
+                fault_binaries.append(binaries.get(entry["baseline"]))
+            else:
+                fault_binaries.append(label)
+                if label in fault_binaries[:-1] or label in binaries.values():
+                    problems.append(f"{label}: MODELS_DECLARED gives Go fault {fault} an output "
+                                    "another fault or Go test of the leg already uses")
+            if not entry.get("patch") or not entry.get("baseline"):
+                problems.append(f"{label}: MODELS_DECLARED does not bind Go fault {fault} to its "
+                                "manifest patch and the go_test of its baseline")
+        fault_binaries = set(fault_binaries)
         packages = {(key, name): path for key, name, path, _, _ in model_go_tests()}
         legs = model_legs()
         selected = {word.partition("/")[2] for word in args if word.startswith(model + "/")}

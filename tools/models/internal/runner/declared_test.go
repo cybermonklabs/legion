@@ -402,8 +402,8 @@ func declaredGoFixture(t *testing.T) *declaredFixture {
 	file(t, f.srcdir, "_main/README.patched", "the patched README\n")
 	f.declared.GoTests = map[string]DeclaredBinary{"comparison": {Binary: "_main/comparison.test", ImportPath: goPackage}}
 	f.declared.GoFaults = map[string]DeclaredBinary{
-		"go-drops":   {Binary: "_main/go-drops.test"},
-		"readme-row": {Binary: "_main/comparison.test", Files: map[string]string{"lean/README.md": "_main/README.patched"}},
+		"go-drops":   {Binary: "_main/go-drops.test", Patch: "faults/go-drops.patch", Baseline: "comparison"},
+		"readme-row": {Binary: "_main/comparison.test", Patch: "faults/readme-row.patch", Baseline: "comparison", Files: map[string]string{"lean/README.md": "_main/README.patched"}},
 	}
 	return f
 }
@@ -497,6 +497,63 @@ func TestDeclaredGoFaultWaitsForItsBaselineAndNamesAMissingBinary(t *testing.T) 
 	}
 }
 
+// TestDeclaredGoFaultIsBoundToItsPatchAndBaseline is the refusal of a fault output that another
+// fault's patch made, the shape that let two manifest faults of one property share one binary,
+// and of an output built from another Go test. The last case shows the bound output still
+// catching its fault.
+func TestDeclaredGoFaultIsBoundToItsPatchAndBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail string
+		declare      func(*declaredFixture)
+	}{
+		{"the patch of the other fault of this property", "was built from faults/readme-row.patch, not the manifest's faults/go-drops.patch",
+			func(f *declaredFixture) {
+				b := f.declared.GoFaults["go-drops"]
+				b.Patch = "faults/readme-row.patch"
+				f.declared.GoFaults["go-drops"] = b
+			}},
+		{"no patch at all", "was built from no patch, not the manifest's faults/go-drops.patch",
+			func(f *declaredFixture) {
+				b := f.declared.GoFaults["go-drops"]
+				b.Patch = ""
+				f.declared.GoFaults["go-drops"] = b
+			}},
+		{"the baseline of another Go test", "was built from the Go test other, not comparison",
+			func(f *declaredFixture) {
+				b := f.declared.GoFaults["go-drops"]
+				b.Baseline = "other"
+				f.declared.GoFaults["go-drops"] = b
+			}},
+		{"its own patch and baseline", "", func(*declaredFixture) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := declaredGoFixture(t)
+			tc.declare(f)
+			f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				f.commands = append(f.commands, c)
+				if strings.Contains(strings.Join(c.Args, " "), "go-drops.test") {
+					return checker.Output{Text: goPackageRun([2]string{"TestSeeds", "fail"}, [2]string{"FuzzCopy", "pass"})}
+				}
+				return checker.Output{Text: goPackageRun([2]string{"TestSeeds", "pass"}, [2]string{"FuzzCopy", "pass"})}
+			}
+			run, _ := f.run(t, "go-tests")
+			row, ok := rowOf(run.Rows, "agrees", "go-tests", "go-drops")
+			if !ok {
+				t.Fatalf("no fault row in %+v", run.Rows)
+			}
+			if tc.detail == "" {
+				if row.Verdict.Status != verdict.Pass {
+					t.Fatalf("fault row %+v, want the fault caught", row.Verdict)
+				}
+				return
+			}
+			if row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, tc.detail) {
+				t.Fatalf("fault row %+v, want NORESULT naming %q", row.Verdict, tc.detail)
+			}
+		})
+	}
+}
+
 // TestDeclaredGoTestRequiresAResultForEachSelectedTest holds the declared route to a completed
 // result for every test a pattern selects. The first two cases are the refusals: a parent-only
 // event stream for a subtest pattern, and a group whose second name the binary does not hold.
@@ -561,7 +618,7 @@ func TestDeclaredGoFileFaultRunsFromACheckoutOverlayItsInputsPointInto(t *testin
 			f.m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: tc.input}}
 			file(t, f.r.Root, tc.input, "baseline\n")
 			file(t, f.srcdir, "_main/data.patched", "patched\n")
-			f.declared.GoFaults = map[string]DeclaredBinary{"inputs-row": {Binary: "_main/comparison.test", Files: map[string]string{tc.input: "_main/data.patched"}}}
+			f.declared.GoFaults = map[string]DeclaredBinary{"inputs-row": {Binary: "_main/comparison.test", Patch: "faults/inputs-row.patch", Baseline: "comparison", Files: map[string]string{tc.input: "_main/data.patched"}}}
 			var seen []string
 			f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
 				f.commands = append(f.commands, c)

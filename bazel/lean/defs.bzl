@@ -323,8 +323,10 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
       import_path: the import path of the Go package its go_tests test.
       lean_faults: its lake_fault targets, one for each Lean fault of the manifest.
       go_tests: {go_test name: the binary that runs it, a go_tagged_inner}.
-      go_faults: {Go fault name: its binary from go_fault_binaries}; for a fault that patches only a
-        file the tests read, {"baseline": go_test name, "files": {path: its patched copy}}.
+      go_faults: {Go fault name: its entry from go_fault_binaries}: a compiled fault's entry holds
+        its binary, the patch it was built from and the manifest go_test of its baseline; a fault
+        that patches only a file the tests read holds that baseline, its patch and
+        {path: its patched copy} instead of a binary.
       controls: {suffix: {"leg": a leg, "lean_faults": [lake_fault_control targets], "expect": text}}:
         `<name>_<suffix>` runs the leg with the verdicts of lean_faults added, and passes only when the
         run fails and prints expect.
@@ -342,15 +344,19 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
     }
     declared_data = [":" + verdict, "//bazel/go:test2json"] + lean_faults + go_tests.values()
     for fault, given in go_faults.items():
-        if type(given) == "string":
-            declared["go_faults"][fault] = {"binary": _rlocation(given)}
-            declared_data.append(given)
-        else:
-            declared["go_faults"][fault] = {
-                "binary": _rlocation(go_tests[given["baseline"]]),
-                "files": {path: _rlocation(copy) for path, copy in given["files"].items()},
-            }
+        patch = native.package_relative_label(given["patch"])
+        entry = {
+            "patch": "/".join([part for part in [patch.package, patch.name] if part]),
+            "baseline": given["baseline"],
+        }
+        if "files" in given:
+            entry["binary"] = _rlocation(go_tests[given["baseline"]])
+            entry["files"] = {path: _rlocation(copy) for path, copy in given["files"].items()}
             declared_data += given["files"].values()
+        else:
+            entry["binary"] = _rlocation(given["binary"])
+            declared_data.append(given["binary"])
+        declared["go_faults"][fault] = entry
     _lean_model_faults(
         name = name + "_faults",
         go_faults = go_faults.keys(),
