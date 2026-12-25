@@ -594,7 +594,6 @@
 //packages/envoy/cmd/dispatch:dispatch_test_shard_9	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:event_store_containers_test	medium	moderate	180
 //packages/envoy/cmd/dispatch:issue_create_clients_test	medium	moderate	180
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	medium	moderate	180
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	medium	moderate	120
