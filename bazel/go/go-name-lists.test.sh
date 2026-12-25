@@ -546,11 +546,14 @@ check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 rm "$root/$dir/ghost_test.go" "$root/$dir/escape_test.go"
 
-echo "case: rule 1 reads a -test.run as Go's flag package does: one or two dashes, and its value word no flag"
+echo "case: rule 1 reads a -test.run as Go's flag package does, and fails args Go reads otherwise than a scan"
 defaults
 extra="$(rule "$pkg:daemon_dashes_test" go_test auto - "$pkg:all_files" '--test.run=^(TestB|TestRenamed)$$')
 $(rule "$pkg:daemon_dashes_words_test" go_test auto - "$pkg:all_files" --test.run '^(TestGone)$$')
 $(rule "$pkg:daemon_dashes_value_test" go_test auto - "$pkg:all_files" -test.run '-test.run=^(TestA)$$')
+$(rule "$pkg:daemon_dashes_outputdir_test" go_test auto - "$pkg:all_files" '-test.run=^(TestRenamed)$$' \
+  -test.outputdir '--test.run=^(TestB)$$')
+$(rule "$pkg:daemon_dashes_unknown_test" go_test auto - "$pkg:all_files" -update '-test.run=^(TestGoneUnknown)$$')
 "
 run_check dashes
 check "exits 1" "$(is "$status" 1)"
@@ -558,9 +561,15 @@ check "names the name of --test.run=... no test file declares" \
   "$(contains "$out" "^$pkg:daemon_dashes_test: its -test.run names TestRenamed, which no _test.go file of $dir")"
 check "names the name of --test.run ... no test file declares" \
   "$(contains "$out" "^$pkg:daemon_dashes_words_test: its -test.run names TestGone, which no _test.go file of $dir")"
-check "reads the word after -test.run as its pattern, which names no test, not as a second -test.run" \
-  "$(contains "$out" "^$pkg:daemon_dashes_value_test: its -test.run names -test.run=")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
+check "fails a -test.run whose value word a scan reads as a second -test.run" \
+  "$(contains "$out" "^$pkg:daemon_dashes_value_test: Go reads its -test.run as '-test.run=")"
+check "reads a --test.run=... that is -test.outputdir's value as no -test.run" \
+  "$(contains "$out" "^$pkg:daemon_dashes_outputdir_test: its -test.run names TestRenamed, which no _test.go file of $dir")"
+check "fails a flag of no known kind ahead of the -test.run, and still checks what a scan reads" \
+  "$(contains "$out" "^$pkg:daemon_dashes_unknown_test: Go cannot read its args: -update is no flag of the testing package")"
+check "names the name the scan reads behind that flag" \
+  "$(contains "$out" "^$pkg:daemon_dashes_unknown_test: its -test.run names TestGoneUnknown, which no _test.go file")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 6)"
 extra=
 
 echo "case: rule 1 reads each name of a test_groups.bzl list, on any line, and none of a docstring or comment"
@@ -595,6 +604,33 @@ run_check groups_unparsed
 check "fails a group file Python's parser cannot read" "$(is "$status" 1)"
 check "names the file and that its names are unchecked" \
   "$(contains "$out" "^$dir/test_groups.bzl: Python's parser cannot read it (.*), so no name of its groups is checked")"
+rm "$root/$dir/test_groups.bzl"
+
+echo "case: rule 1 reads the names a test_groups.bzl group builds, and fails a file that cannot run"
+cat > "$root/$dir/test_groups.bzl" <<'BZL'
+def group(*names):
+    return list(names)
+
+GROUPS = [group(
+    "TestA",
+    "TestGoneComputed",
+)]
+PREFIX = "Te" + "st"
+JOINED = [[PREFIX + "GoneJoined"]]
+BZL
+defaults
+run_check groups_built
+check "exits 1" "$(is "$status" 1)"
+check "names the name a call builds a group from, on its own line" \
+  "$(contains "$out" "^$dir/test_groups.bzl:6: its group names TestGoneComputed, which no _test.go file of $dir")"
+check "names the name a group joins, on the line that assigns it" \
+  "$(contains "$out" "^$dir/test_groups.bzl:9: its group names TestGoneJoined, which no _test.go file of $dir")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
+printf 'GROUPS = [["TestA"], unknown_group]\n' > "$root/$dir/test_groups.bzl"
+run_check groups_unrun
+check "fails a group file that cannot run" "$(is "$status" 1)"
+check "names the file and why it cannot run" \
+  "$(contains "$out" "^$dir/test_groups.bzl: running it as Starlark fails (NameError: .*), so no name its groups build is checked")"
 rm "$root/$dir/test_groups.bzl"
 
 fi

@@ -12,8 +12,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
    set of the listed packages' test files (go_build_tags.compiled_files), so a tagged part's names
-   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. So is
-   each name a package's test_groups.bzl lists (TEST_GROUPS): its last group, which the package's
+   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. A
+   target's flags are read as Go reads them (read_args). So is each name a package's
+   test_groups.bzl can give a group (TEST_GROUPS, group_names): its last group, which the package's
    own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
    the args alone never show a name of it that no test declares. A `-test.run` of `^$` names no
    test: it is a benchmark part's (docs_bench_test), which runs its package's benchmarks once and
@@ -54,9 +55,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads
-(bazel_patterns.RuleGraph.load): bazel/test-inventory.sh, which CI runs on each pull request,
-merge-bot staging push and push to main, names through --rules FILE the answer its own graph
-checks read. Without --rules, or where FILE does not exist yet, it asks Bazel. A go_test
+(bazel_patterns.RuleGraph.load): bazel/test-inventory.sh, which the ci job runs on each pull
+request and merge-bot staging push, names through --rules FILE the answer its own graph checks
+read. Without --rules, or where FILE does not exist yet, it asks Bazel. A go_test
 tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
 packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs,
 so it is no target here: the public test (a tools, tagged or deadline sh_test, or a service owner's
@@ -75,6 +76,7 @@ BAZEL names the Bazel command to run (default: bazel). Prints each problem, and 
 """
 
 import ast
+import builtins
 from functools import cache
 import itertools
 import json
@@ -262,15 +264,47 @@ TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r"(?:Test|Fuzz|Example)\w*")
 
 
-def group_names(path: Path) -> list:
-    """(line, name) of each test name a list literal of the test_groups.bzl at `path` holds, read
-    with Python's parser, which reads Starlark's syntax: a docstring or a comment holds none."""
-    names = []
-    for node in ast.walk(ast.parse(path.read_text(), str(path))):
-        if isinstance(node, (ast.List, ast.Tuple)):
-            names += [(item.lineno, item.value) for item in node.elts
-                      if isinstance(item, ast.Constant) and GROUP_NAME.fullmatch(str(item.value))]
-    return sorted(names)
+STARLARK_BUILTINS = {name: getattr(builtins, name) for name in (
+    "abs", "all", "any", "bool", "dict", "enumerate", "getattr", "hasattr", "hash", "int", "len", "list", "max",
+    "min", "print", "range", "repr", "reversed", "sorted", "str", "tuple", "type", "zip")}
+
+
+def strings_in(value) -> set:
+    """Every string a list, tuple or dict of `value` holds, at any depth; none of a bare string."""
+    if isinstance(value, dict):
+        value = [*value.keys(), *value.values()]
+    if not isinstance(value, (list, tuple)):
+        return set()
+    return {item for item in value if isinstance(item, str)}.union(*map(strings_in, value))
+
+
+def group_names(path: Path) -> tuple:
+    """((line, name) of each test name the test_groups.bzl at `path` can give a group, why the file
+    could not run or None). The names are each string of the file that is a test name, wherever it
+    stands (a list, a call's argument) but in a docstring, and each test name a list, tuple or dict
+    of a top-level value holds once the file runs, a name it builds, at the line that assigns the
+    value. Python parses and runs the file as Starlark, with each load() a no-op, so a comment adds
+    no name; SyntaxError where it cannot parse it."""
+    tree = ast.parse(path.read_text(), str(path))
+    docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                  if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body
+                  and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+    names = [(node.lineno, node.value) for node in ast.walk(tree)
+             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+             and GROUP_NAME.fullmatch(node.value)]
+    scope = {"__builtins__": STARLARK_BUILTINS, "load": lambda *_, **__: None}
+    try:
+        exec(compile(tree, str(path), "exec"), scope)
+    except Exception as error:
+        return sorted(names), f"{type(error).__name__}: {error}"
+    literal = {name for _, name in names}
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            for variable in {node.id for target in statement.targets for node in ast.walk(target)
+                             if isinstance(node, ast.Name)}:
+                names += [(statement.lineno, name) for name in sorted(strings_in(scope.get(variable)))
+                          if GROUP_NAME.fullmatch(name) and name not in literal]
+    return sorted(set(names)), None
 
 
 
@@ -578,6 +612,75 @@ def named(pattern: str, have: set) -> list:
              else matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
+GO_TEST_BOOL_FLAGS = frozenset({"test.artifacts", "test.benchmem", "test.failfast", "test.fullpath", "test.fuzzworker",
+                                "test.paniconexit0", "test.short", "test.v"})
+GO_TEST_VALUE_FLAGS = frozenset({
+    "test.bench", "test.benchtime", "test.blockprofile", "test.blockprofilerate", "test.count", "test.coverprofile",
+    "test.cpu", "test.cpuprofile", "test.fuzz", "test.fuzzcachedir", "test.fuzzminimizetime", "test.fuzztime",
+    "test.gocoverdir", "test.list", "test.memprofile", "test.memprofilerate", "test.mutexprofile",
+    "test.mutexprofilefraction", "test.outputdir", "test.parallel", "test.run", "test.shuffle", "test.skip",
+    "test.testlogfile", "test.timeout", "test.trace"})
+READ_FLAGS = ("-test.run", "-test.skip", "-test.bench", "-test.count", "-test.cpu", "-test.fuzz")
+
+
+def go_flag(args, flag: str) -> str | None:
+    """The word Go's flag package gives `flag` (`-test.run`) in a test binary run with `args`, or
+    None, with Bazel's `$$` read as `$`: one leading dash or two, `flag=value` or the next word, the
+    last assignment kept, the word a flag of the testing package takes as its value (GO_TEST_*_FLAGS)
+    no flag of its own, and no flag read after `--` or after the first word that is no flag.
+    ValueError where Go refuses the words, or where a flag of no known kind written without `=`
+    comes before a spelling of `flag`, since whether it takes the next word decides what Go reads."""
+    want, value, words = flag.lstrip("-"), None, list(args)
+    spellings = (f"-{want}", f"--{want}")
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if word == "--" or word == "-" or not word.startswith("-"):
+            break
+        name, equals, given = word.removeprefix("-").removeprefix("-").partition("=")
+        if not name or name.startswith("-"):
+            raise ValueError(f"Go refuses the flag {word}")
+        if equals:
+            value = given if name == want else value
+        elif name in GO_TEST_VALUE_FLAGS:
+            if at + 1 == len(words):
+                raise ValueError(f"{word} has no value")
+            at += 1
+            value = words[at] if name == want else value
+        elif name not in GO_TEST_BOOL_FLAGS:
+            if any(later in spellings or later.startswith(tuple(f"{s}=" for s in spellings))
+                   for later in words[at + 1:]):
+                raise ValueError(f"{word} is no flag of the testing package, so whether it takes the next word, "
+                                 f"and so what Go reads for {flag}, is unknown: write it as {word}=<value>")
+            break
+        at += 1
+    return None if value is None else value.replace("$$", "$")
+
+
+def read_args(label: str, args) -> list:
+    """The flags of READ_FLAGS `args` give a Go test binary, as args that flag_value reads: Go's
+    reading (go_flag). Where that reading fails, or differs from flag_value's plain scan of the
+    words, the target has a problem, and the scan's reading stands, so that what the scan finds
+    is still checked."""
+    read, found = [], []
+    for flag in READ_FLAGS:
+        plain = flag_value(args, flag)
+        try:
+            value = go_flag(args, flag)
+        except ValueError as error:
+            found.append(f"{label}: Go cannot read its args: {error}")
+            value = plain
+        if plain is not None and value != plain:
+            found.append(f"{label}: Go reads its {flag} as {value!r} and a scan of its words as {plain!r}: give "
+                         f"{flag} once, ahead of every word that is no flag, and write each other flag's value "
+                         "with =")
+            value = plain
+        if value is not None:
+            read += [flag, value.replace("$", "$$")]
+    problems.extend(dict.fromkeys(found))
+    return read
+
+
 def run_of(test: GoTest) -> tuple:
     """What two targets of one package must share for a test both run to run twice (rule 5): the race
     build, the rest of the build (build_of), and the run's shape: its -test.count, where 1, go
@@ -607,7 +710,8 @@ def main():
     args = sys.argv[1:]
     if args and not (len(args) == 2 and args[0] == "--rules"):
         raise SystemExit("usage: go_name_lists.py [--rules FILE]")
-    rules = go_tests(args[1] if args else None)
+    rules = {label: test._replace(args=read_args(label, test.args))
+             for label, test in go_tests(args[1] if args else None).items()}
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     model_tests = model_go_tests()
     needed = {test[2] for test in model_tests}
@@ -646,11 +750,14 @@ def main():
     for groups in group_files:
         package = groups.parent.as_posix()
         try:
-            listed = group_names(groups)
+            listed, unrun = group_names(groups)
         except SyntaxError as error:
             problems.append(f"{groups}: Python's parser cannot read it ({error.msg}, line {error.lineno}), so no name "
                             "of its groups is checked")
             continue
+        if unrun:
+            problems.append(f"{groups}: running it as Starlark fails ({unrun}), so no name its groups build is checked: "
+                            "write each group as a list of names")
         for number, name in listed:
             if name not in declared[package]:
                 problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
