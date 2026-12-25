@@ -149,7 +149,6 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
-	start.StartAt = startAtOf(s, role)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
 
@@ -164,26 +163,6 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 		return &r
 	}
 	return nil
-}
-
-func startAtOf(s TaskScope, role claim.Role) *record.StartAt {
-	issue := s.issue
-	if !record.OnNextChange(issue) || (s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
-		return nil
-	}
-	var implementationRole bool
-	if role != claim.RoleImplementer {
-		step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
-		implementationRole = ok && step.Role == string(role) && step.Type == plan.TypeImplementation
-		if !implementationRole {
-			return nil
-		}
-	}
-	at := nextChangeStartAt(issue)
-	if at != nil {
-		at.ImplementationRole = implementationRole
-	}
-	return at
 }
 
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {

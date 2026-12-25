@@ -85,9 +85,6 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
-		return intake.Result{}, err
-	}
 	if fact.Role != claim.RoleArchitect {
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 			"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
@@ -147,16 +144,6 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	}
 	if !ended {
 		return intake.Result{}, fmt.Errorf("withdraw defect %d of %s: the record read it open and ended none", defect.ID, issue.Key)
-	}
-	if err := e.waitNamesDefects(ctx, tx, issue, []record.WaitWithdrawal{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Reason: reason, At: now}}); err != nil {
-		return intake.Result{}, err
-	}
-	if after, err := e.store.Issue(ctx, tx, issue.Key); err != nil {
-		return intake.Result{}, err
-	} else if after != nil && checksJudged(*after) {
-		if err := e.askCloseRead(ctx, tx, *after); err != nil {
-			return intake.Result{}, err
-		}
 	}
 	e.logOnCommit(ctx, "workflow: a reported defect was withdrawn", "issue", issue.Key, "defect", defect.ID, "phase", issue.Phase)
 	return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil

@@ -102,7 +102,6 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 			return err
 		}
 	}
-	owned := s.pullRequestTask()
 	e.logOnCommit(ctx, parentWaitsLine, "issue", issue.Key, "tree", issue.Tree,
 		"from", from, "holds", hold.Start, "children", openChildNames(hold.Open))
 	if tells {

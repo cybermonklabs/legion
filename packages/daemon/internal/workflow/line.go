@@ -173,12 +173,6 @@ func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, boo
 	return record.TaskPlace{Kind: record.PlaceStep, Position: last}, true
 }
 
-func (w Walk) atImplementation(at phase.Phase) bool {
-	place, _ := w.placeIn(at)
-	step, ok := w.implementationPlace(place)
-	return ok && step == place
-}
-
 func (w Walk) steps() []phase.Phase {
 	return record.LineSteps(w.Line)
 }

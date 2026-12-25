@@ -147,13 +147,6 @@ func (i DispatchIssue) LabelSetByPerson() bool {
 	return dispatch.Actor{Kind: i.LabelSetter}.Person()
 }
 
-func (i DispatchIssue) DispatchUser() string {
-	if i.DaemonActor {
-		return ""
-	}
-	return i.PersonActor
-}
-
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {

@@ -99,14 +99,6 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.startLook(ctx, tx, issue, &check, cause, detail, false)
 }
 
-func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue string, generation uint64, replacedBy string) error {
-	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	return e.closeEarlierChecks(ctx, tx, checks, generation, replacedBy)
-}
-
 func (e *Engine) closeEarlierChecks(ctx context.Context, tx pgx.Tx, checks []record.ProductionCheck, generation uint64, replacedBy string) error {
 	for _, check := range checks {
 		if check.Open() && ofRunBefore(check, generation) {
@@ -190,22 +182,6 @@ func ofRunBefore(check record.ProductionCheck, generation uint64) bool {
 
 func ranAgain(issue record.Issue, check record.ProductionCheck) bool {
 	return ofRunBefore(check, issue.Generation)
-}
-
-func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	for i := range checks {
-		check := &checks[i]
-		if ofRunBefore(*check, issue.Generation) || check.ReplacedAssessment(issue) {
-			if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, issue.Merge.SHA); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
@@ -495,7 +471,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 		if err := e.endLookPending(ctx, tx, check, fact.Summary); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.judgeCheckIssue(ctx, tx, check.Issue)
+		return intake.Result{}, nil
 	}
 	if err := e.markCheckClosed(ctx, tx, check, outcome, ""); err != nil {
 		return intake.Result{}, err
@@ -552,7 +528,7 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 	if err != nil {
 		return err
 	}
-	return e.judgeCheckIssue(ctx, tx, check.Issue)
+	return nil
 }
 
 func (e *Engine) endFailedLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
@@ -595,7 +571,7 @@ func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *recor
 	if err := e.nameWake(ctx, tx, check, "the retry of a look nobody reported: "+failedLookCause(check.FailedLooks)+" after the look ended"); err != nil {
 		return err
 	}
-	return e.judgeCheckIssue(ctx, tx, check.Issue)
+	return nil
 }
 
 func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck) string {

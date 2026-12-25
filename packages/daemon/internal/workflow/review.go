@@ -993,15 +993,13 @@ func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 }
 
 const (
-	byCompletion       = "the reviewer's completion"
-	byAnswer           = "the reviewer's review"
-	byOtherReview      = "a review that is not the reviewer's answer"
-	byPush             = "a push"
-	byDraft            = "GitHub's draft flag of the pull request"
-	byMergeState       = "GitHub's merge state for the head"
-	byMerge            = "the pull request's merge"
-	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
-	byReopen           = "the pull request's reopen"
+	byCompletion  = "the reviewer's completion"
+	byAnswer      = "the reviewer's review"
+	byOtherReview = "a review that is not the reviewer's answer"
+	byPush        = "a push"
+	byDraft       = "GitHub's draft flag of the pull request"
+	byMergeState  = "GitHub's merge state for the head"
+	byReopen      = "the pull request's reopen"
 )
 
 type roundOutcome int
@@ -1394,18 +1392,6 @@ func toldFinding(r round) record.StuckTold {
 		return record.StuckTold{Hold: r.hold}
 	}
 	return record.StuckTold{State: r.state}
-}
-
-func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (*record.PullRequest, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
-		return nil, err
-	}
-	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return e.scopePullRequestRow(ctx, tx, s)
 }
 
 func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, pr *record.PullRequest,

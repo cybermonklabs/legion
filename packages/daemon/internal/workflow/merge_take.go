@@ -102,3 +102,17 @@ func (e *Engine) EnterMergedVerification(ctx context.Context, tx pgx.Tx, issue r
 	_, _, err = e.arrive(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, s.walk.Place, record.PhaseRow{}, nil, "")
 	return err
 }
+
+func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) error {
+	if !record.IssueMerged(pr) || issue.Merge.Complete() || (issue.Merge.Merged() && !e.snapshotNames(*issue, pr.Repo, pr.Number)) {
+		return nil
+	}
+	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, pr.MergeSnapshot())
+	if err != nil || !written {
+		return err
+	}
+	issue.Merge = merge
+	e.logOnCommit(ctx, "workflow: an incomplete merge snapshot is completed from its merged pull request's row", "issue", issue.Key,
+		"pullRequest", merge.Number, "head", merge.Head, "mergeCommit", merge.SHA, "base", merge.Base, "repo", merge.Repo)
+	return e.deliveryOfRun(ctx, tx, *issue, merge, nil)
+}

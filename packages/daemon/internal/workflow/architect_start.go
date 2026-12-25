@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -34,7 +33,6 @@ type ArchitectStart struct {
 	ServedEntry   int64
 	MembersRun    bool
 	Decided       string
-	Requested     bool
 }
 
 func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, renames ghrepo.Renames, steps []record.DesignStep,
@@ -50,9 +48,6 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		return ArchitectStart{}, err
 	}
 	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
-		return ArchitectStart{}, err
-	}
-	if start.Requested, err = changeCarriesRequest(ctx, tx, store, root); err != nil {
 		return ArchitectStart{}, err
 	}
 	if root.Phase == phase.Admitted {
@@ -81,7 +76,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 
 func ArchitectStartTask(start ArchitectStart) string {
 	carried := start.Carried && start.Root.Phase != phase.Admitted
-	if !start.Requested && start.Root.Phase != phase.Admitted && !carried {
+	if start.Root.Phase != phase.Admitted && !carried {
 		return start.Decided
 	}
 	var task strings.Builder
@@ -90,12 +85,6 @@ func ArchitectStartTask(start ArchitectStart) string {
 		task.WriteString("\n\n")
 	}
 	switch {
-	case start.Requested:
-		task.WriteString(requestedTask(start.Root))
-		if carried {
-			task.WriteString(" ")
-			writeCarriedPhase(&task, start)
-		}
 	case carried:
 		writeCarriedPhase(&task, start)
 	case start.Gate.ToldOpen():
@@ -109,19 +98,6 @@ func ArchitectStartTask(start ArchitectStart) string {
 		writeFreshTree(&task, start)
 	}
 	return task.String()
-}
-
-func changeCarriesRequest(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (bool, error) {
-	if !record.OnNextChange(issue) {
-		return false, nil
-	}
-	open, err := store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(open, func(defect record.Defect) bool {
-		return defect.Kind == record.DefectKindRequest && defect.CarriedBy == issue.Generation
-	}), nil
 }
 
 func writeFreshTree(task *strings.Builder, start ArchitectStart) {

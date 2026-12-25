@@ -88,9 +88,6 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 		name := prName(link.Repo, link.Number)
 		e.logOnCommit(ctx, "workflow: a link of an issue to a pull request moved to another issue", "from", holder.Key, "to", issue.Key, "pullRequest", name)
-		if _, err := e.judgeMergeWait(ctx, tx, holder.Key, nil, fmt.Sprintf("its link of %s moved to %s", name, issue.Key)); err != nil {
-			return false, err
-		}
 	}
 	for _, link := range added {
 		if err := e.linkAdded(ctx, tx, issue, link, queueReads); err != nil {
@@ -106,8 +103,7 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 			}
 		}
 	}
-	judged, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("%d of its links went and %d came", len(removed), len(added)))
-	return judged.moved, err
+	return false, nil
 }
 
 func (e *Engine) linkOf(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequestLink, error) {
@@ -183,7 +179,6 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return err
 	}
-	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
 	e.logOnCommit(ctx, "workflow: an issue links a pull request it left on another repository; it is read, so an end written on its row alone applies in full and a push made while it was left is followed",
 		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "reopened", reopened)
 	return nil
@@ -205,8 +200,7 @@ func (e *Engine) refuseLinkAsOf(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err := e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, other); err != nil {
 		return err
 	}
-	_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as %s's", prName(link.Repo, link.Number), other))
-	return err
+	return nil
 }
 
 func (e *Engine) refuseLink(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink, refusal record.LinkRefusal, detail string) error {
@@ -277,8 +271,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		if err := e.refuseLink(ctx, tx, *issue, *link, record.LinkRefusedFork, fact.HeadRepo); err != nil {
 			return intake.Result{}, err
 		}
-		_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as a fork's", name))
-		return intake.Result{}, err
+		return intake.Result{}, nil
 	}
 	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -321,13 +314,11 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		}
 		e.logOnCommit(ctx, "workflow: a read of a linked pull request that merged or closed before this run began records nothing of it",
 			"issue", issue.Key, "pullRequest", name, "state", fact.State, "head", fact.HeadSHA, "cause", earlier, "rowCleared", recorded != nil)
-		_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, %s before this run began, is read with nothing recorded", name, fact.State))
-		return intake.Result{}, err
+		return intake.Result{}, nil
 	}
 	if recorded != nil {
 		if link.Refused != "" && recorded.State != record.PullRequestOpen && fact.State == recorded.State {
-			_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, held refused as %s, is read %s", name, link.Refused, recorded.State))
-			return intake.Result{}, err
+			return intake.Result{}, nil
 		}
 		return e.linkReadOf(ctx, tx, fact, *recorded)
 	}
@@ -353,8 +344,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	if fact.State == record.PullRequestMerged {
 		return e.linkReadOf(ctx, tx, fact, pr)
 	}
-	_, err = e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s is read %s", name, pr.State))
-	return intake.Result{}, err
+	return intake.Result{}, nil
 }
 
 func (e *Engine) earlierRunCause(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink,
@@ -417,9 +407,6 @@ func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 
 func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone, recorded record.PullRequest) (intake.Result, error) {
 	switch {
-	case fact.State == record.PullRequestMerged && recorded.State != record.PullRequestMerged:
-		return e.merged(ctx, tx, intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
-			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt})
 	case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:
 		return e.closed(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, ClosedAt: fact.ClosedAt})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed:
@@ -433,23 +420,6 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 		return intake.Result{}, err
 	}
 	return intake.Result{}, nil
-}
-
-func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
-	issue := s.issue
-	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
-		return nil
-	}
-	name := prName(pr.Repo, pr.Number)
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("pull request %s merged while %s was in %s; it is not a task's own pull request", name, issue.Key, issue.Phase)}); err != nil {
-		return err
-	}
-	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
-		return err
-	}
-	_, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))
-	return err
 }
 
 type heldLink struct {

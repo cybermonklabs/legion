@@ -232,15 +232,6 @@ func (e *Engine) scopes(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]T
 	return scopes, nil
 }
 
-func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err
-	}
-	s, err := mergingScopeOn(issue, stored)
-	return scopeWithRunResult(ctx, e.store, tx, s, err)
-}
-
 func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
 	task, ok := stored.MergingTask()
 	if !ok {
@@ -469,40 +460,6 @@ func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	return run, true, nil
 }
 
-func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err == nil, err
-	}
-	task := fact.Task
-	token := factClaim(issue, fact.Role, fact.Claim)
-	if task == "" {
-		if task, _, err = claimRunTask(ctx, e.store, tx, issue, token); err != nil {
-			return TaskScope{}, false, err
-		}
-	}
-	if task == "" && token == "" {
-		if step, ok := openStepIn(issue.Running, fact.Role); ok {
-			task = step.Task
-		}
-	}
-	if task == "" && token != "" {
-		if s, ok := heldOrStoppedOf(issue, stored, fact.Role); ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, err == nil, err
-		}
-		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {
-			task, _ = stored.MergingTask()
-		}
-	}
-	s, ok := scopeOn(issue, stored, task)
-	if !ok {
-		return s, false, nil
-	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
-	return s, err == nil, err
-}
-
 func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
 	switch {
 	case stored == nil && task != "":
@@ -681,23 +638,7 @@ func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope
 
 func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished bool) (record.Issue, error) {
 	issue := s.issue
-	judgeChange := false
-	if at == phase.Done && InWorkflow(issue) && issue.Phase != phase.Verifying {
-		if worksOpenChange(issue) {
-			issue.OwnState, issue.Running = record.IssueStateNone, nil
-			at, hold, judgeChange = issue.Phase, issue.Hold, true
-		} else {
-			merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue)
-			if err != nil {
-				return record.Issue{}, err
-			}
-			if merged {
-				issue.OwnState = record.IssueStateNone
-				at, hold = issue.Phase, issue.Hold
-			}
-		}
-	}
-	if at != issue.Phase || moveReason != nil || judgeChange {
+	if at != issue.Phase || moveReason != nil {
 		reason := ""
 		if moveReason != nil {
 			reason = *moveReason
@@ -718,14 +659,6 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		return record.Issue{}, err
 	}
 	s.issue, s.plan = written, stored
-	if judgeChange {
-		if err := e.judgeOpenChange(ctx, tx, written, nil, taskFinished); err != nil {
-			return record.Issue{}, err
-		}
-		fresh, err := e.scopeAgain(ctx, tx, *s)
-		*s = fresh
-		return fresh.issue, err
-	}
 	var taskID record.TaskID
 	if stored != nil {
 		if row, ok := stored.TaskOf(s.walk.Task); ok {
@@ -743,9 +676,6 @@ func carriesRun(p phase.Phase) bool {
 }
 
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) (record.Issue, error) {
-	if at == phase.Done && issue.OwnState != record.IssueDone && worksOpenChange(issue) {
-		at, hold = issue.Phase, issue.Hold
-	}
 	if err := e.store.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold}); err != nil {
 		return record.Issue{}, err
 	}

@@ -158,9 +158,6 @@ func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return err
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
-		return err
-	}
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 		"Legion recorded defect %d of %s at head %s: the %s's failure names work already on main, which no return can take back. %s The next change of %s carries it; withdraw it with withdraw_defect where it is no defect.",
 		id, issue.Key, head, role, strings.TrimSpace(text), issue.Key)}); err != nil {

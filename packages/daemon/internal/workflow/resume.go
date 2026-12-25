@@ -24,9 +24,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.sweepMerged(ctx, tx); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
@@ -35,9 +32,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	}
 	owners, err := e.suspendedPhaseOwners(ctx, tx)
 	if err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.correctStatuses(ctx, tx, owners.issues, owners.running, "boot"); err != nil {
 		return intake.Result{}, err
 	}
 	for _, owner := range owners.suspended {
@@ -372,8 +366,4 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 		return false, err
 	}
 	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
-}
-
-func mergeMayWaitAtBoot(issue record.Issue) bool {
-	return InWorkflow(issue) && issue.Phase != phase.Verifying && (awaitsMerge(issue) || issue.Merge.Merged())
 }

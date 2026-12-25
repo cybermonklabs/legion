@@ -52,9 +52,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
-		return intake.Result{}, err
-	}
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
@@ -65,12 +62,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 			return intake.Result{}, err
 		}
-	}
-	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
-		return intake.Result{}, err
 	}
 	if fact.LinksKnown {
 		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
@@ -95,9 +86,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
-		return intake.Result{}, err
-	}
 	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
 		return intake.Result{}, err
 	}
@@ -105,35 +93,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
-		if issue.Phase == phase.Done {
-			if kept, err := e.closedHistoryMove(ctx, tx, *issue, fact); err != nil || kept {
-				return intake.Result{}, err
-			}
-		}
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		if fact.Status == record.DoneStatus {
-			switch {
-			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
-					return intake.Result{}, err
-				}
-			case issue.Phase == phase.Done:
-				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
-					return intake.Result{}, err
-				}
-			}
-			if closedAgain {
-				return intake.Result{}, nil
-			}
+		if fact.Status == record.DoneStatus && closedAgain {
+			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
-	}
-	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
-		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
-			return intake.Result{}, err
-		}
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
