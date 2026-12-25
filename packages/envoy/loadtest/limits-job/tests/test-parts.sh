@@ -228,6 +228,21 @@ case_judge_without_head() {
   want "$out" "FAIL c latency coverage matches head: head report unavailable" || { echo "$out"; echo "a missing head report passed"; return 1; }
 }
 
+# The control judge counts a split variant's lines under its variant, whichever part each names.
+case_judge_counts_parts() {
+  local out part
+  # shellcheck disable=SC2016
+  eval "$(sed -n '/^judge_control() {/,/^}/p' "$JOB/lib.sh")"
+  echo '{"verdicts": [{"check": "p95", "subject": "r", "pass": false, "detail": ""}], "missed": 1, "unreadable_log_lines": 0,
+    "rates": [{"variant": "v1-issue-read", "lines": 2}], "window_start": "2026-12-03T12:00:00Z", "lines_until": "2026-12-03T12:30:00Z"}' > "$WORK/control.json"
+  echo '{"variants": [{"name": "v1-issue-read"}]}' > "$WORK/workload.json"
+  for part in present cut; do
+    echo "time=2026-12-03T12:01:00.000Z level=INFO msg=\"dispatch: request\" user_agent=loadgen-issue-reads/v1-issue-read.$part status=200 elapsed_ms=1101"
+  done > "$WORK/dispatch.log"
+  out=$(judge_control - "$WORK/control.json" "$WORK/dispatch.log" 1 "$WORK/workload.json" 2>&1)
+  want "$out" "PASS d every selected line delayed and counted: 2 lines across 1 variants" || { echo "$out"; return 1; }
+}
+
 # Each side's c-v1-same capture starts after its settle (v1same_settle, given the side), which
 # follows the side's reset and comes before the block index wait, the readings and the capture, in
 # L-V and L-6916 alike; the c-v1-same verdict names both sides' settles.
@@ -248,7 +263,49 @@ case_v1same_settles() {
   done
 }
 
-CASES=(part_refused part_names_copy phase_sets gate_stops maker bundle_ceiling judge_without_head v1same_settles)
+# The fill window starts with the server: head-load stops the Dispatch of the phase before, starts the
+# driver, which waits for a healthy answer, and only then resets, with no kept count settle; the
+# settle comes after the fill ends and before the 30-minute window. The stub driver sends its first
+# request at once unless it is told to wait, and the stub reset serves once a driver waits.
+case_fill_starts_with_server() {
+  local out want_order
+  export ORDER=$WORK/fill-order
+  : > "$ORDER"
+  # shellcheck disable=SC2016
+  out=$(LIMITS_PART=L-H LIMITS_PHASES="${WANT_PHASES[L-H]}" TEMPLATE_SNAPSHOT=$SNAPSHOT FILL_SECONDS=60 LOADTEST_DISPATCH_HEALTHZ_SECONDS=60 RESTORE='
+    order() { [ "$PHASE" != head-load ] || echo "$*" >> "$ORDER"; }
+    ordered() { local n=0; until grep -qx "$1" "$ORDER"; do [ "$n" -lt 50 ] || return 1; n=$((n + 1)); sleep 0.1; done; }
+    eval "$(sed -n "/^fill_window() {/,/^}/p" "$JOB/run.sh")"
+    backlink_count_table() { BACKLINK_COUNT=t; }
+    backlink_fill_read() { FILL_ENDED=now; order "fill ended"; }
+    stack() {
+      case "$1 ${2:-}" in
+        "stop dispatch") order "stop dispatch" ;;
+        "loadgen issue-reads")
+          [[ " $* " != *" -wait-healthy "* ]] || { order "driver waits"; ordered healthy; }
+          order "first request"
+          until [ -e "$PHASE_DIR/fill/fill-ended" ]; do sleep 0.1; done
+          order "driver ends" ;;
+      esac
+    }
+    reset_on() {
+      [ "$PHASE" = head-load ] || return 0
+      ordered "driver waits" || order "no driver waits"
+      order "reset settle=${KEPT_SETTLE_AT_RESET:-1}"
+      : > "$3"
+      order healthy
+      ordered "first request"
+    }
+    kept_settle_dispatch() { order "settle $1"; }
+    load_window() { order "load window"; }
+    TARGETS=$IN/targets.json
+    echo "{}" > "$BIN/envoy-dispatch.json"; echo "{}" > "$TARGETS"; echo "{}" > "$FORMS_HEAD"' run_phases "$WORK/fill")
+  want_order='stop dispatch,driver waits,reset settle=0,healthy,first request,fill ended,driver ends,settle head-after-fill,load window'
+  [ "$(paste -sd, "$ORDER")" = "$want_order" ] ||
+    { echo "$out" | tail -n 20; tail -n 5 "$WORK/fill/stderr"; echo "the order was '$(paste -sd, "$ORDER")', want '$want_order'"; return 1; }
+}
+
+CASES=(part_refused part_names_copy phase_sets gate_stops maker bundle_ceiling judge_without_head judge_counts_parts v1same_settles fill_starts_with_server)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do

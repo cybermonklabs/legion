@@ -43,7 +43,7 @@
 # Each of the three 30-minute windows runs on a clone made to owe production's count of each kind
 # of window, which its worker writes through the window; the window reports what it wrote beside
 # the fall of the owed counts (README.txt, "Owed windows in each load window"). The fill window owes
-# none: its load starts at its server's start, before an owe step could run.
+# none: its load starts with its server, before an owe step could run.
 #
 # One verdict line per check ($P-VERDICT <check> PASS|FAIL ...); exit 1 on any miss. A phase whose
 # result every later phase rests on (the builds, the template, the writes, the read-back, the dry
@@ -324,34 +324,45 @@ kept_window() {
   say "KEPT-WINDOW $1 $(PATH="$PGBIN:$PATH" kept_settle_read -h 127.0.0.1 -p "$(pg_port)" -U postgres -d dispatch | paste -sd' ')"
 }
 
-# fill_window NAME FORMS: the fill window (c-limits, c-boot-read; plan task 6 step 4), on the head
-# server reset_on has just started on a clone of the template, which holds no stored count: the
-# driver sends the window's load at once, into $PHASE_DIR/fill, each hidden-query target in the
-# form FORMS chose, and the window ends when the fill of the definition the process holds has ended
-# (backlink_fill_read, each second): run.sh then makes the driver's -until-file, after which it
-# sends no arrival and lets each request in flight finish. A fill that has not ended within
-# FILL_SECONDS ends the window too. The process's log is $PHASE_DIR/step/dispatch.log, which the
-# 30-minute window after it reads on, and $PHASE_DIR/fill/dispatch.log is a link to it. Prints the
-# FILL-WINDOW line (the definition, its fill's start and end, the passes the process runs, from its
-# `dispatch: backlink count fill passes` line, and the window's seconds); returns 1 where the
-# window did not run or the fill did not end in it. Each minute of the window it samples the pod's
-# CPU (cpu_sampler_start, $PHASE_DIR/fill-cpu-samples.txt), and it resets pg_stat_statements at its
-# start and snapshots them at its end ($PHASE_DIR/fill-pg-stat-statements.json), with the kept count
-# worker's work (kept_begin, kept_end) and the closure and count statements' buffers (buffer_summary)
-# read over the same stretch.
+# fill_window NAME FORMS: the fill window (c-limits, c-boot-read; plan task 6 step 4), on a NAME
+# server it starts itself on a clone of the template, which holds no stored count. The window starts
+# with the server: the driver plans its load first and waits for the server's first healthy answer
+# (-wait-healthy), so this stops the Dispatch of the phase before, which would answer it, starts the
+# driver, and then resets, with no wait for the ask kept count (the caller settles it after the
+# window). The driver sends the window's load into $PHASE_DIR/fill, each hidden-query target in the
+# form FORMS chose and the v1 issue read in its two parts, and the window ends when the fill of the
+# definition the process holds has ended (backlink_fill_read, each second): run.sh then makes the
+# driver's -until-file, after which it sends no arrival and lets each request in flight finish. A fill
+# that has not ended within FILL_SECONDS ends the window too. The process's log is
+# $PHASE_DIR/step/dispatch.log, which the 30-minute window after it reads on, and
+# $PHASE_DIR/fill/dispatch.log is a link to it. Prints the FILL-WINDOW line (the definition, its
+# fill's start and end, the passes the process runs, from its `dispatch: backlink count fill passes`
+# line, and the seconds since the reset returned, up to half a second after the first healthy answer);
+# returns 1 where the window did not run or the fill did not end in it, and stops the run where no
+# server started for the 30 minutes after it. Each minute of the window it samples the pod's CPU
+# (cpu_sampler_start, $PHASE_DIR/fill-cpu-samples.txt). pg_stat_statements is reset before the server
+# starts, so its snapshot at the window's end ($PHASE_DIR/fill-pg-stat-statements.json) and the
+# closure and count statements' buffers (buffer_summary) hold the boot's statements too; the kept
+# count worker's work (kept_begin, kept_end) is read from the reset's return on.
 fill_window() {
-  local name=$1 forms=$2 fill=$PHASE_DIR/fill log=$PHASE_DIR/step/dispatch.log driver driver_status=0 started=$SECONDS passes
-  mkdir -p "$fill" && ln -f "$log" "$fill/dispatch.log" && cp -f "$BIN/envoy-dispatch.json" "$fill/dispatch-build.json" &&
-    cp -f "$WORKLOAD" "$fill/workload.json" && cp -f "$TARGETS" "$fill/targets.json" && cp -f "$forms" "$fill/forms.json" ||
-    { verdict "$name-fill-driver" FAIL "make the fill window's step $fill"; return 1; }
-  kept_window "$name-fill"
-  q postgres 'select pg_stat_statements_reset()' > /dev/null || { verdict "$name-fill-driver" FAIL "reset pg_stat_statements at the fill window's start"; return 1; }
+  local name=$1 forms=$2 fill=$PHASE_DIR/fill log=$PHASE_DIR/step/dispatch.log driver driver_status=0 started passes
+  mkdir -p "$fill" && cp -f "$WORKLOAD" "$fill/workload.json" && cp -f "$TARGETS" "$fill/targets.json" && cp -f "$forms" "$fill/forms.json" ||
+    fail "make the fill window's step $fill"
+  q postgres 'select pg_stat_statements_reset()' > /dev/null || fail "reset pg_stat_statements before the fill window"
+  stack stop dispatch || fail "stop the Dispatch of the phase before the fill window"
+  # needs: loadgen issue-reads -until-file -wait-healthy
+  stack loadgen issue-reads -workload "$WORKLOAD" -targets "$TARGETS" -forms "$forms" -build "$(build_of "$name")" \
+    -duration "${FILL_SECONDS}s" -until-file "$fill/fill-ended" -wait-healthy "${LOADTEST_DISPATCH_HEALTHZ_SECONDS}s" \
+    -out "$fill" -rng-seed "$RNG_SEED" > "$PHASE_DIR/fill-driver.log" 2>&1 &
+  driver=$!
+  PREWARM=1 KEPT_SETTLE_AT_RESET=0 reset_on "$name" real "$log"
+  started=$SECONDS
+  ln -f "$log" "$fill/dispatch.log" && cp -f "$BIN/envoy-dispatch.json" "$fill/dispatch-build.json" ||
+    fail "link the server's log and build record into the fill window's step $fill"
   kept_begin "$name-fill-window" dispatch
   cpu_sampler_start "$PHASE_DIR/fill-cpu-samples.txt"
-  # needs: loadgen issue-reads -until-file
-  stack loadgen issue-reads -workload "$WORKLOAD" -targets "$TARGETS" -forms "$forms" -build "$(build_of "$name")" \
-    -duration "${FILL_SECONDS}s" -until-file "$fill/fill-ended" -out "$fill" -rng-seed "$RNG_SEED" > "$PHASE_DIR/fill-driver.log" 2>&1 &
-  driver=$!
+  kept_window "$name-fill"
+  drains "$name-load-start" "$name"
   while :; do
     backlink_fill_read "$log"
     [ -z "$FILL_ENDED" ] && kill -0 "$driver" 2> /dev/null && [ $((SECONDS - started)) -lt "$FILL_SECONDS" ] || break
@@ -2391,12 +2402,12 @@ if part_runs head-load; then
 phase_begin head-load
 [ -z "${STUB_PID:-}" ] || { kill "$STUB_PID" 2> /dev/null; wait "$STUB_PID" 2> /dev/null; STUB_PID=''; }
 mkdir -p "$PHASE_DIR/step"
-PREWARM=1 reset_on head real "$PHASE_DIR/step/dispatch.log"
-# At a head that holds the backlink count, its fill window first: the load starts at once, on this
-# clone, which holds no stored count, and the window ends with the fill; the 30 minutes start after
-# it, on the same server. So nothing waits here for the one source rule's drain: the template's
-# wait, or the restored copy's, left none for the clone to owe, which the DRAIN lines show.
-drains head-load-start head
+# At a head that holds the backlink count, its fill window first: the load starts with the server, on
+# this clone, which holds no stored count, and the window ends with the fill; the 30 minutes start
+# after it, on the same server, once the ask kept count has settled. The count's table is read on the
+# head's clone of the dry pass before this phase, since the driver starts before this phase's reset.
+# So nothing waits here for the one source rule's drain: the template's wait, or the restored copy's,
+# left none for the clone to owe, which the DRAIN lines show.
 backlink_count_table
 FILL_REPORT=none
 if [ "$BACKLINK_COUNT" = t ]; then
@@ -2406,7 +2417,10 @@ if [ "$BACKLINK_COUNT" = t ]; then
   else
     FILL_REPORT=failed
   fi
+  kept_settle_dispatch head-after-fill "$KEPT_SETTLE_SECONDS"
 else
+  PREWARM=1 reset_on head real "$PHASE_DIR/step/dispatch.log"
+  drains head-load-start head
   say "FILL-WINDOW none: the head holds no issue_backlink_count_definitions, so it has no fill window"
 fi
 HEAD_WINDOW_RAN=false

@@ -434,7 +434,8 @@ try:
                     agent = fields.get("user_agent", "")
                     if not agent.startswith("loadgen-issue-reads/"):
                         continue
-                    variant = agent.removeprefix("loadgen-issue-reads/")
+                    # A split variant's agent ends in its part (driverVariant.agent).
+                    variant = agent.removeprefix("loadgen-issue-reads/").partition(".")[0]
                     if not variant:
                         continue
                     at = timestamp(fields["time"])
@@ -1376,7 +1377,8 @@ $summary
 # server starts (prewarm_dispatch, LOADTEST_RESET_PREWARM): a window's database is warm as a
 # running production database is, its server as freshly started as before. Prints the PREWARM line.
 # Then it waits for a settled ask kept count (kept_settle_dispatch), unless KEPT_SETTLE_AT_RESET=0:
-# the template's two boots before its drain, whose database is not yet the settled template.
+# the template's two boots before its drain, whose database is not yet the settled template, and the
+# fill window, whose load starts with the server (run.sh settles it after that window).
 reset_on() {
   local name=$1 listener=$2 log=$3 envfile=$LOADTEST_ROOT/dispatch-$1-$2.env
   use_binary "$name"

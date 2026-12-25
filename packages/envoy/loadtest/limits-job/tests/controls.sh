@@ -80,6 +80,11 @@ control control-build-in-l-c $S run.sh 's/ || ! part_runs control-load || build_
 control l-c-no-head-report $S run.sh 's/^  head_report=-$/  head_report=$HEAD_STEP\/issue-reads-report.json/' phase_sets
 control gate-before-phases $S run.sh 's/^copy_restore_template$/:/' gate_stops
 control judge-head-skip $S lib.sh 's/if head_path == "-":/if False:/' judge_without_head
+control judge-counts-parts $S lib.sh 's/\.partition("\.")\[0\]$//' judge_counts_parts
+control fill-driver-waits $S run.sh 's/ -wait-healthy "\${LOADTEST_DISPATCH_HEALTHZ_SECONDS}s"//' fill_starts_with_server
+control fill-stops-old-server $S run.sh '/^  stack stop dispatch || fail/d' fill_starts_with_server
+control fill-start-no-settle $S run.sh 's/  PREWARM=1 KEPT_SETTLE_AT_RESET=0 reset_on "\$name"/  PREWARM=1 reset_on "$name"/' fill_starts_with_server
+control fill-then-settle $S run.sh '/^  kept_settle_dispatch head-after-fill /d' fill_starts_with_server
 control maker-resources $S make-part.sh 's/--cpu 16/--cpu 8/' maker
 control maker-phases $S make-part.sh 's/LIMITS_PHASES=\${LIMITS_PART_PHASES\[\$part\]}/LIMITS_PHASES=readback/' maker
 R=test-report.sh

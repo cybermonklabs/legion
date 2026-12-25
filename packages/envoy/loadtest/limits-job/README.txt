@@ -1031,9 +1031,12 @@ The fill window
 ---------------
 c-limits and c-boot-read judge, at a head that carries the backlink count, a fill window before the
 30 minutes. head-load resets the head onto a fresh clone of the template, which holds no stored
-count, so the head's fill starts at its server's start. fill_window starts the driver at once, into
-the phase's fill/ step, at the same workload, forms and rates as the window after it (-build head,
--duration FILL_SECONDS, default 7200 s), and reads the fill of the definition the process holds
+count, so the head's fill starts at its server's start, and so does the load. fill_window stops the
+Dispatch of the phase before, starts the driver into the phase's fill/ step, at the same workload,
+forms and rates as the window after it (-build head, -duration FILL_SECONDS, default 7200 s), and
+then resets: the driver plans its load and starts at the server's first healthy answer
+(-wait-healthy). The ask kept count settles after the window, before the 30 minutes
+(KEPT-SETTLED server=head-after-fill). fill_window reads the fill of the definition the process holds
 each second (as the P1 wait reads it). When fill_ended_at is set it makes the driver's
 -until-file: the driver sends no arrival after it, lets each request in flight finish and records
 that moment as the window's end. The FILL-WINDOW line gives the definition, fill_started_at,
@@ -1052,13 +1055,19 @@ each window, each at most 50 ms. The fill window owes no windows (owe_production
 starts at its server's start, before an owe step could run; the 30-minute window after it owes
 production's windows before its clock, as every 30-minute window does. Each load window's driver
 names its build (-build base or head; the control is a head), so each caller of the v1 issue read
-sends the form of referenced_by_count it sends at that build (the workload's caller_forms).
+sends the query it sends at that build (the workload's caller_forms). In every window that read goes
+in two parts, each under a user agent of its own: an issue page's reads all at the present, and
+every other caller's half at the present and half at the cut the dry pass measured. The report
+judges the route as a whole and each part by R1's limits, and gives a row for each count_source.
+For the fill window it also gives the seconds from the server's first healthy answer to the first
+request and, for each of the 20 largest issues, its reads at the present that began before its count
+was stored.
 
 The tools it calls
 ------------------
 Every call marked "# needs:" in run.sh is in the measuring commit the Job checks out: loadgen
-issue-reads-writes, issue-reads-readback, issue-reads-forms, issue-reads (with -build and
--until-file), issue-reads-report (with -fill, and its verdict line per cohort issue naming the key),
+issue-reads-writes, issue-reads-readback, issue-reads-forms, issue-reads (with -build, -until-file
+and -wait-healthy), issue-reads-report (with -fill, and its verdict line per cohort issue naming the key),
 issue-reads-v1same compare, issue-reads-copy-gate, and seed-issue-shape's list of shapes,
 ISSUE_SHAPE_MIGRATE_THROUGH, ISSUE_SHAPE_FILE_STORE, ISSUE_SHAPE_LINKS_READ and
 ISSUE_SHAPE_FILLER_OUT (plan task 6 steps 2 to 4).
