@@ -184,6 +184,7 @@ func identityWritesIn(folded *sqltext.Result, file sqltext.File) []write {
 }
 
 func setsAnIdentityColumn(text string) bool {
+	text = strings.ToLower(text)
 	var tokens []pgmigrate.Token
 	pgmigrate.WalkTokens(text, func(token pgmigrate.Token) {
 		if token.Kind != pgmigrate.TokenSpace && token.Kind != pgmigrate.TokenComment {
