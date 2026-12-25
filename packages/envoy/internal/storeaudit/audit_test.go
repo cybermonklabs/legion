@@ -109,6 +109,9 @@ func judgeRun(t testing.TB, res *result) {
 	for _, problem := range res.ObservationProblems {
 		t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, problem)
 	}
+	for _, problem := range res.AccountProblems {
+		t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, problem)
+	}
 	if res.Build == storeaudit {
 		for _, request := range res.Unrecorded {
 			t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, request)
@@ -127,9 +130,6 @@ func judgeRun(t testing.TB, res *result) {
 			}
 		}
 		return
-	}
-	for _, problem := range res.AccountProblems {
-		t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, problem)
 	}
 	for _, failure := range res.Readiness {
 		t.Errorf("%s %s on the %s hub %s failed a readiness read: %s", res.Process, res.Build, res.Hub, res.Account, failure)

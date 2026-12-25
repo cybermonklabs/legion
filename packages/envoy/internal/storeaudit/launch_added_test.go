@@ -26,6 +26,16 @@ func (c *cluster) addedSettingsHideNoStore(t *testing.T, list storesites.List, p
 	if without == nil {
 		t.FailNow()
 	}
+	for _, problem := range addedSettingsProblems(p.Name, with, without) {
+		t.Error(problem)
+	}
+}
+
+// addedSettingsProblems are the ways without, p's run without its added settings, fails to be held
+// to with, its run with them: a store it requests that with does not, an event or periodic task
+// with drove that it did not, and a run of the two that requested no store, which would hold the
+// other to nothing.
+func addedSettingsProblems(p string, with, without *result) []string {
 	requested := func(res *result) map[string]bool {
 		stores := map[string]bool{}
 		for request := range res.requested {
@@ -33,10 +43,17 @@ func (c *cluster) addedSettingsHideNoStore(t *testing.T, list storesites.List, p
 		}
 		return stores
 	}
-	first := requested(with)
-	for _, store := range slices.Sorted(maps.Keys(requested(without))) {
+	var problems []string
+	first, second := requested(with), requested(without)
+	if len(first) == 0 {
+		problems = append(problems, fmt.Sprintf("%s with its added settings requested no store, so its run without them is held to none", p))
+	}
+	if len(second) == 0 {
+		problems = append(problems, fmt.Sprintf("%s without its added settings requested no store, so it shows no store an added setting hides", p))
+	}
+	for _, store := range slices.Sorted(maps.Keys(second)) {
 		if !first[store] {
-			t.Errorf("%s without its added settings requested %s, which the run with them did not: an added setting hides that store", p.Name, store)
+			problems = append(problems, fmt.Sprintf("%s without its added settings requested %s, which the run with them did not: an added setting hides that store", p, store))
 		}
 	}
 	events := func(res *result) map[string]bool {
@@ -50,14 +67,15 @@ func (c *cluster) addedSettingsHideNoStore(t *testing.T, list storesites.List, p
 	drove := events(without)
 	for _, event := range slices.Sorted(maps.Keys(events(with))) {
 		if !drove[event] {
-			t.Errorf("%s without its added settings drove no %s event, which the run with them drove", p.Name, event)
+			problems = append(problems, fmt.Sprintf("%s without its added settings drove no %s event, which the run with them drove", p, event))
 		}
 	}
 	for _, task := range with.Tasks {
 		if !slices.Contains(without.Tasks, task) {
-			t.Errorf("%s without its added settings drove no periodic task %s, which the run with them drove", p.Name, task)
+			problems = append(problems, fmt.Sprintf("%s without its added settings drove no periodic task %s, which the run with them drove", p, task))
 		}
 	}
+	return problems
 }
 
 // addedSettingsRecordWithoutThem runs the storeaudit pass of the process's run without its added
