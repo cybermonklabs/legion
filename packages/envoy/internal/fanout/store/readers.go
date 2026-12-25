@@ -144,8 +144,10 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 	var consumer jetstream.Consumer
 	var statusErr, consumerErr error
 	var reads sync.WaitGroup
-	reads.Go(func() { status, statusErr = o.h.status(ctx, stream, "") })
-	reads.Go(func() { consumer, consumerErr = o.h.js.Consumer(ctx, stream, durable) })
+	opens, cancel := context.WithTimeout(ctx, OpenRequestWait)
+	defer cancel()
+	reads.Go(func() { status, statusErr = o.h.status(opens, stream, "") })
+	reads.Go(func() { consumer, consumerErr = o.h.js.Consumer(opens, stream, durable) })
 	reads.Wait()
 	if statusErr != nil {
 		return nil, fmt.Errorf("store: read %s's identity and last sequence: %w", bucket, statusErr)
@@ -176,7 +178,7 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 
 // reset resets the durable to deliver from from on, its next delivery's consumer sequence 1.
 func (r *reader) reset(ctx context.Context, from uint64) error {
-	ctx, cancel := bounded(ctx, r.owner.h.js)
+	ctx, cancel := context.WithTimeout(ctx, OpenRequestWait)
 	defer cancel()
 	if _, err := r.owner.h.js.ResetConsumerToSequence(ctx, r.stream, r.durable, from); err != nil {
 		return fmt.Errorf("store: reset %s's reader durable %s to %d: %w", r.bucket, r.durable, from, err)

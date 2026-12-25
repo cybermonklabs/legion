@@ -1,0 +1,17 @@
+Control takeover-without-request-wait of fanout-v-engine: a takeover's owner-key write waits for
+its answer with the takeover's own context, with no deadline per attempt, so a write the
+connection drops holds the takeover until that context ends, and the takeover never resumes.
+It must fail TestATakeoverWhoseOwnerKeyWriteIsDroppedOnceStillActivates:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestATakeoverWhoseOwnerKeyWriteIsDroppedOnceStillActivates$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -384,7 +384,7 @@
+ 			return err
+ 		}
+ 		var written uint64
+-		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
++		write, cancel := context.WithCancel(ctx)
+ 		if revision == 0 {
+ 			written, err = c.createKey(write, key, value)
+ 		} else {

@@ -728,7 +728,10 @@ func (p *Partition) Start(ctx context.Context) error {
 	}
 	var err error
 	if !p.routed {
-		if p.durable, err = p.js.Consumer(ctx, bus.Stream, Durable(p.partition)); err != nil {
+		open, cancel := context.WithTimeout(ctx, store.OpenRequestWait)
+		p.durable, err = p.js.Consumer(open, bus.Stream, Durable(p.partition))
+		cancel()
+		if err != nil {
 			return fmt.Errorf("scan: open partition %d's durable %s: %w", p.partition, Durable(p.partition), err)
 		}
 	}
@@ -1194,11 +1197,20 @@ func (p *Partition) Drain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	liveness, err := p.js.KeyValue(ctx, topology.FanoutLivenessBucket)
+	// Each request on the liveness bucket waits as a renewal's does: one the stream's old leader
+	// drops at a leader change ends the drain within the pod's grace, and the key ages out.
+	request := func() (context.Context, context.CancelFunc) {
+		return p.clock.WithTimeout(ctx, store.LivenessRequestWait(p.cfg.LivenessEvery))
+	}
+	open, cancel := request()
+	liveness, err := p.js.KeyValue(open, topology.FanoutLivenessBucket)
+	cancel()
 	if err != nil {
 		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
-	entry, err := liveness.Get(ctx, store.LivenessKey(p.partition))
+	get, cancel := request()
+	entry, err := liveness.Get(get, store.LivenessKey(p.partition))
+	cancel()
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil
 	}
@@ -1209,7 +1221,9 @@ func (p *Partition) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != p.cfg.Holder || value.Term != p.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+	del, cancel := request()
+	defer cancel()
+	if err := liveness.Delete(del, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("scan: take partition %d's liveness out: %w", p.partition, err)
 	}
 	return nil

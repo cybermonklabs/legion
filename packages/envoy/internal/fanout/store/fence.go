@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -29,8 +30,11 @@ type fenceVersion struct {
 // on the subject, 0 where its index lists none, and a version the guard finds there
 // (bus.ErrSubjectExists) is read again; over a record the leader lists and cannot read it stores
 // nothing and answers ErrKeyUnavailable, reported to log as an alert. A store refused because the
-// subject moved since the read reads again and writes again, maxAttempts times in all. It answers
-// the sequence it stored. The store carries no Nats-Msg-Id and no TTL
+// subject moved since the read reads again and writes again, maxAttempts times in all. A refusal
+// while another write of the subject is still being applied proves no other version
+// (writeInProcess): within the same attempt the store is read and sent again each retryEvery on
+// clk, for at most takeoverRequestWait, which also bounds each store's wait for its answer. It
+// answers the sequence it stored. The store carries no Nats-Msg-Id and no TTL
 // (bus.Client.PublishIfLastSubjectSequence): a fence version must never be dropped as a duplicate
 // of a message another writer stored under an id it could predict, nor expire out of
 // ENVOY_MAILBOXES, which keeps every message without a TTL for ever.
@@ -55,13 +59,14 @@ type fenceVersion struct {
 //
 // A Fence with no subject is one its holder does not hold, the router slot's mailbox fence:
 // install stores nothing for it and answers 0.
-func install(ctx context.Context, h handles, log *slog.Logger, f Fence, identity string, version listenerwire.FanoutFence, budget *deleteBudget) (stored, replaced uint64, err error) {
+func install(ctx context.Context, h handles, log *slog.Logger, clk clock.Clock, f Fence, identity string, version listenerwire.FanoutFence, budget *deleteBudget) (stored, replaced uint64, err error) {
 	if f.Subject == "" {
 		return 0, 0, nil
 	}
 	deletes := f.Stream == native.MailboxStream
 	var moved error
-	for range maxAttempts {
+	attemptAt := clk.Now()
+	for attempt := 0; attempt < maxAttempts; {
 		current, err := currentVersion(ctx, h.client, f)
 		if err != nil {
 			return 0, 0, err
@@ -86,16 +91,25 @@ func install(ctx context.Context, h handles, log *slog.Logger, f Fence, identity
 			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
 		}
 		var seq uint64
+		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
 		if current == nil {
-			seq, err = bus.CreateIfAbsent(ctx, h.api, f.Stream, f.Subject, guardWriter, store)
+			seq, err = bus.CreateIfAbsent(write, h.api, f.Stream, f.Subject, guardWriter, store)
 		} else {
-			seq, err = store(ctx, version.FenceSeq)
+			seq, err = store(write, version.FenceSeq)
 		}
+		cancel()
 		switch {
 		case errors.Is(err, bus.ErrUnreadableSubject):
 			return 0, 0, keyUnavailable(log, f.Stream, f.Subject, err)
+		case writeInProcess(err) && clk.Now().Sub(attemptAt) < takeoverRequestWait:
+			if err := clk.Sleep(ctx, retryEvery); err != nil {
+				return 0, 0, err
+			}
+			continue
 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
 			moved = err
+			attempt++
+			attemptAt = clk.Now()
 			continue
 		case err != nil:
 			return 0, 0, err

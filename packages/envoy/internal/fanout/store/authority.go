@@ -997,7 +997,9 @@ func (o *Owner) storeValidation(ctx context.Context, stream, subject string, exp
 		jetstream.ExpectedLastSubjSeqHeader:           {strconv.FormatUint(expected, 10)},
 		listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(expected)},
 	}
-	ack, err := o.h.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Header: header})
+	write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
+	defer cancel()
+	ack, err := o.h.js.PublishMsg(write, &nats.Msg{Subject: subject, Header: header})
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):

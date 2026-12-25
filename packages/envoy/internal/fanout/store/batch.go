@@ -53,18 +53,21 @@ const (
 // The first message and the commit are requests, so a stream that refuses the batch at once (one
 // that allows no atomic batch, say) answers at its first message, and the commit answers the
 // batch's outcome; the messages between are publishes the stream does not answer, and one lost on
-// its way leaves the batch incomplete, which the commit's answer reports. ctx bounds each request;
-// one carrying no deadline is bounded by js's DefaultTimeout.
+// its way leaves the batch incomplete, which the commit's answer reports. Each request waits
+// stateBatchRequestWait, or less where ctx ends first.
 func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) error {
 	_, err := commitBatchSequence(ctx, js, ownerSubject, ownerRevision, entries)
 	return err
 }
 
 func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) (uint64, error) {
-	ctx, cancel := bounded(ctx, js)
-	defer cancel()
 	batch := id.New()
 	conn := js.Conn()
+	request := func(msg *nats.Msg) (*nats.Msg, error) {
+		ctx, cancel := context.WithTimeout(ctx, stateBatchRequestWait)
+		defer cancel()
+		return conn.RequestMsgWithContext(ctx, msg)
+	}
 	for i, entry := range entries {
 		header := nats.Header{}
 		for key, values := range entry.header {
@@ -95,7 +98,7 @@ func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubje
 			}
 			continue
 		}
-		reply, err := conn.RequestMsgWithContext(ctx, msg)
+		reply, err := request(msg)
 		if err != nil {
 			return 0, fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
 		}
