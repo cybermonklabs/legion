@@ -332,6 +332,50 @@ func TestDedicatedLossRechecksCoverageAfterAnotherOutage(t *testing.T) {
 	}
 }
 
+// A receipt stream created less than a minute before a range's earliest copy cannot prove that
+// range's receipts: the listener stores a delivery's receipt up to the length of its request before
+// the copy, and a receipt stored in the stream it replaced is gone. The range becomes unknown. A
+// receipt stream created earlier than that proves it.
+// Mutant: the stream's creation compared with the earliest copy alone (the range becomes ready; fails).
+func TestDedicatedLossRefusesAReceiptStreamCreatedJustBeforeItsCopies(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	step := &RepairStep{Pool: pool}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	earliest := now.Add(-time.Hour)
+	for _, row := range []struct {
+		name    string
+		created time.Time
+		want    string
+	}{
+		{"ten seconds before the earliest copy", earliest.Add(-10 * time.Second), "unknown"},
+		{"ten minutes before the earliest copy", earliest.Add(-10 * time.Minute), "ready"},
+	} {
+		c := lossCursor{epoch: 701, first: 5, last: 7, earliest: earliest, phase: "waiting"}
+		if err := pool.QueryRow(ctx, `insert into ci_loss_recovery
+			(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+			values (701,5,7,8,$1,$2,'waiting') returning id`, earliest, now).Scan(&c.id); err != nil {
+			t.Fatal(err)
+		}
+		r := receiptCoverage{stream: bus.NotificationStreamState{Epoch: row.created.UnixMicro(), FirstSeq: 1, LastSeq: 4, Now: now},
+			caughtUp: true, coveredAt: now}
+		if _, err := step.dedicatedReceiptsReady(ctx, c, r); err != nil {
+			t.Fatal(err)
+		}
+		var phase string
+		if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, c.id).Scan(&phase); err != nil {
+			t.Fatal(err)
+		}
+		if phase != row.want {
+			t.Errorf("a receipt stream created %s leaves the range %s, want %s", row.name, phase, row.want)
+		}
+		if _, err := pool.Exec(ctx, `delete from ci_loss_recovery`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -338,3 +338,43 @@ func TestADeliveryToACopyStreamOfAnotherIdentityStoresNothing(t *testing.T) {
 		t.Fatalf("the redelivery stored %d copies and receipts %+v, want one receipt naming copy %d of epoch %d", len(copies), receipts, copies[0].Sequence, actual)
 	}
 }
+
+// A copy stream replaced after the receipt and before the copy cannot leave a copy that no receipt
+// of its stream names: the listener reads the stream's identity again after the copy, refreshes it
+// and answers 503 when it changed, and the redelivery stores a receipt naming the replacement.
+// Mutant: no identity read after the copy (HTTP 200 with only a receipt naming the replaced stream;
+// fails).
+func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	epoch := addCopyStream(t, rig.js, 12*time.Hour)
+	original := epoch
+	refreshes := 0
+	publisher := &steppedStoredPublisher{Client: rig.client, before: func(stream string, attempt int) {
+		if stream == receiptFirstCopies && attempt == 1 {
+			if err := rig.js.DeleteStream(receiptFirstCopies); err != nil {
+				t.Fatal(err)
+			}
+			addCopyStream(t, rig.js, 12*time.Hour)
+		}
+	}}
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		WithCICopies(true, func() int64 { return epoch }, func(ctx context.Context) {
+			refreshes++
+			if state, err := rig.client.CIStreamInfo(ctx, receiptFirstCopies); err == nil {
+				epoch = state.Epoch
+			}
+		}), WithCILane(nil, nil), WithCISessionFollowers(nil))
+	delivery, body := uuid.NewString(), recordedJob(t, "completed")
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusServiceUnavailable || refreshes != 1 || epoch == original {
+		t.Fatalf("a copy stream replaced between the receipt and the copy answered HTTP %d after %d refreshes (identity %d, was %d), want 503 after one refresh: %s",
+			result.Code, refreshes, epoch, original, result.Body.String())
+	}
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
+		t.Fatalf("the redelivery answered HTTP %d: %s", result.Code, result.Body.String())
+	}
+	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
+	if len(copies) != 1 || len(receipts) == 0 || !lastNames(receipts, copies[0], epoch) {
+		t.Fatalf("the redelivery left %d copies and receipts %+v, want the last naming copy %d of the replacement %d", len(copies), receipts, copies[0].Sequence, epoch)
+	}
+}
