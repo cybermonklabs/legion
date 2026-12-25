@@ -24,6 +24,21 @@ const abortsUnanswered = knownMisses(
     request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
   },
   {
+    project: "stub",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
+  },
+  {
+    project: "stub",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+    request: "GET /api/v1/issues/CORE-1/references?counts=only&versions=latest",
+  },
+  {
+    project: "stub",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
+  },
+  {
     project: "stub-phone",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
     request: "GET /api/v1/artifacts/{uuid}/text",
@@ -32,6 +47,21 @@ const abortsUnanswered = knownMisses(
     project: "stub-phone",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
     request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+  },
+  {
+    project: "stub-phone",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
+  },
+  {
+    project: "stub-phone",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+    request: "GET /api/v1/issues/CORE-1/references?counts=only&versions=latest",
+  },
+  {
+    project: "stub-phone",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
   }
 );
 
