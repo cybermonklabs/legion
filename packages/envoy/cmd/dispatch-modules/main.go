@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,10 +76,12 @@ type repository struct {
 	envoy      string
 	root       string
 	modulePath string
+	fsys       fs.FS
 }
 
 func findRepository(dir string) (repository, error) {
 	repo := repository{envoy: dir, root: filepath.Join(dir, "..", "..")}
+	repo.fsys = os.DirFS(repo.root)
 	for _, need := range []struct {
 		name string
 		dir  bool

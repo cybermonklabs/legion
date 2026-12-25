@@ -480,7 +480,7 @@ func TestWriteKeepsOneMarkerForEachLintPattern(t *testing.T) {
 		delete(got, fixtureBase)
 		return got
 	}
-	written, err := tables.LintPackages(root)
+	written, err := tables.LintPackages(os.DirFS(root))
 	if err != nil {
 		t.Fatal(err)
 	}

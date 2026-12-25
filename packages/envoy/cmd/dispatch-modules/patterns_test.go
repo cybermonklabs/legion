@@ -35,7 +35,7 @@ func sameCoverageInOrder(t *testing.T, envoy string, got []string) {
 		}
 		at += i + 1
 	}
-	differences, err := tables.SameCoverage(filepath.Join(envoy, "..", ".."), got, list)
+	differences, err := tables.SameCoverage(os.DirFS(filepath.Join(envoy, "..", "..")), got, list)
 	if err != nil {
 		t.Fatal(err)
 	}

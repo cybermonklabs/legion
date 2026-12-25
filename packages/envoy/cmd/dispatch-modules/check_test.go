@@ -150,7 +150,7 @@ func writePastRefusal(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := tables.ReadModules(os.DirFS(repo.root))
+	set, err := tables.ReadModules(repo.fsys)
 	if err != nil {
 		t.Fatal(err)
 	}

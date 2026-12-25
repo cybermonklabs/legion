@@ -39,7 +39,7 @@ func runLint(dir string, args []string, stdout io.Writer) error {
 }
 
 func golangciRun(repo repository, input *lintInput, exeFlag string, stdout io.Writer) error {
-	patterns, err := tables.LoadingPatterns(repo.root, input.patterns)
+	patterns, err := tables.LoadingPatterns(repo.fsys, input.patterns)
 	if err != nil {
 		return err
 	}

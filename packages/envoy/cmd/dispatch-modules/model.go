@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -34,7 +33,7 @@ type model struct {
 }
 
 func buildModel(repo repository) (*model, error) {
-	set, err := tables.ReadModules(os.DirFS(repo.root))
+	set, err := tables.ReadModules(repo.fsys)
 	if err != nil {
 		return nil, fmt.Errorf("read the module notes: %w", err)
 	}
@@ -53,7 +52,7 @@ func makeModel(repo repository, set *tables.Set) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	g, err := newGenerator(set, os.DirFS(repo.root), repo.modulePath)
+	g, err := newGenerator(set, repo.fsys, repo.modulePath)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +60,7 @@ func makeModel(repo repository, set *tables.Set) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	patterns, err := tables.LintPackages(repo.root)
+	patterns, err := tables.LintPackages(repo.fsys)
 	if err != nil {
 		return nil, err
 	}

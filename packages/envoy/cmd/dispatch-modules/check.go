@@ -42,7 +42,7 @@ func runCheck(dir string, args []string, stdout io.Writer) error {
 }
 
 func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput, error) {
-	c := &checker{repo: repo, fsys: os.DirFS(repo.root)}
+	c := &checker{repo: repo, fsys: repo.fsys}
 	input := c.run(exact)
 	for _, warning := range c.warnings {
 		fmt.Fprintln(stdout, "warning: "+warning)
@@ -163,7 +163,7 @@ func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]stri
 }
 
 func (c *checker) lists(committed, written []string) {
-	differences, err := tables.SameCoverage(c.repo.root, committed, written)
+	differences, err := tables.SameCoverage(c.fsys, committed, written)
 	if err != nil {
 		c.fail("%s: %v", lintPackagesDir, err)
 		return
@@ -172,7 +172,7 @@ func (c *checker) lists(committed, written []string) {
 		c.differs = true
 		c.fail("%s: %s, the first list being the committed one and the second write's", lintPackagesDir, difference)
 	}
-	coverage, err := tables.CoverageOf(c.repo.root, committed)
+	coverage, err := tables.CoverageOf(c.fsys, committed)
 	if err != nil {
 		c.fail("%s: %v", lintPackagesDir, err)
 		return

@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -45,7 +44,7 @@ type proofPlanner struct {
 }
 
 func newProofPlanner(repo repository) (*proofPlanner, error) {
-	fsys := os.DirFS(repo.root)
+	fsys := repo.fsys
 	set, err := tables.ReadModules(fsys)
 	if err != nil {
 		return nil, fmt.Errorf("read the module notes: %w", err)

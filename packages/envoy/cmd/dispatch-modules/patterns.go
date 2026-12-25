@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
@@ -27,9 +26,9 @@ func runPatterns(dir string, args []string, stdout io.Writer) error {
 }
 
 func loadingPatterns(repo repository) ([]string, error) {
-	committed, err := tables.ReadLintPackages(os.DirFS(repo.root))
+	committed, err := tables.ReadLintPackages(repo.fsys)
 	if err != nil {
 		return nil, err
 	}
-	return tables.LoadingPatterns(repo.root, committed)
+	return tables.LoadingPatterns(repo.fsys, committed)
 }

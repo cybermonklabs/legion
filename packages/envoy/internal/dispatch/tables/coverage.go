@@ -1,6 +1,9 @@
 package tables
 
-import "slices"
+import (
+	"io/fs"
+	"slices"
+)
 
 type Coverage struct {
 	Pattern string
@@ -8,8 +11,8 @@ type Coverage struct {
 	Lints   bool
 }
 
-func CoverageOf(root string, patterns []string) ([]Coverage, error) {
-	set, tree, err := readLintTree(root)
+func CoverageOf(repo fs.FS, patterns []string) ([]Coverage, error) {
+	set, tree, err := readLintTree(repo)
 	if err != nil {
 		return nil, err
 	}
@@ -36,8 +39,8 @@ func CoverageOf(root string, patterns []string) ([]Coverage, error) {
 	return coverage, nil
 }
 
-func LoadingPatterns(root string, patterns []string) ([]string, error) {
-	coverage, err := CoverageOf(root, patterns)
+func LoadingPatterns(repo fs.FS, patterns []string) ([]string, error) {
+	coverage, err := CoverageOf(repo, patterns)
 	if err != nil {
 		return nil, err
 	}

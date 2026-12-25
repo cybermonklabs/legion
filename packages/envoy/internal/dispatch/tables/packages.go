@@ -6,7 +6,6 @@ import (
 	"go/build"
 	"io"
 	"io/fs"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -25,29 +24,6 @@ var lintRoots = []string{"./cmd/dispatch/...", "./internal/dispatch/..."}
 type Package struct {
 	Dir   string
 	Files []string
-}
-
-// PackageRootThrough returns an implicit package-root pattern whose starting path
-// may be alias or lie below it, or an empty string if there is no such root.
-func PackageRootThrough(alias string) string {
-	for _, root := range packageRoots {
-		pattern, name := root, alias
-		for {
-			rootPart, rootRest, rootMore := strings.Cut(pattern, "/")
-			aliasPart, aliasRest, aliasMore := strings.Cut(name, "/")
-			if matched, err := path.Match(rootPart, aliasPart); err != nil || !matched {
-				break
-			}
-			if !aliasMore {
-				return root
-			}
-			if !rootMore {
-				break
-			}
-			pattern, name = rootRest, aliasRest
-		}
-	}
-	return ""
 }
 
 func (s *Set) Packages() ([]Package, error) {
@@ -328,8 +304,7 @@ func (s *Set) claimPatterns(tree *sourceTree) ([]string, error) {
 	return patterns, nil
 }
 
-func readLintTree(root string) (*Set, *sourceTree, error) {
-	repo := os.DirFS(root)
+func readLintTree(repo fs.FS) (*Set, *sourceTree, error) {
 	set, err := ReadModules(repo)
 	if err != nil {
 		return nil, nil, err
@@ -341,16 +316,16 @@ func readLintTree(root string) (*Set, *sourceTree, error) {
 	return set, tree, nil
 }
 
-func ClaimPatterns(root string) ([]string, error) {
-	set, tree, err := readLintTree(root)
+func ClaimPatterns(repo fs.FS) ([]string, error) {
+	set, tree, err := readLintTree(repo)
 	if err != nil {
 		return nil, err
 	}
 	return set.claimPatterns(tree)
 }
 
-func LintPackages(root string) ([]string, error) {
-	patterns, err := ClaimPatterns(root)
+func LintPackages(repo fs.FS) ([]string, error) {
+	patterns, err := ClaimPatterns(repo)
 	if err != nil {
 		return nil, err
 	}
@@ -359,8 +334,8 @@ func LintPackages(root string) ([]string, error) {
 	return slices.Compact(patterns), nil
 }
 
-func SameCoverage(root string, a, b []string) ([]string, error) {
-	set, tree, err := readLintTree(root)
+func SameCoverage(repo fs.FS, a, b []string) ([]string, error) {
+	set, tree, err := readLintTree(repo)
 	if err != nil {
 		return nil, err
 	}
