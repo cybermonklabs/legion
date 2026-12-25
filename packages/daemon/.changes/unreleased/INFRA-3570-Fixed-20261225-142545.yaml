@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A `ready`, `exit` or `ready_for_update` call that names a generation other than the one its
+  secret was issued for is refused as a stale generation as soon as the secret is checked. Before,
+  if a relaunch began the next generation while such a call was in progress, the old process's call
+  could act for the new generation.
+time: 2026-12-25T14:25:45Z
+custom:
+    Issue: INFRA-3570

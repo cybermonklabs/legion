@@ -227,12 +227,12 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	if s.refuseOtherGeneration(w, r, "ready", held, req.Generation) || s.refuseIfStaleClaim(w, r, held) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -296,12 +296,12 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	if s.refuseOtherGeneration(w, r, "exit", held, req.Generation) || s.refuseIfStaleClaim(w, r, held) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -426,6 +426,14 @@ func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, n
 	s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
 		"launch", launch.Generation, "reported", generation)
 	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
+}
+
+func (s *server) refuseOtherGeneration(w http.ResponseWriter, r *http.Request, name string, held supervise.Claim, generation uint64) bool {
+	if generation == held.Generation {
+		return false
+	}
+	s.refuseStaleGeneration(w, r, name, BootToken{Claim: held.Token, Generation: held.Generation}, generation)
+	return true
 }
 
 func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller) (claim.Token, *supervise.Machine, bool) {
