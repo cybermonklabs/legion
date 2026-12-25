@@ -45,6 +45,7 @@ func TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes(t *testing.T) {
 	names := func(context.Context, *nats.Conn, DaemonDeployments, []string, string, []string) (FreshNamesRead, error) {
 		return FreshNamesRead{Names: map[string][]string{"session": {}}}, nil
 	}
+	h.awaitStreamLeaders()
 	code, stdout, stderr := h.streamsRunReaders(CensusReaders{Recorded: recorded, FreshNames: names, Stores: noStores}, "census", "--hold", id)
 	require.Zero(t, code, "the census after the prove: %s%s", stdout, stderr)
 

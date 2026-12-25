@@ -26,6 +26,9 @@ export HOME=$work/home TMPDIR=$work/tmp TEST_TMPDIR=$work
 export GOMODCACHE=$work/modcache GOCACHE=$work/cache GOPATH=$work/path
 export GOPROXY=file://$proxy GOSUMDB=off GOENV=off GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=1
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
+# Two compiles of two threads each: the four CPUs the action claims (race.bzl), so the tests that
+# run beside it keep theirs.
+export GOMAXPROCS=2
 
 cd "$work/src/$module"
 cp go.mod go.sum "$work/"

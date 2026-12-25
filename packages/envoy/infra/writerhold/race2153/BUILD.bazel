@@ -53,5 +53,6 @@ race_2153_tests(
     package = "buckets",
     rest = "race2153_buckets_test",
     runs = BUCKETS_RUNS,
+    shards = 3,
     skip = BUCKETS_PARTED,
 )

@@ -3,6 +3,7 @@ package writerhold
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -31,11 +32,18 @@ func (h *heldStack) seedProtectedStreams() {
 	require.ElementsMatch(h.t, want, append([]string{bus.Stream}, seeded...), "holdtest seeds other streams than the preflight protects")
 }
 
-// awaitStreamLeaders waits until every member sees a leader for every protected stream
-// (holdtest's AwaitStreamLeaders).
+// awaitStreamLeaders waits until every member sees a leader for every stream seedProtectedStreams
+// makes (holdtest's AwaitStreamLeaders): the preflight reads some of them by name, and the hub's
+// list of its streams leaves out one with no leader, which the census answers UNKNOWN.
 func (h *heldStack) awaitStreamLeaders() {
 	h.t.Helper()
-	h.s.AwaitStreamLeaders(h.t, streamset.HoldStreams())
+	names := streamset.HoldStreams()
+	for _, stream := range streamset.Declared(streamset.Settings{Replicas: 3}) {
+		if stream.Protected && !stream.Transient && !slices.Contains(names, stream.Name) {
+			names = append(names, stream.Name)
+		}
+	}
+	h.s.AwaitStreamLeaders(h.t, names)
 }
 
 // listener connects a listener entry of machine, reconnecting as a listener does, and returns it

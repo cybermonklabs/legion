@@ -19,7 +19,7 @@ load("//bazel/go:defs.bzl", "anchored")
 load("//bazel/sh:defs.bzl", "deadline_test")
 
 def _race_2153_binaries_resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 3300}
+    return {"cpu": 4, "memory": 3300}
 
 def _race_2153_binaries_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
@@ -74,7 +74,7 @@ race_2153_binaries = rule(
     doc = "A directory of each package's race test binary, <package>.test, linked to nats-server v2.15.3.",
 )
 
-def race_2153_tests(binaries, module, package, runs, rest, skip):
+def race_2153_tests(binaries, module, package, runs, rest, skip, shards = 1):
     """The race tests of one package of race_2153_binaries, each small with a 60 s deadline.
 
     Args:
@@ -85,9 +85,13 @@ def race_2153_tests(binaries, module, package, runs, rest, skip):
         race2153_<name>, run with those args.
       rest: the name of the test that runs every other top-level test.
       skip: every top-level test of runs, which rest skips.
+      shards: how many targets the other tests are dealt over, as go_test's shards deals them:
+        rest runs the first shard, and <rest>_shard_<n> shard n.
     """
     tests = {"race2153_" + part: args for part, args in runs.items()}
-    tests[rest] = ["-test.skip", anchored(skip)]
+    for shard in range(1, shards + 1):
+        name = rest if shard == 1 else "%s_shard_%d" % (rest, shard)
+        tests[name] = ["-test.skip", anchored(skip)] + (["-shard", "%d/%d" % (shard, shards)] if shards > 1 else [])
     for name, args in tests.items():
         deadline_test(
             name = name,
