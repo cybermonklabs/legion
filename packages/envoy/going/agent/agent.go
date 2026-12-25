@@ -37,9 +37,7 @@ type Config struct {
 	Slots           int
 	Hooks           bool
 	Watchdog        time.Duration
-	// PlanConfidence is the configured minimum probability for Do's judgments.
-	// Zero leaves typed planning disabled.
-	PlanConfidence float64
+	PlanConfidence  float64
 }
 
 var errStuck = fmt.Errorf("%d goroutines of the agent's runs are stuck past their watchdog; the worker exits", stuckLimit)

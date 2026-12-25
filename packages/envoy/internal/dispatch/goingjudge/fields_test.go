@@ -29,7 +29,6 @@ const (
 	sameLocalEli   = "eli@example.net"
 	nearbyEli      = "elina@example.com"
 
-	// The directory adapter returns substring hits, not eligible assignments.
 	oneEli  = `[{"name":"Elina","email":"elina@example.com"},{"name":"Eli","email":"eli@example.com"}]`
 	twoElis = `[{"name":"Eli","email":"z-eli@example.com"},{"name":"Elina","email":"elina@example.com"},{"name":"Eli","email":"eli@example.com"}]`
 )
@@ -322,7 +321,7 @@ func TestJ1SelfAssignmentUsesCanonicalActor(t *testing.T) {
 func TestJ1InvalidFieldJudgmentsBuildNoRows(t *testing.T) {
 	low := func(a agentloop.Decision) agentloop.Decision {
 		a.Probabilities[a.Choice], a.Probabilities["no-match"] = .55, .45
-		return a // Generic confidence stays high.
+		return a
 	}
 	for _, tc := range []struct {
 		name      string
@@ -431,8 +430,6 @@ func (r *fieldRig) readType(_ context.Context, kind string) (agentwire.CallAnswe
 	}) {
 		r.t.Fatalf("%s lacks the installed field-write binding: %+v", fieldUpdate, tool)
 	}
-	// The read_type response projects the installed fields, not their enums or bounds.
-	// Remove a field only from this response; leave the registry and row oracle intact.
 	type schemaField struct {
 		Name     string `json:"name"`
 		Type     string `json:"type"`
@@ -570,9 +567,6 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 			if !r.schemaRead {
 				r.t.Fatal("asked about operations before reading the installed issue schema")
 			}
-			// The old questions ask about split creation and parent movement.
-			// Neither is requested. An explicit probability of zero is not
-			// a missing answer, and is unrelated to the numeric priority value.
 			answers[name] = noul(0)
 			if slices.Contains(r.operations, name) {
 				if name != r.declineOperation {
@@ -648,8 +642,6 @@ func (r *fieldRig) assertDraft(plan *agentwire.PlanProposal, ask *Clarification,
 		(r.mention != "" && (!r.peopleRead || len(r.offeredKeys) != len(r.eligible))) {
 		r.t.Fatalf("draft bypassed typed evidence: schema=%v fields=%v scope=%v complete=%v issues=%v people=%v choices=%v", r.schemaRead, r.fieldBatch, r.scopeAsked, r.completed, r.issueReads, r.peopleRead, r.offeredKeys)
 	}
-	// Compare effective fields regardless of whether the adapter groups
-	// independent updates on one issue; duplicate, extra or dependent rows fail.
 	changes := make(map[string]map[string]json.RawMessage)
 	var order []string
 	for _, row := range plan.Changes {

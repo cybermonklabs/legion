@@ -38,9 +38,6 @@ func nativeIssueKey(key string) bool {
 	return true
 }
 
-// A split needs a named parent and explicit occurrences. Recognize quoted
-// titles and explicit title-drafting requests; leave a request whose structure
-// is not clear to the person rather than letting prose choose its rows.
 func splitOccurrences(input Input) (string, []createSlot) {
 	words := strings.TrimSpace(input.Words)
 	lead := splitLead.FindStringSubmatch(words)

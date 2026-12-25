@@ -135,8 +135,6 @@ func TestNoModelReplyBecomesARow(t *testing.T) {
 			if rig.proseCalls != 1 || len(choices) != 0 {
 				t.Fatalf("want one prose request, no clarification; calls=%d choices=%v", rig.proseCalls, choices)
 			}
-			// Plan-shaped text may be rejected or treated strictly as the value of
-			// the chosen title slot. It must not supply any operation or argument.
 			if tc.text == injected && plan == nil {
 				return
 			}
@@ -159,8 +157,6 @@ func TestEveryOperationOfTheMappingHasARoute(t *testing.T) {
 	if unbound := unboundOperations(mapped, inventory); len(unbound) != 0 {
 		t.Errorf("operations without declared write routes: %v", unbound)
 	}
-	// Keep the real mapping fixed and remove one actual E1 route. This control
-	// must not pass by filtering both the mapping and the inventory together.
 	withoutUpdateRoute := slices.Clone(inventory)
 	for i := range withoutUpdateRoute {
 		if withoutUpdateRoute[i].Spec.Name == "dispatch_issue_update" {
