@@ -207,33 +207,45 @@ test("a failed job holds only from its kept receipt, not while its state is unkn
 });
 
 test("only the newest attempt of a run on the head, with its jobs, decides a check hold", async () => {
-  const attempt = (number: number, n: number, outcome: string, minute: string): EventRow => ({
+  const attempt = (
+    number: number,
+    n: number,
+    outcome: string,
+    minute: string,
+    received = `${minute}:30`
+  ): EventRow => ({
     number,
     id: `attempt:${number}0:${n}`,
     kind: outcome === "queued" ? "request" : "attempt",
     label: "ci",
     outcome,
     native: at(`${minute}:00`),
-    received: at(`${minute}:30`),
+    received: at(received),
     revision: `h${number}`,
     runId: `${number}0`,
     attempt: n,
   });
-  const job = (number: number, n: number, outcome: string, minute: string): EventRow => ({
+  const job = (
+    number: number,
+    n: number,
+    outcome: string,
+    minute: string,
+    received = `${minute}:30`
+  ): EventRow => ({
     number,
     id: `job:${number}${n}`,
     kind: "job",
     label: "build",
     outcome,
     native: at(`${minute}:00`),
-    received: at(`${minute}:30`),
+    received: at(received),
     revision: `h${number}`,
     runId: `${number}0`,
     attempt: n,
   });
   const rows: PullsRows = {
-    credits: credited(60, 61, 62),
-    snapshots: [60, 61, 62].map((number) => open(number, at("08:00:00"), `h${number}`)),
+    credits: credited(60, 61, 62, 63, 64),
+    snapshots: [60, 61, 62, 63, 64].map((number) => open(number, at("08:00:00"), `h${number}`)),
     events: [
       attempt(60, 1, "failure", "09:00"),
       job(60, 1, "failure", "09:05"),
@@ -243,6 +255,12 @@ test("only the newest attempt of a run on the head, with its jobs, decides a che
       attempt(61, 2, "failure", "10:00"),
       attempt(62, 1, "failure", "09:00"),
       attempt(62, 2, "queued", "10:00"),
+      attempt(63, 1, "failure", "09:00", "10:30:00"),
+      job(63, 1, "failure", "09:05", "10:35:00"),
+      attempt(63, 2, "success", "10:00"),
+      job(63, 2, "success", "10:05"),
+      attempt(64, 1, "success", "09:00", "10:30:00"),
+      attempt(64, 2, "failure", "10:00"),
     ],
   };
   await publishRows(rows, ({ holds }) => {
@@ -258,6 +276,14 @@ test("only the newest attempt of a run on the head, with its jobs, decides a che
     expect(holdOf(beforeRerun, 60)).toMatchObject({ outcome: "failure", at: iso(at("09:05:00")) });
     expect(holdOf(beforeRerun, 61)).toBeNull();
     expect(holdOf(beforeRerun, 62)).toMatchObject({ outcome: "failure", at: iso(at("09:00:00")) });
+    for (const observedAt of [generationTo, at("10:32:00")])
+      expect(holdOf(holds({ observedAt }), 63)).toBeNull();
+    for (const observedAt of [generationTo, at("10:20:00")])
+      expect(holdOf(holds({ observedAt }), 64)).toMatchObject({
+        kind: "check",
+        outcome: "failure",
+        at: iso(at("10:00:00")),
+      });
   });
 });
 

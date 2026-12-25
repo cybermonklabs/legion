@@ -853,6 +853,76 @@ test("pages continue with the shared cursor and refuse another filter, cutoff or
   });
 });
 
+test("a unit counts from when its link to the pull request is visible, not from its receipt", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  await fixture(
+    {
+      events: [
+        {
+          id: "job:81",
+          kind: "job",
+          outcome: "failure",
+          native: t("09:55:00"),
+          received: t("10:00:00"),
+          visible: t("10:30:00"),
+        },
+      ],
+    },
+    async ({ get }) => {
+      const jobs = async (observedAt: string) => {
+        const [row] = (await listOf(await get("pulls", { observedAt }))).rows;
+        return [row?.counts.jobs, row?.failedJobs];
+      };
+      expect(await jobs("2026-12-23T10:15:00.000Z")).toEqual([null, null]);
+      expect(await jobs("2026-12-23T10:30:00.000Z")).toEqual([1, 1]);
+    }
+  );
+});
+
+test("record says whether a credited pull request is loaded and has a GitHub receipt at the cutoff", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  await fixture(
+    {
+      credits: [{}, { number: 42 }, { number: 43 }, { number: 44 }],
+      unloaded: [43],
+      snapshots: [43, 44].map((pull) => ({
+        number: pull,
+        id: String(pull),
+        state: "open",
+        updated: t("10:00:00"),
+        received: t("10:00:05"),
+      })),
+      events: [{ id: "review:1", kind: "review", native: t("12:00:00"), received: t("12:00:05") }],
+    },
+    async ({ generation, get }) => {
+      const records = async (observedAt?: string) =>
+        (
+          await listOf(
+            await get("pulls", {
+              sort: "name",
+              order: "asc",
+              ...(observedAt ? { observedAt } : {}),
+            })
+          )
+        ).rows.map((row) => [row.number, row.record]);
+      expect(await records()).toEqual([
+        [42, "none"],
+        [43, "not_loaded"],
+        [44, "loaded"],
+        [number, "loaded"],
+      ]);
+      expect(await records("2026-12-23T11:00:00.000Z")).toEqual([
+        [42, "none"],
+        [43, "not_loaded"],
+        [44, "loaded"],
+        [number, "none"],
+      ]);
+      const detail = await detailOf(await get("pulls/detail", pullParams(generation)));
+      expect(detail.pull.record).toBe("loaded");
+    }
+  );
+});
+
 test("credit coverage is partial while a credited pull request in the selection is not loaded", async () => {
   const native = ms("2026-12-23T18:00:00Z");
   await fixture(

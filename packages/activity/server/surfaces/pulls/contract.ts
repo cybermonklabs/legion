@@ -40,6 +40,12 @@ export const pullCountsSchema = z.strictObject({
   unresolved: coveredCount,
 });
 
+/**
+ * What the read model holds for a credited pull request: `loaded` (its GitHub receipts are
+ * loaded), `not_loaded` (the fill has not reached it yet), or `none` (loaded, and the store has no
+ * GitHub receipt for it).
+ */
+export const pullRecordSchema = z.enum(["loaded", "not_loaded", "none"]);
 export const pullRowSchema = z.strictObject({
   repo: pullRepoSchema,
   number: z.int().positive(),
@@ -51,6 +57,7 @@ export const pullRowSchema = z.strictObject({
   counts: pullCountsSchema,
   failedJobs: coveredCount,
   changesRequested: coveredCount,
+  record: pullRecordSchema,
 });
 
 /**
@@ -88,6 +95,8 @@ export const pullEventSchema = z.strictObject({
   url: z.url({ protocol: /^https$/ }).nullable(),
   runId: z.string().nullable(),
   attempt: z.int().positive().nullable(),
+  /** True when the record is a finding: a change request, a failed or timed-out attempt or job, or a queue action that a queue hold counts. */
+  finding: z.boolean(),
 });
 
 export const pullsListSchema = z.strictObject({

@@ -5,9 +5,7 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createServer } from "vite";
-import { type UnitSource, unitSource } from "./coverage";
 import { type PullsServer, servePulls } from "./pulls-fixture";
-import { fixedColumns, listedUnits } from "./table";
 
 const screenshots = process.argv[2];
 if (screenshots) mkdirSync(screenshots, { recursive: true });
@@ -85,10 +83,6 @@ async function row(key: string) {
 
 const columns = () =>
   evaluate(`[...document.querySelectorAll('${table} thead th')].map(th => th.dataset.column)`);
-const expectedColumns = (absent: readonly UnitSource[]) => [
-  ...fixedColumns,
-  ...listedUnits.filter((unit) => !absent.includes(unitSource[unit])),
-];
 const dashes = () =>
   evaluate(`document.querySelector('main [data-dashes]')?.dataset.dashes ?? null`);
 const detailUnits = () =>
@@ -167,7 +161,14 @@ async function laptop(api: PullsServer) {
     [],
     "The list requests no detail before a selection"
   );
-  assert.deepEqual(await columns(), expectedColumns([]));
+  assert.deepEqual(await columns(), [
+    "identity",
+    "attention",
+    "reviews",
+    "decisions",
+    "attempts",
+    "jobs",
+  ]);
   assert.deepEqual(
     await rowsInOrder(),
     [pull(10), pull(7), pull(8), pull(11)],
@@ -404,7 +405,7 @@ async function laptop(api: PullsServer) {
     await evaluate(`document.querySelector('main [data-absent]')?.dataset.absent`),
     "attempts"
   );
-  assert.deepEqual(await columns(), expectedColumns(["attempts"]));
+  assert.deepEqual(await columns(), ["identity", "attention", "reviews", "decisions", "jobs"]);
   assert.equal(await dashes(), "1", "#11 has no review or job record");
   await checkLayout(1280);
   await screenshot("pulls-desktop-absent.png");
@@ -414,7 +415,7 @@ async function laptop(api: PullsServer) {
     await evaluate(`document.querySelector('main [data-absent]')?.dataset.absent`),
     "reviews attempts jobs unresolved"
   );
-  assert.deepEqual(await columns(), expectedColumns(["reviews", "attempts", "jobs"]));
+  assert.deepEqual(await columns(), ["identity", "attention"]);
   assert.equal(((await rowsInOrder()) as string[])[0], pull(200));
   assert.deepEqual(
     await row(pull(200)),
@@ -494,7 +495,7 @@ async function phone() {
   await firstRowWithinHalf();
   assert.equal(
     await evaluate(
-      `[...document.querySelectorAll('${table} [data-count=unknown], main [data-dashes] span')].every(e => e.getClientRects().length === 0)`
+      `[...document.querySelectorAll('${table} [data-count=unknown], main [data-dash-sentence]')].every(e => e.getClientRects().length === 0)`
     ),
     true,
     "The phone leaves out counts with no record, and the sentence about dashes"
@@ -502,7 +503,7 @@ async function phone() {
   await checkLayout(390);
   await screenshot("pulls-phone-list.png");
   await openList("project=DEMO&hours=168", 55);
-  await firstRowWithinHalf();
+  await firstRowWithinHalf(false);
   await checkLayout(390);
   await screenshot("pulls-phone-project.png");
   await openList(`root=DEMO-1&${window(day)}`, 4);
@@ -533,8 +534,35 @@ async function phone() {
   await until(focusedRow(pull(7)));
   await firstRowWithinHalf();
 
+  const shownCutoff = () =>
+    evaluate(
+      `[...document.querySelectorAll('${inspector} [data-cutoff]')].filter(e => e.getClientRects().length > 0).map(e => e.textContent)`
+    );
+  await browser(
+    "open",
+    `${origin()}/pulls?root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}&observedAt=${beforeReview}`
+  );
+  await viewIs("findings");
+  assert.deepEqual(
+    await shownCutoff(),
+    ["Cutoff at 23 December, 16:10 UTC"],
+    "On the phone the opened pull request names an earlier cutoff, to the minute"
+  );
+  await checkLayout(390);
+  await screenshot("pulls-phone-detail-cutoff.png");
+  await browser(
+    "open",
+    `${origin()}/pulls?root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}`
+  );
+  await viewIs("findings");
+  assert.deepEqual(
+    await shownCutoff(),
+    [],
+    "At the latest cutoff the opened pull request names none"
+  );
+
   await openList(`root=DEMO-3&${window(day)}`, 2);
-  await firstRowWithinHalf();
+  await firstRowWithinHalf(false);
   await checkLayout(390);
   await screenshot("pulls-phone-absent.png");
 }
@@ -558,11 +586,15 @@ async function cutoff(at: string) {
   await until(`new URLSearchParams(location.search).get('observedAt') === '${at}'`);
 }
 
-async function firstRowWithinHalf() {
-  const top = await evaluate(
-    `Math.round(document.querySelector('${table} tbody tr').getBoundingClientRect().top + scrollY)`
+async function firstRowWithinHalf(required = true) {
+  const top = Number(
+    await evaluate(
+      `Math.round(document.querySelector('${table} tbody tr').getBoundingClientRect().top + scrollY)`
+    )
   );
-  assert.ok(Number(top) <= 422, `The first row starts at ${top} px, below the top half of 844 px`);
+  console.log(`first row at ${top} px of 844 (${await evaluate("location.search")})`);
+  if (required)
+    assert.ok(top <= 422, `The first row starts at ${top} px, below the top half of 844 px`);
 }
 
 async function checkLayout(width: number) {

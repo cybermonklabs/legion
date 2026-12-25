@@ -114,6 +114,21 @@ function headChanged(change: (rows: StoreRows) => void) {
   return rows;
 }
 
+function quietDay(): StoreRows {
+  const rows = history();
+  for (const number of [33, 34, 35]) {
+    rows.credits.push(credit(number));
+    rows.deliveries.push(pullDelivery(number, at(-50)));
+  }
+  return rows;
+}
+
+function quietChanged(change: (rows: StoreRows) => void) {
+  const rows = quietDay();
+  change(rows);
+  return rows;
+}
+
 function headRuns(): StoreRows {
   const completed = (run: string, head: string, created: Time, rest: Partial<RunRow> = {}) =>
     runRow(run, created + 2 * 60_000, {
@@ -487,6 +502,31 @@ export const storageStates: Record<string, () => StoreRows> = {
         })
       );
     }),
+  "quiet day": quietDay,
+  "census merge on a quiet day": () =>
+    quietChanged((rows) => {
+      for (const row of rows.credits) if (row.number === 33) row.merged = at(-20);
+    }),
+  "run on a quiet day": () =>
+    quietChanged((rows) => {
+      rows.runs.push(
+        runRow("834", at(-30), {
+          rank: 3,
+          status: "completed",
+          conclusion: "success",
+          pulls: [34],
+          created: at(-35),
+          started: at(-34),
+          written: at(121),
+        })
+      );
+    }),
+  "checks delivery on a quiet day": () =>
+    quietChanged((rows) => {
+      rows.deliveries.push(
+        checksDelivery(35, at(-30), [["7935", "job 7935", ""]], { written: at(121) })
+      );
+    }),
 };
 
 /**
@@ -538,6 +578,21 @@ export const incrementalCases: Record<string, { state: string; cut: TimeRange; f
   "a new attempt linked by a head recorded before it": {
     first: "head link",
     state: "run linked by its head",
+    cut: next,
+  },
+  "a census merge of a pull request whose receipts are all a day older": {
+    first: "quiet day",
+    state: "census merge on a quiet day",
+    cut: next,
+  },
+  "a new run, written late, linking a pull request whose receipts are all a day older": {
+    first: "quiet day",
+    state: "run on a quiet day",
+    cut: next,
+  },
+  "a checks delivery, written late, on a pull request whose receipts are all a day older": {
+    first: "quiet day",
+    state: "checks delivery on a quiet day",
     cut: next,
   },
 };

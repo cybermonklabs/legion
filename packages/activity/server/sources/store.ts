@@ -42,19 +42,23 @@ export class UnreadSessionsError extends Error {
 }
 
 const storeTextChars = 2_000;
+const storeTextMs = 100;
 
 async function errorText(response: Response) {
   if (!response.body) return "";
   const reader = response.body.getReader();
   const utf8 = new TextDecoder();
   let text = "";
+  const late = Promise.withResolvers<null>();
+  const timer = setTimeout(() => late.resolve(null), storeTextMs);
   try {
     while (text.length < storeTextChars) {
-      const next = await reader.read();
-      if (next.done) break;
+      const next = await Promise.race([reader.read(), late.promise]);
+      if (next === null || next.done) break;
       text += utf8.decode(next.value, { stream: true });
     }
   } finally {
+    clearTimeout(timer);
     await reader.cancel().catch(() => undefined);
   }
   return text.trim().slice(0, storeTextChars);
