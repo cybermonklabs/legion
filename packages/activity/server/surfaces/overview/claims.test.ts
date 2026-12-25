@@ -259,6 +259,21 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
     await recovers(f);
   }));
 
+test("S3+S4 never prepared: each unknown figure's reason names its block's data, the work data or the check-in data", () =>
+  withFixture(async (f) => {
+    const restore = f.flip.overviewMissing();
+    const missing = await read(f);
+    for (const figure of ["counts", "series", "forecast", "workThrough"] as const)
+      expect([figure, missing.claims[figure].detail?.includes("work data")]).toEqual([figure, true]);
+    for (const figure of ["finished", "records", "recordsThrough"] as const)
+      expect([figure, missing.claims[figure].detail?.includes("check-in data")]).toEqual([
+        figure,
+        true,
+      ]);
+    restore();
+    await recovers(f);
+  }));
+
 test("S3+S4 still loading earlier days: every check-in and work figure is partial and keeps its numbers", () =>
   withFixture(async (f) => {
     const restore = f.flip.overviewLoading(Date.parse("2026-12-23T00:00:00.000Z"));

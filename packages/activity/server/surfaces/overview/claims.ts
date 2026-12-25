@@ -148,21 +148,18 @@ const calendarDay = new Intl.DateTimeFormat("en-GB", {
 const time = (at: number) => `${clock.format(at)} UTC`;
 
 /**
- * The source's gap for a figure whose records start at `start`: how old its data is, and from
- * which day its data is complete when that day is after `start`. A figure that reads every earlier
- * record, such as a state at the cut, leaves `start` out.
+ * The gap of `data`, a source in the words of the block that reads it, for a figure whose records
+ * start at `start`: how old its data is, and from which day its data is complete when that day is
+ * after `start`. A figure that reads every earlier record, such as a state at the cut, leaves
+ * `start` out.
  */
-function gap(
-  source: SourceState,
-  words: { behind: string; loading: string; missing: string },
-  start = Number.NEGATIVE_INFINITY
-): string | null {
-  if (source.state === "missing") return `${words.missing}: ${source.reason}.`;
+function gap(source: SourceState, data: string, start = Number.NEGATIVE_INFINITY): string | null {
+  if (source.state === "missing") return `${data} is not ready: ${source.reason}.`;
   const behind =
-    source.state === "behind" ? `${words.behind} ${time(source.observed)}: ${source.reason}.` : null;
+    source.state === "behind" ? `${data} is from ${time(source.observed)}: ${source.reason}.` : null;
   const loading =
     source.completeFrom !== null && source.completeFrom > start
-      ? `${words.loading} ${calendarDay.format(source.completeFrom)}; earlier days are loading.`
+      ? `${data} is complete only from ${calendarDay.format(source.completeFrom)}; earlier days are still loading.`
       : null;
   return [behind, loading].filter((text) => text !== null).join(" ") || null;
 }
@@ -182,20 +179,10 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const { sessions, overview, pulls, hosts, refreshError } = sources;
   const { to, checkpoint, retainedFrom } = context;
   const listsStart = Math.min(context.from, checkpoint ?? context.from);
-  const pageWords = {
-    behind: "This page's data is from",
-    loading: "Data from",
-    missing: "This page has no data yet",
-  };
-  const pullWords = {
-    behind: "Pull request data is from",
-    loading: "Pull request data from",
-    missing: "Pull request data is not ready",
-  };
-  const page = gap(overview, pageWords);
-  const pageLists = gap(overview, pageWords, listsStart);
-  const pullData = gap(pulls, pullWords);
-  const pullLists = gap(pulls, pullWords, listsStart);
+  const workData = gap(overview, "The work data");
+  const checkinData = gap(overview, "The check-in data", listsStart);
+  const pullData = gap(pulls, "The pull request data");
+  const pullLists = gap(pulls, "The pull request data", listsStart);
   const noSessions =
     sessions.state === "current"
       ? null
@@ -257,14 +244,14 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const checkin = "Dispatch check-in";
   const work = "Dispatch issue snapshots";
   const pullRequests = "GitHub pull requests";
-  const pageRecords = figure(checkin, [overview], noIssues ?? missing(overview, page), [
-    pageLists,
+  const pageRecords = figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
+    checkinData,
     early,
   ]);
-  const workFigure = figure(work, [overview], noIssues ?? missing(overview, page), [page]);
+  const workFigure = figure(work, [overview], noIssues ?? missing(overview, workData), [workData]);
   return {
     issues: figure("Dispatch issues", [], null, [
-      page && `${page} The count may include issues created after the cut.`,
+      workData && `${workData} The count may include issues created after the cut.`,
     ]),
     sessions: figure("session periods", [sessions], noSessions, [lagging.join(" ") || null]),
     hosts: figure("transcripts", [sessions], noSessions, [
@@ -280,24 +267,24 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         (overview.state === "missing"
           ? `The comment history is not ready: ${overview.reason}. You can still set a checkpoint.`
           : null),
-      [pageLists, early]
+      [checkinData, early]
     ),
     openPulls: figure(pullRequests, [pulls, overview], noIssues ?? missing(pulls, pullData), [
       pullData,
-      page && `The open prerequisites are not known. ${page}`,
+      workData && `The open prerequisites are not known. ${workData}`,
     ]),
     counts: workFigure,
     series: workFigure,
     forecast: workFigure,
     doneThrough: line(`${pullRequests} and ${checkin}`, [
       [pulls, pullLists],
-      [overview, pageLists],
+      [overview, checkinData],
     ]),
     notMergedThrough: line(`${pullRequests} and ${work}`, [
       [pulls, pullData],
-      [overview, page],
+      [overview, workData],
     ]),
-    recordsThrough: line(checkin, [[overview, pageLists]]),
-    workThrough: line(work, [[overview, page]]),
+    recordsThrough: line(checkin, [[overview, checkinData]]),
+    workThrough: line(work, [[overview, workData]]),
   };
 }
