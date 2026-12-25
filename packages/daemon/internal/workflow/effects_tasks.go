@@ -156,7 +156,6 @@ var legacyBranchInputs = regexp.MustCompile(
 		"(?: GitHub could not (?:join the work of |merge the join branch )[^\\r\\n]*?" +
 		"(?: start your own work after it with `[^`\\r\\n]+ new`\\.|; your first commit on [^\\s]+ is from that join\\.))?")
 
-// A saved brief can name the steps of an earlier plan version. A step word holds no period.
 var savedStepText = regexp.MustCompile("^(?: Step [0-9]+ of [0-9]+: [^\\s.]+\\.)? " + stepsLabel + ": [^.\\r\\n]+\\.")
 
 func refreshInputReading(issue record.Issue, at Standing, saved, name, line, body string, kind copyOfferKind) string {
