@@ -3037,6 +3037,36 @@ func (w identityWant) check(t *testing.T, row string, got identityOut) {
 	}
 }
 
+// TestHeadIdentityOfABaseHeadNamingNoHeadRepositoryIsNeverSame pins the answer for a case the
+// signed tables leave out (review of 274c8866, "Sites"): the payload names no head repository and
+// the stored head name is the row's own key. No source may answer same there, or a payload that
+// names nothing would be credited as the row's own head (A24's letter). An event's answer is
+// unknown, so its write is incomplete and changes nothing of the row; a read of GitHub, whose
+// answer names no head repository only for a deleted fork, answers other and credits nobody. Every
+// source keeps the stored name and id and holds no name or issue.
+//
+// Mutant: that case answers same with the stored name held (M-NoHeadOwnKey).
+func TestHeadIdentityOfABaseHeadNamingNoHeadRepositoryIsNeverSame(t *testing.T) {
+	t.Parallel()
+	const ownID = 1111
+	for _, tc := range []struct {
+		source identitySource
+		name   string
+		want   identityAnswer
+	}{
+		{identityEvent, "an event", identityUnknown},
+		{identityGitHubRead, "a read of GitHub", identityOther},
+		{identityStoredPass, "the stored pass", identityOther},
+	} {
+		in := identityIn{rowKey: identityParent, pullRepo: identityParent, stored: identityStored(identityParent, ownID, identityIssue), source: tc.source}
+		got := headIdentity(in)
+		if got.answer != tc.want || got.heldName != "" || got.keptIssue != "" || got.writeName != identityParent || got.writeID != ownID {
+			t.Errorf("%s naming no head repository at a row storing its own key: %+v; want answer %d, no held name or kept issue, and the stored %s (id %d) kept",
+				tc.name, got, tc.want, identityParent, ownID)
+		}
+	}
+}
+
 // TestHeadIdentityAnswersEveryTableRow holds headIdentity, the one function that decides a head's
 // identity, to each row of the signed tables (planB-tables.md): Table A's rows A1 to A34b for the
 // live writers and its stored-pass rows S1 to S11, one case for each, named by the row. A recheck

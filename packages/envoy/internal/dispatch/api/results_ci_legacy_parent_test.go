@@ -33,12 +33,21 @@ func (r *legacyCheckStatesRig) legacyRecord(t *testing.T, repository, sha, job s
 
 // legacyRouteServer is the results route over rig's store in the older CI mode (StagedCI, the event
 // lane not serving): GitHub lists, for each repository runs names, those check runs at any commit,
-// and no run for any other repository.
-func legacyRouteServer(t *testing.T, rig *checkStatesRig, runs map[string][]map[string]any) http.Handler {
+// and no run for any other repository. absent names the repositories the App is not installed on
+// ("missing", GitHub's 404) or whose installation is suspended ("suspended").
+func legacyRouteServer(t *testing.T, rig *checkStatesRig, runs map[string][]map[string]any, absent map[string]string) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
+		switch absent[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))] {
+		case "missing":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+		case "suspended":
+			fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","suspended_at":"2026-12-01T00:00:00Z","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
+		default:
+			fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
+		}
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
@@ -84,9 +93,16 @@ func legacyRouteServer(t *testing.T, rig *checkStatesRig, runs map[string][]map[
 // repository the App is not installed on (read_via the fork), which names the parent, the pull
 // request's own repository: k3 passes from the view.
 //
+// A parent the App is not installed on, or whose installation is suspended, holds no fact of the
+// head: k3 reads the fork's record in both readers, as at the base, where the head's repository
+// was the fork (review of 274c8866, blocker case 1). A parent whose listing holds runs, none of a
+// job a check asks for, holds a fact: k3 reads the parent's record, never the fork's pass, and the
+// two readers agree (blocker case 2).
+//
 // Mutants: one legacy record read for every check (k5 reads the parent's success); the gate's view
 // matched against the head's commit repository alone (the view of the parent is judged no view, so
-// k3 fails in the gate).
+// k3 fails in the gate); the listing's fact taken after the name filter (case 2 reads the fork's
+// pass); a missing or suspended installation kept as an error (case 1 reads unread).
 func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 	t.Parallel()
 	ciCheck := ciCheckOrdinary + ` ci_check="` + checkStatesJob + `"`
@@ -112,7 +128,7 @@ func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 				runs[matrixParent] = []map[string]any{completedRun(901, checkStatesJob, "success")}
 			}
 			rig.legacyRecord(t, matrixFork, eachHeadH1, checkStatesJob, 902, "failure")
-			route := legacyRouteServer(t, rig.checkStatesRig, runs)
+			route := legacyRouteServer(t, rig.checkStatesRig, runs, nil)
 			rig.owe(t, rig.issue)
 			settleOwed(t, rig.checkStatesRig)
 			want := map[string]stateAt{"k3": failure, "k5": failure}
@@ -135,6 +151,62 @@ func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 			}
 		})
 	}
+	for _, absence := range []string{"missing", "suspended"} {
+		t.Run("the parent's installation is "+absence, func(t *testing.T) {
+			t.Parallel()
+			rig := newLegacyCheckStatesRig(t, verification, false)
+			rig.exec(t, `update projects set default_repo = $1 where key = $2`, matrixFork, ciJobProject)
+			writeHead(t, rig.database, matrixParent, 70, eachHeadH1, "open", rig.issue)
+			rig.exec(t, `update pull_request_heads set head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, matrixFork, matrixParent)
+			rig.legacyRecord(t, matrixFork, eachHeadH1, checkStatesJob, 902, "failure")
+			route := legacyRouteServer(t, rig.checkStatesRig, map[string][]map[string]any{matrixFork: {completedRun(902, checkStatesJob, "failure")}},
+				map[string]string{matrixParent: absence})
+			rig.owe(t, rig.issue)
+			settleOwed(t, rig.checkStatesRig)
+			for _, check := range []string{"k3", "k5"} {
+				wantPublished(t, check+" in the settler", rig.checkStatesRig, check, matrixParent, eachHeadH1, failure)
+				subject, held := routeSubjects(t, route, rig.issue, check, matrixFork)[matrixParent+"@"+eachHeadH1]
+				switch {
+				case !held:
+					t.Errorf("the results route names no subject of %s at %s@%.7s", check, matrixParent, eachHeadH1)
+				case !subject.same(failure):
+					t.Errorf("the results route answers %s at %s@%.7s %s, want %s, the fork's run (the parent's installation is %s)", check, matrixParent, eachHeadH1, subject, failure, absence)
+				}
+			}
+		})
+	}
+	t.Run("the parent's listing holds runs of another job only", func(t *testing.T) {
+		t.Parallel()
+		rig := newLegacyCheckStatesRig(t, verification, false)
+		rig.exec(t, `update projects set default_repo = $1 where key = $2`, matrixFork, ciJobProject)
+		writeHead(t, rig.database, matrixParent, 70, eachHeadH1, "open", rig.issue)
+		rig.exec(t, `update pull_request_heads set head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, matrixFork, matrixParent)
+		rig.legacyRecord(t, matrixParent, eachHeadH1, "lint", 903, "success")
+		rig.legacyRecord(t, matrixFork, eachHeadH1, checkStatesJob, 902, "success")
+		route := legacyRouteServer(t, rig.checkStatesRig, map[string][]map[string]any{
+			matrixParent: {completedRun(903, "lint", "success")},
+			matrixFork:   {completedRun(902, checkStatesJob, "success")},
+		}, nil)
+		rig.owe(t, rig.issue)
+		settleOwed(t, rig.checkStatesRig)
+		row, published := publishedRow(t, rig.database, rig.issue, matrixParent, eachHeadH1, "k3")
+		if !published {
+			t.Fatalf("the settler publishes no state of k3 at %s@%.7s", matrixParent, eachHeadH1)
+		}
+		settled := stateAt{row.state, row.reason, row.ciCase, row.roles}
+		if settled.same(success) {
+			t.Errorf("the settler publishes k3 %s, the fork's pass, where the parent's listing holds a run of the head", settled)
+		}
+		subject, held := routeSubjects(t, route, rig.issue, "k3", matrixFork)[matrixParent+"@"+eachHeadH1]
+		switch {
+		case !held:
+			t.Errorf("the results route names no subject of k3 at %s@%.7s", matrixParent, eachHeadH1)
+		case subject.same(success):
+			t.Errorf("the results route answers k3 %s, the fork's pass, where the parent's listing holds a run of the head (lint)", subject)
+		case !subject.same(settled):
+			t.Errorf("the results route answers k3 %s and the settler %s; the two readers read one record", subject, settled)
+		}
+	})
 	t.Run("the gate reads the parent's view at a parent row read through the fork", func(t *testing.T) {
 		t.Parallel()
 		rig := newLegacyCheckStatesRig(t, verification, false)
