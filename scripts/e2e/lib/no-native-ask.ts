@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { waitFor } from "./live-conversation-runtime";
 import { claudeCases } from "./no-native-ask-claude";
@@ -10,13 +11,23 @@ requireCase(
   work && pid && /^(pi|claude|codex)?$/u.test(runtime ?? ""),
   "Start this driver with no-native-ask.sh"
 );
-const manifest = Bun.file(join(work, "stack/services.json"));
+const manifest = join(work, "stack/services.json");
 const stack = await waitFor(
   "the local Dispatch stack",
   async () => {
-    if (await manifest.exists()) return (await manifest.json()) as Stack;
-    process.kill(Number(pid), 0);
-    return undefined;
+    const contents = await readFile(manifest, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (contents === undefined) {
+      process.kill(Number(pid), 0);
+      return undefined;
+    }
+    try {
+      return JSON.parse(contents) as Stack;
+    } catch (error) {
+      throw new Error(`Cannot parse ${manifest}`, { cause: error });
+    }
   },
   120_000
 );

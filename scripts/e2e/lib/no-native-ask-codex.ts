@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs";
-import { cp } from "node:fs/promises";
-import { join } from "node:path";
+import { cp, readFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import {
   type NativeCodex,
   type NativeCodexThread,
@@ -24,7 +24,13 @@ const planTool = "request_user_input";
 const asyncTool = "request_user_input_async";
 const denial = "Dispatch is on in this session, so Codex's request_user_input is off";
 
-type Read = { offered: string[]; result: string; dispatchResult: string };
+type Read = {
+  offered: string[];
+  envoyTools: string[];
+  skills: boolean;
+  result: string;
+  dispatchResult: string;
+};
 type Turn = { prompt: string; marker: string; nativeId: string; shellId: string; reads: Read[] };
 type Variant = {
   name: string;
@@ -67,6 +73,13 @@ function fixture(rig: Rig, turns: Map<string, Turn>, tool: string, log: string) 
     const body = fields(await request.json());
     const input = blocks(body.input);
     const tools = blocks(body.tools);
+    const envoyTools = tools.flatMap((entry) => {
+      const name = text(entry.name);
+      if (name === "mcp__envoy") return blocks(entry.tools).map((tool) => text(tool.name));
+      return name.startsWith("mcp__envoy__") ? [name.slice("mcp__envoy__".length)] : [];
+    });
+    const modelContext = render([body.instructions, ...input]);
+    const skills = /\/skills\/(?:using-dispatch|dispatch-first)\/SKILL\.md/u.test(modelContext);
     const title = fields(fields(body.text).format).type === "json_schema";
     const lastUser = render(input.findLast((item) => item.role === "user")?.content);
     const turn = title
@@ -103,6 +116,8 @@ function fixture(rig: Rig, turns: Map<string, Turn>, tool: string, log: string) 
         );
       const read = {
         offered: tools.map((entry) => text(entry.name)),
+        envoyTools,
+        skills,
         result: result(turn.nativeId),
         dispatchResult: result(turn.shellId),
       };
@@ -175,13 +190,13 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
   ) {
     const prompt = `Native ask rehearsal ${variant.name} ${phase} ${crypto.randomUUID()}`;
     const marker = `Dispatch question for ${prompt}`;
-    const turn = {
+    const turn: Turn = {
       prompt,
       marker,
       nativeId: `${nativeCall}_${turns.size}`,
       shellId: `${dispatchCall}_${turns.size}`,
       reads: [],
-    } satisfies Turn;
+    };
     turns.set(prompt, turn);
     const turnId = await host.startTurn(target, prompt, {
       collaborationMode: {
@@ -191,9 +206,42 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
     });
     requireCase(turnId, "Codex did not return a turn ID");
     let syncQuestion = false;
+    let observedUntrusted = false;
     const records = await waitFor(
       `${variant.name} ${phase} turn completion`,
       async () => {
+        const first = turn.reads[0];
+        if (phase === "untrusted" && first && !observedUntrusted) {
+          observedUntrusted = true;
+          const dispatchMcp = first.envoyTools.includes("dispatch");
+          const envoyMcp = first.envoyTools.some((name) => name.startsWith("envoy_"));
+          const present = (seen: boolean) => (seen ? "present" : "absent");
+          let hooksRan = false;
+          const records = new Bun.Glob(
+            `plugins/data/${basename(host.pluginData)}/codex-sessions/**/*.json`
+          );
+          for await (const file of records.scan({
+            cwd: resolve(host.pluginData, "../../.."),
+            absolute: true,
+          })) {
+            const record = fields(JSON.parse(await readFile(file, "utf8")));
+            if (record.session_id === target.id) hooksRan = true;
+          }
+          console.log(
+            `codex-untrusted job=${process.env.PROOF_JOB_NAME ?? "local"} plugin-tools=${present(dispatchMcp && envoyMcp)} dispatch-mcp=${present(dispatchMcp)} envoy-mcp=${present(envoyMcp)} skills=${present(first.skills)} hooks-ran=${hooksRan ? "yes" : "no"}`
+          );
+          await Bun.write(
+            join(rig.work, "codex-hook-trust/untrusted-observation.json"),
+            JSON.stringify({
+              thread: target.id,
+              dispatchMcp,
+              envoyMcp,
+              skills: first.skills,
+              hooksRan,
+            })
+          );
+          requireCase(!hooksRan, "Untrusted Codex wrote a plugin SessionStart record");
+        }
         const packets = (await host.packets.read()).filter((row) => {
           const params = fields(row.params);
           return (
@@ -231,7 +279,7 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
       );
     });
     const tool = variant.async ? asyncTool : planTool;
-    const reads: Read[] = turn.reads;
+    const reads = turn.reads;
     requireCase(
       reads[0]?.offered.includes(tool),
       `Codex did not offer ${tool}: ${JSON.stringify(reads[0]?.offered)}`
@@ -324,6 +372,7 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
   }
 
   const variants: Variant[] = [
+    { name: "hook-trust", server: "shared", dispatch: true, trustTransition: true },
     { name: "plan-control", server: "shared", dispatch: true, control: true },
     { name: "async-control", server: "shared", dispatch: true, control: true, async: true },
     { name: "shared-off", server: "shared", dispatch: false, resume: true },
@@ -332,7 +381,6 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
     { name: "shared", server: "shared", dispatch: true, resume: true },
     { name: "standalone", server: "stdio", dispatch: true },
     { name: "async", server: "shared", dispatch: true, async: true },
-    { name: "hook-trust", server: "shared", dispatch: true, trustTransition: true },
   ];
   return variants.map((variant) => ({ name: `codex-${variant.name}`, run: () => run(variant) }));
 }
