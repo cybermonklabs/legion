@@ -1595,3 +1595,68 @@ func TestASecondaryLimitHoldsEveryReadersQueries(t *testing.T) {
 		})
 	}
 }
+
+// A read budget (githubreads.WithBudget) counts every request the client sends under it: a cold
+// client's installation lookup and token mint, and each hop of a read GitHub redirects, as it
+// redirects a renamed repository's path to the repository by its id. With a budget of 4 the lookup,
+// the mint and both hops of the redirected read are sent, and the next read is refused before it is
+// sent. With a budget of 1 the read's first hop is sent and its redirect hop is refused: GitHub gets
+// the old path and not the path it redirected to.
+func TestABudgetSpendsTheTokenAndEachRedirectHop(t *testing.T) {
+	t.Parallel()
+	fake := startLimitGitHub(t)
+	client := fake.newClient(t)
+	budgeted := githubreads.WithBudget(t.Context(), 4)
+	token, err := client.RepositoryToken(budgeted, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status, _, err := client.Read(budgeted, token, renamedRepository+"issues/1"); err != nil || status != http.StatusOK {
+		t.Fatalf("the redirected read of issues/1 under the budget's last two requests: %d, %v; want GitHub's 200 after the redirect", status, err)
+	}
+	if lookups, mints, hops := fake.count("GET /repos/acme/web/installation"), fake.count("POST /app/installations/7/access_tokens"), fake.count("GET /repositories/9/issues/1"); lookups != 1 || mints != 1 || hops != 1 {
+		t.Fatalf("control: GitHub got %d installation lookups, %d token mints and %d redirected hops, want one of each", lookups, mints, hops)
+	}
+	if _, _, _, err := client.Read(budgeted, token, "/repos/acme/web/issues/2"); !errors.Is(err, githubreads.ErrBudgetSpent) || fake.count("/issues/2") != 0 {
+		t.Fatalf("the read after the budget's 4 requests: %v, sent %d times; want githubreads.ErrBudgetSpent and nothing sent: the lookup, the mint and both hops spent the budget",
+			err, fake.count("/issues/2"))
+	}
+
+	short := githubreads.WithBudget(t.Context(), 1)
+	if _, _, _, err := client.Read(short, token, renamedRepository+"issues/3"); !errors.Is(err, githubreads.ErrBudgetSpent) {
+		t.Fatalf("the redirected read of issues/3 under a budget of 1: %v, want githubreads.ErrBudgetSpent for its redirect hop", err)
+	}
+	if first, redirected := fake.count("GET "+renamedRepository+"issues/3"), fake.count("GET /repositories/9/issues/3"); first != 1 || redirected != 0 {
+		t.Fatalf("GitHub got the first hop of issues/3 %d times and the redirected hop %d times, want 1 and 0: the redirect hop spends the budget too", first, redirected)
+	}
+}
+
+// A request the read budget refuses (githubreads.ErrBudgetSpent) is no failed GitHub read: GitHub
+// was not asked, so the read attempt the context carries (githubreads.Begin) records no failure,
+// and a pass its budget ends does not fail the read it belongs to. The control: a read GitHub
+// answers with 500 under another attempt records that attempt's failure.
+func TestABudgetRefusalIsNoFailedRead(t *testing.T) {
+	t.Parallel()
+	fake := startLimitGitHub(t)
+	client := fake.newClient(t)
+	token, err := client.RepositoryToken(t.Context(), "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, attempt := githubreads.Begin(t.Context(), githubreads.DeliveryReconcile)
+	if _, _, _, err := client.Read(githubreads.WithBudget(ctx, 0), token, "/repos/acme/web/issues/1"); !errors.Is(err, githubreads.ErrBudgetSpent) || fake.count("/issues/1") != 0 {
+		t.Fatalf("a read under a spent budget: %v, sent %d times; want githubreads.ErrBudgetSpent and nothing sent", err, fake.count("/issues/1"))
+	}
+	if _, failed, cause := attempt.Outcome(); failed {
+		t.Fatalf("the read attempt recorded the failure %q for a request its budget refused, want none: GitHub was not asked", cause)
+	}
+
+	fake.limitWith("/repos/acme/web/issues/2", func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) })
+	failing, control := githubreads.Begin(t.Context(), githubreads.DeliveryReconcile)
+	if _, status, _, err := client.Read(failing, token, "/repos/acme/web/issues/2"); err != nil || status != http.StatusInternalServerError {
+		t.Fatalf("control: the read GitHub answers with 500: %d, %v", status, err)
+	}
+	if _, failed, _ := control.Outcome(); !failed {
+		t.Fatal("control: the read attempt recorded no failure for GitHub's 500, want one: the attempt records a failed read")
+	}
+}

@@ -1,6 +1,6 @@
-// Reconcile refreshes stored delivery facts and lists the pull-request checks workflow's runs, which
-// the listener also relays. The webhook redelivery sweep recovers missed merge and deploy-run
-// deliveries.
+// Reconcile refreshes stored delivery facts, lists the pull-request checks workflow's runs, which
+// the listener also relays, and reads the runs a recorded catch-up owes (DeliveryCheckCatchup). The
+// webhook redelivery sweep recovers missed merge and deploy-run deliveries.
 package delivery
 
 import (
@@ -63,6 +63,7 @@ type Reconcile struct {
 	buildCommit        string
 	log                *slog.Logger
 	relayedCompletions *metrics.Counter
+	checkCatchup       *CheckCatchupMetrics
 }
 
 type reconcileClock interface {
@@ -291,6 +292,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
+	r.catchUpChecks(ctx, owner, repo, settings, now)
 	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
 	r.backfillChecksRuns(ctx, owner, repo, settings, now)
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))

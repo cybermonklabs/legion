@@ -7,10 +7,12 @@ import (
 )
 
 // ErrBudgetSpent is the error of a request the budget its context carries refused (Spend): the
-// request is not sent.
+// request is not sent, and the GitHub client answers this error itself and notes no failed read
+// for it (NoteFailure), since GitHub was not asked.
 var ErrBudgetSpent = errors.New("githubreads: the GitHub request budget of this pass is spent")
 
 type budget struct {
+	size int64
 	left atomic.Int64
 }
 
@@ -20,7 +22,7 @@ type budgetKey struct{}
 // each request it sends under it (Spend), a token mint and an installation lookup included, and
 // refuses each request after the n-th. A budget replaces any budget ctx carried.
 func WithBudget(ctx context.Context, n int) context.Context {
-	b := &budget{}
+	b := &budget{size: int64(n)}
 	b.left.Store(int64(n))
 	return context.WithValue(ctx, budgetKey{}, b)
 }
@@ -37,4 +39,14 @@ func Spend(ctx context.Context) error {
 		return ErrBudgetSpent
 	}
 	return nil
+}
+
+// Spent answers how many requests the budget ctx carries has let through (Spend), at most its
+// size, or 0 where ctx carries none. It is safe for concurrent use.
+func Spent(ctx context.Context) int {
+	b, ok := ctx.Value(budgetKey{}).(*budget)
+	if !ok {
+		return 0
+	}
+	return int(b.size - max(b.left.Load(), 0))
 }

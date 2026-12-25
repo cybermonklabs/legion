@@ -1,5 +1,15 @@
 {
   "properties": {
+    "check_catchup": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DeliveryCheckCatchup"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "deploy_repo": {
       "type": "string"
     },
@@ -106,7 +116,8 @@
     "last_reconcile_at",
     "last_error",
     "updated_by",
-    "updated_at"
+    "updated_at",
+    "check_catchup"
   ],
   "type": "object"
 }

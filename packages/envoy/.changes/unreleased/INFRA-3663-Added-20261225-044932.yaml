@@ -1,0 +1,56 @@
+kind: Added
+body: |-
+  A recorded catch-up of the pull-request checks workflow's runs. An operator requests one with
+  `insert into delivery_check_catchups (repo) values ('<deploy repo>')`, which binds it to the
+  delivery settings then saved; a later save retires it, also during a pass, since each catch-up
+  write first locks and compares the settings row. Once the release before's Dispatch writers have
+  drained, the operator requests the reread, `insert into delivery_check_catchups (repo,
+  reread_proved) values ('<deploy repo>', true)`, which skips no run on a proof Dispatch already
+  stores. The reconcile passes enumerate, over the five-minute listing's own window when the first
+  pass reads the request (its recorded progress less an hour, to the request), the stored runs of
+  the PR-checks workflow's path created in it (a run stored with no path only where the listing
+  names it) and the runs a complete listing of the workflow names, except, without
+  `reread_proved`, a run the five-minute listing would skip (attempt completed, with a final jobs
+  proof of that attempt or the jobs-unfetchable mark of that attempt) that Dispatch holds as a
+  completed PR-checks run of that attempt. The listing goes in parts of at most 500 runs and
+  records its progress in the request row after each part (`listing_since`, `listed_through`,
+  `listing_pages`), so a pass the budget ends keeps it and the next pass lists on. Each pass then
+  reads the open gaps least recently tried first, and commits each gap's try (`tries`,
+  `last_tried_at`) before its read: the run by its id, and a completed attempt's numbered jobs
+  listing in full. A gap closes only on that pass's own proved write of the jobs, or on a completed
+  attempt whose listing proves it empty (one page with no job, a `total_count` of exactly 0 and no
+  next page); no proof Dispatch already stores closes one. A gap GitHub cannot answer is
+  unavailable, never closed, with a reason and the attempt that failed (`failed_attempt`):
+  `run_not_found` (the run's read answers 404 or 410), `jobs_not_found` (the numbered jobs listing
+  of the attempt the run's read names answers 404 at the gap's fifth try or later) or
+  `jobs_empty_unproved` (that listing lists no job and proves no empty attempt at the gap's fifth
+  try or later); a jobs reason is recorded only where the stored run, locked first, holds no later
+  attempt, else the gap stays open. Each is logged once at ERROR, naming `failed_attempt`, and
+  counted once on `envoy_dispatch_delivery_check_catchup_unavailable_total{reason}`. The GitHub
+  client's whole Actions listings (`ListWorkflowRunAttemptJobs`,
+  `ListWorkflowRunJobsOfEveryAttempt`, `ListWorkflowRunArtifacts`, `ListWorkflowRunsAtHead`) now
+  fail with `githubapp.ErrEmptyPageLinksNext` where their first page lists no item and carries a
+  `Link` header, and the numbered jobs read refuses a negative `total_count`. Each pass runs under one
+  budget of 100 GitHub requests (`CheckCatchupRequestsPerPass`, `githubreads.WithBudget`), token mints,
+  installation lookups, retries and redirect hops included, so at most 1,200 an hour, 1,300 with a
+  restart's extra pass; a request the budget refuses ends the pass's reads, and the GitHub client no
+  longer notes a request a budget refuses as a failed GitHub read (the CI loss recovery's budget
+  too), so a capped pass leaves `GET /healthz`'s delivery reconcile read as it was. The run write
+  locks the stored row first and writes nothing where that row or GitHub names another workflow
+  path, the deploy workflow's among them. Before a write, a row an earlier setting stored as a
+  deploy run of the PR-checks path becomes a PR-checks run (its kind alone changes). The run's facts
+  are then written only where Dispatch holds no later attempt or later completion of the same
+  attempt, and a gap takes its jobs' proof and closes only where the row is then a PR-checks run of
+  the attempt read, completed. `GET /api/v1|v2/settings/delivery` answers the newest request in
+  scope as `check_catchup` (`requested_at`, `workflow_path`, `reread_proved`, `enumerated_at`,
+  `gaps`, `open`, `closed`, `unavailable`), and each pass with an unfinished request logs `dispatch
+  delivery: check catch-up` with `listed_through`, the counts, the `requests` the budget let through
+  and `capped`. A request whose listing has not advanced for five passes in a row logs `dispatch
+  delivery: check catch-up: enumeration stalled` at ERROR each pass and counts
+  `envoy_dispatch_delivery_check_catchup_stalled_total{stage="enumeration"}`;
+  `envoy_dispatch_delivery_check_catchup_oldest_open_gap_seconds` reads the age of the oldest open
+  gap, with `dispatch delivery: check catch-up: open gap older than 24h` at ERROR each pass while it
+  is past a day.
+time: 2026-12-25T04:49:32Z
+custom:
+    Issue: INFRA-3663

@@ -41,7 +41,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	relayedCompletions := delivery.NewRelayedCompletionsCounter(state.met)
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
 		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).
-		WithRelayedCompletions(relayedCompletions)
+		WithRelayedCompletions(relayedCompletions).WithCheckCatchupMetrics(delivery.NewCheckCatchupMetrics(state.met))
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
 	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline

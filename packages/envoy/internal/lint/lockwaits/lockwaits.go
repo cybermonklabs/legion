@@ -313,6 +313,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockSuite": {{"from ci_check_suites where check_suite_id = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/cievents/workflow_runs.go": {
 		"lockAttempt": {{"from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/check_catchup.go": {
+		"fencedCheckWrite":   {{"select pr_checks_workflow_path, updated_at from delivery_settings where singleton for share", rowLockReadsItsAnswer}},
+		"lockStoredCheckRun": {{"from delivery_runs where repo = $1 and run_id = $2 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
@@ -328,7 +331,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/store.go": {
-		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id, kind, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
+		"upsertRunJobs": {{"with locked as materialized ( select repo, run_id, kind, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/window_checks.go": {
 		"recordLegacyWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_event_checks.go": {
