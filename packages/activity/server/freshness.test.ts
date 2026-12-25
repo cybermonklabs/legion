@@ -1,8 +1,38 @@
 import { expect, test } from "bun:test";
-import type { Selection } from "../shared/contract";
-import { ageLimitSeconds, defaultRefreshSeconds } from "./freshness";
+import { receiptSchema, type Selection } from "../shared/contract";
+import {
+  ageLimitSeconds,
+  defaultRefreshSeconds,
+  maxRefreshSeconds,
+  refreshSeconds,
+} from "./freshness";
+import { start } from "./index";
 import { openModel } from "./model";
 import { withSelection } from "./selection";
+
+test("the wait between refreshes fits a timer, and a longer one is refused", () => {
+  // Bun and Node run a longer timer delay at once.
+  expect(maxRefreshSeconds * 1_000).toBeLessThanOrEqual(2 ** 31 - 1);
+  expect((maxRefreshSeconds + 1) * 1_000).toBeGreaterThan(2 ** 31 - 1);
+  expect(refreshSeconds({ ACTIVITY_REFRESH_SECONDS: String(maxRefreshSeconds) })).toBe(
+    maxRefreshSeconds
+  );
+  expect(refreshSeconds({})).toBe(defaultRefreshSeconds);
+  for (const value of [String(maxRefreshSeconds + 1), "0", "1.5", "soon"])
+    expect(() => refreshSeconds({ ACTIVITY_REFRESH_SECONDS: value })).toThrow();
+  // The receipt's limit at the longest wait is still a valid receipt field.
+  const limit = ageLimitSeconds(
+    { observedAt: 0, publishedAt: 1_000 },
+    { ACTIVITY_REFRESH_SECONDS: String(maxRefreshSeconds) }
+  );
+  expect(receiptSchema.shape.ageLimitSeconds.safeParse(limit).success).toBe(true);
+});
+
+test("the service refuses to start with a wait longer than a timer holds", async () => {
+  await expect(
+    start({ ACTIVITY_DB_PATH: "/nonexistent/model.sqlite", ACTIVITY_REFRESH_SECONDS: "2147484" })
+  ).rejects.toThrow("ACTIVITY_REFRESH_SECONDS");
+});
 
 test("the data may get as old as the wait between refreshes plus the last refresh's time", () => {
   const generation = { observedAt: 1_000, publishedAt: 91_500 };

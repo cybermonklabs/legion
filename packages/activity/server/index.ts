@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
 import { firstGenerationGate, firstGenerationWatch } from "./first-generation";
-import { defaultRefreshSeconds } from "./freshness";
+import { refreshSecondsSetting } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
@@ -28,7 +28,7 @@ const config = z.object({
   ACTIVITY_REVISION: z.string().min(1).optional(),
   ACTIVITY_DISPATCH_URL: z.url({ protocol: /^https?$/ }).optional(),
   ACTIVITY_REFRESH_HOURS: positiveInteger.default(192),
-  ACTIVITY_REFRESH_SECONDS: positiveInteger.default(defaultRefreshSeconds),
+  ACTIVITY_REFRESH_SECONDS: refreshSecondsSetting,
   ACTIVITY_REFRESH_TO: z.iso.datetime().optional(),
   ACTIVITY_READ_WORKERS: positiveInteger.default(2),
 });
