@@ -133,7 +133,7 @@ const (
 )
 
 func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, err error) {
-	if underWholeVersionBound(ctx) {
+	if true {
 		return func() error { return nil }, nil
 	}
 	keep := func(setting string) string {
