@@ -5,6 +5,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { codexInboxDirectory, inboxDeliveries } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner, registerServer } from "../src/codex/codex-owner"
+import { dispatchCommandEnv, runDispatchCommand } from "../src/codex/codex-server"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { readSharedCodexState } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
@@ -16,6 +17,92 @@ import { recordedTakes } from "./recorded-takes"
 import { PROCESS_WAIT_MS } from "./reopen-server"
 
 const { makeDirectory, startSharedAppServer } = sharedCodexFixture()
+const POD_SESSION = "019c0000-1234-7000-8000-000000000001"
+
+test("a Pod's Cipher token admits its NATS connection and Envoy registration, and delivery uses the Codex thread", async () => {
+  const run = await startSharedAppServer(1, { podSession: POD_SESSION })
+  const endpoint = new URL("/v1/oauth/token", run.env.ENVOY_URL)
+  const form = new URLSearchParams({ subject_token: run.machineToken, session: A })
+  const wrongSession = await fetch(endpoint, { method: "POST", body: form })
+  expect(wrongSession.status).toBe(400)
+  const refusal = await wrongSession.text()
+  expect(refusal).toContain("pod_session_not_registered")
+  console.log(`Cipher control: ${wrongSession.status} pod_session_not_registered`)
+  form.set("session", POD_SESSION)
+  const rightSession = await fetch(endpoint, { method: "POST", body: form })
+  expect(rightSession.status).toBe(200)
+  expect(await rightSession.json()).toMatchObject({ access_token: run.accessToken })
+  run.refusedSessions.length = 0
+
+  await run.record(A, "alpha")
+  await until(
+    run,
+    () => run.live(POD_SESSION) || run.refusedSessions.length > 0,
+    "the pod's registration or a refused exchange",
+  )
+  expect(run.refusedSessions).toEqual([])
+  expect([...new Set(run.registrations.map(({ session }) => session))]).toEqual([POD_SESSION])
+  expect(
+    run.hub.connects.some(
+      (frame) =>
+        frame["auth_token"] === run.accessToken &&
+        typeof frame["sig"] === "string" &&
+        frame["sig"] !== "",
+    ),
+  ).toBe(true)
+
+  await run.record(B, "beta")
+  run.send(POD_SESSION, 1, "for alpha", "_INBOX.pod_alpha")
+  await until(
+    run,
+    () => run.queued().some((args) => args[2] === A),
+    "the pod message queued to thread A",
+  )
+  expect(run.queued().map((args) => args[2])).toEqual([A])
+  await run.end(A)
+  await until(
+    run,
+    () => run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
+    "thread B takes over the pod registration",
+  )
+  expect(run.deregistrations.some(({ session }) => session === POD_SESSION)).toBe(true)
+  run.send(POD_SESSION, 2, "for beta", "_INBOX.pod_beta")
+  await until(
+    run,
+    () => run.queued().some((args) => args[2] === B),
+    "the pod message queued to thread B",
+  )
+  expect(run.queued().map((args) => args[2]).sort()).toEqual([A, B])
+})
+
+test("the Codex dispatch command signs in as the recorded pod session, not the calling thread", async () => {
+  const run = await startSharedAppServer(0, { podSession: POD_SESSION })
+  const env = dispatchCommandEnv(run.env, { home: run.root, configFilePath: null, sessionId: A })
+  const entry = resolve(import.meta.dir, "../../envoy-client/bin/dispatch.ts")
+  const result = await runDispatchCommand(entry, ["api", "--path", "/api/v1/whoami"], "", {
+    cwd: run.root,
+    env,
+  })
+  expect(run.refusedSessions).toEqual([])
+  expect(result.code).toBe(0)
+  expect(JSON.parse(result.output)).toMatchObject({ session: POD_SESSION })
+})
+
+test("the Codex hooks read answers and authored asks as the recorded pod session", async () => {
+  const run = await startSharedAppServer(0, { podSession: POD_SESSION })
+  const input = JSON.stringify({ session_id: A, cwd: run.root, hook_event_name: "SessionStart" })
+  const env = dispatchCommandEnv(run.env, { home: run.root, configFilePath: null, sessionId: A })
+  const entry = resolve(import.meta.dir, "../hooks/session-hook.ts")
+  for (const mode of ["answers", "stop-open-asks"]) {
+    const result = await runDispatchCommand(entry, [mode, "--host", "codex"], input, {
+      cwd: run.root,
+      env,
+    })
+    expect(result.code).toBe(0)
+  }
+  expect(run.refusedSessions).toEqual([])
+  expect(run.lookups).toEqual([`/api/v1/agents/${POD_SESSION}/answers`, "/api/v1/asks/open"])
+})
 
 function isSeparateStandby(pid: number): boolean {
   try {

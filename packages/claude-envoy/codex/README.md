@@ -1,14 +1,13 @@
 # Envoy for the Codex CLI
 
 `@sjawhar/codex-envoy` is Legion's Envoy and Dispatch plugin for the Codex CLI.
-A Codex session that loads it registers with Envoy under its own session id and shows on Dispatch's
-Agents page with a live view of its conversation.
+A Codex session that loads it shows on Dispatch's Agents page with a live view of its conversation.
 Messages sent to it from the Agents page (Aside, BTW and Steer) and messages on Dispatch issues
 routed to it arrive in its conversation, and its `dispatch` tool runs the `dispatch` command as
 the session.
 It ships the Dispatch skills.
 
-The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
+The tool runs only the explicitly allowed Dispatch subcommands and requires Codex to name the calling thread in `_meta.threadId`.
 Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
 Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
 Its target and credential come from the server's own configuration, never a checkout's `.envoy/envoy.json`, `.env` or `bunfig.toml`.
@@ -21,11 +20,12 @@ Ordinary commands can still start these fixed helpers, with no argv, working dir
 - A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
   A checkout's `!` token is refused.
 
-Trust the plugin's hooks when Codex asks. Envoy registers each thread after its first prompt,
-including plain `codex` and `codex agents` threads on the shared app server. Each shared thread
-gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
-id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
-register.
+Trust the plugin's hooks when Codex asks.
+Outside a registered pod, Envoy and Dispatch use the thread's own id after its first prompt.
+Each shared thread gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same id when resumed.
+Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also register.
+In a registered pod, Envoy, the NATS message hub and Dispatch sign in through Cipher under the pod's `AGENT_SESSION_OMP_ID`.
+One loaded thread at a time serves that registration; its own Codex id still selects its transcript, inbox and delivery into Codex.
 Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
 the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
 tools, but Codex runs none of its hooks again, so restart that session.

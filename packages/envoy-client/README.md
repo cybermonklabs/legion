@@ -2382,11 +2382,11 @@ Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
-which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp` or
-`claude`) and the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
-QA override `ENVOY_SESSION_ID` wins as it does on the
-session's claim; `DISPATCH_SESSION_ID` elsewhere); with either missing the command exits 2
-naming it, unless it also runs with no host (above), and an empty variable counts as unset.
+which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp`,
+`claude` or `codex`) and the session id. For Claude Code, `ENVOY_SESSION_ID` takes precedence over
+`CLAUDE_CODE_SESSION_ID`. Codex uses the pod's registered `AGENT_SESSION_OMP_ID` when present,
+otherwise `CODEX_THREAD_ID`; Oh My Pi uses `DISPATCH_SESSION_ID`. With the host or session missing,
+the command exits 2 unless it also runs with no host (above). An empty variable counts as unset.
 `DISPATCH_SESSION_TITLE`, or the session
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
 envoy.json its session's plugin chose (above): with Dispatch off it prints `dispatch: <notice>` for

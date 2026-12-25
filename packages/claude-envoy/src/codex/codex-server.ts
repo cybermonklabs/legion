@@ -17,6 +17,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import {
   sessionDirectory as dispatchSessionDirectory,
+  registeredCodexSession,
   SESSION_VARIABLES,
 } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
@@ -168,9 +169,11 @@ export function codexSessionDispatch(
   cwd: string,
 ): (ms: number) => Promise<DispatchClient | undefined> {
   return async (ms) => {
-    const active = activeDispatchSettings(
-      (await sessionDispatchSettings(configFile, process.env, { cwd })).dispatch,
-    )
+    const { dispatch } = await sessionDispatchSettings(configFile, process.env, {
+      cwd,
+      session: registeredCodexSession(process.env),
+    })
+    const active = activeDispatchSettings(dispatch)
     return active === null ? undefined : codexDispatchClient(active, ms)
   }
 }
@@ -986,6 +989,7 @@ async function runSharedCodexOwner(
     warn(`the start of codex process ${codexPid} cannot be read; its threads cannot register`)
     return
   }
+  const podSession = registeredCodexSession(process.env)
   const threads = new Map<string, { generation: string; runtime: CodexThreadRuntime }>()
   const closeTools = await serveSharedCodexTools(
     serversDirectory,
@@ -1125,7 +1129,11 @@ async function runSharedCodexOwner(
           if (state.live.get(thread)?.generation !== slot.generation) slot.runtime.stop()
         }
         backoff.forgetChanged(state.live)
+        const registeredThread =
+          podSession === undefined ? undefined : state.liveRegistrations[0]?.record.session_id
         for (const [thread, record] of state.live) {
+          if (podSession !== undefined && threads.size !== 0) break
+          if (registeredThread !== undefined && thread !== registeredThread) continue
           if (threads.has(thread)) continue
           if (!backoff.mayStart(thread)) continue
           const startedAt = performance.now()
@@ -1222,9 +1230,10 @@ export async function cleanEndedSharedRegistrations(
       if (!backoff.mayStart(file)) return
       const startedAt = performance.now()
       try {
+        const sessionID = registeredCodexSession(process.env) ?? record.session_id
         const { envoy } = await sessionSettings(configFile, process.env, {
           cwd: record.cwd,
-          session: () => record.session_id,
+          session: sessionID,
         })
         if (!envoy.enabled) return
         const client = createEnvoyClient({
@@ -1233,7 +1242,7 @@ export async function cleanEndedSharedRegistrations(
           fetch,
         })
         await client.unregisterSession({
-          sessionID: record.session_id,
+          sessionID,
           clientInstanceID,
           timeoutMs: 1_000,
         })
@@ -1314,7 +1323,8 @@ function startCodexThreadRuntime(
         },
         RECORD_POLL_MS,
       )
-    const id = new SessionIdentity(bound.session_id, bound.cwd)
+    const podSession = registeredCodexSession(process.env)
+    const id = new SessionIdentity(podSession ?? bound.session_id, bound.cwd)
     const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
       cwd: bound.cwd,
       session: () => id.id,
@@ -1441,7 +1451,7 @@ function startCodexThreadRuntime(
 
     moveTo = (next) => {
       if (stopping.signal.aborted) return
-      stream?.rebind(next.session_id)
+      stream?.rebind(podSession ?? next.session_id)
       follow(next.session_id, next.transcript_path)
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
     }
@@ -1529,7 +1539,7 @@ function startCodexThreadRuntime(
         configFile,
         connection,
         dispatch: sessionDispatch,
-        ...(legacy === undefined ? {} : { handoffPid: codexPid }),
+        ...(legacy === undefined || podSession !== undefined ? {} : { handoffPid: codexPid }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
         ...(followSession === undefined ? {} : { followSession }),
@@ -1543,7 +1553,7 @@ function startCodexThreadRuntime(
           createCodexUserTurnRouter({
             ask: async (question) => {
               if (legacy === undefined) await requireActive()
-              return askSideQuestion(command(), id.id, question)
+              return askSideQuestion(command(), runningSession(), question)
             },
             deliver,
             dispatch: sessionDispatch,

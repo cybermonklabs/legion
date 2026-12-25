@@ -443,8 +443,11 @@ and does not register.
   approval; no path in `hooks/hooks.json` changes either.
 - At the first prompt, the trusted `SessionStart` hook records the thread id. One plugin server
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
-  Each shared thread shows on the Agents page with its directory name and short id. It leaves
-  when Codex unloads it and registers again under the same id when resumed.
+  Outside a registered pod each shared thread shows on the Agents page with its directory name and short id.
+  It leaves when Codex unloads it and registers again under the same id when resumed.
+  A pod's watch registers one session for the pod, so `AGENT_SESSION_OMP_ID` names the one session the listener, the hub and Dispatch can authenticate through Cipher.
+  Only one loaded thread at a time serves that session; when it unloads, another loaded thread can take over.
+  The thread keeps its own Codex id for the transcript, inbox and delivery into Codex.
   SessionStart limits its shared-record gate acquisition to three seconds, before Codex's 20-second hook timeout.
   The hook says why the thread was not recorded and never publishes that timed-out record later.
   Other record-write failures keep their original diagnostic, even if the acquisition signal expires before the write fails.
@@ -455,10 +458,10 @@ and does not register.
   a first prompt arrives with no MCP process. The standby exits when the last thread unloads
   or Codex stops the app server.
   This also applies when an ephemeral first thread started the MCP process: unloading that
-  thread leaves every recorded, loaded thread registered and receiving messages.
+  thread leaves the other loaded threads able to receive messages.
   The owner keeps a separate standby process while threads are loaded, also when another thread's plugin server stands by.
   A thread's own plugin server stops with the app server, so only the separate standby deregisters the threads after a stop.
-  When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it, but only once it reads that the app server exited.
+  When Codex stops the app server, the standby removes its saved registrations, including those an owner handed it, but only once it reads that the app server exited.
   A standby that cannot read whether the app server exited leaves those registrations and writes a warning.
   A separate standby that starts after its app server has exited also deletes that app server's recorded registrations, as it does after an exit it watched.
   Failed standby starts retry after one second, doubling the delay up to one minute.
@@ -494,11 +497,13 @@ and does not register.
   concurrent resume survives and a crash cannot make an ended record appear live.
   Markers for older generations can be removed while the current generation remains loaded;
   its record, its own marker and every registration file remain untouched.
-- In a process of its own, `/new` moves the registration at the new thread's first prompt.
+- In a process of its own, `/new` switches to the new thread's transcript and inbox at its first prompt.
+  Outside a registered pod it also moves the Envoy registration to the new thread's id.
   The new thread can receive messages and call `dispatch` while its MCP server waits for ownership.
   Its Envoy tools become available when its MCP server takes over.
-- The `dispatch` tool acts only as the thread Codex names in `_meta.threadId`; a call that names none is refused.
-  Its child gets that thread as `CODEX_THREAD_ID` and none of the other variables a `dispatch` command reads a session from (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`).
+- The `dispatch` tool requires `_meta.threadId` to identify the calling thread; a call that names none is refused.
+  Its child gets that thread as `CODEX_THREAD_ID`; when the launcher supplies `AGENT_SESSION_OMP_ID`, Dispatch uses that registered id instead for authentication and its session state.
+  The child does not inherit `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `DISPATCH_SESSION_ID` from the server.
   With a pinned Dispatch server, the child uses the thread's latest turn directory, then its own record's directory, then the current same-process record's directory, then the user's home.
   Before starting it, the server pins `DISPATCH_URL` from its own environment or chosen envoy.json, so a checkout's `.envoy/envoy.json` cannot select a server or credential.
   Relative credential-file and sign-in-directory settings resolve against the server's directory (the copy of its build, for a build Codex installed in its plugin cache), not the checkout's.

@@ -5,12 +5,15 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import { z } from "zod"
+import { mcpServers } from "../codex/.codex-plugin/plugin.json" with { type: "json" }
 import { processStarted } from "../src/codex/codex-process-reads"
 import {
   codexSessionRecordFile,
@@ -102,18 +105,69 @@ async function startSharedAppServer(
     readonly legacy?: boolean
     readonly beforeDeregister?: (session: string) => Promise<void>
     readonly preload?: string
+    readonly podSession?: string
   } = {},
 ) {
   const root = makeDirectory()
   const state = join(root, "state")
   mkdirSync(state, { recursive: true })
-  const hub = new FakeNatsServer()
+  const podSession = options.podSession
+  const hub = new FakeNatsServer(podSession === undefined ? {} : { nonce: "pod-nonce" })
+  const machineToken = fixtureSecret("pod")
+  const accessToken = fixtureSecret("cipher")
+  const refusedSessions: (string | null)[] = []
+  const lookups: string[] = []
+  const tokenFile = join(root, "projected-token")
+  if (podSession !== undefined) writeFileSync(tokenFile, `${machineToken}\n`)
   const registrations: Registration[] = []
   const deregistrations: Deregistration[] = []
   const listener = Bun.serve({
+    hostname: loopbackHost(),
     port: 0,
     fetch: async (request) => {
       const url = new URL(request.url)
+      const proved =
+        request.headers.get("authorization") === `DPoP ${accessToken}` &&
+        request.headers.has("dpop")
+      if (podSession !== undefined && request.method === "POST" && url.pathname === "/v1/oauth/token") {
+        const form = new URLSearchParams(await request.text())
+        if (form.get("subject_token") !== machineToken) {
+          return Response.json({ error: "invalid_grant" }, { status: 400 })
+        }
+        const session = form.get("session")
+        if (session !== podSession) {
+          refusedSessions.push(session)
+          return Response.json(
+            {
+              error: "invalid_grant",
+              error_description: `pod_session_not_registered: No registration says this pod may write under the session name '${session}'.`,
+            },
+            { status: 400 },
+          )
+        }
+        return Response.json({
+          access_token: accessToken,
+          credential_id: "pod-credential",
+          expires_in: 900,
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+        })
+      }
+      if (podSession !== undefined && request.method === "GET" && url.pathname === "/api/v1/whoami") {
+        return proved
+          ? Response.json({ kind: "agent", owner: "ada@example.com", service: null, session: podSession })
+          : Response.json({ error: "unauthorized" }, { status: 401 })
+      }
+      if (podSession !== undefined && proved && request.method === "GET") {
+        const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname)
+        if (
+          answers?.[1] === podSession ||
+          (url.pathname === "/api/v1/asks/open" && url.searchParams.get("author_session") === podSession)
+        ) {
+          lookups.push(url.pathname)
+          return Response.json({ items: [], total: 0 })
+        }
+      }
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
         const body = (await request.json()) as {
           session_id: string
@@ -122,6 +176,9 @@ async function startSharedAppServer(
           dir: string
           plugin: string
           client_instance_id?: string
+        }
+        if (podSession !== undefined && (!proved || body.session_id !== podSession)) {
+          return Response.json({ error: "the access token does not authorize this session" }, { status: 403 })
         }
         registrations.push({
           dir: body.dir,
@@ -140,6 +197,9 @@ async function startSharedAppServer(
       }
       if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
         const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
+        if (podSession !== undefined && (!proved || session !== podSession)) {
+          return Response.json({ error: "the access token does not authorize this session" }, { status: 403 })
+        }
         deregistrations.push({
           instance: url.searchParams.get("client_instance_id"),
           session,
@@ -164,17 +224,35 @@ async function startSharedAppServer(
     ].join("\n"),
   )
   chmodSync(codex, 0o755)
+  const podEnv = podSession === undefined
+    ? {}
+    : {
+        AGENT_SESSION_OMP_ID: podSession,
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+        AGENT_SECRETS_URL: listener.url.origin,
+        DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+        DISPATCH_TOKEN_BROKER: "1",
+        DISPATCH_URL: listener.url.origin,
+        NATS_AUTH: "broker",
+      }
   const env = {
     PATH: process.env["PATH"] ?? "",
     HOME: root,
     ENVOY_NATS_URL: hub.url,
-    ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+    ENVOY_URL: listener.url.origin,
     PLUGIN_DATA: state,
     XDG_RUNTIME_DIR: root,
     ENVOY_SESSION_TITLE: "the shared app server's own title",
     TMUX: "/tmp/tmux-test/default,1,0",
     TMUX_PANE: "%999",
     ...NO_TRANSPILER_CACHE,
+  }
+  const mcpEnv = {
+    ...env,
+    ...Object.fromEntries(
+      Object.entries(podEnv).filter(([name]) => mcpServers.envoy.env_vars.includes(name)),
+    ),
   }
   const app = Bun.spawn(
     [
@@ -192,7 +270,7 @@ async function startSharedAppServer(
     ],
     {
       cwd: state,
-      env,
+      env: mcpEnv,
       stdin: "pipe",
       stdout: "ignore",
       stderr: "pipe",
@@ -367,7 +445,9 @@ async function startSharedAppServer(
     app,
     deregistrations,
     describeState,
+    lookups,
     end,
+    env: { ...env, ...podEnv },
     hub,
     live,
     leaveRegistration,
@@ -375,6 +455,9 @@ async function startSharedAppServer(
     queued,
     record,
     registrations,
+    refusedSessions,
+    accessToken,
+    machineToken,
     relaySubscribed,
     root,
     send,

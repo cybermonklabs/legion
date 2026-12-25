@@ -36,6 +36,7 @@
         "AGENT_SECRETS_SIGNIN_DIR",
         "AGENT_SECRETS_SIGNIN_ISSUER",
         "AGENT_SECRETS_URL",
+        "AGENT_SESSION_OMP_ID",
         "CIPHER_TOKEN_FILE",
         "CODEX_HOME",
         "DISPATCH_BROKER_DPOP_KEY_FILE",
@@ -78,7 +79,7 @@
   "interface": {
     "displayName": "Envoy",
     "shortDescription": "This session on Dispatch's Agents page, with its messages",
-    "longDescription": "Registers this Codex session with Envoy under its own session id, so it shows on Dispatch's Agents page with a live view of its conversation. Messages sent to the session from the Agents page (Aside, BTW and Steer) and messages on Dispatch issues routed to it arrive in its conversation, and the dispatch tool runs the dispatch command as this session. Ships the Dispatch skills.",
+    "longDescription": "Shows the Codex conversation on Dispatch's Agents page. Messages sent to its Envoy session from the Agents page (Aside, BTW and Steer) and messages on Dispatch issues routed to it arrive in Codex, and the dispatch tool acts as that Envoy session. Ships the Dispatch skills.",
     "developerName": "Legion",
     "category": "Productivity",
     "capabilities": ["Interactive", "Write"],
