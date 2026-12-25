@@ -232,7 +232,7 @@ func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	}
 
 	reg2 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
-	waitFollowing(t, reg2)
+	cacheReady(t, reg2)
 	entries, err := reg2.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)
