@@ -108,8 +108,8 @@ When a change touches it, rewrite in the outline the parts the change touches, t
 - For a spec under a root of The Spec, before the request, have a fresh reviewer run `skill://spec-statement-review` on it, then fix or record in the spec each finding.
 
 - Request approval of the spec and `verification.md` (`--include-verification`): each ask block answered or waived, each claim checked, this version unapproved.
-  Write its summary as `skill://asking-well` says.
   An unrun check never delays it.
+  Write its summary as `skill://asking-well` says.
 
 - After approval, version only a change to an outcome, its limits, the scope, what a check shows, cost, risk or a person's decision, all at once.
   Put other fixes, such as order, staging or test procedure, in the plan or a comment.

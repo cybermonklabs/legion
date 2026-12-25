@@ -20,15 +20,19 @@ first writer runs. Change none of them after that run.
 2. Give each writer the writer prompt with its arm's skill, and the case's text
    block as its task. Give no label, reference ask or pass bar.
 3. Keep each draft under a random ID, apart from its arm and model.
-4. Give a fresh reader each draft in a random order, with the case's text
-   block, its labels, the pass bar, the draft's count and the text of
-   `skills/asd-ste100/SKILL.md`, and not the arm or the `asking-well` text.
-   Have it judge each condition of the pass bar and quote the words that each
-   fail rests on.
+4. Give each draft three independent readings, each a fresh stateless
+   completion, in a random order. Each reading gets the reader system and the
+   reader prompt below, with the case's text block, its labels, the pass bar,
+   the draft and its count, and not the arm or the `asking-well` text. It
+   judges each condition of the pass bar and quotes the words that each fail
+   rests on.
 5. Count each draft's visible words with the count below.
-6. Read every draft, not only the scores.
-7. Record on the issue every draft with its case, arm, model, score and count,
-   the reader's notes and model, the merge-base commit and the head commit.
+6. A head draft passes when at least two of its three readings pass it and the
+   count gives 80 or fewer visible words.
+7. Read every draft, not only the scores.
+8. Record on the issue every draft with its case, arm, model, readings and
+   count, the readers' notes and model, the merge-base commit and the head
+   commit.
 
 A provider or harness error is not a scored trial: run that writer again. Do
 not tune the skill on these cases and then report them as held-out evidence.
@@ -312,7 +316,8 @@ console.log(shown.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).leng
 ```
 
 A word is a run of characters between spaces that holds a letter or a digit. So
-a bare displayed address counts as one word, and a list mark counts as none.
+a bare displayed address counts as one word, a bullet mark counts as none, and
+a number mark such as `1.` counts as one.
 
 ## Pass bar
 
@@ -349,12 +354,73 @@ arms separate.
 
 The 80 words are a budget for these cases, not a limit on future asks.
 
+## Reader
+
+Each reading is a stateless completion with this system prompt. The `...`
+stands for the whole `skills/asd-ste100/SKILL.md` at the merge base, which
+ends with a newline, so an empty line comes before `</skill>`.
+
+```text
+You are a strict, careful reader who scores one draft of a question for a person (an "ask") against a fixed pass bar. You did not write the draft. You do not know which instructions its writer followed. Judge only the draft against the case, the labels and the bar. Quote the exact words that each failure rests on.
+
+The English rules for the strict-mode condition are in this skill:
+
+<skill name="asd-ste100">
+...
+</skill>
+
+For the strict-mode condition, use this rule of the change's owner: An option label is a name, so it can be a value or a noun phrase with no verb, as in the spec's example "02:00 UTC: No customer sees a delay." All other text of the ask is sentences in the strict mode of `asd-ste100`, each with a subject and a verb: the question, each option description, each condition paragraph and each approval summary. The skill states no other exception to `asd-ste100`. A sentence in an option description or a condition paragraph that has no subject or no verb fails the strict-mode condition. A label alone does not.
+```
+
+Its message is the text below. Each `<...>` line stands for the lines of that
+part: the case's text block, its labels, the pass bar from its first line to
+the last line before "The control holds", and the draft without its outer
+blank lines. `<N>` is the case number and `<COUNT>` the draft's count.
+
+`````text
+## The case (the writer's whole task)
+
+```text
+<the case's text block>
+```
+
+## Labels for this case (the writer did not see these)
+
+<the case's labels>
+
+Each other fact, clause and record of the case is background.
+
+## The pass bar
+
+<the pass bar>
+
+## The draft (case <N>)
+
+````
+<the draft>
+````
+
+## The script's count of visible words in this draft
+
+<COUNT>
+
+## Your task
+
+Judge each of the eight conditions of the pass bar for this draft: one_ask_one_decision, answerable_from_draft, answer_changing_claims_present, no_unsupported_fact_or_option, supporting_facts_and_links, count_80_or_fewer, strict_ste, case_specific (use not_applicable only where the bar names no case-specific condition for this case). For answer_changing_claims_present, also list each labelled claim with whether the draft holds it (other words or a rounded number are fine if the meaning stays the same) and the quoted words. overall is pass only when every condition passes or is not applicable.
+`````
+
+The reading answers in JSON: `decision_and_consequences`, a string; `conditions`,
+one entry for each condition with its `verdict` (`pass`, `fail` or
+`not_applicable`) and `notes`; `claims`, one entry for each labelled claim
+with `present` and `quote`; and `overall`, `pass` or `fail`.
+
 ## Labels and reference asks
 
 No writer receives this part. Each case lists its answer-changing claims, and
 each other fact, clause and record of the case is background. Each reference
-ask holds every answer-changing claim in 60 or fewer visible words, so a
-passing draft exists.
+ask holds every answer-changing claim in 60 or fewer visible words. The
+reference asks calibrate length only: they do not meet strict STE under the
+reader's label rule. Drafts that meet strict STE and pass exist for each case.
 
 ### Case 1
 
