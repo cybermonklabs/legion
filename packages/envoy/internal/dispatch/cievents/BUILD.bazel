@@ -66,6 +66,7 @@ go_test(
         "lane_hold_rename_lock_test.go",
         "lane_hold_replay_lock_test.go",
         "lane_hold_retry_lock_test.go",
+        "lane_hold_unparsed_lock_test.go",
         "lane_read_snapshot_test.go",
         "lanestart_test.go",
         "lock_test.go",
