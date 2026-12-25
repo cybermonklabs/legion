@@ -337,10 +337,6 @@ func (d *heldDurable) check(ctx context.Context) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
 		}
 		switch {
-		case d.fenced():
-			if d.holds() {
-				d.tuning.log.Warn(handlingFenced, "name", d.name)
-			}
 		case !d.onFallback || d.refusalFresh():
 			return
 		default:
