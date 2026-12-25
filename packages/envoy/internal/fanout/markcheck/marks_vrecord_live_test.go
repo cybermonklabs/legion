@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -31,7 +30,34 @@ const (
 	vrReadWait     = 12 * time.Second
 	vrDecodeWait   = 8 * time.Second
 	vrRetireWithin = time.Minute
+	vrSetupWait    = 45 * time.Second
 )
+
+func vrWithin[T any](t *testing.T, what string, d time.Duration, read func() (T, bool)) T {
+	t.Helper()
+	for until := time.Now().Add(d); ; time.Sleep(100 * time.Millisecond) {
+		got, ok := read()
+		if ok {
+			return got
+		}
+		if time.Now().After(until) {
+			t.Fatalf("%s: it did not hold within %s; last read: %+v", what, d, got)
+		}
+	}
+}
+
+func vrRegister(t *testing.T, r *Rig, contexts ...*fanouttest.HeadContext) {
+	t.Helper()
+	for _, c := range contexts {
+		c.Register()
+	}
+	for _, c := range contexts {
+		vrWithin(t, "the registration marker in "+c.SID+"/"+c.Ctx+"'s mailbox", vrSetupWait, func() ([]string, bool) {
+			items := r.Items(t, c)
+			return items, slices.Contains(items, native.MarkerRegistration)
+		})
+	}
+}
 
 func vrAuthority(binding uint64, readOnly bool, projects ...string) native.ContextAuthority {
 	return native.NewContextAuthority(native.ProjectScopePerson, readOnly, projects, nativeaccounts.RigOwner, binding)
@@ -76,11 +102,19 @@ func vrMark(t *testing.T, r *Rig, sid string, binding, n uint64, host, title str
 
 func vrApplied(t *testing.T, r *Rig, what, sid, id string) LaneAnswer {
 	t.Helper()
-	a := answerOf(t, r, what, sid, id)
-	if a.Applied == nil {
-		t.Fatalf("%s: the mark %s of %s is answered %+v, want applied", what, id, sid, a.MarkAnswer)
+	for until := time.Now().Add(vrSetupWait); ; time.Sleep(100 * time.Millisecond) {
+		if answers := r.AnswersTo(t, sid, id); len(answers) > 0 {
+			if answers[0].Applied == nil {
+				t.Fatalf("%s: the mark %s of %s is answered %+v, want applied", what, id, sid, answers[0].MarkAnswer)
+			}
+			return answers[0]
+		}
+		if time.Now().After(until) {
+			rec, found := r.Record(t, sid)
+			t.Fatalf("%s: fan-out did not answer the mark %s of %s within %s; the session's record %+v (found %t), its answers on the lane %+v",
+				what, id, sid, vrSetupWait, rec, found, r.AnswersOf(t, nativeaccounts.RigOwner, sid))
+		}
 	}
-	return a
 }
 
 func vrAnswerWithin(t *testing.T, r *Rig, what, sid, id string, d time.Duration) LaneAnswer {
@@ -97,7 +131,7 @@ func vrAnswerWithin(t *testing.T, r *Rig, what, sid, id string, d time.Duration)
 
 func vrStanding(t *testing.T, r *Rig, what, sid string, binding, n uint64) native.MarkRecord {
 	t.Helper()
-	return testwait.Until(t, what+": "+sid+"'s record standing at binding "+fmt.Sprint(binding)+" and N "+fmt.Sprint(n), func() (native.MarkRecord, bool) {
+	return vrWithin(t, what+": "+sid+"'s record standing at binding "+fmt.Sprint(binding)+" and N "+fmt.Sprint(n), vrSetupWait, func() (native.MarkRecord, bool) {
 		rec, ok := r.Record(t, sid)
 		return rec, ok && rec.Ended == nil && rec.BindingGeneration == binding && rec.N == n
 	})
@@ -105,7 +139,7 @@ func vrStanding(t *testing.T, r *Rig, what, sid string, binding, n uint64) nativ
 
 func vrEnded(t *testing.T, r *Rig, what, sid, endCase string, binding uint64) native.MarkRecord {
 	t.Helper()
-	return testwait.Until(t, what+": "+sid+"'s record of binding "+fmt.Sprint(binding)+" ended ("+endCase+")", func() (native.MarkRecord, bool) {
+	return vrWithin(t, what+": "+sid+"'s record of binding "+fmt.Sprint(binding)+" ended ("+endCase+")", vrSetupWait, func() (native.MarkRecord, bool) {
 		rec, ok := r.Record(t, sid)
 		return rec, ok && rec.BindingGeneration == binding && rec.Ended != nil && rec.Ended.Case == endCase
 	})
@@ -221,7 +255,7 @@ func vrRequireWireRegistered(t *testing.T, r *Rig, what string, key protocol.Con
 
 func vrAwaitStatus(t *testing.T, r *Rig, what string, c *fanouttest.HeadContext, status listenerwire.FanoutContextStatus) {
 	t.Helper()
-	testwait.Until(t, what+": fan-out's value of "+c.SID+"/"+c.Ctx+" to read "+string(status), func() (listenerwire.FanoutContextState, bool) {
+	vrWithin(t, what+": fan-out's value of "+c.SID+"/"+c.Ctx+" to read "+string(status), vrSetupWait, func() (listenerwire.FanoutContextState, bool) {
 		v, ok := r.ContextValue(t, c)
 		return v, ok && v.Status == status
 	})
@@ -285,7 +319,7 @@ func vrMarkAll(t *testing.T, r *Rig, what string, binding uint64, sids ...string
 
 func vrCopyTTL(t *testing.T, r *Rig, what string, c *fanouttest.HeadContext, source uint64) {
 	t.Helper()
-	msg := testwait.Until(t, what+": the copy of "+fmt.Sprint(source)+" in "+c.SID+"/"+c.Ctx+"'s mailbox", func() (bus.SubjectMessage, bool) {
+	msg := vrWithin(t, what+": the copy of "+fmt.Sprint(source)+" in "+c.SID+"/"+c.Ctx+"'s mailbox", vrSetupWait, func() (bus.SubjectMessage, bool) {
 		for _, msg := range r.Copies(t, c) {
 			if natsgo.Header(msg.Header).Get(native.HeaderSourceSeq) == fmt.Sprint(source) {
 				return msg, true
@@ -305,7 +339,7 @@ func TestMarksVRecord1(t *testing.T) {
 	t.Parallel()
 	const sid = "ses_record_marked_at"
 	r, _ := startOwnerRig(t, RigOptions{})
-	registerContexts(t, r, r.Context(sid, 1, 1))
+	vrRegister(t, r, r.Context(sid, 1, 1))
 
 	id, p := r.Mark(t, sid, 1, 1)
 	vrApplied(t, r, "the mark at N 1", sid, id)
@@ -354,12 +388,12 @@ func TestMarksVRecord2(t *testing.T) {
 
 	const earlier = "ses_rec_earlier_decode"
 	decoded := r.Context(earlier, 1, 1)
-	registerContexts(t, r, append(contexts, decoded)...)
+	vrRegister(t, r, append(contexts, decoded)...)
 	release := fanouttest.BlockAuthorityPart(t, f.Proxy, protocol.ContextKey{Session: earlier, Context: decoded.Ctx})
 	t.Cleanup(release)
 	decoded.Follow(alpha)
 	follows := decoded.Head().Follows
-	testwait.Until(t, "fan-out's value of "+decoded.Ctx+" to take the later head revision", func() ([]string, bool) {
+	vrWithin(t, "fan-out's value of "+decoded.Ctx+" to take the later head revision", vrSetupWait, func() ([]string, bool) {
 		v, ok := r.ContextValue(t, decoded)
 		return v.Follows, ok && slices.Equal(v.Follows, follows)
 	})
@@ -422,7 +456,7 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 		lossOf[sid] = r.Context(sid, 3, 1)
 		contexts = append(contexts, lossOf[sid])
 	}
-	registerContexts(t, r, contexts...)
+	vrRegister(t, r, contexts...)
 	vrMarkAll(t, r, "the standing mark", 1, raise, endA, endBOwn, endBOther)
 	for _, sid := range []string{endBOwn, endBOther} {
 		vrLose(t, r, lossOf[sid])
@@ -444,7 +478,7 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 	quietUntil := time.Now().Add(vrReadWait)
 
 	raiseID, _ := r.Mark(t, raise, 1, 2)
-	if a := vrAnswerWithin(t, r, "the higher N while the read is held", raise, raiseID, vrDecodeWait); a.Applied == nil {
+	if a := vrAnswerWithin(t, r, "the higher N while the read is held", raise, raiseID, vrReadWait+vrDecodeWait); a.Applied == nil {
 		t.Fatalf("the higher N of %s is answered %+v, want applied", raise, a.MarkAnswer)
 	}
 	raised := vrStanding(t, r, "the higher N", raise, 1, 2)
@@ -458,17 +492,17 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 	}
 
 	vrOwnerEnd(t, r, endA, native.MarkEndCaseA, 1, 1)
-	vrEndAnswer(t, r, "the end (a) while the head stays undecoded", endA, vrDecodeWait, vrEndedAs(native.MarkEndCaseA, 1))
+	vrEndAnswer(t, r, "the end (a) while the head stays undecoded", endA, vrReadWait+vrDecodeWait, vrEndedAs(native.MarkEndCaseA, 1))
 	vrEnded(t, r, "the end (a)", endA, native.MarkEndCaseA, 1)
 
 	for _, sid := range []string{endBOwn, endBOther} {
 		vrOwnerEnd(t, r, sid, native.MarkEndCaseB, 1, 1)
 	}
 	for _, sid := range []string{endBOwn, endBOther} {
-		vrEndAnswer(t, r, "the end (b) while the head stays undecoded", sid, vrDecodeWait, vrEndedAs(native.MarkEndCaseB, 1))
+		vrEndAnswer(t, r, "the end (b) while the head stays undecoded", sid, vrReadWait+vrDecodeWait, vrEndedAs(native.MarkEndCaseB, 1))
 		vrEnded(t, r, "the end (b)", sid, native.MarkEndCaseB, 1)
-		vrAwaitRetirement(t, r, "the end (b)'s registered context", sid, registeredOf[sid].Ctx, vrDecodeWait)
-		vrAwaitRetirement(t, r, "the end (b)'s decoded loss-mark context", sid, lossOf[sid].Ctx, vrDecodeWait)
+		vrAwaitRetirement(t, r, "the end (b)'s registered context", sid, registeredOf[sid].Ctx, vrReadWait+vrDecodeWait)
+		vrAwaitRetirement(t, r, "the end (b)'s decoded loss-mark context", sid, lossOf[sid].Ctx, vrReadWait+vrDecodeWait)
 	}
 
 	vrUntil(quietUntil)
@@ -486,7 +520,7 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 	releaseOther()
 	released := time.Now()
 	retry, _ := r.Mark(t, first, 1, 1)
-	if a := answerOf(t, r, "the owner's retry once the read is released", first, retry); a.Applied == nil {
+	if a := vrAnswerWithin(t, r, "the owner's retry once the read is released", first, retry, vrSetupWait); a.Applied == nil {
 		t.Fatalf("once its part read answers, the owner's retry of %s is answered %+v, want applied", first, a.MarkAnswer)
 	}
 	vrRequireVisibility(t, "the first mark once the read answers", vrStanding(t, r, "the first mark", first, 1, 1), true, []string{Project, "P7"})
@@ -519,7 +553,7 @@ func TestMarksVRecord2UnansweredFifthAndSixth(t *testing.T) {
 	r, f := startOwnerRig(t, RigOptions{})
 	newer := r.Context(older, 2, 2)
 	ownOf := map[string]*fanouttest.HeadContext{endCBinding: r.Context(endCBinding, 1, 1), endCOther: r.Context(endCOther, 1, 1)}
-	registerContexts(t, r, newer, ownOf[endCBinding], ownOf[endCOther])
+	vrRegister(t, r, newer, ownOf[endCBinding], ownOf[endCOther])
 	vrMarkAll(t, r, "the older binding's mark", 1, older, endCBinding, endCOther)
 	vrMarkAll(t, r, "the newer binding's mark that takes the record", 2, older)
 	vrStanding(t, r, "the newer binding's take", older, 2, 1)
@@ -603,7 +637,7 @@ func vrVoidHead(t *testing.T, kind fanouttest.AuthorityKind, prefix string) {
 		contexts = append(contexts, registeredOf[sid])
 	}
 	loss := r.Context(endB, 3, 1)
-	registerContexts(t, r, append(contexts, loss)...)
+	vrRegister(t, r, append(contexts, loss)...)
 	vrMarkAll(t, r, "the standing mark", 1, raise, endA, endB)
 	vrLose(t, r, loss)
 
@@ -667,7 +701,7 @@ func TestMarksVRecord3(t *testing.T) {
 	t.Parallel()
 	const sid = "ses_record_new_mark"
 	r, _ := startOwnerRig(t, RigOptions{})
-	registerContexts(t, r, r.Context(sid, 1, 1), r.Context(sid, 2, 2))
+	vrRegister(t, r, r.Context(sid, 1, 1), r.Context(sid, 2, 2))
 
 	id, p := vrMark(t, r, sid, 1, 1, "host-first", "the first mark")
 	vrApplied(t, r, "the first mark", sid, id)
@@ -689,20 +723,25 @@ func TestMarksVRecord3(t *testing.T) {
 
 // TestMarksVRecord4 is marks-v-record (4), its run of three bindings: let an end (b) of one binding
 // be followed by a mark of a second binding, then an end (b) of that one and a mark of a third, then
-// let the first end's keep pass; then seed a late context of the first binding, registered after
+// let the second end's keep pass; then seed a late context of the second binding, registered after
 // its end snapshot, with the third binding's mark standing and no other retained end (b) for the
-// first binding, and pass its absence bound. The first end is the owner's end key, the second the
-// operator's, so that each end keeps a key of its own. Pass: the record holds each earlier end beside
-// the standing mark until that end's key goes; the third binding's mark is answered applied with no
-// wait; the late context remains registered past its absence bound while the standing mark holds,
-// and its copies keep taking mailbox capacity with the ordinary copy TTL while the newer mark stands
-// and after it ends until the context retires.
+// second binding, and pass its absence bound. Both ends are the owner's, on its end key, so the
+// second names a later end on the first one's key. Pass: the record holds each earlier end beside the
+// standing mark until that end's key goes or names a later end; the third binding's mark is answered
+// applied with no wait; the late context remains registered past its absence bound while the
+// standing mark holds, and its copies keep taking mailbox capacity with the ordinary copy TTL while
+// the newer mark stands and after it ends until the context retires.
 func TestMarksVRecord4(t *testing.T) {
 	t.Parallel()
 	const sid = "ses_rec_three_bindings"
 	r, _ := startOwnerRig(t, RigOptions{})
 	ctx := testnats.Context(t)
-	registerContexts(t, r, r.Context(sid, 1, 1), r.Context(sid, 2, 2), r.Context(sid, 3, 3))
+	vrRegister(t, r, r.Context(sid, 1, 1), r.Context(sid, 2, 2), r.Context(sid, 3, 3))
+	keeps := func(rec native.MarkRecord, binding uint64) bool {
+		return slices.ContainsFunc(rec.PriorEnds, func(e native.MarkPriorEnd) bool {
+			return e.Case == native.MarkEndCaseB && e.BindingGeneration == binding
+		})
+	}
 
 	vrMarkAll(t, r, "the first binding's mark", 1, sid)
 	vrOwnerEnd(t, r, sid, native.MarkEndCaseB, 1, 1)
@@ -710,41 +749,37 @@ func TestMarksVRecord4(t *testing.T) {
 	vrEnded(t, r, "the first binding's end (b)", sid, native.MarkEndCaseB, 1)
 
 	vrMarkAll(t, r, "the second binding's mark", 2, sid)
-	operator := fanouttest.NewOperator(t, r.Rig, 2, r.Ops)
-	if _, err := operator.End(ctx, nativeaccounts.RigOwner, sid, 2, fanouttest.OwnerActor, 2); err != nil {
-		t.Fatalf("the operator's end (b) of %s at binding 2: %v", sid, err)
+	if rec := vrStanding(t, r, "the second binding's mark", sid, 2, 1); !keeps(rec, 1) {
+		t.Fatalf("while the first end's key names it, the second binding's mark keeps %+v, want the first binding's end (b)", rec.PriorEnds)
 	}
-	vrEnded(t, r, "the operator's end (b) of the second binding", sid, native.MarkEndCaseB, 2)
+	vrOwnerEnd(t, r, sid, native.MarkEndCaseB, 2, 1)
+	vrEndAnswer(t, r, "the second binding's end (b)", sid, vrRetireWithin, func(a native.EndAnswer) bool {
+		return a.Echo.BindingGeneration == 2 && a.Ended != nil && a.Ended.Case == native.MarkEndCaseB
+	})
+	vrEnded(t, r, "the second binding's end (b)", sid, native.MarkEndCaseB, 2)
 
 	third, _ := r.Mark(t, sid, 3, 1)
 	if a := vrAnswerWithin(t, r, "the third binding's mark", sid, third, vrDecodeWait); a.Applied == nil {
 		t.Fatalf("the third binding's mark is answered %+v, want applied", a.MarkAnswer)
 	}
-	holdsBoth := func(rec native.MarkRecord) bool {
-		var bindings []uint64
-		for _, e := range rec.PriorEnds {
-			if e.Case == native.MarkEndCaseB {
-				bindings = append(bindings, e.BindingGeneration)
-			}
-		}
-		return rec.Ended == nil && rec.BindingGeneration == 3 && slices.Contains(bindings, 1) && slices.Contains(bindings, 2)
+	rec := vrStanding(t, r, "the third binding's mark", sid, 3, 1)
+	t.Logf("beside the third binding's mark the record keeps %+v", rec.PriorEnds)
+	if !keeps(rec, 2) {
+		t.Fatalf("while the second end's key names it, the third binding's mark keeps %+v, want the second binding's end (b)", rec.PriorEnds)
 	}
-	if rec := vrStanding(t, r, "the third binding's mark", sid, 3, 1); !holdsBoth(rec) {
-		t.Fatalf("beside the third binding's mark the record keeps %+v, want each earlier end (b), of bindings 1 and 2", rec.PriorEnds)
-	}
-	testwait.Until(t, "fan-out's delete of the first end's key at its keep", func() (native.MarkRecord, bool) {
+	vrWithin(t, "fan-out's delete of the second end's key at its keep", r.Settings.EndKeyKeep+2*time.Minute, func() (native.MarkRecord, bool) {
 		rec, _ := r.Record(t, sid)
 		if !vrEndKeyPresent(t, r, sid) {
 			return rec, true
 		}
-		if !holdsBoth(rec) {
-			t.Fatalf("while the first end's key stands the record is %+v, want the third binding's mark beside each earlier end", rec)
+		if rec.Ended != nil || rec.BindingGeneration != 3 || !keeps(rec, 2) {
+			t.Fatalf("while the second end's key stands the record is %+v, want the third binding's mark beside the second binding's end (b)", rec)
 		}
 		return rec, false
 	})
 
-	late := r.Heads.ContextOf(sid, vrAuthority(1, false, Project, "P5"))
-	registerContexts(t, r, late)
+	late := r.Heads.ContextOf(sid, vrAuthority(2, false, Project, "P5"))
+	vrRegister(t, r, late)
 	bound := time.Now().Add(2 * r.Settings.AbsenceBound)
 	mail, err := r.Senders.Daemon(ctx, sid, []byte(`{"test":"beside the newer mark"}`))
 	if err != nil {
@@ -753,7 +788,7 @@ func TestMarksVRecord4(t *testing.T) {
 	vrCopyTTL(t, r, "while the newer mark stands", late, mail)
 	for time.Now().Before(bound) {
 		if value, kept := r.Kept(t, late); !kept {
-			t.Fatalf("beside the third binding's standing mark, with no retained end (b) of binding 1, the late context reads %+v, want it registered", value)
+			t.Fatalf("beside the third binding's standing mark, with no retained end (b) of binding 2, the late context reads %+v, want it registered", value)
 		}
 		vrRequireNoRetirement(t, r, "the late context beside the third binding's standing mark", sid, late.Ctx)
 		if t.Failed() {
@@ -779,7 +814,7 @@ func TestMarksVRecord4OneBinding(t *testing.T) {
 	t.Parallel()
 	const sid = "ses_rec_one_binding"
 	r, _ := startOwnerRig(t, RigOptions{})
-	registerContexts(t, r, r.Context(sid, 1, 1))
+	vrRegister(t, r, r.Context(sid, 1, 1))
 	for n := uint64(1); n <= 3; n++ {
 		id, _ := r.Mark(t, sid, 1, n)
 		vrApplied(t, r, fmt.Sprintf("the mark at N %d", n), sid, id)

@@ -105,10 +105,13 @@ func (w *marksWorld) headRevision(t *testing.T, sid, ctx string) uint64 {
 // absence each 100 ms of it, with sid's record planted standing before the activation, the owner's
 // end key naming its retained end (b) put beside it (endKey, its sequence), and each context in
 // contexts, of binding at its index, registered and decided by the core before the test goes on.
+// proxy carries the owner's storage connection and pinned its pinned one, which the mark stores'
+// reads take.
 type absenceWorld struct {
 	*marksWorld
 	fake   *clocktest.Fake
 	proxy  *testnats.Proxy
+	pinned *testnats.Proxy
 	sid    string
 	ctxs   []*fanouttest.HeadContext
 	endKey uint64
@@ -134,8 +137,8 @@ func startAbsenceWith(t *testing.T, prefix string, start time.Time, rec func(*ma
 			decided.Store(d.Seq)
 		}
 	}
-	p, proxy := w.startVia(t, cfg, nil)
-	a.proxy = proxy
+	p, proxy, pinned := w.startPinnedVia(t, cfg, nil)
+	a.proxy, a.pinned = proxy, pinned
 	awaitGate(t, p)
 	for i, binding := range bindings {
 		c := w.heads.ContextOf(a.sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, ctxN(1)), nativeaccounts.RigOwner, binding))
@@ -432,6 +435,25 @@ func endKeyRead(t *testing.T, sid string) (subject, contains string) {
 	return "$JS.API.STREAM.MSG.GET." + endsStream, `"last_by_subj":"$KV.` + native.EndsBucket + `.` + ownerEndKey(t, sid)
 }
 
+func holdsWithin(t *testing.T, what string, d time.Duration, holds func() bool) {
+	t.Helper()
+	for until := time.Now().Add(d); !holds(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("%s: it did not hold within %s", what, d)
+		}
+	}
+}
+
+func (a *absenceWorld) advanceWithin(t *testing.T, what string, step time.Duration, steps int, holds func() bool) {
+	t.Helper()
+	for i := 0; !holds(); i++ {
+		if i == steps {
+			t.Fatalf("%s: it did not hold within %d steps of %s of the owner's clock", what, steps, step)
+		}
+		a.advance(step, step)
+	}
+}
+
 func (a *absenceWorld) requireHeld(t *testing.T, what string) {
 	t.Helper()
 	a.advance(3*protocol.AbsenceLimit, 12*time.Hour)
@@ -439,6 +461,18 @@ func (a *absenceWorld) requireHeld(t *testing.T, what string) {
 	if got := a.retirementsOf(t, a.sid); len(got) != 0 {
 		t.Fatalf("%s: the owner requested %v past three bounds, want every context held", what, got)
 	}
+}
+
+func (a *absenceWorld) registeredWithin(t *testing.T, c *fanouttest.HeadContext) {
+	t.Helper()
+	holdsWithin(t, "the registration marker in "+c.SID+"/"+c.Ctx+"'s mailbox", 30*time.Second, func() bool {
+		for _, msg := range fanouttest.ApplicationMailboxItems(t, a.messagesOn(t, native.MailboxStream, mailbox(t, c))) {
+			if marker := msg.Header[native.HeaderMarker]; len(marker) > 0 && marker[0] == native.MarkerRegistration {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // Beside a newer standing mark, a retained end (b) releases its binding's contexts only while an
@@ -452,14 +486,10 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWithItsEndK
 	a := startAbsenceWith(t, "ses_key_gone", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
 		return w.standingOf(2, w.endB(1, now))
 	}, loop)
-	testwait.Until(t, "the end key's delete at its keep", func() (bool, bool) {
-		a.advance(time.Hour, time.Hour)
-		stands := a.endKeyStands(t, a.endKey)
-		return stands, !stands
-	})
+	a.advanceWithin(t, "the end key's delete at its keep", time.Hour, 48, func() bool { return !a.endKeyStands(t, a.endKey) })
 	late := a.heads.ContextOf(a.sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, ctxN(1)), nativeaccounts.RigOwner, 1))
 	late.Register()
-	a.awaitRegistered(t, late)
+	a.registeredWithin(t, late)
 	a.requireHeld(t, "a late context of the binding whose end key went")
 	if rec, _, _ := a.record(t, a.sid); len(rec.PriorEnds) != 1 {
 		t.Errorf("the record is %+v, want it unwritten since the end key's delete, still keeping the end (b)'s entry", rec)
@@ -473,17 +503,15 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWhoseEndKey
 	a := startAbsenceWith(t, "ses_key_read_fails", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
 		return w.standingOf(2, w.endB(1, now))
 	}, keptEndKeys(), 1)
-	refused := a.proxy.RefuseRequests(endKeyRead(t, a.sid))
+	refused := a.pinned.RefuseRequests(endKeyRead(t, a.sid))
 	t.Cleanup(refused.Release)
 	a.requireHeld(t, "while the end key's read fails")
 	if refused.Requests() == 0 {
 		t.Fatalf("the absence check sent no read of %s's end key", a.sid)
 	}
 	refused.Release()
-	testwait.Until(t, "the context's retirement request once the end key's read answers", func() ([]uint64, bool) {
-		a.advance(time.Hour, time.Hour)
-		revs := a.retirementsOf(t, a.sid)[a.ctxs[0].Ctx]
-		return revs, len(revs) > 0
+	a.advanceWithin(t, "the context's retirement request once the end key's read answers", time.Hour, 72, func() bool {
+		return len(a.retirementsOf(t, a.sid)[a.ctxs[0].Ctx]) > 0
 	})
 }
 
@@ -495,9 +523,8 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWhoseEndKey
 		return w.standingOf(2, w.endB(1, now))
 	}, keptEndKeys(), 1)
 	a.putOwnerEnd(t, a.sid, native.MarkEndCaseA, 1, 1)
-	testwait.Until(t, "fan-out's answer to the later end on the same key", func() (int, bool) {
-		n := len(a.endAnswersTo(t, a.sid, ownerEndKey(t, a.sid)))
-		return n, n >= 2
+	a.advanceWithin(t, "fan-out's answer to the later end on the same key", time.Minute, 120, func() bool {
+		return len(a.endAnswersTo(t, a.sid, ownerEndKey(t, a.sid))) >= 2
 	})
 	if rec, _, _ := a.record(t, a.sid); len(rec.PriorEnds) != 1 || rec.PriorEnds[0].Case != native.MarkEndCaseB {
 		t.Fatalf("the record is %+v, want it unwritten by the later end, still keeping the end (b)'s entry", rec)
@@ -519,16 +546,18 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextUnderANewId
 	c := w.owned(t, sid, ctxN(1), 1)
 	first := w.activate(t, 0, w.marksConfig("fanout-a", marksOn()), 0)
 	awaitGate(t, first.Partition)
-	w.awaitEndAnswer(t, sid, ownerEndKey(t, sid))
-	w.awaitRegistered(t, c)
+	holdsWithin(t, "the first owner's answer to the planted end key", 30*time.Second, func() bool {
+		return len(w.endAnswersTo(t, sid, ownerEndKey(t, sid))) > 0
+	})
+	a := &absenceWorld{marksWorld: w, fake: clocktest.New(start), sid: sid, ctxs: []*fanouttest.HeadContext{c}}
+	a.registeredWithin(t, c)
 	first.stop()
 	identity := id.New()
 	fanouttest.RestoreBucket(t, w.ops, native.EndsBucket, empty, 1, identity, "restore-ends-"+identity)
-	a := &absenceWorld{marksWorld: w, fake: clocktest.New(start), sid: sid, ctxs: []*fanouttest.HeadContext{c}}
 	cfg := w.marksConfig("fanout-b", marksOn())
 	cfg.Clock, cfg.CheckpointEvery = a.fake, 100*time.Millisecond
-	p, proxy := w.startVia(t, cfg, nil)
-	a.proxy = proxy
+	p, proxy, pinned := w.startPinnedVia(t, cfg, nil)
+	a.proxy, a.pinned = proxy, pinned
 	awaitGate(t, p)
 	a.requireHeld(t, "a context of the binding whose end key the new identity of envoy_session_ends lacks")
 }
@@ -541,28 +570,28 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWhileItsEnd
 	a := startAbsence(t, "ses_key_stalls", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
 		return w.standingOf(2, w.endB(1, now))
 	}, 1)
-	held := a.proxy.Withhold(endKeyRead(t, a.sid))
+	held := a.pinned.Withhold(endKeyRead(t, a.sid))
 	t.Cleanup(held.Release)
-	for moved := time.Duration(0); ; moved += 12 * time.Hour {
+	a.advanceWithin(t, "the absence check's read of the end key, held", 12*time.Hour, 18, func() bool {
 		select {
 		case <-held.Held():
+			return true
 		default:
-			if moved > 3*protocol.AbsenceLimit {
-				t.Fatalf("the absence check sent no read of %s's end key in three bounds", a.sid)
-			}
-			a.advance(12*time.Hour, 12*time.Hour)
-			continue
+			return false
 		}
-		break
-	}
+	})
 	other := a.sessionIn(t, "ses_key_stalls_other", 0)
 	c := a.owned(t, other, ctxN(1), 1)
-	a.awaitRegistered(t, c)
+	a.registeredWithin(t, c)
 	sent := []uint64{a.directMail(t, other), a.directMail(t, other)}
 	var got []uint64
-	for _, m := range a.awaitMailboxCopies(t, c, 2) {
-		got = append(got, sourceSeq(t, m.Header))
-	}
+	holdsWithin(t, "the other session's copies while the end key's read stalls", 30*time.Second, func() bool {
+		got = got[:0]
+		for _, m := range a.mailboxCopies(t, c) {
+			got = append(got, sourceSeq(t, m.Header))
+		}
+		return len(got) >= len(sent)
+	})
 	if !slices.Equal(got, sent) {
 		t.Errorf("while the end key's read stalls the other session's mailbox holds copies of %v, want %v", got, sent)
 	}

@@ -26,7 +26,7 @@ if (($# == 2)); then
   bound=30m
 fi
 # The cases whose rig starts a listener (Rig.StartListener).
-listener_cases=" Mail8 Owner12 "
+listener_cases=" Mail8 Owner12 Production1 Production2 "
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.."
 work=$(mktemp -d)
