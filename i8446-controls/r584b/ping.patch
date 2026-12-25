@@ -1,0 +1,64 @@
+diff --git a/packages/envoy/cmd/listener/relay_socket_fixture_test.go b/packages/envoy/cmd/listener/relay_socket_fixture_test.go
+index acf266dbb7..567d4dc623 100644
+--- a/packages/envoy/cmd/listener/relay_socket_fixture_test.go
++++ b/packages/envoy/cmd/listener/relay_socket_fixture_test.go
+@@ -6,6 +6,7 @@ import (
+ 	"encoding/base64"
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptest"
+@@ -219,7 +220,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
+ 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
+ 	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+ 	if config.held != nil {
+-		server.Listener = config.held.listen(server.Listener)
++		server.Listener = forced584Listener{Listener: config.held.listen(server.Listener), held: config.held}
+ 	}
+ 	server.Start()
+ 	t.Cleanup(server.Close)
+@@ -293,6 +294,42 @@ func (rig *relaySocketRig) revoke(token string) {
+ 	rig.clock.advance(oauthwire.MaxValidFor + time.Second)
+ }
+ 
++// forced584Listener holds, once the gate is shut, the first write longer than a ping for 20 s
++// before the gate sees it, while gorilla holds its write lock. Until that write comes, the gate
++// is read once here: every write of at most 2 bytes (a ping), and every write made while the gate
++// reads open, goes to the inner conn, so no write can hold the lock at the gate first. Every
++// write of a conn runs under gorilla's write lock, which orders the reads and writes of data.
++type forced584Listener struct {
++	net.Listener
++	held *heldWrites
++}
++
++func (l forced584Listener) Accept() (net.Conn, error) {
++	conn, err := l.Listener.Accept()
++	if err != nil {
++		return conn, err
++	}
++	return &forced584Conn{Conn: conn, held: l.held}, nil
++}
++
++type forced584Conn struct {
++	net.Conn
++	held *heldWrites
++	data bool
++}
++
++func (c *forced584Conn) Write(p []byte) (int, error) {
++	if !c.data {
++		if len(p) <= 2 || c.held.current() == nil {
++			return c.Conn.(*heldConn).Conn.Write(p)
++		}
++		c.data = true
++		fmt.Println("FORCED 584-ping: the data write waits 20 s holding gorilla's write lock")
++		time.Sleep(20 * time.Second)
++	}
++	return c.Conn.Write(p)
++}
++
+ func describeUpgrade(response *http.Response) string {
+ 	if response == nil {
+ 		return "no response"

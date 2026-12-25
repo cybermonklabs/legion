@@ -1,0 +1,62 @@
+=== RUN   TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace
+=== RUN   TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/a_revoke
+2026/12/25 12:16:11 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 12:16:11 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2026/12/25 12:16:11 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2026/12/25 12:16:11 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+FORCED 584-ping: the data write waits 20 s holding gorilla's write lock
+    relay_socket_test.go:766: the socket ended before the close was requested
+2026/12/25 12:16:31 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 12:16:31 INFO envoy nats disconnected name=envoy
+2026/12/25 12:16:31 INFO envoy nats connection closed name=envoy
+    relay_socket_fixture_test.go:191: the socket replica's log:
+        {"time":"2026-12-25T12:16:11.311864691Z","level":"INFO","msg":"listener: relay socket opened","machine_id":"edge-b","ts":"2026-12-25T12:16:11.311849521Z","session_id":"ses_edge_reads_nothing"}
+2026/12/25 12:16:31 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 12:16:31 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 12:16:31 INFO envoy nats connection closed name=envoy-session-consumers
+    main_test.go:3206: listener log:
+        {"time":"2026-12-25T12:16:11.287811531Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2026-12-25T12:16:11.287798761Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T12:16:11.293016071Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"test","ts":"2026-12-25T12:16:11.293009761Z","relaying":true}
+2026/12/25 12:16:31 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 12:16:31 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 12:16:31 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 12:16:31 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 12:16:31 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 12:16:31 INFO envoy nats disconnected name=envoy
+2026/12/25 12:16:31 INFO envoy nats connection closed name=envoy
+2026/12/25 12:16:31 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 12:16:31 INFO envoy nats recovery cancelled name=envoy
+=== RUN   TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/the_listener's_stop
+2026/12/25 12:16:31 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 12:16:31 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2026/12/25 12:16:31 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2026/12/25 12:16:31 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+FORCED 584-ping: the data write waits 20 s holding gorilla's write lock
+    relay_socket_test.go:766: the socket ended before the close was requested
+2026/12/25 12:16:51 INFO envoy nats disconnected name=envoy
+2026/12/25 12:16:51 INFO envoy nats connection closed name=envoy
+2026/12/25 12:16:51 INFO envoy nats recovery cancelled name=envoy
+    relay_socket_fixture_test.go:191: the socket replica's log:
+        {"time":"2026-12-25T12:16:31.683623877Z","level":"INFO","msg":"listener: relay socket opened","machine_id":"edge-b","ts":"2026-12-25T12:16:31.683617337Z","session_id":"ses_edge_reads_nothing"}
+2026/12/25 12:16:51 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 12:16:51 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 12:16:51 INFO envoy nats recovery cancelled name=envoy-session-consumers
+    main_test.go:3206: listener log:
+        {"time":"2026-12-25T12:16:31.671749407Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2026-12-25T12:16:31.671741838Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T12:16:31.676312617Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"test","ts":"2026-12-25T12:16:31.676306107Z","relaying":true}
+2026/12/25 12:16:51 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 12:16:51 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 12:16:51 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 12:16:51 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 12:16:51 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 12:16:51 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 12:16:51 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 12:16:51 INFO envoy nats disconnected name=envoy
+2026/12/25 12:16:51 INFO envoy nats connection closed name=envoy
+--- FAIL: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace (40.81s)
+    --- FAIL: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/a_revoke (20.44s)
+    --- FAIL: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/the_listener's_stop (20.37s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+FAIL	github.com/sjawhar/envoy/cmd/listener	41.261s
+FAIL

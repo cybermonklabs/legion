@@ -35,3 +35,4 @@ C-126 at #5445 (c126-5445/): the pair 84908fa3c936 against 46ee2d03ab3f under on
 1755-restart-mark at a real base (k1755/): one kit patch (sha256 371bf1137a00…) for 401c644a and the merge e812cf13; the base arm fails at recipients_lost_lane_test.go:226 with the recorded text. The re-anchored head-base on the merge is dropped (architect ad224051).
 k1755/reader-report.md: a fresh reader's answers (a)-(d) on kit 371bf113 (architect 27337ddd).
 c126-start: row 126's start-guard control, kit 84e4e9d0, one base run at 00940de753ea failing at stream_replicas_test.go:56 (the start's hang guard, 7 sends unanswered)
+r584b: row 584(b)'s four forcings at 00940de753ea (broker 150b4d5d, stop 3d60734d, pump 710637f5, ping 15aae177), one base run each, and the head's AwaitArmedAt patch; c126-start README states why sends 2 and 3 draw no answer
