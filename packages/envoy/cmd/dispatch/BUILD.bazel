@@ -908,17 +908,20 @@ go_test_part(
 )
 
 # keep
+_TWOBUILD_INNER_DATA = [
+    "//packages/dispatch:schema_admission_parity_inputs",
+    "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+]
+
+# keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
-    data = [
-        "//packages/dispatch:schema_admission_parity_inputs",
-        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
-    ],
+    data = _TWOBUILD_INNER_DATA,
     tag = "twobuild",
 )
 
@@ -932,7 +935,7 @@ with_tools_test(
         anchored(["TestGoAndBrowserAgreeOnSchemaAdmission"]),
         "-test.v",
     ],
-    data = ["//packages/dispatch:schema_admission_parity_inputs"],
+    data = _TWOBUILD_INNER_DATA + [":all_files"],
     deadline = 30,
     env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
     tags = ["manual"],
