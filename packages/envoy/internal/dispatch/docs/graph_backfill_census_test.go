@@ -127,8 +127,9 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	if len(after) != len(before) {
 		t.Fatalf("the pass left %d blocks, want the %d it started with", len(after), len(before))
 	}
+	parents := currentBlockRelations(t, database, graphstore.TuplePartOf)
 	for address, state := range after {
-		parent, stated := currentBlockParent(t, database, address)
+		parent, stated := blockParent(t, address, parents[address])
 		if !stated {
 			t.Errorf("block %s states no parent after the pass", address)
 			continue
@@ -239,6 +240,11 @@ func currentBlockParent(t *testing.T, database *store.Store, address string) (st
 	if err != nil {
 		t.Fatalf("read the parent of %s: %v", address, err)
 	}
+	return blockParent(t, address, held)
+}
+
+func blockParent(t *testing.T, address string, held []graphstore.Tuple) (string, bool) {
+	t.Helper()
 	if len(held) != 1 {
 		if len(held) > 1 {
 			t.Errorf("block %s is part of %d things at once: %#v", address, len(held), held)
@@ -255,6 +261,28 @@ func currentBlockParent(t *testing.T, database *store.Store, address string) (st
 	}
 	t.Fatalf("the parent of %s is block %q, which holds no block id", address, held[0].ToID)
 	return "", false
+}
+
+func currentBlockRelations(t *testing.T, database *store.Store, kind string) map[string][]graphstore.Tuple {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select from_id, to_kind, to_id from (`+
+		graphstore.CurrentTupleRead(`t.from_id, t.to_kind, t.to_id`, `t.from_id, t.to_kind, t.to_id, t.asserted`,
+			`t.from_kind = $1 and t.kind = $2 and t.to_kind <> '`+graphstore.KindValue+`'`)+`
+		) newest where asserted
+	`, refs.BlockNodeKind, kind)
+	if err != nil {
+		t.Fatalf("read the blocks' %s tuples: %v", kind, err)
+	}
+	held := make(map[string][]graphstore.Tuple)
+	var tuple graphstore.Tuple
+	if _, err := pgx.ForEachRow(rows, []any{&tuple.FromID, &tuple.ToKind, &tuple.ToID}, func() error {
+		held[tuple.FromID] = append(held[tuple.FromID], tuple)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the blocks' %s tuples: %v", kind, err)
+	}
+	return held
 }
 
 func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
@@ -275,12 +303,9 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 	if err != nil {
 		t.Fatalf("read the blocks and their documents: %v", err)
 	}
+	memberships := currentBlockRelations(t, database, refs.TupleInDocument)
 	for _, block := range members {
-		held, err := graphstore.CurrentOut(context.Background(), database.Pool,
-			refs.BlockNodeKind, block.address, []string{refs.TupleInDocument})
-		if err != nil {
-			t.Fatalf("read the document %s is in: %v", block.address, err)
-		}
+		held := memberships[block.address]
 		if len(held) != 1 || held[0].ToKind != "artifact" || held[0].ToID != block.document {
 			t.Errorf("block %s is in %+v right after the backfill, want one in_document tuple to artifact/%s",
 				block.address, held, block.document)

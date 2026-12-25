@@ -256,12 +256,12 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
+//nolint:paralleltest // letTheColdFoldFinish writes the package variable coldReadTimeout, and folding 1.1 million structs uses substantial memory under the race detector.
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	versioned := NewPgVersioned(database)
-	appendUpdates(t, versioned, artifactID, oversizedHistory(t)...)
+	appendUpdates(t, versioned, artifactID, oversizedHistory()...)
 	if _, err := versioned.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("load an over-cap history: %v, want ErrDocumentUnloadable", err)
 	}

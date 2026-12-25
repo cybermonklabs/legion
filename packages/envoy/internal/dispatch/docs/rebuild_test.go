@@ -21,21 +21,24 @@ import (
 
 const rebuildUpdateItems = 100_000
 
-const oversizedArray = "oversized"
-
-func oversizedHistory(t *testing.T) [][]byte {
-	t.Helper()
-	doc := crdt.New()
-	array := doc.GetArray(oversizedArray)
+// Each version-1 update is under the decoder's item cap. After all eleven updates, the
+// folded history is over it. Garbage-collected structs count as items without carrying
+// any values or links; adjacent structs that arrive apart stay apart.
+func oversizedHistory() [][]byte {
+	const client = 1
 	updates := make([][]byte, 11)
 	for index := range updates {
-		before := doc.StateVector()
-		doc.Transact(func(transaction *crdt.Transaction) {
+		updates[index] = encoding.EncodeBytes(func(enc *encoding.Encoder) {
+			enc.WriteVarUint(1) // one client
+			enc.WriteVarUint(rebuildUpdateItems)
+			enc.WriteVarUint(client)
+			enc.WriteVarUint(uint64(index * rebuildUpdateItems))
 			for range rebuildUpdateItems {
-				array.Insert(transaction, 0, []any{1})
+				enc.WriteUint8(0)   // garbage-collected struct
+				enc.WriteVarUint(1) // one clock
 			}
+			enc.WriteVarUint(0) // no delete set
 		})
-		updates[index] = crdt.EncodeStateAsUpdateV1(doc, before)
 	}
 	return updates
 }
@@ -62,12 +65,12 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
+//nolint:paralleltest // letTheColdFoldFinish writes the package variable coldReadTimeout, and folding 1.1 million structs uses substantial memory under the race detector.
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	persistence := NewPgVersioned(database)
-	for _, update := range oversizedHistory(t) {
+	for _, update := range oversizedHistory() {
 		if _, err := persistence.AppendUpdate(context.Background(), artifactID, update); err != nil {
 			t.Fatalf("append accepted history update: %v", err)
 		}
