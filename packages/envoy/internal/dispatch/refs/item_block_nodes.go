@@ -236,10 +236,11 @@ func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, bl
 	return read, nil
 }
 
-// ItemBlockTextsAt reads the recorded text of each already-authorized node at its requested
-// revision. An absent or removed block has no entry in the answer.
-func ItemBlockTextsAt(ctx context.Context, q store.Queryer, kind ItemKind, revisions map[string]int) (map[string]string, error) {
-	if len(revisions) == 0 {
+// ItemTextsAt reads, in one statement, the recorded text of each already-authorized block node
+// at its requested revision, and the whole current body of each already-authorized comment that
+// bodies names, keyed by its id. An absent or removed block has no entry in the answer.
+func ItemTextsAt(ctx context.Context, q store.Queryer, kind ItemKind, revisions map[string]int, bodies []string) (map[string]string, error) {
+	if len(revisions) == 0 && len(bodies) == 0 {
 		return nil, nil
 	}
 	tables, err := kind.tables()
@@ -248,6 +249,9 @@ func ItemBlockTextsAt(ctx context.Context, q store.Queryer, kind ItemKind, revis
 	}
 	if !tables.revisions() {
 		return nil, fmt.Errorf("read %s block texts: its revisions are not recorded", kind)
+	}
+	if len(bodies) > 0 && kind != ItemComment {
+		return nil, fmt.Errorf("read whole %s bodies: only a comment's body is read whole", kind)
 	}
 	nodes := make([]string, 0, len(revisions))
 	items := make([]string, 0, len(revisions))
@@ -263,15 +267,22 @@ func ItemBlockTextsAt(ctx context.Context, q store.Queryer, kind ItemKind, revis
 		blocks = append(blocks, blockID)
 		versions = append(versions, int64(revision))
 	}
-	rows, err := q.Query(ctx, `
-		select requested.node_id, `+itemBlockTextAtSQL(tables, "requested.item_id::uuid", "requested.block_id", "requested.revision")+`
-		from unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) requested(node_id, item_id, block_id, revision)
-	`, nodes, items, blocks, versions)
+	statement := `
+		select requested.node_id, ` + itemBlockTextAtSQL(tables, "requested.item_id::uuid", "requested.block_id", "requested.revision") + `
+		from unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) requested(node_id, item_id, block_id, revision)`
+	args := []any{nodes, items, blocks, versions}
+	if len(bodies) > 0 {
+		statement += `
+		union all
+		select whole.id::text, whole.body from ` + tables.items + ` whole where whole.id = any($5::uuid[])`
+		args = append(args, bodies)
+	}
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read %s block texts at revisions: %w", kind, err)
 	}
 	defer rows.Close()
-	answer := make(map[string]string, len(revisions))
+	answer := make(map[string]string, len(revisions)+len(bodies))
 	for rows.Next() {
 		var node string
 		var body *string

@@ -134,8 +134,8 @@ var readsWithoutAViewer = map[string]string{
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
 	"IssueRepository":     noNode,
 	"ItemBlockAt":         nodeDetail,
-	"ItemBlockTextsAt":    nodeDetail + " - the reference list reads the source text of blocks refs.Edges already held to its caller",
 	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
+	"ItemTextsAt":         nodeDetail + " - the reference list reads the source text of blocks, and the whole body of comments, refs.Edges already held to its caller",
 	"ItemsOwedWindows":    serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
 		"read through OwedBlockNode, read off the index's row of that block",
