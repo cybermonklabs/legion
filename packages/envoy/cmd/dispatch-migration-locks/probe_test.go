@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const probeTable = "create table control_probe (id bigint primary key, kind text);\ninsert into control_probe (id) select generate_series(1, 10);\n"
@@ -24,15 +23,15 @@ const probeTable = "create table control_probe (id bigint primary key, kind text
 // changes used to time grants and holds.
 func TestProbeLifecycle(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	ctx := judgingContext(t)
 	var out bytes.Buffer
-	c := testChecker(t, "", &out)
+	c := testChecker(t, &out)
 	base := fstest.MapFS{"migrations/1_control_probe.up.sql": {Data: []byte(probeTable)}}
 	migrations, err := pgmigrate.LoadBuilt(base, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	template, err := c.buildBase(ctx, "the probes' table", base, migrations)
+	template, err := c.buildBase(ctx, base, migrations)
 	if err != nil {
 		t.Fatalf("build the probes' base: %v\n%s", err, out.String())
 	}
@@ -97,7 +96,7 @@ func TestProbeLifecycle(t *testing.T) {
 		{
 			name: "granted_repeated_until_rollback",
 			sql:  set500 + "lock table control_probe in share mode;\nselect pg_sleep(0.7);\nlock table control_probe in access exclusive mode;\n",
-			runs: []controlRun{{kind: "holder", relation: "control_probe", holders: []string{holdRead}, policy: releaseAtExit}},
+			runs: []controlRun{exhaustedRun("control_probe", holdRead)},
 			check: func(t *testing.T, got judged) {
 				r := got.runs[0]
 				if r.Retry == nil || r.Retry.Attempts < 3 || !r.Retry.Exhausted || !r.Retried {

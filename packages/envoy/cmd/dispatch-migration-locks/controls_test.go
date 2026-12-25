@@ -2,17 +2,19 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 type historical struct {
@@ -55,7 +58,10 @@ func (h historical) read(t *testing.T) string {
 
 const controlBaseBefore = 20261203165018
 
-func controlBaseSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
+// controlBaseSet is every embedded migration below the question-map migration (controlBaseBefore)
+// except the files of the three originals' versions, on which the three original migrations run as
+// their authors wrote them (testdata/controls/provenance.md).
+func controlBaseSet(t *testing.T) fstest.MapFS {
 	t.Helper()
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")
@@ -83,11 +89,7 @@ func controlBaseSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 		}
 		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
 	}
-	migrations, err := pgmigrate.LoadBuilt(set, "migrations")
-	if err != nil {
-		t.Fatalf("load the embedded migrations below %d: %v", controlBaseBefore, err)
-	}
-	return set, migrations
+	return set
 }
 
 type controlRun struct {
@@ -99,11 +101,22 @@ type controlRun struct {
 }
 
 func holderRun(relation string) controlRun {
-	return controlRun{kind: "holder", relation: relation, holders: []string{holdRead, holdWrite}, policy: releaseAtExit}
+	return controlRun{kind: "holder", relation: relation, holders: []string{holdRead, holdWrite}, policy: releaseAfterAttempt}
+}
+
+// exhaustedRun keeps its holders until the runner's retry budget, a proof's, ends the run.
+func exhaustedRun(relation string, holders ...string) controlRun {
+	return controlRun{kind: "holder", relation: relation, holders: holders, policy: releaseAtExit}
 }
 
 func releasedAfterWait(relation string, after time.Duration, holders ...string) controlRun {
 	return controlRun{kind: "holder", relation: relation, holders: holders, policy: releaseAfterWait, releaseAfter: after}
+}
+
+// aloneRun has no probe, whose own time a hold that ends within 5 ms of the writer's bound would
+// decide.
+func aloneRun(relation string) controlRun {
+	return controlRun{kind: "discovery", relation: relation}
 }
 
 func unheldRun(relation string) controlRun {
@@ -118,60 +131,31 @@ type judged struct {
 	output     string
 }
 
-func addedSet(t *testing.T, c *checker, name string, set fstest.MapFS, file, sql string) (pgmigrate.Migration, string) {
-	t.Helper()
-	added, err := pgmigrate.Load(fstest.MapFS{"migrations/" + file: {Data: []byte(sql)}}, "migrations")
-	if err != nil {
-		t.Fatalf("load %s: %v", file, err)
-	}
-	if len(added) != 1 {
-		t.Fatalf("%s loads as %d forward migrations, want 1", file, len(added))
-	}
-	with := maps.Clone(set)
-	with["migrations/"+file] = &fstest.MapFile{Data: []byte(sql)}
-	dir, err := writeSet(c.scratch, name, with)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return added[0], dir
-}
-
 func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migration, kept []string, runs []controlRun) judged {
 	t.Helper()
-	ctx := testwait.Context(t)
-	conn, err := c.server.connect(ctx, template)
-	if err != nil {
+	ctx := judgingContext(t)
+	tg := &target{Migration: m, Set: set, Template: template}
+	if err := c.readTarget(ctx, tg); err != nil {
 		t.Fatal(err)
 	}
-	statements, err := pgmigrate.StatementLocks(ctx, conn, m.SQL, staticTimeout(m, c.runnerTimeout))
-	if err != nil {
-		conn.Close(ctx)
-		t.Fatalf("the typed reader cannot read %s: %v", m.Name, err)
-	}
-	cat, err := readCatalog(ctx, conn)
-	conn.Close(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tg := &target{Migration: m, Set: set, Template: template, Statements: statements, Catalog: cat, VersionModes: map[string]bool{}}
-	for _, s := range statements {
-		for _, r := range s.Requests {
-			if r.Relation == versionTable {
-				tg.VersionModes[r.Mode] = true
-			}
-		}
-	}
-	j := judgement{Migration: m.Name, Statements: statements, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}}
+	j := judgement{Migration: m.Name, Statements: tg.Statements, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}}
 	for _, name := range kept {
 		j.Kept[name] = true
 	}
-	got := judged{statements: statements, catalog: cat}
+	got := judged{statements: tg.Statements, catalog: tg.Catalog}
 	for _, r := range runs {
-		relation, ok := cat.byName[r.relation]
+		relation, ok := tg.Catalog.byName[r.relation]
 		if !ok {
 			t.Fatalf("a run of %s is on %s, which the schema does not hold", m.Name, r.relation)
 		}
-		made := c.run(ctx, tg, runOptions{Kind: r.kind, Relation: relation, Holders: r.holders, Probes: true, Policy: r.policy, ReleaseAfter: r.releaseAfter})
+		options := runOptions{Kind: r.kind, Relation: relation, Holders: r.holders, Probes: r.kind != "discovery", Policy: r.policy, ReleaseAfter: r.releaseAfter}
+		var made runResult
+		if options.keepsHolders() {
+			options.RetryBudget = proofBudget(tg)
+			made = c.run(ctx, tg, options)
+		} else {
+			made = c.timedRun(ctx, tg, options)
+		}
 		got.runs = append(got.runs, made)
 		j.Transactions = append(j.Transactions, made.Transactions...)
 		j.Probes = append(j.Probes, made.Probes...)
@@ -596,6 +580,18 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
+			name:     "hold_505",
+			file:     "20261207200017_control_hold_505.up.sql",
+			pre:      "create table control_505 (id bigint primary key);\n" + controlNoop,
+			sql:      set500 + "create trigger control_505_noop after insert on control_505 for each row execute function control_noop();\nselect pg_sleep(0.505);\n",
+			kept:     []string{"control_505"},
+			runs:     []controlRun{aloneRun("control_505")},
+			verdicts: "P P P F P",
+			fails: map[string][]controlDiagnostic{
+				ruleHoldTimer: {{relation: "control_505", mode: "SHARE ROW EXCLUSIVE"}},
+			},
+		},
+		{
 			name:     "own_600_late_probe",
 			file:     "20261207200010_control_own_600_late_probe.up.sql",
 			pre:      "create table control_late (id bigint primary key, kind text);\n",
@@ -688,7 +684,7 @@ insert into control_source (id) select generate_series(1, 100);
 			pre:      "create table control_held (id bigint primary key);\ncreate table control_waited (id bigint primary key);\n",
 			sql:      "set local lock_timeout = '100ms';\nlock table control_held in share mode;\nlock table control_waited in share mode;\n",
 			kept:     []string{"control_held", "control_waited"},
-			runs:     []controlRun{holderRun("control_waited")},
+			runs:     []controlRun{exhaustedRun("control_waited", holdRead, holdWrite)},
 			verdicts: "F P P P P",
 			fails: map[string][]controlDiagnostic{
 				ruleOneTable: {{relation: "control_held, control_waited", mode: "SHARE"}},
@@ -714,60 +710,116 @@ insert into control_source (id) select generate_series(1, 100);
 	}
 }
 
-// The controls: each row runs a migration that breaks one or more rules, or none, through the
-// check's own runs (checker.run: the real runner in a fresh apply child, the observer, the commit audit and
-// the probes) on its own copy of the base with its catalog pre-state, and asserts each of the five
-// verdicts, P or F, as its row gives them, each failure naming the migration, the relation, the
-// lock mode, the rule and its remedy. The base is every embedded migration below the question-map
-// migration (controlBaseBefore) except the files of the three originals' versions, on which the
-// three original migrations run as their authors wrote them (testdata/controls/provenance.md).
-// Each row's kept relations, the release's use, are given, and each row makes the runs that bring
-// out its rule, where the check makes a holder and an unheld run of every kept relation
-// (TestEachKeptTableGetsAHolderRunAndAnUnheldRun).
-func TestTheControls(t *testing.T) {
-	// Not parallel: the rows hold locks and time waits in real time.
-	ctx := testwait.Context(t)
+func runControl(t *testing.T, name string) judged {
+	t.Helper()
 	rows := controlRows(questionMapOriginal.read(t), sendKeyOriginal.read(t), roleGrammarOriginal.read(t))
-	var out bytes.Buffer
-	c := testChecker(t, "", &out)
-	set, migrations := controlBaseSet(t)
-	base, err := c.buildBase(ctx, fmt.Sprintf("the embedded migrations below %d", controlBaseBefore), set, migrations)
-	if err != nil {
-		t.Fatalf("build the controls' base: %v\n%s", err, out.String())
+	row := rows[slices.IndexFunc(rows, func(r controlRow) bool { return r.name == name })]
+	ctx := judgingContext(t)
+	shared := controlBase.of(t, func() fstest.MapFS { return controlBaseSet(t) })
+	c := checkerOn(t, shared.server, io.Discard)
+	c.runnerTimeout = cmp.Or(row.runnerTimeout, c.runnerTimeout)
+	template := c.server.nextName("r")
+	if err := c.server.create(ctx, template, shared.template); err != nil {
+		t.Fatal(err)
 	}
-	for i, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := testwait.Context(t)
-			template := c.server.name(fmt.Sprintf("r%d", i+1))
-			if err := c.server.create(ctx, template, base); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := c.server.drop(context.WithoutCancel(ctx), template); err != nil {
-					t.Errorf("drop the row's copy of the base: %v", err)
+	t.Cleanup(func() {
+		if err := c.server.drop(context.WithoutCancel(ctx), template); err != nil {
+			t.Errorf("drop the row's copy of the base: %v", err)
+		}
+	})
+	execOn(t, c, template, row.pre)
+	m, dir := addedSet(t, c, "control", shared.set, row.file, row.sql)
+	got := judgeOn(t, c, template, dir, m, row.kept, row.runs)
+	checkVerdicts(t, got, row.verdicts, row.fails)
+	if row.check != nil {
+		row.check(t, got)
+	}
+	return got
+}
+
+var (
+	// atABound are the rows whose hold or wait ends close to a bound, which load on the server could
+	// carry past it.
+	atABound = []string{"wait_400_hold_200", "hold_505"}
+	// exhausting are the rows whose holders stay through every attempt that a proof's budget permits.
+	exhausting = []string{"held_while_waiting"}
+)
+
+// Each row runs a migration that breaks one or more rules, or none, through the check's own runs on
+// a copy of the base with its catalog pre-state, and asserts each of the five verdicts, P or F, as
+// its row gives them, each failure naming the migration, the relation, the lock mode, the rule and
+// its remedy. Each row makes the runs that bring out its rule; the job makes both runs of every
+// touched table (TestEachTouchedTableGetsAHolderRunAndAnUnheldRun).
+func TestTheControls(t *testing.T) {
+	t.Parallel()
+	for _, row := range controlRows("", "", "") {
+		if !slices.Contains(slices.Concat(atABound, exhausting), row.name) {
+			t.Run(row.name, func(t *testing.T) { runControl(t, row.name) })
+		}
+	}
+}
+
+func TestTheControlsThatExhaustTheirAttempts(t *testing.T) {
+	t.Parallel()
+	for _, name := range exhausting {
+		t.Run(name, func(t *testing.T) { runControl(t, name) })
+	}
+}
+
+// The rows at the edge of a bound keep their verdicts beside as many retry proofs as a judging
+// target runs at once.
+func TestTheControlsAtABoundBesideTheProofs(t *testing.T) {
+	t.Parallel()
+	const table = "control_beside"
+	ctx := judgingContext(t)
+	shared := controlBase.of(t, func() fstest.MapFS { return controlBaseSet(t) })
+	c := checkerOn(t, shared.server, io.Discard)
+	template := c.server.nextName("r")
+	if err := c.server.create(ctx, template, shared.template); err != nil {
+		t.Fatal(err)
+	}
+	execOn(t, c, template, "create table "+table+" (id bigint primary key, note text);\n")
+	m, dir := addedSet(t, c, "beside", shared.set, "20261207200100_control_beside.up.sql", "update "+table+" set note = 'filled';\n")
+	tg := &target{Migration: m, Set: dir, Template: template}
+	if err := c.readTarget(ctx, tg); err != nil {
+		t.Fatal(err)
+	}
+	var beside sync.WaitGroup
+	t.Cleanup(beside.Wait)
+	proofs := make([]runResult, maxConcurrentProofs)
+	for i := range proofs {
+		beside.Go(func() {
+			proofs[i] = c.run(ctx, tg, runOptions{Kind: "retry proof", Relation: tg.Catalog.byName[table], Holders: []string{holdAccessExclusive}, ExpectRetries: true, RetryBudget: proofBudget(tg)})
+		})
+	}
+	testwait.Until(t, "every proof's runner to wait on its holder", func() (int, bool) {
+		var waiting int
+		if err := c.server.admin.QueryRow(ctx, "select count(*) from pg_stat_activity where application_name like $1 and "+lockwaittest.Waiting,
+			c.server.prefix+"_a%").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting >= len(proofs)
+	})
+	for _, name := range atABound {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := runControl(t, name)
+			beside.Wait()
+			for _, run := range got.runs {
+				spanning := 0
+				for i, proof := range proofs {
+					t.Logf("proof %d beside %s: from %s to %s", i+1, run.Options.label(), proof.Started.UTC().Format(runTime), proof.Ended.UTC().Format(runTime))
+					if len(proof.Failures) > 0 || !proof.Retried {
+						t.Errorf("proof %d beside the row failed %v, retried %t", i+1, proof.Failures, proof.Retried)
+					}
+					if !proof.Started.IsZero() && proof.Started.Before(run.Started) && proof.Ended.After(run.Ended) {
+						spanning++
+					}
 				}
-			})
-			if row.pre != "" {
-				conn, err := c.server.connect(ctx, template)
-				if err != nil {
-					t.Fatal(err)
+				if spanning < maxConcurrentProofs {
+					t.Errorf("%d proofs span the timed run %s, from %s to %s; want %d, as many as a judging target runs at once",
+						spanning, run.Options.label(), run.Started.UTC().Format(runTime), run.Ended.UTC().Format(runTime), maxConcurrentProofs)
 				}
-				_, err = conn.Exec(ctx, row.pre)
-				conn.Close(ctx)
-				if err != nil {
-					t.Fatalf("the row's catalog pre-state: %v", err)
-				}
-			}
-			if row.runnerTimeout != 0 {
-				production := c.runnerTimeout
-				c.runnerTimeout = row.runnerTimeout
-				defer func() { c.runnerTimeout = production }()
-			}
-			m, dir := addedSet(t, c, "control-"+row.name, set, row.file, row.sql)
-			got := judgeOn(t, c, template, dir, m, row.kept, row.runs)
-			checkVerdicts(t, got, row.verdicts, row.fails)
-			if row.check != nil {
-				row.check(t, got)
 			}
 		})
 	}
@@ -783,16 +835,16 @@ const batchesTable = "create table control_batches (id bigint primary key, note 
 // while it holds, and no other verdict. No hold of one batch is added to another's, and the middle
 // batch is judged like the others.
 func TestFillBatchesAreTimedSeparately(t *testing.T) {
-	// Not parallel: the batches hold locks and time them in real time.
-	ctx := testwait.Context(t)
+	t.Parallel()
+	ctx := judgingContext(t)
 	var out bytes.Buffer
-	c := testChecker(t, "", &out)
+	c := testChecker(t, &out)
 	progress := fstest.MapFS{"migrations/1_control_batches.up.sql": {Data: []byte(batchesTable)}}
 	migrations, err := pgmigrate.LoadBuilt(progress, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	template, err := c.buildBase(ctx, "the batches' table", progress, migrations)
+	template, err := c.buildBase(ctx, progress, migrations)
 	if err != nil {
 		t.Fatalf("build the batches' base: %v\n%s", err, out.String())
 	}

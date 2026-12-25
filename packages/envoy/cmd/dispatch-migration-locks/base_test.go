@@ -2,12 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,43 +28,41 @@ func linesWith(output, prefix string) []string {
 	return lines
 }
 
-// The base's schema is every migration file of the base commit's directory, read from git's
-// objects, a file the head deletes and the base's rollback script included and the head's added
-// files left out, applied through the runner from an empty PostgreSQL 18 database in version order
-// (9 before 10, which its file name sorts before), each recorded as the runner records it, and
-// each named as setup in that order.
-func TestTheBaseSchemaIsEveryBaseFileFromTheBaseCommitInVersionOrder(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	r, _ := releaseFixture(t, twoAddedMigrations...)
-	ch, err := readChange(ctx, r.dir)
-	if err != nil {
-		t.Fatal(err)
+func names(migrations []pgmigrate.Migration) []string {
+	var names []string
+	for _, m := range migrations {
+		names = append(names, m.Name)
 	}
-	set, migrations, err := readBaseSet(ctx, ch.Root, ch.Base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []string
-	for name := range set {
-		files = append(files, strings.TrimPrefix(name, "migrations/"))
-	}
-	slices.Sort(files)
-	want := strings.Split(r.git("ls-tree", "--name-only", ch.Base+":"+migrationsDir), "\n")
-	slices.Sort(want)
-	if !slices.Equal(files, want) || !slices.Contains(files, "10_widgets.up.sql") || !slices.Contains(files, "10_widgets.down.sql") {
-		t.Errorf("the base's set holds %v, want every file of the base commit's directory %v, 10_widgets's which the head deletes among them", files, want)
-	}
-	if slices.ContainsFunc(files, func(name string) bool { return strings.HasPrefix(name, "2026120711") }) {
-		t.Errorf("the base's set holds the head's added files: %v", files)
-	}
-	if got, wantOrder := addedNames(migrations), []string{"1_people.up.sql", "2_messages.up.sql", "9_things.up.sql", "10_widgets.up.sql"}; !slices.Equal(got, wantOrder) {
-		t.Errorf("the base's migrations in the runner's order are %v, want %v", got, wantOrder)
-	}
+	return names
+}
 
+// twoAddedMigrations adds two migrations, the later version first, and deletes a base file.
+var twoAddedMigrations = []map[string]string{
+	files("20261207120000_gadget_widgets.up.sql", "set local lock_timeout = '500ms';\nalter table gadgets add column widget_id bigint;\n"),
+	files(
+		"20261207110000_gadgets.up.sql", "create table gadgets (id bigserial primary key, name text);\n",
+		"20261207110000_gadgets.down.sql", "drop table gadgets;\n",
+		"10_widgets.up.sql", "",
+		"10_widgets.down.sql", "",
+	),
+}
+
+// A fresh database reaches the base's schema through the base's own files: its baseline, then each
+// file the baseline does not cover, 9 before 10, one that the head deletes included and none that
+// the head adds.
+func TestTheBaseSchemaIsTheBasesFilesInTheRunnersOrder(t *testing.T) {
+	t.Parallel()
+	ctx := judgingContext(t)
+	ch := fixtureChange(t, twoAddedMigrations...)
+	if got := names(ch.BaseMigrations); !slices.Equal(got, baseOrder) {
+		t.Errorf("the base's migrations are %v, want %v", got, baseOrder)
+	}
+	if got, want := names(ch.Added), []string{"20261207110000_gadgets.up.sql", "20261207120000_gadget_widgets.up.sql"}; !slices.Equal(got, want) {
+		t.Errorf("the change adds %v, want %v", got, want)
+	}
 	var out bytes.Buffer
-	c := testChecker(t, r.dir, &out)
-	template, err := c.buildBase(ctx, ch.Base, set, migrations)
+	c := testChecker(t, &out)
+	template, err := c.buildBase(ctx, ch.Base, ch.BaseMigrations)
 	if err != nil {
 		t.Fatalf("build the base: %v\n%s", err, out.String())
 	}
@@ -67,8 +72,15 @@ func TestTheBaseSchemaIsEveryBaseFileFromTheBaseCommitInVersionOrder(t *testing.
 	}
 	defer conn.Close(ctx)
 	var major int
-	if err := conn.QueryRow(ctx, "select current_setting('server_version_num')::int / 10000").Scan(&major); err != nil || major != requiredMajor {
-		t.Errorf("the base was built on PostgreSQL %d (%v), want %d", major, err, requiredMajor)
+	var widgets, fromBaseline, gadgets bool
+	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000,
+		to_regclass('widgets') is not null, to_regclass('people_from_baseline') is not null, to_regclass('gadgets') is not null`).
+		Scan(&major, &widgets, &fromBaseline, &gadgets); err != nil {
+		t.Fatal(err)
+	}
+	if major != requiredMajor || !widgets || !fromBaseline || gadgets {
+		t.Errorf("PostgreSQL %d holds the deleted base file's table %t, the baseline's own index %t and an added migration's table %t; want %d, true, true and false",
+			major, widgets, fromBaseline, gadgets, requiredMajor)
 	}
 	rows, err := conn.Query(ctx, "select name from "+versionTable+" order by applied_at, version")
 	if err != nil {
@@ -78,121 +90,203 @@ func TestTheBaseSchemaIsEveryBaseFileFromTheBaseCommitInVersionOrder(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(recorded, addedNames(migrations)) {
-		t.Errorf("the base database recorded %v in the order they applied, want %v", recorded, addedNames(migrations))
+	if !slices.Equal(recorded, baseOrder) {
+		t.Errorf("the database recorded %v in the order they applied, want %v", recorded, baseOrder)
 	}
-	var widgets, gadgets bool
-	if err := conn.QueryRow(ctx, "select to_regclass('widgets') is not null, to_regclass('gadgets') is not null").Scan(&widgets, &gadgets); err != nil {
-		t.Fatal(err)
+	want := []string{
+		"setup 3_baseline.up.sql: applied, the base's baseline",
+		"setup 1_people.up.sql: covered by the base's baseline",
+		"setup 2_messages.up.sql: covered by the base's baseline",
+		"setup 9_things.up.sql: applied",
+		"setup 10_widgets.up.sql: applied",
 	}
-	if !widgets || gadgets {
-		t.Errorf("the base schema holds widgets %t (the deleted base file's table, want true) and gadgets %t (an added migration's, want false)", widgets, gadgets)
-	}
-	var named []string
+	var logged []string
 	for _, line := range linesWith(out.String(), "setup ") {
-		if fields := strings.Fields(line); len(fields) > 1 && strings.HasSuffix(fields[1], ".up.sql") {
-			named = append(named, fields[1])
+		if strings.Contains(line, ".up.sql: ") {
+			logged = append(logged, line)
 		}
 	}
-	if !slices.Equal(named, addedNames(migrations)) {
-		t.Errorf("the log names %v as setup, want each base migration in version order %v:\n%s", named, addedNames(migrations), out.String())
+	if !slices.Equal(logged, want) {
+		t.Errorf("the log names the setup as\n%s\nwant\n%s", strings.Join(logged, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-// The base's migrations are setup: the built check names each as setup and judges none, so the
-// base's ACCESS EXCLUSIVE on messages, a table every page reads, fails nothing, while the one
-// added migration is judged under all five verdicts and passes.
-func TestBaseMigrationsAreSetupAndNeverJudged(t *testing.T) {
-	// Not parallel: the check's runs hold locks and time waits in real time.
-	r, _ := releaseFixture(t, map[string]string{
-		migration("20261207110000_gadgets.up.sql"): "create table gadgets (id bigserial primary key, name text);\n",
-	})
-	code, output := runCheckCommand(t, r.dir, serverURL(t))
-	if code != 0 {
-		t.Fatalf("the check exited %d, want 0:\n%s", code, output)
-	}
-	for _, base := range []string{"1_people.up.sql", "2_messages.up.sql", "9_things.up.sql", "10_widgets.up.sql"} {
-		if !slices.ContainsFunc(linesWith(output, "setup "), func(line string) bool { return strings.HasPrefix(line, "setup "+base+" ") }) {
-			t.Errorf("the log does not name %s as setup:\n%s", base, output)
-		}
-		for _, prefix := range []string{"judge " + base, "verdict " + base, "failure " + base} {
-			if len(linesWith(output, prefix)) > 0 {
-				t.Errorf("the base migration %s was judged (%q):\n%s", base, prefix, output)
-			}
-		}
-	}
-	added := "20261207110000_gadgets.up.sql"
-	if got := linesWith(output, "verdict "+added+" "); len(got) != 5 {
-		t.Errorf("the added migration has %d verdict lines, want 5:\n%s", len(got), output)
-	}
-	if len(linesWith(output, "setup "+added)) > 0 {
-		t.Errorf("the added migration was applied as setup:\n%s", output)
-	}
-	setupEnd := strings.LastIndex(output, "\nsetup ")
-	if judged := strings.Index(output, "\njudge "+added); judged < setupEnd {
-		t.Errorf("the added migration was judged before setup ended:\n%s", output)
-	}
-}
-
-// Each added forward migration is judged once, in version order, after setup and on the schema
-// the base and the added migrations before it leave: the second, added first, alters the table the
-// first creates and references the table of a base file the head deletes, and is judged after it.
-func TestEachAddedForwardMigrationIsJudgedOnceInVersionOrder(t *testing.T) {
+// Setup applies each added migration to make the schema of the later ones, which is no verdict:
+// each is judged under all five verdicts, on the schema that the base and the ones before it make.
+// The base's own ACCESS EXCLUSIVE on messages, a table every page reads, fails nothing.
+func TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs(t *testing.T) {
 	t.Parallel()
-	r, commits := releaseFixture(t, twoAddedMigrations...)
-	code, output := runCheckCommand(t, r.dir, serverURL(t))
-	if code == 2 {
-		t.Fatalf("the check could not be taken:\n%s", output)
+	var out bytes.Buffer
+	c := testChecker(t, &out)
+	passed, err := c.judgeChange(judgingContext(t), fixtureChange(t, twoAddedMigrations...))
+	output := out.String()
+	if err != nil || !passed {
+		t.Fatalf("the check passed %t (%v), want true:\n%s", passed, err, output)
 	}
-	if !strings.Contains(output, "dispatch-migration-locks: newest release "+commits["release"]) {
-		t.Errorf("the log does not name the newest release %s:\n%s", commits["release"], output)
-	}
-	judged := linesWith(output, "judge ")
-	if len(judged) != 2 || !strings.HasPrefix(judged[0], "judge 20261207110000_gadgets.up.sql ") || !strings.HasPrefix(judged[1], "judge 20261207120000_gadget_widgets.up.sql ") {
-		t.Fatalf("the judged migrations are %q, want each added one once, 20261207110000_gadgets then 20261207120000_gadget_widgets:\n%s", judged, output)
+	for _, base := range baseOrder {
+		if judged := linesWith(output, "verdict "+base); len(judged) > 0 {
+			t.Errorf("the base migration %s was judged: %q", base, judged)
+		}
 	}
 	for _, added := range []string{"20261207110000_gadgets.up.sql", "20261207120000_gadget_widgets.up.sql"} {
 		if got := linesWith(output, "verdict "+added+" "); len(got) != 5 {
 			t.Errorf("%s has %d verdict lines, want 5:\n%s", added, len(got), output)
 		}
-		if len(linesWith(output, "setup "+added)) > 0 {
-			t.Errorf("%s was applied as setup:\n%s", added, output)
-		}
-		if failures := linesWith(output, "failure "+added+": "); len(failures) > 0 {
-			t.Errorf("%s failed to run: %q", added, failures)
+		if setup := linesWith(output, "setup "+added); len(setup) > 0 {
+			t.Errorf("%s was applied as the base's setup: %q", added, setup)
 		}
 	}
-	if strings.Index(output, "judge 20261207120000_gadget_widgets.up.sql") < strings.Index(output, "applied to the progressing schema") {
-		t.Errorf("the second migration was judged before the first applied to the progressing schema:\n%s", output)
+	var timed [][2]string
+	for line := range strings.SplitSeq(output, "\n") {
+		var from, to string
+		if _, when, ok := strings.Cut(line, ": from "); ok && strings.HasPrefix(line, "  timed run ") {
+			from, to, _ = strings.Cut(when, " to ")
+			timed = append(timed, [2]string{from, to})
+		}
+	}
+	slices.SortFunc(timed, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+	if len(timed) != 4 {
+		t.Errorf("the log times %d runs, want 4: one alone for each migration, and two on gadgets:\n%s", len(timed), output)
+	}
+	for i := 1; i < len(timed); i++ {
+		if timed[i][0] < timed[i-1][1] {
+			t.Errorf("the timed run from %s starts before the one from %s ends, at %s", timed[i][0], timed[i-1][0], timed[i-1][1])
+		}
+	}
+	for _, run := range []string{"holder gadgets", "unheld gadgets", "retry proof gadgets"} {
+		if len(linesWith(output, "  run "+run+": child ")) == 0 {
+			t.Errorf("the second migration has no %s run on the table that the first creates:\n%s", run, output)
+		}
 	}
 }
 
-// A migration that fails for another reason than a lock wait fails the check with PostgreSQL's
-// own error, naming the migration, and its report still holds all five verdicts, none passing.
-func TestAnAddedMigrationThatFailsForAnotherReasonFailsNamingIt(t *testing.T) {
-	// Not parallel: the check's runs hold locks and time waits in real time.
-	added := "20261207110000_bad_column.up.sql"
-	r, _ := releaseFixture(t, map[string]string{migration(added): "insert into things (no_such_column) values (1);\n"})
-	code, output := runCheckCommand(t, r.dir, serverURL(t))
-	if code != 1 {
-		t.Fatalf("the check exited %d, want 1:\n%s", code, output)
+// An added migration that fails for another reason than a lock wait fails the check with
+// PostgreSQL's own error, and one after it, whose schema it was to make, is not judged.
+func TestAnAddedMigrationThatFailsStopsTheOnesAfterIt(t *testing.T) {
+	t.Parallel()
+	const bad, after = "20261207110000_bad_column.up.sql", "20261207120000_after.up.sql"
+	var out bytes.Buffer
+	c := testChecker(t, &out)
+	passed, err := c.judgeChange(judgingContext(t), fixtureChange(t, files(
+		bad, "insert into things (no_such_column) values (1);\n",
+		after, "create table after_bad (id bigint);\n",
+	)))
+	output := out.String()
+	if err != nil || passed {
+		t.Fatalf("the check passed %t (%v), want false:\n%s", passed, err, output)
 	}
-	failures := linesWith(output, "failure "+added+": ")
-	if !slices.ContainsFunc(failures, func(line string) bool {
+	if !slices.ContainsFunc(linesWith(output, "failure "+bad+": "), func(line string) bool {
 		return strings.Contains(line, "no_such_column") && strings.Contains(line, "SQLSTATE 42703") && strings.Contains(line, "another reason than a lock wait")
 	}) {
-		t.Errorf("no failure of %s names PostgreSQL's error, SQLSTATE 42703 on no_such_column:\n%s", added, output)
+		t.Errorf("no failure of %s names PostgreSQL's error, SQLSTATE 42703 on no_such_column:\n%s", bad, output)
 	}
-	verdicts := linesWith(output, "verdict "+added+" ")
-	if len(verdicts) != 5 {
-		t.Errorf("the failed migration's report has %d verdicts, want 5:\n%s", len(verdicts), output)
+	verdicts := linesWith(output, "verdict "+bad+" ")
+	if len(verdicts) != 5 || slices.ContainsFunc(verdicts, func(line string) bool { return strings.HasSuffix(line, ": pass") }) {
+		t.Errorf("the failed migration's verdicts are %q, want five, none passed", verdicts)
 	}
-	for _, line := range verdicts {
-		if strings.HasSuffix(line, ": pass") {
-			t.Errorf("a verdict of the failed migration passed: %q", line)
+	if got := linesWith(output, "NOT JUDGED "+after+": "+bad); len(got) != 1 || len(linesWith(output, "verdict "+after)) > 0 {
+		t.Errorf("the log does not say once that %s is not judged, since %s did not apply:\n%s", after, bad, output)
+	}
+}
+
+func TestAnAddedBaselineIsRecordedNotJudged(t *testing.T) {
+	t.Parallel()
+	const baseline, after = "20261207110000_baseline.up.sql", "20261207120000_after.up.sql"
+	var out bytes.Buffer
+	c := testChecker(t, &out)
+	covered := slices.DeleteFunc(slices.Clone(baseOrder), func(name string) bool { return name == "3_baseline.up.sql" })
+	passed, err := c.judgeChange(judgingContext(t), fixtureChange(t, files(
+		baseline, baselineOver(baseFiles, "lock table messages in access exclusive mode;\n", covered...),
+		after, "create table after_baseline (id bigint);\n",
+	)))
+	output := out.String()
+	if err != nil || !passed {
+		t.Fatalf("the check passed %t (%v), want true: a baseline's statements run on no database that records a version:\n%s", passed, err, output)
+	}
+	if len(linesWith(output, "recorded "+baseline+", not judged: ")) != 1 || strings.Contains(output, "verdict "+baseline) {
+		t.Errorf("the log does not say once that the added baseline is recorded and not judged:\n%s", output)
+	}
+	if got := linesWith(output, "verdict "+after+" "); len(got) != 5 {
+		t.Errorf("the migration after the baseline has %d verdict lines, want 5:\n%s", len(got), output)
+	}
+}
+
+func TestAChangeWithNoMigrationPassesAndSaysSo(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	passed, err := (&checker{out: &out}).judgeChange(t.Context(), fixtureChange(t))
+	if want := "no forward migration added to the base's 5\n"; err != nil || !passed || out.String() != want {
+		t.Errorf("the check passed %t (%v) and said %q, want true and %q", passed, err, out.String(), want)
+	}
+}
+
+// A target that its deadline ends names each migration whose verdict it did not write.
+func TestADeadlineNamesEachMigrationItLeftUnjudged(t *testing.T) {
+	t.Parallel()
+	const quick, slow = "20261207110000_quick.up.sql", "20261207120000_slow.up.sql"
+	var out logtest.Buffer
+	c := testChecker(t, &out)
+	ctx, cancel := context.WithCancelCause(judgingContext(t))
+	defer cancel(nil)
+	ch := fixtureChange(t, files(
+		quick, "create table quick (id bigint);\n",
+		slow, "set local lock_timeout = '500ms';\nalter table things add column slow text;\n",
+	))
+	type answer struct {
+		passed bool
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		passed, err := c.judgeChange(ctx, ch)
+		answered <- answer{passed, err}
+	}()
+	// The quick one touches nothing and takes no proof; the slow one's proof takes seconds.
+	logtest.AwaitLogged(t, &out, "the quick migration's verdicts", "verdict "+quick+" "+ruleWriteBound+": pass")
+	ended := errors.New("this target's time ended")
+	cancel(ended)
+	got := testwait.Receive(t, "the judging's end", answered)
+	passed, err := got.passed, got.err
+	output := out.String()
+	if err != nil || passed {
+		t.Fatalf("the check passed %t (%v), want false:\n%s", passed, err, output)
+	}
+	if got, want := linesWith(output, "NOT JUDGED "), []string{fmt.Sprintf("NOT JUDGED %s: %v; %s", slow, ended, splitRemedy)}; !slices.Equal(got, want) {
+		t.Errorf("the log says %q, want %q:\n%s", got, want, output)
+	}
+}
+
+func TestARunInCIWithNoBaseFails(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, text := range map[string]string{"with/state": "base\n", "without/state": "none\n"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !strings.Contains(output, "dispatch-migration-locks: NOT OK") {
-		t.Errorf("the check did not end NOT OK:\n%s", output)
+	for _, row := range []struct {
+		name     string
+		env      map[string]string
+		noBase   bool
+		required bool
+	}{
+		{"unset_in_ci", files("GITHUB_ACTIONS", "true"), true, true},
+		{"unset_on_the_remote_route", files("LEGION_BASE_REQUIRED", "1"), true, true},
+		{"none_in_ci", files("GITHUB_ACTIONS", "true", "DISPATCH_MIGRATION_BASE_STATE", "without/state", "RUNFILES_DIR", dir), true, true},
+		{"unset_elsewhere", nil, true, false},
+		{"base", files("DISPATCH_MIGRATION_BASE_STATE", "with/state", "TEST_SRCDIR", dir), false, false},
+	} {
+		getenv := func(name string) string { return row.env[name] }
+		base, err := stagedBase(getenv)
+		if errors.Is(err, errNoBase) != row.noBase || (base == nil) != row.noBase || baseRequired(getenv) != row.required {
+			t.Errorf("%s: base %v, error %v, required %t; want no base %t, required %t", row.name, base, err, baseRequired(getenv), row.noBase, row.required)
+		}
+	}
+	unread := files("DISPATCH_MIGRATION_BASE_STATE", "missing/state", "RUNFILES_DIR", dir)
+	if _, err := stagedBase(func(name string) string { return unread[name] }); err == nil || errors.Is(err, errNoBase) {
+		t.Errorf("a state file that cannot be read gives %v, want an error of its own, which skips no run", err)
 	}
 }

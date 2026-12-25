@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The retry proof holds the actual sequence, including one owned by a table another role owns,
@@ -53,7 +52,7 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := testwait.Context(t)
+			ctx := judgingContext(t)
 			setup := "create sequence " + sequence + ";\n"
 			if row.refused {
 				setup += "create table " + linked + " (id bigserial);\n"
@@ -61,54 +60,20 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 			if row.owned {
 				setup += "create table retry_sequence_owner (id bigint);\nalter sequence " + sequence + " owned by retry_sequence_owner.id;\nalter table retry_sequence_owner owner to pg_read_all_data;\n"
 			}
-			result, c, template, added := judgeAddedWithSetup(t, files(migration(row.file), row.sql), setup)
-			if !result.Report.passed() || !result.Applied {
-				var out bytes.Buffer
-				result.Report.write(&out)
-				t.Fatalf("the migration on sequence %s did not pass and apply:\n%s", sequence, out.String())
+			result, c, applied, added := judgeAdded(t, row.file, row.sql, setup)
+			if !result.Report.passed() {
+				t.Fatalf("the migration on sequence %s does not pass", sequence)
 			}
-			var proofs []*runResult
-			for i := range result.Runs {
-				if result.Runs[i].Options.ExpectRetries {
-					proofs = append(proofs, &result.Runs[i])
-				}
-			}
-			if len(proofs) != 1 || proofs[0].Options.Relation.Name != sequence || proofs[0].Options.Relation.Kind != "S" ||
-				!slices.Equal(proofs[0].Options.Holders, []string{holdAccessExclusive}) {
-				t.Fatalf("the runs hold no one ACCESS EXCLUSIVE retry proof on the sequence %s: %d proofs", sequence, len(proofs))
-			}
-			proof := proofs[0]
-			if len(proof.Failures) > 0 || !proof.Retried {
-				t.Fatalf("the proof on %s failed %v, retried %t; want no failure and a retry", sequence, proof.Failures, proof.Retried)
-			}
-			retry := proof.Retry
-			if retry == nil || retry.Attempts < 3 || !retry.Exhausted || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{phaseSQL}) {
-				t.Fatalf("the failed child's retry evidence is %+v; want distinct attempts through genuine production-budget refusal in its %s phase and a non-zero exit", retry, phaseSQL)
-			}
-			if len(retry.Bounds) == 0 || slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return b.Phase != phaseSQL || !b.Known || b.Bound != bound }) {
-				t.Errorf("the attempts' effective bounds are %v, want the migration's own %s in the %s phase", retry.Bounds, bound, phaseSQL)
-			}
+			proof := provenRetry(t, result, wantProof{relation: sequence, kind: "S", holders: []string{holdAccessExclusive}, phase: phaseSQL, bound: bound, logged: milliseconds(pgmigrate.LockTimeout)})
 			mode := "AccessShareLock"
 			if row.advances {
 				mode = "RowExclusiveLock"
 			}
-			waited := map[string]bool{}
-			for _, tx := range proof.Transactions {
-				if slices.ContainsFunc(tx.Locks, func(l observedLock) bool {
-					return (l.Relation == sequence || l.Object == sequence) && l.Mode == mode && !l.Granted && l.WaitStart != nil
-				}) {
-					waited[tx.Transaction] = true
-				}
-			}
-			if len(waited) < retry.Attempts {
-				t.Errorf("%d transactions waited for %s on %s, want one per distinct attempt (%d): %+v", len(waited), modeName(mode), sequence, retry.Attempts, proof.Transactions)
-			}
-			if len(proof.Children) != 2 || proof.Children[0].Exit == 0 || proof.Children[1].Exit != 0 ||
-				proof.Children[0].Application == proof.Children[1].Application {
-				t.Fatalf("the proof's children are %+v; want the failed child, then a fresh process that completed", proof.Children)
+			if waited := waitedFor(proof, sequence, mode); waited < proof.Retry.Attempts {
+				t.Errorf("%d transactions waited for %s on %s, want one per distinct attempt (%d): %+v", waited, modeName(mode), sequence, proof.Retry.Attempts, proof.Transactions)
 			}
 
-			conn, err := c.server.connect(ctx, template)
+			conn, err := c.server.connect(ctx, applied)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,8 +100,8 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 				t.Errorf("complete versions=%d, sequence last_value=%d is_called=%t; want one version, value 1, is_called=%t", complete, last, called, row.advances)
 			}
 			if row.owned {
-				if len(result.Selection.Touched) != 1 || result.Selection.Touched[0].Name != "retry_sequence_owner" {
-					t.Errorf("safety normalization changed: touched %+v", result.Selection.Touched)
+				if len(result.Selection.Kept) != 1 || result.Selection.Kept[0].Name != "retry_sequence_owner" {
+					t.Errorf("safety normalization changed: touched %+v", result.Selection.Kept)
 				}
 				if cat.byName[sequence].OwnerRole != "pg_read_all_data" {
 					t.Errorf("sequence ownership changed: %+v", cat.byName[sequence])
@@ -149,8 +114,8 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 			if owned.Kind != "S" || table.OID == 0 || owned.Parent != table.OID {
 				t.Fatalf("the catalog holds %+v, want a sequence linked to %s (%+v)", owned, linked, table)
 			}
-			refused := c.run(ctx, &target{Migration: added, Template: template, Catalog: cat},
-				runOptions{Kind: "lock proof", Relation: owned, Holders: []string{holdAccessExclusive}, ExpectRetries: true})
+			refused := c.run(ctx, &target{Migration: added, Template: applied, Catalog: cat},
+				runOptions{Kind: "retry proof", Relation: owned, Holders: []string{holdAccessExclusive}, ExpectRetries: true})
 			if refused.Retried || len(refused.Children) != 0 || len(refused.Failures) != 1 {
 				t.Fatalf("the refused holder's run retried %t, ran %d children and failed %v; want one failure and no child", refused.Retried, len(refused.Children), refused.Failures)
 			}
@@ -168,23 +133,20 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 // fallback, so the migration touches no existing relation, takes no retry proof, passes and
 // applies, and the sequence stays unadvanced.
 func TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof(t *testing.T) {
-	ctx := testwait.Context(t)
+	ctx := judgingContext(t)
 	const sequence = "retry_computed_sequence"
-	result, c, template, added := judgeAddedWithSetup(t, files(migration("20261208120000_computed_sequence_default.up.sql"),
-		"set local lock_timeout = '200ms';\ncreate table retry_computed_owner (id bigint default nextval(format('%s', '"+sequence+"')::regclass));\n"),
+	result, c, applied, added := judgeAdded(t, "20261208120000_computed_sequence_default.up.sql", "set local lock_timeout = '200ms';\ncreate table retry_computed_owner (id bigint default nextval(format('%s', '"+sequence+"')::regclass));\n",
 		"create sequence "+sequence+";\n")
-	if !result.Report.passed() || !result.Applied {
-		var out bytes.Buffer
-		result.Report.write(&out)
-		t.Fatalf("the migration did not pass and apply:\n%s", out.String())
+	if !result.Report.passed() {
+		t.Fatal("the migration did not pass and apply")
 	}
-	if len(result.Selection.Touched) != 0 {
-		t.Errorf("the migration touches %+v, want no existing relation", result.Selection.Touched)
+	if len(result.Selection.Kept) != 0 {
+		t.Errorf("the migration touches %+v, want no existing relation", result.Selection.Kept)
 	}
 	if slices.ContainsFunc(result.Runs, func(r runResult) bool { return r.Options.ExpectRetries }) {
 		t.Errorf("the check took a retry proof of a migration that touches no existing relation")
 	}
-	conn, err := c.server.connect(ctx, template)
+	conn, err := c.server.connect(ctx, applied)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,19 +167,16 @@ func TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof(t *testing
 
 func TestSettingAComputedSequenceDefaultDoesNotExecuteIt(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	result, c, template, added := judgeAddedWithSetup(t, files(migration("20261208160000_change_sequence_default.up.sql"),
-		"set local lock_timeout = '200ms';\nalter table things alter column id set default nextval(format('%s','alternate_default_seq')::regclass);\n"),
+	ctx := judgingContext(t)
+	result, c, applied, added := judgeAdded(t, "20261208160000_change_sequence_default.up.sql", "set local lock_timeout = '200ms';\nalter table things alter column id set default nextval(format('%s','alternate_default_seq')::regclass);\n",
 		"create sequence alternate_default_seq;\n")
-	if !result.Report.passed() || !result.Applied {
-		var out bytes.Buffer
-		result.Report.write(&out)
-		t.Fatalf("a stored default was treated as executed:\n%s", out.String())
+	if !result.Report.passed() {
+		t.Fatal("a stored default was treated as executed")
 	}
-	if len(result.Selection.Touched) != 1 || result.Selection.Touched[0].Name != "things" {
-		t.Errorf("the definition touches %+v, want only things", result.Selection.Touched)
+	if len(result.Selection.Kept) != 1 || result.Selection.Kept[0].Name != "things" {
+		t.Errorf("the definition touches %+v, want only things", result.Selection.Kept)
 	}
-	conn, err := c.server.connect(ctx, template)
+	conn, err := c.server.connect(ctx, applied)
 	if err != nil {
 		t.Fatal(err)
 	}

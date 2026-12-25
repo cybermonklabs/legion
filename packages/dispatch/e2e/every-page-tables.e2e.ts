@@ -49,17 +49,12 @@ import { type BrowserContext, expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
-/** The committed list, read by its path at module load, as `visual-guard.ts` reads its own list:
- *  it is the lock command's embedded file (`list.go`), not a module of this package. */
 const EVERY_PAGE_TABLES_FILE = new URL(
   "../../envoy/cmd/dispatch-migration-locks/every_page_tables.json",
   import.meta.url
 );
 const LIST_PATH = EVERY_PAGE_TABLES_FILE.pathname;
 
-/** The list's relations, each with its source, refused as `list.go` (readEveryPageList) refuses
- *  them: an entry with no relation or no source, a relation listed twice, or no entry at all fails
- *  every row of this file rather than holding the shell to part of a list. */
 function readListedRelations(): ReadonlyMap<string, string> {
   const parsed: unknown = JSON.parse(readFileSync(EVERY_PAGE_TABLES_FILE, "utf8"));
   const entries: unknown = (parsed as { relations?: unknown } | null)?.relations;
@@ -357,15 +352,9 @@ async function seedTheShell() {
   return { ask: ask.id, askReply: askReply.id, issue: issue.key, priority: priority.id };
 }
 
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
-// SLOW(>=2s): three whole page loads at each of two widths, each waited out to its quiet window,
-// then each shell request's replay and the Inbox's cold-for-one-text and immediate warm replays.
 test("every relation the shell's every-page requests read, at the desktop and the compact width, is on the migration lock job's list", async ({
   browser,
 }, testInfo) => {
-  // Six loads, each held to its 1.5 s quiet window, then normal and cold/warm replays.
-  test.setTimeout(120_000);
   expect(
     NAMED_RELATIONS.filter((relation) => !listedRelations.has(relation)),
     `the relations ${LIST_PATH} holds whatever the shell sends`

@@ -8,7 +8,6 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const dropAuditTable = "create table control_drop (id bigint primary key, note text);\ncreate index control_drop_note on control_drop (note);\ninsert into control_drop (id, note) select n, 'note ' || n from generate_series(1, 10) n;\n"
@@ -25,48 +24,35 @@ const dropAuditTable = "create table control_drop (id bigint primary key, note t
 // another virtual transaction stays on the table. Nothing in the migration or the audit waits or
 // sleeps; the hold lasts as long as the drop makes it.
 func TestTheDropAuditRecordsTheCompletedDropsOwnHold(t *testing.T) {
-	// Not parallel: its run starts a real runner process on the shared server, as the package's
-	ctx := testwait.Context(t)
+	t.Parallel()
+	ctx := judgingContext(t)
 	var out bytes.Buffer
-	c := testChecker(t, "", &out)
+	c := testChecker(t, &out)
 	base := fstest.MapFS{"migrations/1_control_drop.up.sql": {Data: []byte(dropAuditTable)}}
 	migrations, err := pgmigrate.LoadBuilt(base, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	template, err := c.buildBase(ctx, "the drop audit's table", base, migrations)
+	template, err := c.buildBase(ctx, base, migrations)
 	if err != nil {
 		t.Fatalf("build the drop audit's base: %v\n%s", err, out.String())
 	}
 	m, set := addedSet(t, c, "drop-audit", base, "20261208010000_control_drop_note.up.sql",
 		"-- pgmigrate:non-transactional\ndrop index concurrently if exists control_drop_note;\n")
-	conn, err := c.server.connect(ctx, template)
-	if err != nil {
+	tg := &target{Migration: m, Set: set, Template: template}
+	if err := c.readTarget(ctx, tg); err != nil {
 		t.Fatal(err)
 	}
-	statements, err := pgmigrate.StatementLocks(ctx, conn, m.SQL, staticTimeout(m, c.runnerTimeout))
-	if err != nil {
-		conn.Close(ctx)
-		t.Fatalf("the typed reader cannot read %s: %v", m.Name, err)
-	}
-	cat, err := readCatalog(ctx, conn)
-	conn.Close(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tg := &target{Migration: m, Set: set, Template: template, Statements: statements, Catalog: cat, VersionModes: map[string]bool{}}
-	drop := tg.concurrentDrop()
-	index, ok := cat.byName[drop.Name]
-	if drop.Name == "" || drop.Absent || !ok || index.Kind != "i" {
+	drop, index, cat := tg.concurrentDrop(), tg.Dropped, tg.Catalog
+	if drop.Name == "" || drop.Absent || index.Kind != "i" {
 		t.Fatalf("the typed reader reads the concurrent drop %+v, the catalog %+v; want the existing index control_drop_note", drop, index)
 	}
-	tg.Dropped = index
 	table, ok := cat.owner(index.OID)
 	if !ok || table.Name == index.Name {
 		t.Fatalf("the catalog gives %s no table: %+v", index.Name, table)
 	}
 
-	run := c.run(ctx, tg, runOptions{Kind: "discovery"})
+	run := c.timedRun(ctx, tg, runOptions{Kind: "discovery"})
 	t.Logf("run:\n%s", strings.Join(runLines(run), "\n"))
 	if len(run.Failures) > 0 || len(run.Children) != 1 || run.Children[0].Exit != 0 {
 		t.Fatalf("the drop's run failed %v with children %+v; want one child that completed", run.Failures, run.Children)

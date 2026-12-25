@@ -209,11 +209,14 @@ type judgement struct {
 	Transactions  []observedTransaction
 	Probes        []probeResult
 	Evidence      []string
-	Failures      []string
+	// Failures are runs that failed, so evidence that no verdict can rest on. Refusals fail the
+	// migration beside its verdicts.
+	Failures []string
+	Refusals []string
 }
 
 func judge(j judgement) report {
-	r := report{Migration: j.Migration, Evidence: slices.Clone(j.Evidence), Failures: slices.Clone(j.Failures)}
+	r := report{Migration: j.Migration, Evidence: slices.Clone(j.Evidence), Failures: slices.Concat(j.Failures, j.Refusals)}
 	r.OneTable = j.oneTable()
 	r.EveryPageList = j.everyPageList()
 	r.ReadProbe = j.readProbe()
@@ -256,7 +259,7 @@ func (j judgement) oneTable() verdict {
 		v.fail(diagnostic{
 			Relation: strings.Join(staticRows, ", "),
 			Mode:     "ROW EXCLUSIVE or ROW SHARE",
-			Detail:   fmt.Sprintf("the migration's statements, their triggers and foreign keys write or lock rows of %d tables the newest release uses (typed reader)", len(staticRows)),
+			Detail:   fmt.Sprintf("the migration's statements, their triggers and foreign keys write or lock rows of %d existing tables (typed reader)", len(staticRows)),
 		}, "")
 	}
 	for _, tx := range j.Transactions {
@@ -286,14 +289,14 @@ func (j judgement) oneTable() verdict {
 			v.fail(diagnostic{
 				Relation: strings.Join(slices.Sorted(maps.Keys(strong)), ", "),
 				Mode:     strings.Join(distinctModes(strong), ", "),
-				Detail:   "one transaction holds or waits for SHARE or stronger on more than one table the newest release uses: " + describeTables(strong),
+				Detail:   "one transaction holds or waits for SHARE or stronger on more than one existing table: " + describeTables(strong),
 			}, tx.Run)
 		}
 		if len(rows) > 1 {
 			v.fail(diagnostic{
 				Relation: strings.Join(slices.Sorted(maps.Keys(rows)), ", "),
 				Mode:     strings.Join(distinctModes(rows), ", "),
-				Detail:   "one transaction writes or locks rows of more than one table the newest release uses: " + describeTables(rows),
+				Detail:   "one transaction writes or locks rows of more than one existing table: " + describeTables(rows),
 			}, tx.Run)
 		}
 	}

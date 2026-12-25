@@ -16,7 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const pollInterval = 10 * time.Millisecond
+// pollInterval is how often a judged run is observed. A retry proof, whose run no verdict reads, is
+// observed often enough to see each attempt's wait.
+const (
+	pollInterval      = 10 * time.Millisecond
+	proofPollInterval = 50 * time.Millisecond
+)
 
 const queryPrefixLength = 256
 
@@ -61,7 +66,7 @@ select statement_timestamp(),
 			or not l.granted), '[]'),
 	coalesce((select json_agg(distinct l.pid) from locks l where l.pid = any(%s) and not l.granted), '[]'),
 	clock_timestamp()`,
-		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), store.MigrationLockKey>>32, store.MigrationLockKey&0xffffffff, targetState, pids)
+		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), store.MigrationLockKeyForTest>>32, store.MigrationLockKeyForTest&0xffffffff, targetState, pids)
 }
 
 type backendState struct {

@@ -1,32 +1,11 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "dispatch-migration-locks_lib",
-    srcs = [
-        "catalog.go",
-        "change.go",
-        "check.go",
-        "database.go",
-        "list.go",
-        "main.go",
-        "observe.go",
-        "report.go",
-        "scenario.go",
-        "selection.go",
-    ],
-    embedsrcs = ["every_page_tables.json"],
+    srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-migration-locks",
     visibility = ["//visibility:private"],
-    deps = [
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/pgdsn",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
-        "@com_github_wasilibs_go_pgquery//:go-pgquery",
-    ],
+    deps = ["//packages/envoy/internal/dispatch/store"],
 )
 
 go_binary(
@@ -35,63 +14,125 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The tests whose verdicts read time, by the target that runs them. cpu:16 is more than a runner has,
+# so Bazel runs each of these targets, and each judging target below, with no other action beside it.
+# At most eight may run alone: together they take at most 8 of the 20 minutes that CI's build and test
+# step has.
+# keep
+ALONE = {
+    "controls_test": [
+        "TestTheControls",
+        "TestTheControlsThatExhaustTheirAttempts",
+    ],
+    "controls_at_a_bound_test": [
+        "TestFillBatchesAreTimedSeparately",
+        "TestProbeLifecycle",
+        "TestTheControlsAtABoundBesideTheProofs",
+    ],
+    "judging_test": [
+        "TestADeadlineNamesEachMigrationItLeftUnjudged",
+        "TestAnAddedBaselineIsRecordedNotJudged",
+        "TestAnAddedMigrationThatFailsStopsTheOnesAfterIt",
+        "TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs",
+        "TestEachTouchedTableGetsAHolderRunAndAnUnheldRun",
+        "TestTheProofsBudgetFollowsTheMigrationsLongestBound",
+    ],
+    "retry_proof_test": [
+        "TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof",
+        "TestAbsentConcurrentDropStillRunsItsEventTriggerEffects",
+        "TestConcurrentDropUsesTheExactQualifiedTarget",
+        "TestRetryProofBlocksSequenceAndMaterializedViewEffects",
+        "TestRetryProofHoldsTheActualSequence",
+        "TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors",
+        "TestSettingAComputedSequenceDefaultDoesNotExecuteIt",
+        "TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes",
+    ],
+}
+
+# keep
+JUDGING = "TestTheAddedMigrationsKeepTheirLocksInBounds"
+
 go_test(
     name = "dispatch-migration-locks_test",
-    srcs = [
-        "base_test.go",
-        "change_test.go",
-        "command_privacy_test.go",
-        "controls_test.go",
-        "drop_audit_test.go",
-        "fixture_test.go",
-        "format_alternatives_test.go",
-        "hold_test.go",
-        "holders_test.go",
-        "partial_names_test.go",
-        "probe_rollback_test.go",
-        "probe_test.go",
-        "report_test.go",
-        "retry_test.go",
-        "scenario_test.go",
-        "selector_test.go",
-        "sequence_retry_test.go",
-    ],
-    data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
-        "//:go_work",  # keep
-        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
-        "//packages/envoy/scripts:build-dispatch-build.sh",  # keep
-    ],
-    embed = [":dispatch-migration-locks_lib"],
-    # Its tests run the host go, with the runner's module cache, against the Postgres server the
-    # postgres service starts (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    size = "small",
+    srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored([JUDGING] + [
+            test
+            for tests in ALONE.values()
+            for test in tests
+        ]),
     ],  # keep
+    data = glob(["testdata/**"]) + [
+        ":dispatch-migration-locks",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "@dispatch_migrations_base//:base",  # keep
+    ],
+    deadline = 60,  # keep
+    embed = [":dispatch-migration-locks_lib"],
+    embedsrcs = ["every_page_tables.json"],
+    env = {
+        "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "dispatch-migration-locks",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :dispatch-migration-locks)",
+            }],
+        }),
+    },  # keep
+    services = ["postgres"],  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
-# This rule supplies local source and embedded files for the test's host Go build.
 # keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        ":dispatch-migration-locks",
-    ],
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        of = "dispatch-migration-locks_test",
+        shared = True,
+        tags = ["cpu:16"],
+    )
+    for name, tests in ALONE.items()
+]
 
-# The Dispatch harness and browser suite read the every-page table inventory.
+# The job: each target judges its share of the migrations that the change adds to the base.
+# keep
+[
+    go_test_part(
+        name = "judge_added_migrations_%d_test" % share,
+        size = "small",
+        args = [
+            "-test.run",
+            "^%s$$/^share_%d$$" % (JUDGING, share),
+        ],
+        of = "dispatch-migration-locks_test",
+        shared = True,
+        tags = ["cpu:16"],
+    )
+    for share in range(1, 5)
+]
+
+# The browser suite holds this list to the tables that every page reads.
 # keep
 exports_files(
     ["every_page_tables.json"],

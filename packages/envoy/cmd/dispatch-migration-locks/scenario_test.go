@@ -1,112 +1,56 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The kept-table run inventory: every relation the selector keeps gets exactly one holder run,
-// whose reader and writer hold their locks through every attempt of a fresh child, with probes,
-// and exactly one unheld run, a fresh child with probes and no holder; a touched relation the
-// release does not reach gets neither. A kept relation missing a run of either kind fails by name.
-// Here the migration takes SHARE on things and people, both of which the release's code reaches,
-// and ACCESS EXCLUSIVE on gadgets, which only the head's first migration created.
-func TestEachKeptTableGetsAHolderRunAndAnUnheldRun(t *testing.T) {
+// Every existing table that a migration touches gets a reader and a writer session until its first
+// attempt is over, in a run of its own, and a run with no session. No code names the table
+// table_no_code_names. The table that the migration makes gets neither.
+func TestEachTouchedTableGetsAHolderRunAndAnUnheldRun(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	r, _ := releaseFixture(t,
-		files(migration("20261207110000_gadgets.up.sql"), "create table gadgets (id bigserial primary key, name text);\n"),
-		files(migration("20261207120000_kind_indexes.up.sql"), "set local lock_timeout = '500ms';\ncreate index things_kind on things (kind);\ncreate index people_kind on people (member_kind);\nalter table gadgets add column note text;\n"),
-	)
-	ch, err := readChange(ctx, r.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ch.Added) != 2 {
-		t.Fatalf("the fixture adds %d migrations, want 2", len(ch.Added))
-	}
-	var out bytes.Buffer
-	c := testChecker(t, r.dir, &out)
-	release, _, err := resolveRelease(ctx, ch.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.release, err = readReleaseSource(ctx, ch.Root, release); err != nil {
-		t.Fatal(err)
-	}
-	set, migrations, err := readBaseSet(ctx, ch.Root, ch.Base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template, err := c.buildBase(ctx, ch.Base, set, migrations)
-	if err != nil {
-		t.Fatalf("%v\n%s", err, out.String())
-	}
-	sets := make([]string, len(ch.Added))
-	progress := maps.Clone(set)
-	for i, m := range ch.Added {
-		progress["migrations/"+m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}
-		if sets[i], err = writeSet(c.scratch, fmt.Sprintf("set-%d", i+1), progress); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if applied, err := c.applyOnce(ctx, template, sets[0], "progress"); err != nil || applied.Exit != 0 {
-		t.Fatalf("apply the first added migration to the progressing schema: %v %s", err, applied.Error)
-	}
-
-	result := c.judgeMigration(ctx, &target{Migration: ch.Added[1], Set: sets[1], Template: template})
-	var report bytes.Buffer
-	result.Report.write(&report)
-	t.Logf("report:\n%s", report.String())
+	result, _, _, _ := judgeAdded(t, "20261207120000_touches.up.sql", `set local lock_timeout = '500ms';
+create index things_kind on things (kind);
+create index table_no_code_names_note on table_no_code_names (note);
+create table made (id bigint);
+alter table made add column note text;
+`, "create table table_no_code_names (id bigint primary key, note text);\n")
 	if len(result.Report.Failures) > 0 {
 		t.Fatalf("the migration's runs failed: %v", result.Report.Failures)
 	}
-	var kept []string
-	for _, k := range result.Selection.Kept {
-		kept = append(kept, k.Info.Name)
-	}
-	if want := []string{"people", "things"}; !slices.Equal(kept, want) {
-		t.Fatalf("kept %v, want %v (gadgets is touched, and the release's code does not reach it)\n%s", kept, want, report.String())
+	touched := []string{"table_no_code_names", "things"}
+	if got := slices.Sorted(maps.Keys(result.Selection.names())); !slices.Equal(got, touched) {
+		t.Fatalf("sessions are on %v, want %v", got, touched)
 	}
 	runs := map[string][]runResult{}
 	for _, run := range result.Runs {
 		runs[run.Options.label()] = append(runs[run.Options.label()], run)
 	}
-	for _, name := range kept {
+	for _, name := range touched {
 		holder, unheld := runs["holder "+name], runs["unheld "+name]
-		if len(holder) != 1 {
-			t.Errorf("kept %s has %d holder runs, want 1", name, len(holder))
-		} else if o := holder[0].Options; !slices.Equal(o.Holders, []string{holdRead, holdWrite}) || !o.Probes || o.Policy != releaseAtExit || !holder[0].Retried {
-			t.Errorf("kept %s's holder run had holders %v, probes %t, policy %v and retried %t; want a reader and a writer held through every attempt, probes, and a fresh child completing after them",
-				name, o.Holders, o.Probes, o.Policy, holder[0].Retried)
+		if len(holder) != 1 || len(unheld) != 1 {
+			t.Errorf("%s has %d holder runs and %d unheld runs, want one of each", name, len(holder), len(unheld))
+			continue
 		}
-		if len(unheld) != 1 {
-			t.Errorf("kept %s has %d unheld runs, want 1", name, len(unheld))
-		} else if o := unheld[0].Options; len(o.Holders) != 0 || !o.Probes || len(unheld[0].Children) != 1 || unheld[0].Children[0].Exit != 0 {
-			t.Errorf("kept %s's unheld run had holders %v, probes %t and children %+v; want no holder, probes and one fresh child that completes", name, o.Holders, o.Probes, unheld[0].Children)
+		if o := holder[0].Options; !slices.Equal(o.Holders, []string{holdRead, holdWrite}) || !o.Probes || o.Policy != releaseAfterAttempt {
+			t.Errorf("%s's holder run had holders %v, probes %t and policy %v; want a reader and a writer until the first attempt is over, and probes", name, o.Holders, o.Probes, o.Policy)
 		}
-	}
-	for label := range runs {
-		switch label {
-		case "discovery", "holder people", "unheld people", "holder things", "unheld things":
-		default:
-			t.Errorf("a run %q of no kept relation", label)
+		if waits := waitedFor(&holder[0], name, "ShareLock"); waits == 0 {
+			t.Errorf("the migration did not wait for SHARE on %s behind its sessions: %+v", name, holder[0].Transactions)
+		}
+		if o := unheld[0].Options; len(o.Holders) != 0 || !o.Probes {
+			t.Errorf("%s's unheld run had holders %v and probes %t; want no holder, and probes", name, o.Holders, o.Probes)
 		}
 	}
-	if len(runs["discovery"]) != 1 {
-		t.Errorf("%d discovery runs, want 1", len(runs["discovery"]))
-	}
-	if !result.Applied {
-		t.Errorf("the migration did not apply to the progressing schema after its runs")
+	if want := []string{"discovery", "holder table_no_code_names", "holder things", "retry proof table_no_code_names", "unheld table_no_code_names", "unheld things"}; !slices.Equal(slices.Sorted(maps.Keys(runs)), want) {
+		t.Errorf("the runs are %v, want %v", slices.Sorted(maps.Keys(runs)), want)
 	}
 }
 
@@ -121,7 +65,7 @@ func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := testwait.Context(t)
+			ctx := judgingContext(t)
 			const index = `"Drop.Schema"."1.index""part"`
 			const namesake = `"1.index""part"`
 			const table = `"Drop.Schema"."Table.Name"`
@@ -132,37 +76,24 @@ func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
 				setup += `create index ` + namesake + ` on ` + table + `(id);`
 			}
 			sql := "-- pgmigrate:non-transactional\n" + "drop index concurrently if exists " + index + ";\n"
-			result, c, template, added := judgeAddedWithSetup(t, files(migration("20261207170000_drop_qualified_index.up.sql"), sql), setup)
-			if !result.Report.passed() || !result.Applied {
-				var out bytes.Buffer
-				result.Report.write(&out)
-				t.Fatalf("the qualified concurrent drop did not pass and progress the schema:\n%s", out.String())
+			result, c, applied, added := judgeAdded(t, "20261207170000_drop_qualified_index.up.sql", sql, setup)
+			if !result.Report.passed() {
+				t.Fatalf("the qualified concurrent drop does not pass: %+v", result.Report)
 			}
 			if row.absent {
-				if len(result.Runs) != 1 || result.Runs[0].Options.Kind != "discovery" || len(result.Selection.Touched) != 0 {
+				if len(result.Runs) != 1 || result.Runs[0].Options.Kind != "discovery" || len(result.Selection.Kept) != 0 {
 					t.Errorf("an absent target made holder runs or selected tables: runs %+v, selection %+v", result.Runs, result.Selection)
 				}
 			} else {
-				var proof *runResult
-				for i := range result.Runs {
-					if result.Runs[i].Options.Kind == "retry proof" {
-						proof = &result.Runs[i]
-					}
-				}
-				if proof == nil || !proof.Retried || proof.Options.Relation.Name != table ||
-					proof.Retry == nil || !slices.Equal(proof.Retry.Phases, []string{phaseConcurrentDrop}) {
-					t.Fatalf("the exact schema target has no completed concurrent-drop retry proof: %+v", proof)
-				}
-				if len(proof.Retry.Bounds) != 1 || !proof.Retry.Bounds[0].Known || proof.Retry.Bounds[0].Bound != proofIndexBuildTimeout {
-					t.Errorf("the qualified drop's invocation bounds = %+v, want the proof's one second", proof.Retry.Bounds)
-				}
+				proof := provenRetry(t, result, wantProof{relation: table, kind: "r", holders: []string{holdRead, holdWrite}, phase: phaseConcurrentDrop, bound: proofIndexBuildTimeout,
+					logged: milliseconds(proofIndexBuildTimeout), indexBuildTimeout: proofIndexBuildTimeout})
 				for _, audit := range proof.Audit {
 					if audit.LockType == "index target" {
 						t.Errorf("a drop used a CREATE INDEX audit: %+v", audit)
 					}
 				}
 			}
-			conn, err := c.server.connect(ctx, template)
+			conn, err := c.server.connect(ctx, applied)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +143,7 @@ func TestConcurrentDropLogUsesItsInvocationBound(t *testing.T) {
 
 func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	ctx := judgingContext(t)
 	const target = "missing_trigger_target"
 	setup := `create function absent_drop_effect() returns event_trigger language plpgsql as $effect$
 		begin
@@ -222,53 +153,22 @@ func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
 		create event trigger absent_drop_effect on ddl_command_start when tag in ('DROP INDEX')
 			execute function absent_drop_effect();`
 	sql := "-- pgmigrate:non-transactional\ndrop index concurrently if exists " + target + ";\n"
-	result, c, template, added := judgeAddedWithSetup(t, files(migration("20261207190000_absent_drop_effect.up.sql"), sql), setup)
-	if !result.Report.passed() || !result.Applied {
-		var out bytes.Buffer
-		result.Report.write(&out)
-		t.Fatalf("the absent-target statement's effects did not pass and apply:\n%s", out.String())
-	}
-	if !result.Selection.keptNames()["things"] {
-		t.Fatalf("the absent target hid the event trigger's existing table: %+v", result.Selection)
+	result, c, applied, added := judgeAdded(t, "20261207190000_absent_drop_effect.up.sql", sql, setup)
+	if !result.Report.passed() {
+		t.Fatalf("the absent-target statement's effects do not pass: %+v", result.Report)
 	}
 	kinds := map[string]bool{}
-	var proof *runResult
-	for i := range result.Runs {
-		run := &result.Runs[i]
+	for _, run := range result.Runs {
 		if run.Options.Relation.Name == "things" {
 			kinds[run.Options.Kind] = true
 		}
-		if run.Options.Kind == "retry proof" {
-			proof = run
-		}
 	}
-	if !kinds["holder"] || !kinds["unheld"] || !kinds["retry proof"] {
-		t.Errorf("the event trigger's table got runs %v; want holder, unheld and retry proof", kinds)
+	if !kinds["holder"] || !kinds["unheld"] {
+		t.Errorf("the event trigger's table got runs %v; want holder and unheld", kinds)
 	}
-	if proof == nil || !proof.Retried || len(proof.Failures) != 0 ||
-		proof.Options.Relation.Name != "things" || !slices.Equal(proof.Options.Holders, []string{holdAccessExclusive}) {
-		t.Fatalf("no successful retry proof blocked the event trigger's own SQL: %+v", proof)
-	}
-	if proof.Retry == nil || proof.Retry.Attempts < 3 || !proof.Retry.Exhausted ||
-		!slices.Equal(proof.Retry.Phases, []string{phaseConcurrentDrop}) || len(proof.Retry.Bounds) != 1 ||
-		!proof.Retry.Bounds[0].Known || proof.Retry.Bounds[0].Bound != proofIndexBuildTimeout {
-		t.Errorf("the event trigger's retries = %+v; want all attempts in the concurrent-drop invocation under one second", proof.Retry)
-	}
-	if len(proof.Children) != 2 || proof.Children[0].Exit == 0 || proof.Children[1].Exit != 0 {
-		t.Errorf("the event-trigger proof's children = %+v; want failed attempts, then fresh completion", proof.Children)
-	}
-	for _, run := range result.Runs {
-		for i, child := range run.Children {
-			want := time.Duration(0)
-			if run.Options.Kind == "retry proof" && i == 0 {
-				want = proofIndexBuildTimeout
-			}
-			if child.IndexBuildTimeout != want {
-				t.Errorf("%s child %d set index timeout %s, want %s", run.Options.label(), i, child.IndexBuildTimeout, want)
-			}
-		}
-	}
-	conn, err := c.server.connect(ctx, template)
+	provenRetry(t, result, wantProof{relation: "things", kind: "r", holders: []string{holdAccessExclusive}, phase: phaseConcurrentDrop, bound: proofIndexBuildTimeout,
+		logged: milliseconds(proofIndexBuildTimeout), indexBuildTimeout: proofIndexBuildTimeout})
+	conn, err := c.server.connect(ctx, applied)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,96 +289,25 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := testwait.Context(t)
+			ctx := judgingContext(t)
 			effectKind := relationInfo{Kind: row.kind}.kindName()
-			result, c, template, added := judgeAddedWithSetup(t, files(migration(row.file), row.sql), row.setup)
-			if !result.Report.passed() || !result.Applied {
-				var out bytes.Buffer
-				result.Report.write(&out)
-				t.Fatalf("the migration whose effect locks the %s %s did not pass and apply:\n%s", effectKind, row.effect, out.String())
+			result, c, applied, added := judgeAdded(t, row.file, row.sql, row.setup)
+			if !result.Report.passed() {
+				t.Fatalf("the migration whose effect locks the %s %s does not pass: %+v", effectKind, row.effect, result.Report)
 			}
-			var labels []string
-			var proofs []*runResult
-			discovery := 0
-			for i := range result.Runs {
-				run := &result.Runs[i]
-				labels = append(labels, run.Options.label())
-				if run.Options.Kind == "discovery" {
-					discovery++
-				}
-				if run.Options.ExpectRetries {
-					proofs = append(proofs, run)
-				}
+			// A sequence takes the writer's nextval, and a materialized view takes no writer. Neither
+			// blocks the effect, so the proof's holder is the one lock that does.
+			proof := provenRetry(t, result, wantProof{relation: row.effect, kind: row.kind, holders: []string{holdAccessExclusive}, phase: row.phase, bound: row.bound,
+				logged: row.logged, indexBuildTimeout: row.indexBuildTimeout})
+			if waited := waitedFor(proof, row.effect, row.mode); waited < proof.Retry.Attempts {
+				t.Errorf("%d of the proof's transactions were seen waiting for %s on %s, want one for each of the %d distinct attempts: %+v", waited, modeName(row.mode), row.effect, proof.Retry.Attempts, proof.Transactions)
 			}
-			if discovery != 1 {
-				t.Errorf("%d discovery runs, want 1: runs %v", discovery, labels)
-			}
-			if len(proofs) != 1 || proofs[0].Options.Relation.Name != row.effect || proofs[0].Options.Relation.Kind != row.kind {
-				t.Fatalf("the runs %v hold no one retry proof on the %s %s, the relation the migration's effect locks", labels, effectKind, row.effect)
-			}
-			proof := proofs[0]
-			if len(proof.Options.Holders) == 0 || len(proof.Failures) > 0 || !proof.Retried {
-				t.Fatalf("the proof on %s held %v, failed %v, retried %t; want a holder, no failure and a retry", row.effect, proof.Options.Holders, proof.Failures, proof.Retried)
-			}
-			retry := proof.Retry
-			if retry == nil || retry.Relation != row.effect || retry.Attempts < 3 || !retry.Exhausted || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{row.phase}) {
-				t.Fatalf("the failed child's retry evidence is %+v; want distinct attempts through genuine production-budget refusal held on %s in its %s phase and a non-zero exit", retry, row.effect, row.phase)
-			}
-			if !slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return b.Phase == row.phase && b.Known && b.Bound == row.bound }) {
-				t.Errorf("the attempts' effective bounds are %v, want %s in the %s phase", retry.Bounds, row.bound, row.phase)
-			}
-			for _, logged := range retry.RunnerLogged {
-				if logged != row.logged {
-					t.Errorf("the runner's log names lock_timeout %v for the attempts, want %s each", retry.RunnerLogged, row.logged)
-					break
-				}
-			}
-			waited := map[string]bool{}
-			for _, tx := range proof.Transactions {
-				if slices.ContainsFunc(tx.Locks, func(l observedLock) bool {
-					return l.Relation == row.effect && l.Mode == row.mode && !l.Granted && l.WaitStart != nil
-				}) {
-					waited[tx.Transaction] = true
-				}
-			}
-			if len(waited) < retry.Attempts {
-				t.Errorf("%d of the proof's transactions were seen waiting for %s on %s, want one for each of the %d distinct attempts: %+v", len(waited), modeName(row.mode), row.effect, retry.Attempts, proof.Transactions)
-			}
-			exits := make([]string, len(proof.Children))
-			for i, child := range proof.Children {
-				exits[i] = fmt.Sprintf("%s exited %d", child.Label, child.Exit)
-			}
-			if len(proof.Children) != 2 || proof.Children[0].Exit == 0 || proof.Children[1].Exit != 0 {
-				t.Fatalf("the proof's children %v; want the failed child, then a fresh child that completed", exits)
-			}
-			if proof.Children[0].Application == proof.Children[1].Application {
-				t.Errorf("the failed child and the fresh child ran as one application, %s; want a fresh process", proof.Children[0].Application)
-			}
-			for _, run := range result.Runs {
-				for i, child := range run.Children {
-					want := time.Duration(0)
-					if run.Options.ExpectRetries && i == 0 {
-						want = row.indexBuildTimeout
-					}
-					if child.IndexBuildTimeout != want {
-						t.Errorf("run %s's child %s set the index build bound %s, want %s: every safety run keeps production's", run.Options.label(), child.Label, child.IndexBuildTimeout, want)
-					}
-				}
-			}
-			commits := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return a.Version != int64(added.Version) })
-			if len(commits) == 0 {
-				t.Fatalf("the proof's commit audit read no transaction that recorded version %d", added.Version)
-			}
-			if commits[0].PID == 0 || slices.ContainsFunc(commits, func(a auditRow) bool { return a.Transaction != commits[0].Transaction }) {
-				t.Errorf("the version was recorded by more than the fresh child's one transaction: %+v", commits)
-			}
-			if !row.drop && !slices.ContainsFunc(commits, func(a auditRow) bool {
-				return a.Relation == proof.Options.Relation.OID && a.Mode == row.mode && a.Granted
-			}) {
-				t.Errorf("the fresh child's version transaction holds no %s on %s, the migration's own effect's: %+v", modeName(row.mode), row.effect, commits)
+			commit := versionCommit(t, proof, added)
+			if !row.drop && !holdsAt(commit, proof.Options.Relation, row.mode) {
+				t.Errorf("the fresh child's version transaction holds no %s on %s, the migration's own effect's: %+v", modeName(row.mode), row.effect, commit)
 			}
 
-			conn, err := c.server.connect(ctx, template)
+			conn, err := c.server.connect(ctx, applied)
 			if err != nil {
 				t.Fatal(err)
 			}

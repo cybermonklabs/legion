@@ -1126,6 +1126,32 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+# The browser half of the migration lock check (packages/envoy/internal/dispatch/store/README.md),
+# small so that CI runs it before a merge.
+bun_script_test(
+    name = "e2e_every_page_tables",
+    size = "small",
+    before = _HOST_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/every-page-tables-run.sh"],
+    data = _BUILT_DATA + [
+        "e2e/every-page-tables.e2e.ts",
+        "e2e/every-page-tables-run.sh",
+        ":e2e_harness_data",
+        "//packages/envoy/cmd/dispatch-migration-locks:every_page_tables.json",
+    ],
+    deadline = 59,
+    directory = "packages/dispatch",
+    env = _BUILT_RUNFILES,
+    env_inherit = _SEALED_BROWSER_ENV,
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
 _MULTIPROCESS_DATA = _BUILT_DATA + [
     ":e2e_harness_data",
     "//packages/contracts:dist",

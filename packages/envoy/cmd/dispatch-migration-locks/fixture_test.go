@@ -2,17 +2,20 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"flag"
 	"fmt"
+	"io"
+	"maps"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -20,142 +23,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const migrationLocksTestParallelism = 20
+// migrationLocksTestParallelism is above the CPU count because a parallel test here mostly waits,
+// for a retry proof's holders.
+const migrationLocksTestParallelism = 24
 
 func TestMain(m *testing.M) {
-	if err := guardEnvironment(); err != nil {
-		fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: %v\n", err)
-		os.Exit(1)
-	}
 	if err := flag.Set("test.parallel", strconv.Itoa(migrationLocksTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	os.Exit(cmdtest.Run(func() int {
-		code := m.Run()
-		shared := &sharedReleaseBase
-		if shared.server != nil {
-			if err := shared.server.close(); err != nil {
-				fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: drop the shared release fixture's databases: %v\n", err)
-				if code == 0 {
-					code = 1
-				}
-			}
-		}
-		if shared.scratchDir != "" {
-			if err := os.RemoveAll(shared.scratchDir); err != nil {
-				fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: remove the shared release fixture's directory: %v\n", err)
-				if code == 0 {
-					code = 1
-				}
+		code := testwait.Run(m)
+		for _, shared := range []*sharedBase{&fixtureBase, &controlBase} {
+			if err := shared.close(); err != nil {
+				fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: remove a shared base: %v\n", err)
+				code = cmp.Or(code, 1)
 			}
 		}
 		return code
 	}))
 }
 
-const wrapperGit = "/opt/legion/bin/git"
+// verdictSpare is what a test keeps of its target's time after its last run, to report and to drop
+// its databases.
+const verdictSpare = 5 * time.Second
 
-func guardEnvironment() error {
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if podVariable(name) {
-			if err := os.Unsetenv(name); err != nil {
-				return err
-			}
-		}
-	}
-	var kept []string
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if resolved, err := filepath.EvalSymlinks(filepath.Join(dir, "git")); err == nil && resolved == wrapperGit {
-			continue
-		}
-		kept = append(kept, dir)
-	}
-	settings := files(
-		"PATH", strings.Join(kept, string(os.PathListSeparator)),
-		"GIT_CONFIG_NOSYSTEM", "1",
-		"GIT_CONFIG_GLOBAL", os.DevNull,
-		"GIT_ALLOW_PROTOCOL", "file",
-		"GIT_TERMINAL_PROMPT", "0",
-	)
-	for name, value := range settings {
-		if err := os.Setenv(name, value); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func podVariable(name string) bool {
-	switch {
-	case strings.HasPrefix(name, "LEGION_TEST_"), name == "GITHUB_ACTIONS":
-		return false
-	case strings.HasPrefix(name, "LEGION_"), strings.HasPrefix(name, "GIT_"), strings.HasPrefix(name, "JJ_"),
-		strings.HasPrefix(name, "GH_"), strings.HasPrefix(name, "GITHUB_"):
-		return true
-	}
-	switch name {
-	case "SSH_AUTH_SOCK", "SSH_ASKPASS", "OMP_SESSION_SQL_DSN_FILE", "OMP_SESSION_STORAGE", "OMP_SESSION_SQL_DSN":
-		return true
-	}
-	return false
-}
-
-type fixtureRepo struct {
-	t   *testing.T
-	dir string
-}
-
-func newFixtureRepo(t *testing.T) *fixtureRepo {
+func judgingContext(t *testing.T) context.Context {
 	t.Helper()
-	return newFixtureRepoAt(t, t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 24*time.Hour, verdictSpare))
+	t.Cleanup(cancel)
+	return ctx
 }
-
-func newFixtureRepoAt(t *testing.T, dir string) *fixtureRepo {
-	t.Helper()
-	r := &fixtureRepo{t: t, dir: dir}
-	r.git("init", "--quiet", "--initial-branch=main")
-	return r
-}
-
-func (r *fixtureRepo) git(args ...string) string {
-	r.t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = r.dir
-	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.invalid",
-		"GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.invalid")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		r.t.Fatalf("git %s in the fixture: %v: %s", strings.Join(args, " "), err, stderr.String())
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func (r *fixtureRepo) change(message string, files map[string]string) string {
-	r.t.Helper()
-	for path, text := range files {
-		full := filepath.Join(r.dir, filepath.FromSlash(path))
-		if text == "" {
-			if err := os.Remove(full); err != nil {
-				r.t.Fatal(err)
-			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			r.t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	r.git("add", "--all")
-	r.git("commit", "--quiet", "--allow-empty", "-m", message)
-	return r.git("rev-parse", "HEAD")
-}
-
-func migration(name string) string { return migrationsDir + "/" + name }
 
 func files(pairs ...string) map[string]string {
 	m := make(map[string]string, len(pairs)/2)
@@ -165,137 +62,122 @@ func files(pairs ...string) map[string]string {
 	return m
 }
 
-var baseFiles = files(
-	migration("1_people.up.sql"), "create table people (email text primary key, member_kind text not null default 'full');\n",
-	migration("2_messages.up.sql"), "create table messages (id bigserial primary key, body text not null);\n",
-	migration("9_things.up.sql"), "create table things (id bigserial primary key, kind text);\n",
-	migration("10_widgets.up.sql"), "create table widgets (id bigserial primary key, thing_id bigint references things (id));\nalter table messages add column widget_id bigint;\n",
-	migration("10_widgets.down.sql"), "drop table widgets;\nalter table messages drop column widget_id;\n",
-)
-
-var releaseCode = files(
-	"packages/envoy/internal/dispatch/api/inbox.go", "package api\n\nconst inbox = `select m.id from messages m join people p on p.email = $1`\n\nconst things = \"update things set kind = $1 where id = $2\"\n",
-	"packages/envoy/internal/dispatch/api/inbox_test.go", "package api\n\nconst gadgets = \"select * from gadgets\"\n",
-	"packages/envoy/internal/dispatch/store/storetest/storetest.go", "package storetest\n\nconst widgets = \"select * from widgets\"\n",
-)
-
-func releaseFixture(t *testing.T, head ...map[string]string) (*fixtureRepo, map[string]string) {
-	t.Helper()
-	return releaseFixtureAt(t, t.TempDir(), head...)
+// setOf lays files out as a set, each later map over the ones before it; an empty text removes a file.
+func setOf(files ...map[string]string) fstest.MapFS {
+	set := fstest.MapFS{}
+	for _, layer := range files {
+		for name, text := range layer {
+			if text == "" {
+				delete(set, "migrations/"+name)
+				continue
+			}
+			set["migrations/"+name] = &fstest.MapFile{Data: []byte(text)}
+		}
+	}
+	return set
 }
 
-func releaseFixtureAt(t *testing.T, dir string, head ...map[string]string) (*fixtureRepo, map[string]string) {
-	t.Helper()
-	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "build-dispatch-build.sh"))
+// baselineOver is a baseline that covers each named file of base and whose statements are sql.
+func baselineOver(base map[string]string, sql string, covers ...string) string {
+	covered := map[string]string{}
+	for _, name := range covers {
+		covered[name] = base[name]
+	}
+	migrations, err := pgmigrate.Load(setOf(covered), "migrations")
 	if err != nil {
-		t.Fatalf("read the release script: %v", err)
+		panic(err)
 	}
-	r := newFixtureRepoAt(t, dir)
-	commits := map[string]string{}
-	floor := map[string]string{releaseScript: string(script)}
-	for path, text := range baseFiles {
-		if !strings.Contains(path, "10_widgets") {
-			floor[path] = text
-		}
+	var text strings.Builder
+	fmt.Fprintf(&text, "-- pgmigrate:baseline\n-- pgmigrate:from %s\n-- pgmigrate:release %[1]s\n", strings.Repeat("0", 40))
+	for _, m := range migrations {
+		text.WriteString(pgmigrate.CoveredRecord(m).Line() + "\n")
 	}
-	commits["floor"] = r.change("the floor release", floor)
-	r.git("tag", "legion-envoy-v30.11.0")
-	commits["release"] = r.change("the release below the base", releaseCode)
-	r.git("tag", "legion-envoy-v30.12.0")
-	commits["base"] = r.change("the base", files(
-		migration("10_widgets.up.sql"), baseFiles[migration("10_widgets.up.sql")],
-		migration("10_widgets.down.sql"), baseFiles[migration("10_widgets.down.sql")],
-		"packages/envoy/internal/dispatch/api/later.go", "package api\n\nconst later = \"select * from widgets\"\n",
-	))
-	commits["main"] = r.change("main after the base", map[string]string{
-		migration("20261207090000_main_only.up.sql"): "create table main_only (id bigint);\n",
-	})
-	r.git("tag", "legion-envoy-v30.14.0")
-	r.git("update-ref", "refs/remotes/origin/main", commits["main"])
-	r.git("checkout", "--quiet", "-b", "change", commits["base"])
-	for i, files := range head {
-		commits[fmt.Sprintf("head%d", i+1)] = r.change(fmt.Sprintf("head %d", i+1), files)
-		if i == 0 {
-			r.git("tag", "legion-envoy-v30.13.0")
-		}
-	}
-	commits["HEAD"] = r.git("rev-parse", "HEAD")
-	return r, commits
+	return text.String() + sql
 }
 
-type releaseFixtureBase struct {
-	once       sync.Once
-	server     *server
-	template   string
-	baseSet    fstest.MapFS
-	release    releaseSource
-	list       everyPageList
-	scratchDir string
-	err        error
-}
+// baseFiles is the fixtures' base. Its baseline covers the files below it and makes the index
+// people_from_baseline, which none of them makes.
+var baseFiles = func() map[string]string {
+	base := files(
+		"1_people.up.sql", "create table people (email text primary key, member_kind text not null default 'full');\n",
+		"2_messages.up.sql", "create table messages (id bigserial primary key, body text not null);\n",
+		"9_things.up.sql", "create table things (id bigserial primary key, kind text);\n",
+		"10_widgets.up.sql", "create table widgets (id bigserial primary key, thing_id bigint references things (id));\nalter table messages add column widget_id bigint;\n",
+		"10_widgets.down.sql", "drop table widgets;\nalter table messages drop column widget_id;\n",
+	)
+	base["3_baseline.up.sql"] = baselineOver(base,
+		base["1_people.up.sql"]+base["2_messages.up.sql"]+"create index people_from_baseline on people (member_kind);\n",
+		"1_people.up.sql", "2_messages.up.sql")
+	return base
+}()
 
-var sharedReleaseBase releaseFixtureBase
+var baseOrder = []string{"1_people.up.sql", "2_messages.up.sql", "3_baseline.up.sql", "9_things.up.sql", "10_widgets.up.sql"}
 
-func sharedReleaseFixtureBase(t *testing.T) *releaseFixtureBase {
+func fixtureChange(t *testing.T, head ...map[string]string) change {
 	t.Helper()
-	ctx := testwait.Context(t)
-	rawURL := serverURL(t)
-	shared := &sharedReleaseBase
-	shared.once.Do(func() {
-		shared.err = fmt.Errorf("the shared release fixture's setup in %s did not finish", t.Name())
-		var err error
-		if shared.server, err = openServer(ctx, rawURL); err != nil {
-			shared.err = err
-			return
-		}
-		if shared.list, err = readEveryPageList(everyPageTablesJSON); err != nil {
-			shared.err = err
-			return
-		}
-		if shared.scratchDir, err = os.MkdirTemp("", "dispatch-migration-locks-shared-"); err != nil {
-			shared.err = err
-			return
-		}
-		r, commits := releaseFixtureAt(t, shared.scratchDir)
-		release, _, err := resolveRelease(ctx, r.dir)
-		if err != nil {
-			shared.err = err
-			return
-		}
-		if shared.release, err = readReleaseSource(ctx, r.dir, release); err != nil {
-			shared.err = err
-			return
-		}
-		var migrations []pgmigrate.Migration
-		if shared.baseSet, migrations, err = readBaseSet(ctx, r.dir, commits["base"]); err != nil {
-			shared.err = err
-			return
-		}
-		var out bytes.Buffer
-		c := &checker{applyBinary: applyBinary(t), runnerTimeout: pgmigrate.LockTimeout,
-			out: &out, list: shared.list, server: shared.server, release: shared.release, scratch: shared.scratchDir}
-		if shared.template, err = c.buildBase(ctx, commits["base"], shared.baseSet, migrations); err != nil {
-			shared.err = fmt.Errorf("%w\n%s", err, out.String())
-			return
-		}
-		shared.err = nil
-	})
-	if shared.err != nil {
-		t.Fatalf("build the shared release fixture: %v", shared.err)
+	ch, err := readChange(setOf(baseFiles), setOf(append([]map[string]string{baseFiles}, head...)...))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return shared
+	return ch
 }
 
-var twoAddedMigrations = []map[string]string{
-	files(migration("20261207120000_gadget_widgets.up.sql"),
-		"set local lock_timeout = '500ms';\nalter table gadgets add column widget_id bigint references widgets (id);\n"),
-	files(
-		migration("20261207110000_gadgets.up.sql"), "create table gadgets (id bigserial primary key, name text);\n",
-		migration("20261207110000_gadgets.down.sql"), "drop table gadgets;\n",
-		migration("20261207110000_gadgets.census.sql"), "select 0\n",
-		migration("10_widgets.up.sql"), "",
-		migration("10_widgets.down.sql"), "",
-	),
+// sharedBase is a base's schema on a server handle of its own, built once for the tests that copy it.
+type sharedBase struct {
+	once     sync.Once
+	server   *server
+	template string
+	set      fstest.MapFS
+	scratch  string
+	err      error
+}
+
+// fixtureBase holds baseFiles, and controlBase the base of the controls.
+var fixtureBase, controlBase sharedBase
+
+func (b *sharedBase) close() error {
+	var err error
+	if b.server != nil {
+		err = b.server.close()
+	}
+	if b.scratch != "" {
+		err = cmp.Or(err, os.RemoveAll(b.scratch))
+	}
+	return err
+}
+
+func (b *sharedBase) build(t *testing.T, set fstest.MapFS) error {
+	ctx := judgingContext(t)
+	b.set = set
+	migrations, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		return err
+	}
+	if b.server, err = openServer(ctx, serverURL(t)); err != nil {
+		return err
+	}
+	if b.scratch, err = os.MkdirTemp("", "dispatch-migration-locks-shared-"); err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	c := &checker{applyBinary: applyBinary(t), runnerTimeout: pgmigrate.LockTimeout, out: &out, server: b.server, scratch: b.scratch}
+	if b.template, err = c.buildBase(ctx, set, migrations); err != nil {
+		return fmt.Errorf("%w\n%s", err, out.String())
+	}
+	return nil
+}
+
+func (b *sharedBase) of(t *testing.T, set func() fstest.MapFS) *sharedBase {
+	t.Helper()
+	serverURL(t)
+	b.once.Do(func() {
+		b.err = fmt.Errorf("the shared base's setup in %s did not finish", t.Name())
+		b.err = b.build(t, set())
+	})
+	if b.err != nil {
+		t.Fatalf("build the shared base: %v", b.err)
+	}
+	return b
 }
 
 func serverURL(t *testing.T) string {
@@ -312,14 +194,24 @@ func applyBinary(t *testing.T) string {
 	return cmdtest.Build(t, "dispatch-migration-locks")
 }
 
-func testChecker(t *testing.T, repository string, out *bytes.Buffer) *checker {
+// productionBudgetVariable, set to 1, runs the retry proofs under production's three minutes. No
+// target sets it, since none may run that long.
+const productionBudgetVariable = "DISPATCH_MIGRATION_LOCKS_PRODUCTION_BUDGET"
+
+func checkerOn(t *testing.T, s *server, out io.Writer) *checker {
 	t.Helper()
-	ctx := testwait.Context(t)
 	list, err := readEveryPageList(everyPageTablesJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := openServer(ctx, serverURL(t))
+	return &checker{applyBinary: applyBinary(t), runnerTimeout: pgmigrate.LockTimeout, productionBudget: os.Getenv(productionBudgetVariable) == "1",
+		out: out, list: list, server: s, scratch: t.TempDir()}
+}
+
+// testChecker is a checker on a server handle of the test's own, whose databases go with the test.
+func testChecker(t *testing.T, out io.Writer) *checker {
+	t.Helper()
+	s, err := openServer(judgingContext(t), serverURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,8 +220,76 @@ func testChecker(t *testing.T, repository string, out *bytes.Buffer) *checker {
 			t.Errorf("drop the check's databases: %v", err)
 		}
 	})
-	return &checker{repository: repository, applyBinary: applyBinary(t), runnerTimeout: pgmigrate.LockTimeout,
-		out: out, list: list, server: s, scratch: t.TempDir()}
+	return checkerOn(t, s, out)
+}
+
+// judgeAdded judges one migration added to the shared base after setupSQL, and answers with the
+// database that it was applied to once beside its judging.
+func judgeAdded(t *testing.T, file, sql, setupSQL string) (migrationResult, *checker, string, pgmigrate.Migration) {
+	t.Helper()
+	ctx := judgingContext(t)
+	shared := fixtureBase.of(t, func() fstest.MapFS { return setOf(baseFiles) })
+	var out bytes.Buffer
+	c := checkerOn(t, shared.server, &out)
+	template, applied := shared.server.nextName("t"), shared.server.nextName("t")
+	m, dir := addedSet(t, c, "set", shared.set, file, sql)
+	t.Cleanup(func() {
+		for _, name := range []string{template, applied} {
+			if err := shared.server.drop(context.WithoutCancel(ctx), name); err != nil {
+				t.Errorf("drop the test's database: %v", err)
+			}
+		}
+	})
+	if err := shared.server.create(ctx, template, shared.template); err != nil {
+		t.Fatal(err)
+	}
+	execOn(t, c, template, setupSQL)
+	if err := shared.server.create(ctx, applied, template); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := c.applyOnce(ctx, applied, dir, "apply"); err != nil || run.Exit != 0 {
+		t.Fatalf("apply %s once: %v %s", file, err, run.Error)
+	}
+	tg := &target{Migration: m, Set: dir, Template: template}
+	result := c.judgeMigration(ctx, tg)
+	var report bytes.Buffer
+	result.Report.write(&report)
+	t.Logf("report:\n%s", report.String())
+	return result, c, applied, m
+}
+
+func execOn(t *testing.T, c *checker, database, sql string) {
+	t.Helper()
+	if sql == "" {
+		return
+	}
+	ctx := judgingContext(t)
+	conn, err := c.server.connect(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, sql); err != nil {
+		t.Fatalf("prepare the judged schema: %v", err)
+	}
+}
+
+func addedSet(t *testing.T, c *checker, name string, set fstest.MapFS, file, sql string) (pgmigrate.Migration, string) {
+	t.Helper()
+	added, err := pgmigrate.Load(setOf(files(file, sql)), "migrations")
+	if err != nil {
+		t.Fatalf("load %s: %v", file, err)
+	}
+	if len(added) != 1 {
+		t.Fatalf("%s loads as %d forward migrations, want 1", file, len(added))
+	}
+	with := maps.Clone(set)
+	with["migrations/"+file] = &fstest.MapFile{Data: []byte(sql)}
+	dir, err := writeSet(c.scratch, name, with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return added[0], dir
 }
 
 func databaseName(t *testing.T, rawURL string) string {
@@ -339,13 +299,4 @@ func databaseName(t *testing.T, rawURL string) string {
 		t.Fatal("a test database's URL does not parse")
 	}
 	return strings.TrimPrefix(parsed.Path, "/")
-}
-
-func runCheckCommand(t *testing.T, repository, server string) (int, string) {
-	t.Helper()
-	cmd := exec.Command(applyBinary(t), "check", "--database-url", server)
-	cmd.Dir = repository
-	process := cmdtest.Start(t, "dispatch-migration-locks check", cmd)
-	process.WaitExit(t, "its check of the fixture repository")
-	return process.Cmd.ProcessState.ExitCode(), process.Output.String()
 }

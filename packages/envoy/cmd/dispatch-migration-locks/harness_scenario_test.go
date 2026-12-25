@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,20 +21,19 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const childURLVariable = "DISPATCH_MIGRATION_LOCKS_DATABASE_URL"
-
 const lockNotAvailable = "55P03"
 
-const (
-	observationWindow = 5 * time.Second
-	childDeadline     = 15 * time.Minute
-)
+// observationWindow is how long a judged run's holders stay where the migration waits for nothing.
+const observationWindow = 5 * time.Second
 
 type releasePolicy int
 
 const (
+	// releaseAtExit keeps the holders until the runner exits: a retry proof's.
 	releaseAtExit releasePolicy = iota
-	releaseAfterObserved
+	// releaseAfterAttempt ends the holders once the migration's first wait has ended or the probes
+	// queued behind it are recorded: every rule reads one attempt.
+	releaseAfterAttempt
 	releaseAfterWait
 )
 
@@ -71,9 +71,17 @@ type runOptions struct {
 	Policy            releasePolicy
 	ReleaseAfter      time.Duration
 	IndexBuildTimeout time.Duration
+	RetryBudget       time.Duration
 	ExpectRetries     bool
 	ExpectPhase       string
 }
+
+func (o runOptions) budget() time.Duration {
+	return cmp.Or(o.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
+}
+
+// keepsHolders reports whether the run's holders stay until its runner exits, which no verdict times.
+func (o runOptions) keepsHolders() bool { return len(o.Holders) > 0 && o.Policy == releaseAtExit }
 
 func (o runOptions) label() string {
 	if o.Relation.Name == "" {
@@ -100,12 +108,27 @@ type childRun struct {
 	Label             string
 	Application       string
 	IndexBuildTimeout time.Duration
+	RetryBudget       time.Duration
 	Exit              int
 	Elapsed           time.Duration
 	Interrupted       string
 	Attempts          []childAttempt
 	Error             string
 	Output            string
+}
+
+func (c childRun) budget() time.Duration {
+	return cmp.Or(c.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
+}
+
+// settings names the runner's own settings in the child: production's, but for a retry proof's.
+func (c childRun) settings() string {
+	whose := "production's settings"
+	if c.IndexBuildTimeout != 0 || c.RetryBudget != 0 {
+		whose = "the proof's settings"
+	}
+	return fmt.Sprintf("%s (lock_timeout %s, concurrent index bound %s, retry budget %s)",
+		whose, pgmigrate.LockTimeout, cmp.Or(c.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout), c.budget())
 }
 
 func (c childRun) migrationAttempts(name string) []childAttempt {
@@ -143,7 +166,7 @@ func (c childRun) exhaustedAttempts(name string) bool {
 		bound, err := time.ParseDuration(a.LockTimeout)
 		reason := a.Reason
 		if a.Key != "migration" || a.Name != name || !a.BudgetValid ||
-			a.Budget != pgmigrate.LockTimeoutRetryBudget || a.Spent < spent ||
+			a.Budget != c.budget() || a.Spent < spent ||
 			err != nil || bound <= 0 || !strings.Contains(reason, "migration "+name+" gave up waiting for ") {
 			return false
 		}
@@ -201,6 +224,8 @@ func attemptPhases(attempts []childAttempt) []string {
 
 type runResult struct {
 	Options      runOptions
+	Started      time.Time
+	Ended        time.Time
 	Database     string
 	Children     []childRun
 	Polls        int
@@ -243,15 +268,10 @@ type child struct {
 	run  childRun
 }
 
-const applyFailed = "dispatch-migration-locks: the migration set failed"
-
-func (c *checker) startChild(ctx context.Context, label, database, application, set string, indexTimeout time.Duration) (*child, error) {
-	args := []string{"apply", "--set", set}
-	if indexTimeout > 0 {
-		args = append(args, "--index-build-timeout", indexTimeout.String())
-	}
-	cmd := exec.CommandContext(ctx, c.applyBinary, args...)
-	cmd.Env = append(os.Environ(), childURLVariable+"="+c.server.databaseURL(database, "application_name="+application))
+func (c *checker) startChild(ctx context.Context, label, database, application, set string, o runOptions) (*child, error) {
+	cmd := exec.CommandContext(ctx, c.applyBinary, "--set", set,
+		"--index-build-timeout", o.IndexBuildTimeout.String(), "--retry-budget", o.RetryBudget.String())
+	cmd.Env = append(os.Environ(), databaseURLVariable+"="+c.server.databaseURL(database, "application_name="+application))
 	output := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.WaitDelay = 10 * time.Second
@@ -259,7 +279,7 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
 	}
 	started := time.Now()
-	ch := &child{done: make(chan struct{}), run: childRun{Label: label, Application: application, IndexBuildTimeout: indexTimeout}}
+	ch := &child{done: make(chan struct{}), run: childRun{Label: label, Application: application, IndexBuildTimeout: o.IndexBuildTimeout, RetryBudget: o.RetryBudget}}
 	go func() {
 		err := cmd.Wait()
 		ch.run.Elapsed = time.Since(started)
@@ -634,20 +654,25 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	}
 	defer observer.Close(context.WithoutCancel(ctx))
 	application := c.server.nextName("a")
-	childCtx, cancel := context.WithTimeout(ctx, childDeadline)
+	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started := time.Now()
-	ch, err := c.startChild(childCtx, label, database, application, t.Set, o.IndexBuildTimeout)
+	ch, err := c.startChild(childCtx, label, database, application, t.Set, o)
 	if err != nil {
 		w.observe = err
 		return w
 	}
-	patience := holderPatience(t.Statements, o.Relation.Name, c.runnerTimeout, o.IndexBuildTimeout)
-	ticker := time.NewTicker(pollInterval)
+	patience := holderPatience(t.Statements, c.runnerTimeout, o)
+	interval := pollInterval
+	if o.ExpectRetries {
+		interval = proofPollInterval
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	queuedFor := map[transactionKey]bool{}
 	loops := map[transactionKey]chan struct{}{}
 	identities := transactionIdentities{}
+	attemptOver := false
 	for exited := false; !exited; {
 		select {
 		case <-ch.done:
@@ -682,10 +707,12 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		}
 		for _, sample := range samples[:count] {
 			w.polls = append(w.polls, sample)
+			waits := slices.ContainsFunc(sample.Locks, func(row lockRow) bool { return !row.Granted })
+			if waits && w.waitAt.IsZero() {
+				w.waitAt = time.Now()
+			}
+			attemptOver = !w.waitAt.IsZero() && !waits
 			if p == nil {
-				if w.waitAt.IsZero() && slices.ContainsFunc(sample.Locks, func(row lockRow) bool { return !row.Granted }) {
-					w.waitAt = time.Now()
-				}
 				continue
 			}
 			present := map[transactionKey]bool{}
@@ -696,9 +723,6 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 				present[key] = true
 				identified := !clearedTransaction(key.transaction)
 				if !row.Granted {
-					if w.waitAt.IsZero() {
-						w.waitAt = time.Now()
-					}
 					if identified && !queuedFor[key] {
 						queuedFor[key] = true
 						p.startQueued(key)
@@ -722,16 +746,17 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		}
 		if h != nil && !h.released {
 			switch {
-			case o.Policy == releaseAfterObserved && (!w.waitAt.IsZero() && p != nil && p.queuedRecorded() || time.Since(started) > observationWindow):
+			case o.Policy == releaseAfterAttempt && (attemptOver || p.queuedRecorded() || w.waitAt.IsZero() && time.Since(started) > observationWindow):
 				h.release()
-				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the child started, once the wait and the probes queued behind it were recorded or the %s observation window ended", label, time.Since(started).Round(time.Millisecond), observationWindow))
+				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the child started: the first attempt's wait was over (%t), the probes queued behind it were recorded (%t), or it had waited for nothing for %s",
+					label, time.Since(started).Round(time.Millisecond), attemptOver, p.queuedRecorded(), observationWindow))
 			case o.Policy == releaseAfterWait && !w.waitAt.IsZero() && time.Since(w.waitAt) >= o.ReleaseAfter:
 				h.release()
 				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the first observed wait", label, time.Since(w.waitAt).Round(time.Millisecond)))
 			case o.Policy == releaseAtExit && time.Since(started) > patience:
 				h.release()
 				w.watchdog = true
-				w.notes = append(w.notes, fmt.Sprintf("%s: holder watchdog released holders after %s, longer than the production retry budget and one final attempt at the largest known bound: a wait with no bound", label, patience))
+				w.notes = append(w.notes, fmt.Sprintf("%s: holder watchdog released holders after %s, longer than the run's retry budget and one more attempt at the largest known bound: a wait with no bound", label, patience))
 			}
 		}
 	}
@@ -748,13 +773,17 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	return w
 }
 
-func holderPatience(statements []pgmigrate.StatementLock, relation string, runner, indexTimeout time.Duration) time.Duration {
-	bound := max(largestKnownBound(statements, relation, runner), pgmigrate.FirstLockTimeout, indexTimeout)
-	return pgmigrate.LockTimeoutRetryBudget + bound + 30*time.Second
+func holderPatience(statements []pgmigrate.StatementLock, runner time.Duration, o runOptions) time.Duration {
+	bound := max(largestKnownBound(statements, o.Relation.Name, runner), pgmigrate.FirstLockTimeout)
+	if o.IndexBuildTimeout != 0 {
+		bound = o.IndexBuildTimeout
+	}
+	return o.budget() + bound + 10*time.Second
 }
 
 func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {
-	result = runResult{Options: o}
+	result = runResult{Options: o, Started: time.Now()}
+	defer func() { result.Ended = time.Now() }()
 	label := o.label()
 	fail := func(format string, args ...any) {
 		result.Failures = append(result.Failures, label+": "+fmt.Sprintf(format, args...))
@@ -787,10 +816,12 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		fail("%v", err)
 		return result
 	}
-	before, err := schemaFingerprint(ctx, control)
-	if err != nil {
-		fail("%v", err)
-		return result
+	var before string
+	if o.keepsHolders() || t.absentDropWithoutEffects() {
+		if before, err = schemaFingerprint(ctx, control); err != nil {
+			fail("%v", err)
+			return result
+		}
 	}
 	var h *holders
 	if len(o.Holders) > 0 {

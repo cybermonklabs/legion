@@ -2,162 +2,167 @@ package main
 
 import (
 	"bytes"
-	"context"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func judgeAddedWithSetup(t *testing.T, head map[string]string, setupSQL string) (migrationResult, *checker, string, pgmigrate.Migration) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	shared := sharedReleaseFixtureBase(t)
-	progress := maps.Clone(shared.baseSet)
-	for path, sql := range head {
-		name, ok := strings.CutPrefix(path, migrationsDir+"/")
-		if !ok || sql == "" || !strings.HasSuffix(name, ".up.sql") {
-			continue
-		}
-		key := "migrations/" + name
-		if _, base := shared.baseSet[key]; !base {
-			progress[key] = &fstest.MapFile{Data: []byte(sql)}
-		}
-	}
-	migrations, err := pgmigrate.Load(progress, "migrations")
-	if err != nil {
-		t.Fatalf("load the fixture's forward migrations: %v", err)
-	}
-	var added pgmigrate.Migration
-	count := 0
-	for _, m := range migrations {
-		if _, base := shared.baseSet["migrations/"+m.Name]; !base {
-			added = m
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("the fixture adds %d migrations, want 1", count)
-	}
-	var out bytes.Buffer
-	c := &checker{applyBinary: applyBinary(t), runnerTimeout: pgmigrate.LockTimeout,
-		out: &out, list: shared.list, server: shared.server, release: shared.release, scratch: t.TempDir()}
-	template := shared.server.nextName("t")
-	if err := shared.server.create(ctx, template, shared.template); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := shared.server.drop(context.WithoutCancel(ctx), template); err != nil {
-			t.Errorf("drop the test's template: %v", err)
-		}
-	})
-	if setupSQL != "" {
-		conn, err := c.server.connect(ctx, template)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = conn.Exec(ctx, setupSQL)
-		conn.Close(ctx)
-		if err != nil {
-			t.Fatalf("prepare the judged template: %v", err)
-		}
-	}
-	dir, err := writeSet(c.scratch, "set-1", progress)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := c.judgeMigration(ctx, &target{Migration: added, Set: dir, Template: template})
-	var report bytes.Buffer
-	result.Report.write(&report)
-	t.Logf("check output:\n%s\nreport:\n%s", out.String(), report.String())
-	return result, c, template, added
+type wantProof struct {
+	relation, kind    string
+	holders           []string
+	phase             string
+	bound             time.Duration
+	logged            string
+	indexBuildTimeout time.Duration
+	budget            time.Duration // zero is proofMinBudget
 }
 
-// The runner's bounded retry: a session holds a lock through at least three distinct attempts and
-// every further attempt the shared production budget permits, until its own terminal refusal,
-// so the child exits non-zero having recorded no row; once the
-// session is released, a fresh child on that same failed-attempt database, neither copied nor
-// reset, runs the migration's SQL, commits it and records exactly one complete row. Each row names
-// the phase the attempts timed out in and its effective bound, apart from the lock_timeout the
-// runner's log names:
+// provenRetry is result's one retry proof, held and ended as want says: at least three attempts and
+// every further one that the proof's own budget permits, each timed out in one phase, then the
+// runner's own budget refusal, a non-zero exit and a fresh process that completed on the same
+// database. Every other child ran under production's settings.
+func provenRetry(t *testing.T, result migrationResult, want wantProof) *runResult {
+	t.Helper()
+	if len(result.Report.Failures) > 0 {
+		t.Fatalf("the migration's runs failed: %v", result.Report.Failures)
+	}
+	budget := cmp.Or(want.budget, proofMinBudget)
+	if os.Getenv(productionBudgetVariable) == "1" {
+		budget = 0
+	}
+	var proof *runResult
+	for i := range result.Runs {
+		run := &result.Runs[i]
+		for j, child := range run.Children {
+			var wantIndex, wantBudget time.Duration
+			if run.Options.ExpectRetries && j == 0 {
+				wantIndex, wantBudget = want.indexBuildTimeout, budget
+			}
+			if child.IndexBuildTimeout != wantIndex || child.RetryBudget != wantBudget {
+				t.Errorf("run %s's child %s set the index build bound %s and the retry budget %s, want %s and %s: only a proof's first child leaves production's settings",
+					run.Options.label(), child.Label, child.IndexBuildTimeout, child.RetryBudget, wantIndex, wantBudget)
+			}
+		}
+		if !run.Options.ExpectRetries {
+			continue
+		}
+		if proof != nil {
+			t.Fatalf("the runs hold two retry proofs, %s and %s; want one", proof.Options.label(), run.Options.label())
+		}
+		proof = run
+	}
+	if proof == nil {
+		t.Fatal("no run proved the retry")
+	}
+	o := proof.Options
+	if o.Relation.Name != want.relation || want.kind != "" && o.Relation.Kind != want.kind || !slices.Equal(o.Holders, want.holders) {
+		t.Fatalf("the proof held %v on %s %s; want %v on %s %s", o.Holders, o.Relation.kindName(), o.Relation.Name, want.holders, relationInfo{Kind: want.kind}.kindName(), want.relation)
+	}
+	if len(proof.Failures) > 0 || !proof.Retried {
+		t.Fatalf("the proof failed %v, retried %t; want no failure and a retry", proof.Failures, proof.Retried)
+	}
+	retry := proof.Retry
+	if retry == nil || retry.Attempts < 3 || len(retry.Distinct) != retry.Attempts || !retry.Exhausted || retry.Exit == 0 || retry.Elapsed <= 0 ||
+		!slices.Equal(retry.Phases, []string{want.phase}) || retry.Terminal.Budget != cmp.Or(budget, pgmigrate.LockTimeoutRetryBudget) {
+		t.Fatalf("the first child's retry evidence is %+v; want at least three distinct attempts in its %s phase to the refusal of the proof's own budget, and a non-zero exit", retry, want.phase)
+	}
+	if !slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return b.Phase == want.phase && b.Known && b.Bound == want.bound }) {
+		t.Errorf("the attempts' effective bounds are %v, want %s in the %s phase", retry.Bounds, want.bound, want.phase)
+	}
+	if slices.ContainsFunc(retry.RunnerLogged, func(logged string) bool { return logged != want.logged }) {
+		t.Errorf("the runner's log names lock_timeout %v for the attempts, want %s each, kept apart from the effective bound", retry.RunnerLogged, want.logged)
+	}
+	if len(proof.Children) != 2 || proof.Children[0].Exit == 0 || proof.Children[1].Exit != 0 || proof.Children[0].Application == proof.Children[1].Application {
+		t.Fatalf("the proof's children are %+v; want the failed child, then a fresh process that completed", proof.Children)
+	}
+	return proof
+}
+
+// versionCommit is the audit's rows of the one transaction that recorded m in run.
+func versionCommit(t *testing.T, run *runResult, m pgmigrate.Migration) []auditRow {
+	t.Helper()
+	commits := slices.DeleteFunc(slices.Clone(run.Audit), func(a auditRow) bool { return a.Version != int64(m.Version) })
+	if len(commits) == 0 {
+		t.Fatalf("the commit audit read no transaction that recorded version %d", m.Version)
+	}
+	if commits[0].PID == 0 || slices.ContainsFunc(commits, func(a auditRow) bool { return a.Transaction != commits[0].Transaction }) {
+		t.Errorf("the version was recorded by more than one transaction: %+v", commits)
+	}
+	return commits
+}
+
+func holdsAt(commit []auditRow, relation relationInfo, mode string) bool {
+	return slices.ContainsFunc(commit, func(a auditRow) bool { return a.Relation == relation.OID && a.Mode == mode && a.Granted })
+}
+
+// waitedFor counts the run's transactions that were seen waiting for mode on the relation.
+func waitedFor(run *runResult, relation, mode string) int {
+	waited := map[string]bool{}
+	for _, tx := range run.Transactions {
+		if slices.ContainsFunc(tx.Locks, func(l observedLock) bool {
+			return (l.Relation == relation || l.Object == relation) && l.Mode == mode && !l.Granted && l.WaitStart != nil
+		}) {
+			waited[tx.Transaction] = true
+		}
+	}
+	return len(waited)
+}
+
+func milliseconds(d time.Duration) string { return fmt.Sprintf("%dms", d.Milliseconds()) }
+
+// Each row's holder keeps every attempt waiting in the phase and under the bound that the row
+// names, apart from the lock_timeout that the runner's log names:
 //
-//   - transactional_first_lock: where release traffic blocks none of a transactional migration's
-//     statements, an ACCESS EXCLUSIVE holder on a table the runner first-locks blocks its SHARE
-//     UPDATE EXCLUSIVE first lock, under FirstLockTimeout, before the runner sends the migration's
-//     SQL. The migration declares a replaces identity, which its row records.
-//   - alter_index_rename_statement: a session holding the index's pg_class row FOR UPDATE blocks
-//     the rename statement itself, after the first lock on its table was granted, under the
-//     migration's own 500 ms, while the runner's log names its own 5 s.
-//   - concurrent_index_build: the release's writer, held through every attempt of a child whose
-//     index build bound alone is one second (the proof's per-invocation option), keeps the
-//     concurrent build waiting, so each attempt times out in its index-build phase; the fresh
-//     child, under production's bound, drops any INVALID leftover and builds the index, which the
-//     index audit reads finished once, and checkApplied finds one complete row and no index left
-//     INVALID.
-//   - concurrent_index_drop: a writer on messages, a table every page reads, blocks every
-//     budget-permitted attempt under the failed child's one-second bound in the concurrent-drop phase. The fresh
-//     child drops the index, records the version in one transaction and passes every safety rule.
-//
-// Every safety run keeps production's settings: no child sets an index build bound but the proof's
-// failed child, and that only where a row names one (a concurrent-index proof, one second).
+//   - transactional_first_lock: the reader and the writer block none of the statements, so an ACCESS
+//     EXCLUSIVE holder blocks the runner's SHARE UPDATE EXCLUSIVE first lock, before the runner sends
+//     the migration's SQL. The migration declares a replaces identity, which its row records.
+//   - alter_index_rename_statement: a session holding the index's pg_class row FOR UPDATE blocks the
+//     rename itself, after the first lock on its table was granted, under the migration's own 500 ms.
+//   - concurrent_index_build, concurrent_index_drop: the writer blocks the build or the drop, whose
+//     bound the proof's invocation alone shortens. The fresh child runs under production's.
 func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *testing.T) {
 	t.Parallel()
 	replaced := pgmigrate.Identity{Name: "20261207130000_things_vacuum.up.sql", Checksum: strings.Repeat("a", 64)}
 	for _, row := range []struct {
-		name, file, sql   string
-		setupSQL          string
-		proof, holder     string
-		phase             string
-		bound             time.Duration
-		logged            string
-		indexBuildTimeout time.Duration
-		sqlLock           string
-		recorded          pgmigrate.Identity
-		index             string
-		dropped           string
+		name, file, sql string
+		setupSQL        string
+		want            wantProof
+		sqlLock         string
+		recorded        pgmigrate.Identity
+		index           string
+		dropped         string
 	}{
 		{
 			name:     "transactional_first_lock",
 			file:     replaced.Name,
 			sql:      "-- replaces: " + replaced.String() + "\nset local lock_timeout = '500ms';\nalter table things set (autovacuum_enabled = false);\n",
-			proof:    "lock proof things",
-			holder:   holdAccessExclusive,
-			phase:    phaseFirstLock,
-			bound:    pgmigrate.FirstLockTimeout,
-			logged:   fmt.Sprintf("%dms", pgmigrate.FirstLockTimeout.Milliseconds()),
+			want:     wantProof{relation: "things", kind: "r", holders: []string{holdAccessExclusive}, phase: phaseFirstLock, bound: pgmigrate.FirstLockTimeout, logged: milliseconds(pgmigrate.FirstLockTimeout)},
 			recorded: replaced,
 		},
 		{
 			name:    "alter_index_rename_statement",
 			file:    "20261207140000_things_key.up.sql",
 			sql:     "set local lock_timeout = '500ms';\nalter index things_pkey rename to things_key;\n",
-			proof:   "lock proof things_pkey",
-			holder:  holdCatalogRow,
-			phase:   phaseSQL,
-			bound:   500 * time.Millisecond,
-			logged:  fmt.Sprintf("%dms", pgmigrate.LockTimeout.Milliseconds()),
+			want:    wantProof{relation: "things_pkey", kind: "i", holders: []string{holdCatalogRow}, phase: phaseSQL, bound: 500 * time.Millisecond, logged: milliseconds(pgmigrate.LockTimeout)},
 			sqlLock: "ShareUpdateExclusiveLock",
 		},
 		{
-			name:              "concurrent_index_build",
-			file:              "20261207150000_things_kind.up.sql",
-			sql:               "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);\n",
-			proof:             "retry proof things",
-			holder:            holdWrite,
-			phase:             phaseIndexBuild,
-			bound:             proofIndexBuildTimeout,
-			logged:            fmt.Sprintf("%dms", proofIndexBuildTimeout.Milliseconds()),
-			indexBuildTimeout: proofIndexBuildTimeout,
-			index:             "things_kind",
+			name: "concurrent_index_build",
+			file: "20261207150000_things_kind.up.sql",
+			sql:  "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);\n",
+			want: wantProof{relation: "things", kind: "r", holders: []string{holdRead, holdWrite}, phase: phaseIndexBuild, bound: proofIndexBuildTimeout,
+				logged: milliseconds(proofIndexBuildTimeout), indexBuildTimeout: proofIndexBuildTimeout},
+			index: "things_kind",
 		},
 		{
 			name: "concurrent_index_drop",
@@ -179,199 +184,129 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 				create constraint trigger retry_index_drop_audit after insert on %s
 					deferrable initially deferred for each row execute function retry_index_drop_audit();`,
 				auditTable, auditTable, versionTable),
-			proof:             "retry proof messages",
-			holder:            holdWrite,
-			phase:             phaseConcurrentDrop,
-			bound:             proofIndexBuildTimeout,
-			logged:            fmt.Sprintf("%dms", proofIndexBuildTimeout.Milliseconds()),
-			indexBuildTimeout: proofIndexBuildTimeout,
-			dropped:           "messages_body",
+			want: wantProof{relation: "messages", kind: "r", holders: []string{holdRead, holdWrite}, phase: phaseConcurrentDrop, bound: proofIndexBuildTimeout,
+				logged: milliseconds(proofIndexBuildTimeout), indexBuildTimeout: proofIndexBuildTimeout},
+			dropped: "messages_body",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := testwait.Context(t)
-			result, c, template, added := judgeAddedWithSetup(t, files(migration(row.file), row.sql), row.setupSQL)
-			if row.dropped != "" {
-				for _, v := range result.Report.verdicts() {
-					if !v.Verdict.passed() {
-						t.Errorf("the concurrent drop's %s verdict did not pass: %+v", v.Rule, *v.Verdict)
-					}
-				}
+			ctx := judgingContext(t)
+			result, c, applied, added := judgeAdded(t, row.file, row.sql, row.setupSQL)
+			if !result.Report.passed() {
+				t.Errorf("a verdict did not pass: %+v", result.Report)
 			}
-			if len(result.Report.Failures) > 0 {
-				t.Fatalf("the migration's runs failed: %v", result.Report.Failures)
+			proof := provenRetry(t, result, row.want)
+			commit := versionCommit(t, proof, added)
+			if row.sqlLock != "" && !holdsAt(commit, proof.Options.Relation, row.sqlLock) {
+				t.Errorf("the fresh child's commit holds no %s on %s, the migration's own statement's: %+v", row.sqlLock, proof.Options.Relation.Name, commit)
 			}
-			var proof *runResult
-			for i, run := range result.Runs {
-				if run.Options.label() == row.proof {
-					proof = &result.Runs[i]
-				}
-				for j, child := range run.Children {
-					want := time.Duration(0)
-					if run.Options.label() == row.proof && j == 0 {
-						want = row.indexBuildTimeout
-					}
-					if child.IndexBuildTimeout != want {
-						t.Errorf("run %s's child %s set the index build bound %s, want %s: every safety run keeps production's", run.Options.label(), child.Label, child.IndexBuildTimeout, want)
-					}
-				}
+			audited := func(types ...string) []auditRow {
+				return slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return !slices.Contains(types, a.LockType) })
 			}
-			if proof == nil {
-				t.Fatalf("no run %q proved the retry", row.proof)
-			}
-			if !slices.Equal(proof.Options.Holders, []string{row.holder}) || len(proof.Failures) > 0 || !proof.Retried {
-				t.Fatalf("the proof held %v, failed %v, retried %t; want the %s holder, no failure and a retry", proof.Options.Holders, proof.Failures, proof.Retried, row.holder)
-			}
-			retry := proof.Retry
-			if retry == nil || retry.Attempts < 3 || !retry.Exhausted || retry.Exit == 0 || !slices.Equal(retry.Phases, []string{row.phase}) {
-				t.Fatalf("the first child's retry evidence is %+v; want at least three distinct attempts through genuine production-budget refusal in its %s phase and a non-zero exit", retry, row.phase)
-			}
-			if retry.Elapsed <= 0 || len(retry.Distinct) != retry.Attempts || retry.Terminal.Budget != pgmigrate.LockTimeoutRetryBudget {
-				t.Errorf("retry evidence lacks elapsed wall time, distinct numbered attempts or the production budget: %+v", retry)
-			}
-			t.Logf("bounded retry %s elapsed wall time: %s; terminal spent=%s budget=%s reason=%s",
-				row.name, retry.Elapsed, retry.Terminal.Spent, retry.Terminal.Budget, retry.Terminal.Message)
-			if !slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return b.Phase == row.phase && b.Known && b.Bound == row.bound }) {
-				t.Errorf("the attempts' effective bounds are %v, want %s in the %s phase", retry.Bounds, row.bound, row.phase)
-			}
-			for _, logged := range retry.RunnerLogged {
-				if logged != row.logged {
-					t.Errorf("the runner's log names lock_timeout %v for the attempts, want %s each, kept apart from the effective bound", retry.RunnerLogged, row.logged)
-					break
-				}
-			}
-			if len(proof.Children) != 2 || proof.Children[1].Exit != 0 {
-				t.Fatalf("the proof's children %+v; want the failed child, then a fresh child that completed", proof.Children)
-			}
-			if proof.Children[0].Application == proof.Children[1].Application {
-				t.Errorf("the failed child and the fresh child ran as one application, %s; want a fresh process", proof.Children[0].Application)
-			}
-			commits := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return a.Version != int64(added.Version) })
-			if len(commits) == 0 {
-				t.Fatalf("the proof's commit audit read no transaction that recorded version %d", added.Version)
-			}
-			if commits[0].PID == 0 || slices.ContainsFunc(commits, func(a auditRow) bool { return a.Transaction != commits[0].Transaction }) {
-				t.Errorf("the version was recorded by %d transactions, want the fresh child's one: %+v", len(commits), commits)
-			}
-			if row.sqlLock != "" && !slices.ContainsFunc(commits, func(a auditRow) bool {
-				return a.Relation == proof.Options.Relation.OID && a.Mode == row.sqlLock && a.Granted
-			}) {
-				t.Errorf("the fresh child's commit holds no %s on %s, the migration's own statement's: %+v", row.sqlLock, proof.Options.Relation.Name, commits)
-			}
-			if row.dropped != "" {
-				drops := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool {
-					return a.LockType != "index absent" && a.LockType != "index present"
-				})
+			builds := audited("index target")
+			switch {
+			case row.dropped != "":
+				drops := audited("index absent", "index present")
 				if len(drops) != 1 || drops[0].LockType != "index absent" || drops[0].Object != row.dropped ||
-					drops[0].PID != commits[0].PID || drops[0].Transaction != commits[0].Transaction {
-					t.Errorf("the proof's index-drop audit read %+v; want %s absent in the fresh child's version transaction %+v", drops, row.dropped, commits[0])
+					drops[0].PID != commit[0].PID || drops[0].Transaction != commit[0].Transaction {
+					t.Errorf("the proof's index-drop audit read %+v; want %s absent in the fresh child's version transaction %+v", drops, row.dropped, commit[0])
 				}
-				if builds := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return a.LockType != "index target" }); len(builds) != 0 {
+				if len(builds) != 0 {
 					t.Errorf("the concurrent drop finished index builds %+v; want none", builds)
 				}
-			} else if row.index != "" {
-				builds := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return a.LockType != "index target" })
+			case row.index != "":
 				if len(builds) != 1 || builds[0].Object != row.index || builds[0].Relation != proof.Options.Relation.OID || builds[0].PID == 0 {
 					t.Errorf("the proof's index audit read the finished builds %+v; want one, of %s on %s, the fresh child's", builds, row.index, proof.Options.Relation.Name)
 				}
-			}
-
-			if row.recorded == (pgmigrate.Identity{}) {
-				return
-			}
-			conn, err := c.server.connect(ctx, template)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close(ctx)
-			var name, checksum, applied string
-			if err := conn.QueryRow(ctx, "select name, checksum, applied_checksum from "+versionTable+" where version = $1", added.Version).Scan(&name, &checksum, &applied); err != nil {
-				t.Fatal(err)
-			}
-			if name != row.recorded.Name || checksum != row.recorded.Checksum || applied != added.Checksum {
-				t.Errorf("the version row records %s sha256:%s, applied sha256:%s; want the replaced identity %s, applied the file's own sha256:%s", name, checksum, applied, row.recorded, added.Checksum)
+			case row.recorded != (pgmigrate.Identity{}):
+				conn, err := c.server.connect(ctx, applied)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close(ctx)
+				var name, checksum, text string
+				if err := conn.QueryRow(ctx, "select name, checksum, applied_checksum from "+versionTable+" where version = $1", added.Version).Scan(&name, &checksum, &text); err != nil {
+					t.Fatal(err)
+				}
+				if name != row.recorded.Name || checksum != row.recorded.Checksum || text != added.Checksum {
+					t.Errorf("the version row records %s sha256:%s, applied sha256:%s; want the replaced identity %s, applied the file's own sha256:%s", name, checksum, text, row.recorded, added.Checksum)
+				}
 			}
 		})
 	}
 }
 
+// A plain fill blocks neither the reader nor the writer. Its proof holds the table it updates, not
+// a foreign-key neighbour that the typed reader names before it.
 func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
 	t.Parallel()
-	setupSQL := `
+	result, _, _, added := judgeAdded(t, "20261207170000_fill_things.up.sql",
+		"set local lock_timeout = '500ms'; update things set kind = 'filled';\n", `
 		alter table things add column person_email text references people (email);
 		create table alpha_child (thing_id bigint references things (id));
 		insert into people (email) values ('owner@example.invalid');
 		insert into things (kind, person_email) values ('empty', 'owner@example.invalid');
 		insert into alpha_child (thing_id) select id from things;
-	`
-	result, _, _, added := judgeAddedWithSetup(t, files(
-		migration("20261207170000_fill_things.up.sql"),
-		"set local lock_timeout = '500ms'; update things set kind = 'filled';\n",
-	), setupSQL)
-
-	people := slices.IndexFunc(result.Selection.Kept, func(k keptRelation) bool { return k.Info.Name == "people" })
-	things := slices.IndexFunc(result.Selection.Kept, func(k keptRelation) bool { return k.Info.Name == "things" })
+	`)
+	people := slices.IndexFunc(result.Selection.Kept, func(r relationInfo) bool { return r.Name == "people" })
+	things := slices.IndexFunc(result.Selection.Kept, func(r relationInfo) bool { return r.Name == "things" })
 	if people < 0 || things <= people {
 		t.Fatalf("the kept relations are %+v; want people before things so the earlier foreign-key neighbor can expose a wrong blocker", result.Selection.Kept)
 	}
-	for _, name := range []string{"people", "things"} {
-		if !slices.ContainsFunc(result.Selection.Touched, func(r relationInfo) bool { return r.Name == name }) {
-			t.Errorf("the touched relations are %+v; want %s included", result.Selection.Touched, name)
-		}
+	if !result.Report.passed() {
+		t.Fatalf("the non-key update does not pass all five verdicts: %+v", result.Report)
 	}
-	if !result.Report.passed() || !result.Applied || len(result.Report.Failures) != 0 {
-		t.Fatalf("the non-key update passed=%t, applied=%t, failures=%v; want all five verdicts to pass, an applied migration and no failures",
-			result.Report.passed(), result.Applied, result.Report.Failures)
+	proof := provenRetry(t, result, wantProof{relation: "things", kind: "r", holders: []string{holdAccessExclusive}, phase: phaseSQL, bound: 500 * time.Millisecond, logged: milliseconds(pgmigrate.LockTimeout)})
+	if commit := versionCommit(t, proof, added); !holdsAt(commit, proof.Options.Relation, "RowExclusiveLock") {
+		t.Errorf("the proof's version commit does not hold the update's ROW EXCLUSIVE on things: %+v", commit)
 	}
+}
 
-	var proof *runResult
-	proofs := 0
-	for i := range result.Runs {
-		if result.Runs[i].Options.ExpectRetries {
-			proofs++
-			proof = &result.Runs[i]
+// A fill whose own bound is 10 s, the longest that a proof takes, gets a budget for three attempts at
+// it. One whose bound is above that, none, or unknown fails with no proof.
+func TestTheProofsBudgetFollowsTheMigrationsLongestBound(t *testing.T) {
+	t.Parallel()
+	fill := func(bound string) string {
+		return "set local lock_timeout = '" + bound + "';\nupdate things set kind = 'filled';\n"
+	}
+	t.Run("ten_seconds", func(t *testing.T) {
+		t.Parallel()
+		result, _, _, _ := judgeAdded(t, "20261207180000_fill_at_10s.up.sql", fill("10s"), "")
+		if !result.Report.passed() {
+			t.Errorf("the fill at 10 s does not pass: %+v", result.Report)
 		}
-	}
-	if proofs != 1 {
-		t.Fatalf("the migration ran %d ExpectRetries proofs, want exactly one", proofs)
-	}
-	if proof.Options.Relation.Name != "things" || !slices.Equal(proof.Options.Holders, []string{holdAccessExclusive}) {
-		t.Fatalf("the retry proof held %v on %s; want ACCESS EXCLUSIVE on things, not people or alpha_child",
-			proof.Options.Holders, proof.Options.Relation.Name)
-	}
-	if len(proof.Failures) != 0 || !proof.Retried || proof.Database == "" {
-		t.Fatalf("the proof on database %q failed %v, retried %t; want failed attempts followed by a commit on that same database",
-			proof.Database, proof.Failures, proof.Retried)
-	}
-	retry := proof.Retry
-	if retry == nil || retry.Relation != "things" || retry.Attempts < 3 || !retry.Exhausted || retry.Exit == 0 ||
-		!slices.Equal(retry.Phases, []string{phaseSQL}) {
-		t.Fatalf("the first child's retry evidence is %+v; want distinct migration-SQL attempts through genuine production-budget refusal blocked on things and a non-zero exit", retry)
-	}
-	if len(retry.Bounds) == 0 || slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool {
-		return b.Phase != phaseSQL || !b.Known || b.Bound != 500*time.Millisecond
-	}) {
-		t.Errorf("the attempts' effective bounds are %v; want the migration's 500ms in its SQL phase", retry.Bounds)
-	}
-	if len(proof.Children) != 2 || proof.Children[0].Exit == 0 || proof.Children[1].Exit != 0 ||
-		proof.Children[0].Application == "" || proof.Children[1].Application == "" ||
-		proof.Children[0].Application == proof.Children[1].Application {
-		t.Fatalf("the proof's children are %+v; want a failed child followed by a fresh process that completed", proof.Children)
-	}
-
-	commit := slices.IndexFunc(proof.Audit, func(a auditRow) bool {
-		return a.Version == int64(added.Version) && a.Relation == proof.Options.Relation.OID &&
-			a.Mode == "RowExclusiveLock" && a.Granted
+		proof := provenRetry(t, result, wantProof{relation: "things", kind: "r", holders: []string{holdAccessExclusive}, phase: phaseSQL, bound: 10 * time.Second,
+			logged: milliseconds(pgmigrate.LockTimeout), budget: 40 * time.Second})
+		if proof.Retry.Attempts != 3 && os.Getenv(productionBudgetVariable) != "1" {
+			t.Errorf("the proof made %d attempts, want 3", proof.Retry.Attempts)
+		}
 	})
-	if commit < 0 {
-		t.Fatalf("the proof's commit audit has no version %d recorded while holding the update's ROW EXCLUSIVE on things: %+v", added.Version, proof.Audit)
-	}
-	recorded := proof.Audit[commit]
-	if recorded.PID == 0 || recorded.Transaction == "" || slices.ContainsFunc(proof.Audit, func(a auditRow) bool {
-		return a.Version == int64(added.Version) && (a.PID != recorded.PID || a.Transaction != recorded.Transaction)
-	}) {
-		t.Errorf("the proof's version %d was not recorded by one fresh-child transaction: %+v", added.Version, proof.Audit)
+	for _, row := range []struct{ name, sql, bound string }{
+		{"twenty_seconds", fill("20s"), "a lock_timeout of 20s"},
+		{"no_bound", fill("0"), "a lock_timeout of 0s, which is no bound"},
+		{"unknown", "select set_config('lock_timeout', '600ms', true);\nupdate things set kind = 'filled';\n", "an unknown lock_timeout"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			result, _, _, _ := judgeAdded(t, "20261207190000_fill.up.sql", row.sql, "")
+			if slices.ContainsFunc(result.Runs, func(r runResult) bool { return r.Options.ExpectRetries }) {
+				t.Error("the job ran a retry proof under the refused bound")
+			}
+			if result.Report.passed() || len(result.Report.Failures) != 1 {
+				t.Fatalf("the failures are %q, passed %t; want one, the refused bound", result.Report.Failures, result.Report.passed())
+			}
+			for _, want := range []string{`"update things set kind = 'filled'`, row.bound, "remedy: a lock_timeout of 10s or less"} {
+				if !strings.Contains(result.Report.Failures[0], want) {
+					t.Errorf("the refusal %q does not name %s", result.Report.Failures[0], want)
+				}
+			}
+			for _, v := range result.Report.verdicts() {
+				if !v.Verdict.passed() {
+					t.Errorf("the refused bound changes the %s verdict: %+v", v.Rule, *v.Verdict)
+				}
+			}
+		})
 	}
 }
 
@@ -534,8 +469,10 @@ func TestRetryBudgetExhaustionRejectsCancellation(t *testing.T) {
 	if child.exhaustedAttempts(name) {
 		t.Fatal("watchdog signal termination proved exhaustion")
 	}
-	if patience := holderPatience(nil, "things", pgmigrate.LockTimeout, proofIndexBuildTimeout); patience <= pgmigrate.LockTimeoutRetryBudget {
-		t.Errorf("holderPatience = %s, must exceed production retry budget %s", patience, pgmigrate.LockTimeoutRetryBudget)
+	for _, budget := range []time.Duration{proofMinBudget, pgmigrate.LockTimeoutRetryBudget} {
+		if patience := holderPatience(nil, pgmigrate.LockTimeout, runOptions{RetryBudget: budget}); patience <= budget+pgmigrate.LockTimeout {
+			t.Errorf("holderPatience = %s, must exceed the retry budget %s and one attempt more", patience, budget)
+		}
 	}
 }
 
