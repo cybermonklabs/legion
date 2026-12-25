@@ -1,4 +1,4 @@
-import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools";
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";

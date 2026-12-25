@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, test } from "bun:test";
-import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools";
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
