@@ -189,9 +189,9 @@ func (f patchFixture) seeded(t *testing.T, seed func(t *testing.T, dir string)) 
 func (f patchFixture) cloneMove(t *testing.T) patchFixture {
 	t.Helper()
 	dir := t.TempDir()
-	testrepo.Git(t, dir, "clone", "-q", "--local", "--branch", "move", f.dir, ".")
-	testrepo.Git(t, dir, "branch", "main", "origin/main")
-	testrepo.Git(t, dir, "remote", "remove", "origin")
+	if err := os.CopyFS(dir, os.DirFS(f.dir)); err != nil {
+		t.Fatal(err)
+	}
 	f.dir = dir
 	return f
 }
