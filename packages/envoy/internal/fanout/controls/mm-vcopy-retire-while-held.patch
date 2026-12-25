@@ -1,15 +1,55 @@
 Control mm-vcopy-retire-while-held of marks-v-copy (7): the absence retirements of a partition's
 sessions wait only for a held session, not while the gate is shut after a new identity, so a marked
-session's context retires for absence while the reconcile waits for room.
-It must fail TestAFullBucketHoldsOnlyThePartitionsMarkWork, its row "the fence put refused", then TestMarksVCopy7:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAFullBucketHoldsOnlyThePartitionsMarkWork$' ./internal/fanout/scan/
+session's context retires for absence while the reconcile waits for room: while the gate is shut,
+a release read takes the restored store's state over the view, and a session whose record the
+restore left absent counts as unmarked, its contexts released from their absence.
+It must fail TestAFullBucketHoldsOnlyThePartitionsMarkWorkOfASessionMarkedAfterTheBackup, then TestMarksVCopy7:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAFullBucketHoldsOnlyThePartitionsMarkWorkOfASessionMarkedAfterTheBackup$' ./internal/fanout/scan/
 
+--- a/packages/envoy/internal/fanout/scan/marks_absence.go
++++ b/packages/envoy/internal/fanout/scan/marks_absence.go
+@@ -99,6 +99,14 @@ func (p *Partition) readReleased(w protocol.Write) {
+ 		return
+ 	}
+ 	p.runs.Go(func() {
++		if l.restore.gated.Load() {
++			if s, err := l.markStore(p.running); err == nil {
++				if read, err := s.Record(p.running, w.Session); err == nil && !read.Found {
++					l.post(viewChange{key: key, released: &releaseRead{record: standing.Record, absent: true}})
++					return
++				}
++			}
++		}
+ 		auth := l.leaderAuthority(p.running, key, st.Parts, st.Revision)
+ 		record, read := l.keyNamedEnds(p.running, w.Session, standing.Record, auth)
+ 		if !read {
+@@ -162,6 +170,7 @@ func endKeyStillNames(ctx context.Context, s MarkStore, sid string, e native.Mar
+ type releaseRead struct {
+ 	record native.MarkRecord
+ 	auth   marks.Authority
++	absent bool
+ }
+ 
+ // grantRelease grants c's release where its session's view still stands on the record the read was
+@@ -172,6 +181,10 @@ func (p *Partition) grantRelease(c viewChange) {
+ 	if !ok || standing.Record.Version != c.released.record.Version || standing.Record.N != c.released.record.N {
+ 		return
+ 	}
++	if c.released.absent {
++		p.core.Release(c.key, time.Time{})
++		return
++	}
+ 	if from, released := marks.ReleasedBy(c.released.record, c.released.auth); released {
+ 		p.core.Release(c.key, from)
+ 	}
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go
-@@ -157,5 +157,5 @@
+@@ -156,7 +156,7 @@ func (l *marksLoop) sessionHeld(sid string) bool {
+ // absenceHeld reports whether the absence retirements of session sid wait: while the gate is shut,
  // and while the session is held in markheld.<sid>.
  func (l *marksLoop) absenceHeld(sid string) bool {
 -	return l.configured && (l.restore.gated.Load() || l.sessionHeld(sid))
 +	return l.configured && l.sessionHeld(sid)
  }
  
+ // wakesHeld reports whether the wakes' re-store waits: while the gate is shut, the re-wakes and lapse
