@@ -139,6 +139,7 @@ func Run(ctx context.Context, cfg Config) error {
 		<-memory
 		return err
 	}
+	defer serveWorktreeBroker(ctx, cfg, pids, managers[0].log.linef)()
 	locks := serveGitLockSweep(ctx, managers)
 	memory := serveMemoryGuard(ctx, cfg, managers, pids)
 	metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)

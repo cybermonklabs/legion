@@ -421,6 +421,18 @@ func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, err
 	}
 	prefix := strings.ToLower(issue) + "."
 	for _, name := range OutputLines(listed) {
+		if underDirectory(virtualRoot, dir) && isVirtualGitWorktreeName(filepath.Base(dir), name) {
+			other := filepath.Join(filepath.Dir(dir), name)
+			if guard != nil {
+				if err := guard(other); err != nil {
+					return fmt.Errorf("virtual Git worktree %s: %w", other, err)
+				}
+			}
+			if _, err := run(other, command("log", "-R", other, "-r", "@", "--no-graph", "-T", "commit_id")...); err != nil {
+				return fmt.Errorf("read virtual Git worktree %s: %w", other, err)
+			}
+			continue
+		}
 		part, ok := strings.CutPrefix(name, prefix)
 		if !ok {
 			continue

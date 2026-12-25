@@ -60,6 +60,17 @@ func (c *Client) Mount(ctx context.Context, request *vwsv1.MountRequest) (*vwsv1
 	return mounted, nil
 }
 
+func (c *Client) Unmount(ctx context.Context, workspace string) error {
+	answer, err := c.call(ctx, &vwsv1.Request{Member: &vwsv1.Request_Unmount{Unmount: &vwsv1.UnmountRequest{WorkspacePath: workspace}}})
+	if err != nil {
+		return err
+	}
+	if answer.GetUnmount() == nil {
+		return fmt.Errorf("vwsd answered an unmount request with %T", answer.GetMember())
+	}
+	return nil
+}
+
 func (c *Client) Changes(ctx context.Context, workspace, session string) (*vwsv1.ChangesResult, error) {
 	request := &vwsv1.Request{
 		Member:    &vwsv1.Request_Changes{Changes: &vwsv1.ChangesRequest{WorkspacePath: workspace}},

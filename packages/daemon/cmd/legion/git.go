@@ -29,7 +29,7 @@ as true, or GIT_CONFIG_GLOBAL=/dev/null.
 
 const wrappedGitAt = "WRAPPED_GIT_AT"
 
-func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
+func runGit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if status, runs := startWrapper(ctx, "git", gitUsage, args, stderr); !runs {
 		return status
 	}
@@ -38,6 +38,11 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	commit := sub >= 0 && gitArgs[sub] == "commit"
 	env := os.Environ()
 	if args[0] == "--real" {
+		if args[1] == workerSystemGit {
+			if code, handled := runVirtualWorktree(ctx, gitArgs, env, sub, stdout, stderr); handled {
+				return code
+			}
+		}
 		real, routed, err := virtualGitCommand(ctx, args[1], gitArgs, env, sub)
 		if err != nil {
 			fmt.Fprintf(stderr, "legion git: prepare virtual workspace: %v\n", err)

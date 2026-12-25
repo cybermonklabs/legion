@@ -99,7 +99,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newGitWorktreeStatusCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
 	return cmd
 }
 
@@ -189,6 +189,21 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, *mergedHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
+func newGitWorktreeStatusCommand(stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: launcher.GitWorktreeCleanSubcommand, Hidden: true, Args: clicmd.NoArguments}
+	cover := launcher.RoleCoverFlags(cmd.Flags())
+	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	dir := cmd.Flags().String("workspace", "", "the mounted virtual Git worktree to check")
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
+		if err := launcher.GitWorktreeStatus(ctx, cover(), *microVM, *dir, stdout); err != nil {
+			redact.PrintRefusal(stderr, launcher.GitWorktreeCleanSubcommand, err)
 			return 1
 		}
 		return 0
