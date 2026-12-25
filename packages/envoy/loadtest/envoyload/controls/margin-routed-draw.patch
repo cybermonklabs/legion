@@ -5,10 +5,10 @@ lean to direct mail and few recipients.
 It must fail TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts:
   go -C packages/envoy test -count=1 -run '^TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts$' ./loadtest/envoyload/
 
-diff --git a/packages/envoy/loadtest/envoyload/workload_native.go b/packages/envoy/loadtest/envoyload/workload_native.go
---- a/packages/envoy/loadtest/envoyload/workload_native.go
-+++ b/packages/envoy/loadtest/envoyload/workload_native.go
-@@ -1048,7 +1048,7 @@
+diff --git a/packages/envoy/loadtest/envoyload/native_population.go b/packages/envoy/loadtest/envoyload/native_population.go
+--- a/packages/envoy/loadtest/envoyload/native_population.go
++++ b/packages/envoy/loadtest/envoyload/native_population.go
+@@ -125,7 +125,7 @@
  }
  
  // marginSubjects are the subjects the margin ladder draws its added sources from, in turn.

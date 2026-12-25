@@ -4,9 +4,10 @@ the full-store phase fails no run.
 It must fail the outside row of TestAStreamsRefusalForRoomOutsideTheFullStorePhaseFailsTheRun:
   go -C packages/envoy test -count=1 -run '^TestAStreamsRefusalForRoomOutsideTheFullStorePhaseFailsTheRun$/outside' ./loadtest/envoyload/
 
+diff --git a/packages/envoy/loadtest/envoyload/request_trace.go b/packages/envoy/loadtest/envoyload/request_trace.go
 --- a/packages/envoy/loadtest/envoyload/request_trace.go
 +++ b/packages/envoy/loadtest/envoyload/request_trace.go
-@@ -171,7 +171,8 @@
+@@ -181,7 +181,8 @@
  		if strings.Contains(r.Subject, admissionName) {
  			t.admission++
  		}
@@ -15,4 +16,4 @@ It must fail the outside row of TestAStreamsRefusalForRoomOutsideTheFullStorePha
 +		if false && slices.Contains(fanoutStreams, r.RefusedForRoom) {
  			t.refused = append(t.refused, TracedRequest{Replica: replica, ProxyRequest: r})
  		}
- 		for window := range t.windows {
+ 		if p, ok := routedPartition(r); ok {
