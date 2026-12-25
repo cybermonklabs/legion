@@ -519,6 +519,9 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 			if !rows.origin.present {
 				return Workspace{}, nil
 			}
+			if err := workspaceBookmarkRefusal(task, rows); err != nil {
+				return Workspace{}, err
+			}
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
