@@ -246,11 +246,11 @@ func (b *goalSearchBudget) refusals() int {
 	return b.refused
 }
 
-func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
+func (b *goalSearchBudget) serve(w http.ResponseWriter, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !time.Now().Before(b.reset.Add(b.late)) {
-		b.left, b.reset = 30, time.Now().Add(time.Minute)
+	if !now.Before(b.reset.Add(b.late)) {
+		b.left, b.reset = 30, now.Add(time.Minute)
 	}
 	refused := b.left == 0
 	if refused {
@@ -331,7 +331,7 @@ func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 			var coreAt atomic.Pointer[time.Time]
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/search/issues" {
-					if search.serve(w) {
+					if search.serve(w, time.Now()) {
 						_, _ = fmt.Fprint(w, `{"total_count":0,"incomplete_results":false,"items":[]}`)
 					}
 					return

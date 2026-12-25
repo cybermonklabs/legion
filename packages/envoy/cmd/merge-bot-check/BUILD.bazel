@@ -68,7 +68,6 @@ go_binary(
 
 go_test(
     name = "merge-bot-check_test",
-    size = "medium",
     srcs = [
         "bind_test.go",
         "cause_test.go",

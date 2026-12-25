@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -99,9 +100,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		evidenceFails, rerun, recordsFail bool
 		saturated                         bool
 		lowOn, lowLeft                    string
-		lowReset                          time.Time
 		searchLeft                        int
-		searchReset                       time.Time
 		takeSearch                        bool
 		tokenLife                         int64
 	}
@@ -117,9 +116,18 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Helper()
 		var pullsCalls, stackReads, heldReads, expired atomic.Int64
 		var lowServed atomic.Bool
+		reset := time.Now().Truncate(time.Second).Add(time.Minute)
+		var elapsed atomic.Int64
+		now := func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
+		realSleep := goalSleep
+		t.Cleanup(func() { goalSleep = realSleep })
+		goalSleep = func(ctx context.Context, wait time.Duration) error {
+			elapsed.Add(int64(wait))
+			return ctx.Err()
+		}
 		var search goalSearchBudget
 		if fault.searchLeft != 0 {
-			search.set(fault.searchLeft, fault.searchReset, fault.takeSearch)
+			search.set(fault.searchLeft, reset, fault.takeSearch)
 		} else {
 			search.fresh()
 		}
@@ -145,11 +153,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			switch {
 			case path == "/search/issues":
-				if !search.serve(w) {
+				if !search.serve(w, now()) {
 					return
 				}
 			case !strings.HasPrefix(path, "/api/v2/"):
-				if lowServed.Load() && time.Now().Before(fault.lowReset) {
+				if lowServed.Load() && now().Before(reset) {
 					heldReads.Add(1)
 				}
 				w.Header().Set("X-RateLimit-Resource", "core")
@@ -158,7 +166,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
 				if fault.lowOn == path && !lowServed.Load() {
 					w.Header().Set("X-RateLimit-Remaining", fault.lowLeft)
-					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(fault.lowReset.Unix(), 10))
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
 					lowServed.Store(true)
 				}
 			}
@@ -521,7 +529,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"/repos/acme/widgets/actions/artifacts/702/zip", "4999"},
 	} {
 		t.Run("core budget "+tc.path, func(t *testing.T) {
-			g := live(t, liveFault{lowOn: tc.path, lowLeft: tc.left, lowReset: time.Now().Truncate(time.Second).Add(2 * time.Second)}, "--job-minutes-file", minutes)
+			g := live(t, liveFault{lowOn: tc.path, lowLeft: tc.left}, "--job-minutes-file", minutes)
 			if !g.lowServed || g.heldReads != 0 || g.code != 0 || strings.Contains(g.report(), "stopped") || !strings.Contains(g.stdout, windowMinutes) {
 				t.Errorf("%s left after %s: served %t, %d core reads before the reset, exit=%d (want 0); output %s", tc.left, tc.path, g.lowServed, g.heldReads, g.code, g.report())
 			}
@@ -537,7 +545,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"another session takes the calls left", 30, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := live(t, liveFault{searchLeft: tc.left, searchReset: time.Now().Truncate(time.Second).Add(2 * time.Second), takeSearch: tc.take})
+			g := live(t, liveFault{searchLeft: tc.left, takeSearch: tc.take})
 			if g.code != 0 || g.searchRefusals != tc.wantRefused {
 				t.Errorf("%s: exit=%d (want 0), %d searches refused (want %d); output %s", tc.name, g.code, g.searchRefusals, tc.wantRefused, g.report())
 			}
