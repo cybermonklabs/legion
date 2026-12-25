@@ -1,0 +1,11 @@
+# classify-lean-verdict-kept-on-move: the copy's advance keeps GitHub's verdict on merging when the
+# head moves. Caught by lake build: advance_clears_the_verdict, on which
+# a_move_clears_the_verdict rests, no longer holds. Applied with git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -954,3 +954,3 @@
+   let chain : Slice Push := if read.path then read.pushes else chainOf read.pushes pr.ci.head head
+-  let verdict := if head != pr.ci.head then unreadVerdict else pr.verdict
++  let verdict := pr.verdict
+   let moves := if !read.waits then madeMoves pr.moves pr.ci.head head chain pr.pushes else pr.moves

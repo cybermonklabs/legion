@@ -1,0 +1,11 @@
+# classify-lean-skipped-run-decides-its-own: the copy's concludedBy reads a run that ran nothing by
+# its own conclusion, so a check whose newest run skipped loses its older
+# run's failure. Caught by lake build: a_skipped_run_keeps_its_older_failure no longer holds.
+# Applied with git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -466,3 +466,2 @@
+   if r.name != n then acc
+-  else if ranNothing r then (if r.verdict.id != 0 then some r.verdict.conclusion else acc)
+   else if r.conclusion != "" then some r.conclusion else acc

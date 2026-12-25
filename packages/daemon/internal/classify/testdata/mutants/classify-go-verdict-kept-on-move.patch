@@ -1,0 +1,19 @@
+# classify-go-verdict-kept-on-move: advance keeps GitHub's verdict on merging when the head moves,
+# with the Lean copy left as it is. A verdict about the code of the head the
+# record left is then read as the new head's. Caught by the comparison (FuzzClassifyCopy, seeds
+# read and verdict-replay). Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/decisions.go
++++ b/packages/daemon/internal/classify/decisions.go
+@@ -86,11 +86,6 @@ func advance(pr record.PullRequest, arrival Arrival, headSHA string, names []record.Named) (record.PullRequest, bool, []record.Named) {
+ 		chain = chainOf(read.pushes, pr.HeadSHA, headSHA)
+ 		chained = chain != nil
+ 	}
+-	if headSHA != pr.HeadSHA {
+-		pr.Mergeability, pr.MergeState, pr.StateReadAt = "", record.MergeStateUnread, time.Time{}
+-		pr.ReviewsRequested, pr.HeadChecks, pr.EvidenceReadAt = nil, record.HeadChecksUnread, time.Time{}
+-		pr.NullMergeableReads, pr.NullMergeableSince = 0, time.Time{}
+-	}
+ 	if !read.waits {
+ 		pr.Moves = madeMoves(pr.Moves, pr.HeadSHA, headSHA, chain, pr.Pushes)
+ 	}

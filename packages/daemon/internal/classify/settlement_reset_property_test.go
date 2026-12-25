@@ -145,7 +145,7 @@ func judgedAfterEveryReset(t *testing.T, first, second SettlementCandidate, olde
 			want = closed(reset)
 			wantRemembered = rememberedOf(want, "head")
 		}
-		if JudgementChanged(want, got) || !reflect.DeepEqual(rememberedOf(got, "head"), wantRemembered) {
+		if JudgementChanged(want, got) || !sameRemembered(rememberedOf(got, "head"), wantRemembered) {
 			wrong = append(wrong, fmt.Sprintf("after %s the %s settlement leaves the head judged %s, remembered %+v; want %s, remembered %+v",
 				r.name, classified, fenceOf(got), rememberedOf(got, "head"), fenceOf(want), wantRemembered))
 		}
@@ -171,6 +171,13 @@ func rememberedOf(pr record.PullRequest, head string) *record.Settlement {
 		}
 	}
 	return nil
+}
+
+func sameRemembered(a, b *record.Settlement) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return sameSettled([]record.Settlement{*a}, []record.Settlement{*b})
 }
 
 func fenceOf(pr record.PullRequest) string {

@@ -118,6 +118,7 @@ Run model checks through Bazel so the declared tools are available:
 ```sh
 bazel test --config=ci \
   //tests/models:formal_models_validate \
+  //packages/daemon/internal/classify:formal_model_classify \
   //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch \
   //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
 ```
@@ -426,8 +427,9 @@ Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 4. Run `go -C tools run ./models/cmd/models validate`.
 5. Inspect the entry with `go -C tools run ./models/cmd/models list`.
 
-The tools module's tests validate the manifest.
-A test leg of `.github/workflows/ci.yaml` runs these tests when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
+The `//tests/models:formal_models_validate` target checks the catalog and its declared files.
+The workflow selects model test targets directly from the Bazel graph; no workflow list names them.
+For example, changes to `packages/envoy/leanwire/LeanWire.lean` reach both catalog validation and `//packages/daemon/internal/classify:formal_model_classify`.
 
 Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.

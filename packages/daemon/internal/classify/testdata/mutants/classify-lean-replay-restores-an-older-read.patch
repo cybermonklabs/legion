@@ -1,0 +1,12 @@
+# classify-lean-replay-restores-an-older-read: the copy's replay keeps the record's read only when
+# it holds a merge state, so a replay over a record marked unread puts back
+# the verdict its run was anchored with. Caught by lake build:
+# a_fact_that_moves_no_head_keeps_the_read no longer holds. Applied with git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -942,3 +942,3 @@
+ def holdsRead (pr : PR) : Bool :=
+-  pr.verdict.mergeState != "" || !isZero pr.verdict.stateReadAt || !isZero pr.mergeReadFence
++  pr.verdict.mergeState != ""
+ 

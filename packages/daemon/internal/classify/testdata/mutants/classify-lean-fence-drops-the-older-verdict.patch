@@ -1,0 +1,12 @@
+# classify-lean-fence-drops-the-older-verdict: the copy's mergeAttemptSets gives a run that ran
+# nothing no older run's verdict, so a check whose newest run skipped
+# forgets the failure the fence held. Caught by lake build:
+# a_skipped_rerun_keeps_the_fences_failure no longer holds. Applied with git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -345,3 +345,3 @@
+   let v := (assocGet verdicts r.name).getD noVerdict
+-  { r with verdict := if ranNothing r && decide (v.id < r.id) then v else noVerdict }
++  { r with verdict := noVerdict }
+ 

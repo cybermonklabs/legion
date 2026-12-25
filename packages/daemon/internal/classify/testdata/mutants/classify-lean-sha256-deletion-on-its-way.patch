@@ -1,0 +1,12 @@
+# classify-lean-sha256-deletion-on-its-way: the copy's commitZero knows only the SHA-1 commit of no
+# code, so a deletion of a SHA-256 branch is code on its way and holds an
+# approval back. Caught by lake build: a_zero_commit_push_is_no_code_on_its_way no longer holds.
+# Applied with git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -263,3 +263,3 @@
+   let cs := id.toList
+-  (cs.length == 40 || cs.length == 64) && cs.all (· == '0')
++  cs.length == 40 && cs.all (· == '0')
+ 

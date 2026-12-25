@@ -836,16 +836,17 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
-	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
+	var plan []byte
+	var cols pullRequestJSON
 	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
-		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
-		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
+		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &cols.failing, &cols.cancelled, &cols.checkRuns, &pr.Generation, &pr.Snapshot, &cols.statuses,
+		&cols.pushes, &cols.moves, &cols.run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.MergeReadFence, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
-		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences); err != nil {
+		&cols.conflictRead, &cols.forwardRead, &cols.conflictNotice, &mergedAt, &pr.MergedAsOwn, &cols.reviewDecision,
+		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &cols.directReview, &cols.reviewFences); err != nil {
 		return nil, err
 	}
 	if len(pr.DismissedReviewIDs) == 0 {
@@ -883,58 +884,8 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		stored = &StoredPlan{Tasks: tasks}
 	}
 	scanned.classify(Issue{Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored)
-	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
-		return nil, fmt.Errorf("decode failing checks: %w", err)
-	}
-	if err := json.Unmarshal(cancelled, &pr.Cancelled); err != nil {
-		return nil, fmt.Errorf("decode cancelled checks: %w", err)
-	}
-	if err := json.Unmarshal(checkRuns, &pr.CheckRuns); err != nil {
-		return nil, fmt.Errorf("decode check runs: %w", err)
-	}
-	if err := json.Unmarshal(statuses, &pr.Statuses); err != nil {
-		return nil, fmt.Errorf("decode commit statuses: %w", err)
-	}
-	if err := json.Unmarshal(pushes, &pr.Pushes); err != nil {
-		return nil, fmt.Errorf("decode pushes: %w", err)
-	}
-	if err := json.Unmarshal(moves, &pr.Moves); err != nil {
-		return nil, fmt.Errorf("decode moves: %w", err)
-	}
-	if run != nil {
-		if err := json.Unmarshal(run, &pr.Run); err != nil {
-			return nil, fmt.Errorf("decode the head run: %w", err)
-		}
-	}
-	if conflictRead != nil {
-		if err := json.Unmarshal(conflictRead, &pr.ConflictRead); err != nil {
-			return nil, fmt.Errorf("decode the first conflicting read: %w", err)
-		}
-	}
-	if forwardRead != nil {
-		if err := json.Unmarshal(forwardRead, &pr.ForwardRead); err != nil {
-			return nil, fmt.Errorf("decode the forward-merge read: %w", err)
-		}
-	}
-	if conflictNotice != nil {
-		if err := json.Unmarshal(conflictNotice, &pr.ConflictNotice); err != nil {
-			return nil, fmt.Errorf("decode the conflict notice: %w", err)
-		}
-	}
-	if reviewDecision != nil {
-		if err := json.Unmarshal(reviewDecision, &pr.ReviewDecision); err != nil {
-			return nil, fmt.Errorf("decode the review decision: %w", err)
-		}
-	}
-	if directReview != nil {
-		if err := json.Unmarshal(directReview, &pr.DirectReview); err != nil {
-			return nil, fmt.Errorf("decode the direct review: %w", err)
-		}
-	}
-	if reviewFences != nil {
-		if err := json.Unmarshal(reviewFences, &pr.ReviewFences); err != nil {
-			return nil, fmt.Errorf("decode the review fences: %w", err)
-		}
+	if err := cols.decodeInto(pr); err != nil {
+		return nil, err
 	}
 	return &scanned, nil
 }

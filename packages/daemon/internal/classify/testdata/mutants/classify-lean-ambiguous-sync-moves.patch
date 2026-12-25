@@ -1,0 +1,11 @@
+# classify-lean-ambiguous-sync-moves: the copy's synchronize applies a move that starts elsewhere at
+# the record's own clock instead of asking for a read of the head.
+# Caught by lake build: a_same_clock_ambiguous_sync_changes_nothing no longer holds. Applied with
+# git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Glue.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Glue.lean
+@@ -40,3 +40,2 @@
+   if lateLifecycle t pr.headUpdatedAt then nameMove pr named
+-  else if synchronizeNeedsHeadRead pr named && sameInstant t pr.headUpdatedAt then pr
+   else

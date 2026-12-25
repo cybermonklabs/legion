@@ -143,6 +143,7 @@ go_test_part(
         "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
         "//packages/envoy/modelreplay/roleepoch:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:classify_model_paths",
         "//tests/models:nested_manifest_paths",
         "//tools/models/cmd/models",
     ],

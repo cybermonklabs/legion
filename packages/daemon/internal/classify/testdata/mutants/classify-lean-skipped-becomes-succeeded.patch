@@ -1,0 +1,11 @@
+# classify-lean-skipped-becomes-succeeded: the copy's stampedRun takes an unlisted skipped run as
+# succeeded, so a skipped run no list names comes into the fence succeeded. Caught by lake build:
+# a_skipped_run_no_list_names_stays_skipped no longer holds. Applied with git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -429,3 +429,3 @@
+   | some k => { r with conclusion := k }
+-  | none => if r.conclusion != runSkipped then { r with conclusion := runSucceeded } else r
++  | none => { r with conclusion := runSucceeded }
+ 
