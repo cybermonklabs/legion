@@ -1143,6 +1143,74 @@ func TestAnEarlierReleasesStatusWriteDropsTheConfirmedFreshness(t *testing.T) {
 	}
 }
 
+// A delivery taken again after its copy stream was replaced holds a receipt row in each copy
+// stream incarnation. A read that settles its row in one incarnation was made after the delivery
+// reached the listener, so it settles the delivery: its row in the replaced incarnation reads
+// settled too, and the context reads the status the read holds. It settles no other delivery:
+// another delivery's row of the context in the replaced incarnation stays unread, and so does a
+// later delivery's receipt into that incarnation, which takes no answered sequence from it there.
+// Mutants: only the answered incarnation's row settled (the replaced row keeps ci/x
+// ci_copy_not_applied; fails); every row of the context settled whatever its delivery (the other
+// delivery reads settled; fails); the delivery's replaced row answered through the read's boundary
+// (the later delivery takes that sequence and reads settled; fails).
+func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("7", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 101, stamp(10), botA}.delivery(t, seq.take()))
+	replaced, current := testEpoch+5, testEpoch+6
+	registry := NewRegistry(StatusHandler())
+	apply := func(raw Raw) {
+		t.Helper()
+		if r := applyCommitted(t, pool, registry, raw)[0]; r.Refused != "" || r.Parked != "" {
+			t.Fatalf("apply the message at %d: %+v", raw.StreamSeq, r)
+		}
+	}
+	receipt := func(delivery string, epoch int64, rawSeq uint64) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d,"receipt_first":true}`,
+			sha, cievidence.CopiesStream, epoch, rawSeq)
+		raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.success",
+			Payload: payload, DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, testEpoch+200, seq.take())
+		raw.Stream = cievidence.ReceiptsStream
+		apply(raw)
+	}
+	unread := func() string {
+		t.Helper()
+		var got string
+		if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '@' || (stream_epoch - $2), ' ' order by delivery_guid, stream_epoch), '')
+			from ci_receipt_uncovered where head_sha = $1`, sha, testEpoch).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	receipt("taken-again", replaced, 6)
+	receipt("taken-again", current, 3)
+	if got := unread(); got != "taken-again@5 taken-again@6" {
+		t.Fatalf("control: the delivery's receipts read unread as %q, want one row in each incarnation", got)
+	}
+	newer := testStatus{sha, "ci/x", "failure", 102, stamp(50), botA}
+	raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
+		Reason: contracts.RepairColdStart, Boundary: 3, BoundaryEpoch: current, ReadAt: stamp(60), BackfillStartedAt: stamp(60), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{newer.rest()}),
+	}), testEpoch+100, seq.take())
+	raw.Stream = bus.Stream
+	apply(raw)
+	head := readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/x"); ok || !reflect.DeepEqual(statusesOf(head, "ci/x"), []cievidence.Status{newer.served()}) {
+		t.Errorf("a read that settles the delivery in one incarnation left gap %+v (%t) and statuses %+v, unread %q; want the status it read",
+			gap, ok, statusesOf(head, "ci/x"), unread())
+	}
+	receipt("other", replaced, 4)
+	receipt("later", replaced, 2)
+	if got := unread(); got != "later@5 other@5" {
+		t.Errorf("after the read settled taken-again, the unread receipts are %q; want those of the other and the later deliveries", got)
+	}
+}
+
 // The merge window's view of a head is current only while the lane gap end it was read at still
 // marks the same statuses: a view read before a covered loss range cleared the gap no longer is, so
 // a delayed write of it cannot replace the view read after the clear, which is current.
