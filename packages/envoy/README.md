@@ -134,11 +134,12 @@ Build tags select suites that `go test ./...` does not build, including `natsliv
 The `natsgrant` live suite uses an in-process broker.
 The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
 For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
-The startgate and listener image smoke tests still need Docker to run their release images.
+The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
-On a host with Docker, run `bazel test //packages/envoy/internal/smoke:smoke_test` to load that image and exercise it.
+`bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
+An amd64 Linux host checks the intake receiver's image archives for amd64 and arm64. The amd64 test also starts the packaged receiver and checks help, readiness and a signed delivery.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.

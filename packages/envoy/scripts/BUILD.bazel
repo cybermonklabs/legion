@@ -691,7 +691,6 @@ exports_files(
     [
         "pack-envoy-binaries.sh",
         "squawk-migrations.sh",
-        "test-intake-receiver-image.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
 )
