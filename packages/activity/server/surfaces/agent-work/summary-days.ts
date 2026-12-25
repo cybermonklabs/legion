@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Migration } from "../../model";
+import type { Bindings } from "../../selection";
 import { containsGroup } from "./summary-group-sql";
 import { quarterHourMs } from "./window";
 
@@ -156,7 +157,7 @@ function writeRows(db: Database, rolesCurrent: number, range: Window | null) {
   const launchTime = "e.started_at";
   const launchPeriod = "p.from_at <= e.started_at AND p.to_at > e.started_at";
   const bucketTime = "e.bucket_at";
-  db.run(
+  db.query<unknown, Bindings>(
     `INSERT INTO agent_work_summary_days
     WITH role_counts AS (
       SELECT ${scopeKey(launchTime)}, coalesce(r.role, e.name) AS role, count(*) AS count
@@ -176,9 +177,8 @@ function writeRows(db: Database, rolesCurrent: number, range: Window | null) {
       WHERE ${inRange(bucketTime)} AND e.kind IN ('command', 'compaction')
       GROUP BY 1, 2, 3, 4, 5
     ) SELECT ${dayKey}, sum(launches), sum(compactions), sum(command_starts), coalesce(max(launch_roles), '{}')
-      FROM counted GROUP BY ${dayKey}`,
-    { ...range, rolesCurrent }
-  );
+      FROM counted GROUP BY ${dayKey}`
+  ).run({ ...range, rolesCurrent });
 }
 
 /** Publishes whole-day rows after their periods, facts and quarter cells have been written. */
