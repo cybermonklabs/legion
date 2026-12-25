@@ -12,14 +12,9 @@ import (
 )
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		return nil, err
-	}
-	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
-		return nil, err
-	}
-	return set, nil
+	return loadMigrationsWithTexts(migrationFiles, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
+		return earlierTexts
+	})
 })
 
 func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {

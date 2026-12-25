@@ -502,6 +502,12 @@ deb_package(
     lock = "//bazel/deb:zsh.lock.json",
 )
 
+deb_package(
+    name = "zstd",
+    executables = {"zstd": "usr/bin/zstd"},
+    lock = "//bazel/deb:zstd.lock.json",
+)
+
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
 
 dispatch_build_pins(
