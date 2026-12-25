@@ -63,3 +63,62 @@ func TestStatementsSplitsAtTheSemicolonsOutsideQuotesAndComments(t *testing.T) {
 		}
 	}
 }
+
+func TestScanTokensKeepsQuotedTextAndCommentsDistinctFromWords(t *testing.T) {
+	t.Parallel()
+	text := `select "from",'join',$x$from t$x$,U&"t",U&'join',$1,42 -- from t
+/* join t */()`
+	var got []SQLToken
+	valid := ScanTokens(text, true, func(token SQLToken) {
+		if token.Kind != SQLSpace {
+			got = append(got, token)
+		}
+	})
+	want := []SQLToken{
+		{Kind: SQLWord, Text: "select"},
+		{Kind: SQLQuotedIdentifier, Text: `"from"`},
+		{Kind: SQLOther, Text: ","},
+		{Kind: SQLString, Text: "'join'"},
+		{Kind: SQLOther, Text: ","},
+		{Kind: SQLDollarString, Text: "$x$from t$x$"},
+		{Kind: SQLOther, Text: ","},
+		{Kind: SQLUnicodeEscape, Text: `U&"t"`},
+		{Kind: SQLOther, Text: ","},
+		{Kind: SQLUnicodeEscape, Text: `U&'join'`},
+		{Kind: SQLOther, Text: ","},
+		{Kind: SQLParam, Text: "$1"},
+		{Kind: SQLOther, Text: ","},
+		{Kind: SQLNumber, Text: "42"},
+		{Kind: SQLComment, Text: "-- from t"},
+		{Kind: SQLComment, Text: "/* join t */"},
+		{Kind: SQLOther, Text: "("},
+		{Kind: SQLOther, Text: ")"},
+	}
+	if !valid || !slices.Equal(got, want) {
+		t.Fatalf("ScanTokens(%q) = %v, valid %t; want %v, valid true", text, got, valid, want)
+	}
+}
+
+func TestScanTokensReportsLexicalFailuresAndReadsTheStringSetting(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		text     string
+		standard bool
+		valid    bool
+	}{
+		{`select '\'`, true, true},
+		{`select '\'`, false, false},
+		{`select E'\\'`, true, true},
+		{`select E'\\'`, false, true},
+		{`select 'unfinished`, true, false},
+		{`select "unfinished`, true, false},
+		{`select $$unfinished`, true, false},
+		{`select /* unfinished`, true, false},
+		{`select $1junk`, true, false},
+		{`select ""`, true, false},
+	} {
+		if valid := ScanTokens(row.text, row.standard, func(SQLToken) {}); valid != row.valid {
+			t.Errorf("ScanTokens(%q, %t) valid = %t, want %t", row.text, row.standard, valid, row.valid)
+		}
+	}
+}

@@ -24,9 +24,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -331,11 +333,77 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Run("a plain pool read ending on its own while the server's cancel is held", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldCancelRig(t, testServerOptions{})
+		createTestProject(t, rig.handler, "TEST")
+		issue := titleIssue(t, rig.handler, "Read state returned after its client closed")
+		saved := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state",
+			map[string]any{"pinned": true, "last_read_seq": 7}, "alice")
+		if saved.Code != http.StatusOK {
+			t.Fatalf("save the state the closed read returns: %d %s", saved.Code, saved.Body.String())
+		}
 		const route = "/api/v1/me/state"
 		state := func(ctx context.Context) *http.Request {
 			return newDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
 		}
-		rig.requireClosedPastAHeldCancel(t, "reindex index user_issue_state_pkey", http.MethodGet, route, state, true)
+		answer := rig.requireClosedPastAHeldCancel(t, "reindex index user_issue_state_pkey", http.MethodGet, route, state, true)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the statement that finished during its cancel's flight answered %d %s, want 200 with its state", answer.Code, answer.Body.String())
+		}
+		read := decodeBody[userState](t, answer)
+		if got := read[issue.Key]; !got.Pinned || got.LastReadSeq != 7 {
+			t.Errorf("the closed read returned %+v for %s, want pinned with last_read_seq 7", got, issue.Key)
+		}
+	})
+
+	t.Run("a file-picker upload committed after its client closed during the key read", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldCancelRig(t, testServerOptions{})
+		const route = "/api/v1/agents/{session_id}/artifacts"
+		upload := func(ctx context.Context) *http.Request {
+			body, contentType, err := apitest.MultipartUpload(
+				map[string]string{"name": "closed-picker.txt", "upload_source": "file-picker"},
+				"closed-picker.txt", "text/plain", []byte("The committed upload's content."))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentSession+"/artifacts", body).WithContext(ctx)
+			request.Header.Set("Content-Type", contentType)
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set(contracts.IdempotencyKeyHeader, "closed-picker-upload")
+			return request
+		}
+		answer := rig.requireClosedPastAHeldCancel(t, "reindex index request_keys_pkey", http.MethodPost, route, upload, true)
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("the detached upload answered %d %s, want 201 with its committed version", answer.Code, answer.Body.String())
+		}
+		uploaded := decodeBody[artifactUploadResponse](t, answer)
+		var stored string
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select convert_from(content, 'UTF8') from artifact_versions where artifact_id = $1 and number = $2`,
+			uploaded.Artifact.ID, uploaded.Version.Number).Scan(&stored); err != nil {
+			t.Fatalf("read the committed upload: %v", err)
+		}
+		if stored != "The committed upload's content." {
+			t.Errorf("the committed upload holds %q, want its uploaded content", stored)
+		}
+		lines := accesslogtest.Lines(rig.logged.String())
+		found := false
+		for _, line := range lines {
+			if !strings.Contains(line, " route="+route+" ") {
+				continue
+			}
+			found = true
+			for _, field := range []string{
+				"status=499", "upload_source=file-picker", "artifact_id=" + uploaded.Artifact.ID,
+				fmt.Sprintf("artifact_version=%d", uploaded.Version.Number),
+			} {
+				if !slices.Contains(strings.Fields(line), field) {
+					t.Errorf("the committed upload's access line %q lacks %s", line, field)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("the committed upload wrote no access line")
+		}
 	})
 }
 
@@ -495,7 +563,7 @@ func (rig *clientCloseRig) requireClosedByItsClient(t *testing.T, lock, method, 
 	t.Helper()
 	holder := rig.hold(t, lock, args...)
 	from := rig.logged.Len()
-	answer := rig.closeOnceQueued(t, holder, method, route, request, nil)
+	answer, _ := rig.closeOnceQueued(t, holder, method, route, request, nil)
 	rig.release(t, holder)
 	requireClosedLine(t, rig.logged.String()[from:], method, route)
 	return answer
@@ -505,7 +573,7 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 	t.Helper()
 	holder := rig.hold(t, lock)
 	from := rig.logged.Len()
-	answer := rig.closeOnceQueued(t, holder, method, route, request, func(backend uint32, answered <-chan *httptest.ResponseRecorder) {
+	answer, held := rig.closeOnceQueued(t, holder, method, route, request, func(backend uint32, answered <-chan *httptest.ResponseRecorder) {
 		testwait.UntilBeforeAnswer(t, "the server's cancel of the closed statement reached its hold", method+" "+route, answered, func() (int64, bool) {
 			held := rig.cancels.held.Load()
 			return held, held > 0
@@ -532,10 +600,21 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 		t.Errorf("%s %s, closed by its client mid-statement, held %d of the server's cancels, want 1", method, route, held)
 	}
 	requireClosedLine(t, rig.logged.String()[from:], method, route)
+	if lockGoes {
+		if ended := held.endedWith(); len(ended) != 0 {
+			t.Errorf("the statement that finished during its cancel's flight ended with %v, want no error", ended)
+		}
+		wantBytes := fmt.Sprintf(" bytes=%d ", answer.Body.Len())
+		for _, line := range accesslogtest.Lines(rig.logged.String()[from:]) {
+			if strings.Contains(line, " method="+method+" ") && strings.Contains(line, " route="+route+" ") && !strings.Contains(line, wantBytes) {
+				t.Errorf("the closed request's line %q does not count its %d response bytes", line, answer.Body.Len())
+			}
+		}
+	}
 	return answer
 }
 
-func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, route string, request func(context.Context) *http.Request, closed func(backend uint32, answered <-chan *httptest.ResponseRecorder)) *httptest.ResponseRecorder {
+func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, route string, request func(context.Context) *http.Request, closed func(backend uint32, answered <-chan *httptest.ResponseRecorder)) (*httptest.ResponseRecorder, *heldRequest) {
 	t.Helper()
 	client, closeClient := context.WithCancel(context.Background())
 	defer closeClient()
@@ -564,7 +643,7 @@ func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, 
 	if closed != nil {
 		closed(queued, answered)
 	}
-	return testwait.Receive(t, "the request its client closed to answer", answered)
+	return testwait.Receive(t, "the request its client closed to answer", answered), held
 }
 
 func requireClosedLine(t *testing.T, written, method, route string) {

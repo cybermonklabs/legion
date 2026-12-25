@@ -4,16 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
@@ -131,9 +131,10 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 
 // ExecLockWait runs sql with args in tx, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (queueLiftDefaultStatementTimeout), in two round trips (SendBatch): the save of the
-// statement_timeout in force (SaveStatementTimeout) and the lift (LiftDefaultStatementTimeout),
-// then sql and the restore of the saved bound (RestoreStatementTimeout). The lock's holder may
+// (queueLiftDefaultStatementTimeout), in one round trip where sql names no relation, or two where
+// it names one (SendBatch). A relation-naming lock's save of the bound (SaveStatementTimeout) and
+// lift (LiftDefaultStatementTimeout) run before its prepare. Both forms restore the saved bound
+// (RestoreStatementTimeout) after sql runs. The lock's holder may
 // rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
 // document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
@@ -147,7 +148,7 @@ func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error
 }
 
 // ExecLockWaitTag is ExecLockWait answering the lock's command tag, for a caller that reads how
-// many rows the lock took (RowsAffected), in the same two round trips.
+// many rows the lock took (RowsAffected), with the same part rule.
 func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.CommandTag, error) {
 	batch := &LockBatch{}
 	restore := queueLiftDefaultStatementTimeout(&batch.batch)
@@ -164,9 +165,8 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 }
 
 // LockBatch is a batch that queues lock waits (QueueLockWait) beside other statements. Its only
-// send is SendBatch, which ends a part after each lock wait's lift: pgx prepares each statement of
-// a batch it sends whole before the batch runs, so the lift would not yet be in force while a lock
-// that names a table is prepared.
+// send is SendBatch, which splits before a relation-naming lock's prepare where the part began
+// without a lift in force. pgx prepares all statements of a part before running any of them.
 type LockBatch struct {
 	batch pgx.Batch
 }
@@ -184,67 +184,251 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
 // take a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what
-// names the statement in its failure, which an empty what leaves as Postgres answered it.
-func QueueLockWait(b *LockBatch, what, sql string, args ...any) {
+// names the statement in its failure, which an empty what leaves as Postgres answered it. It
+// answers the lock's queued query, whose callback the caller can replace.
+func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery {
 	restore := queueLiftDefaultStatementTimeout(&b.batch)
-	if what == "" {
-		b.Queue(sql, args...)
-	} else {
-		b.QueueExec(what, sql, args...)
+	lock := b.Queue(sql, args...)
+	if what != "" {
+		Queued{query: lock, what: what}.Exec(nil)
 	}
 	restore()
+	return lock
 }
 
-// SendBatch sends b in tx in parts, each of which ends after a queued LiftDefaultStatementTimeout,
-// and closes each part's results in queue order, so the Fn of each statement b queued runs. pgx
-// prepares each statement new to the connection in a round trip of its own before the batch that
-// holds it runs, and the prepare of a statement that names a table waits for a table lock that DDL
-// or `lock table` holds as its run does; the lift, transaction-local, is in force for the part
-// after its own. A statement queued after a lock wait's restore, in the lock's part, is prepared
-// under the lift too and runs under the restored bound.
+// SendBatch sends b in tx in parts and closes their results in queue order, so each queued
+// callback runs. A part ends after a lift only when it began without a lift in force and the
+// immediately following lock names a relation. pgx prepares every statement of a part before
+// executing any of them, so a part that begins lifted needs no further lift end, even after a
+// restore. Each part carries at most sendBound argument bytes, except for one oversized statement.
+// A size end preserves the lift in force for the next part's prepares.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
+	measured, bytes := -1, 0
+	size := func(index int) (int, error) {
+		if index != measured {
+			bytes = argumentsBytes(queued[index].Arguments)
+			measured = index
+		}
+		return bytes, nil
+	}
+	lifted := false
 	for start := 0; start < len(queued); {
-		end, _ := partEnd(start, len(queued), math.MaxInt, func(int) (int, error) { return 0, nil }, liftEnds(queued))
+		end, nextLifted, _ := partEnd(queued, start, sendBound, size, lifted)
 		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
 			return err
 		}
-		start = end
+		start, lifted = end, nextLifted
 	}
 	return nil
-}
-
-func liftEnds(queued []*pgx.QueuedQuery) func(index int) bool {
-	return func(index int) bool { return queued[index].SQL == LiftDefaultStatementTimeout }
-}
-
-func sendLift(ctx context.Context, tx pgx.Tx) error {
-	batch := &pgx.Batch{}
-	batch.Queue(SaveStatementTimeout)
-	batch.Queue(LiftDefaultStatementTimeout)
-	return tx.SendBatch(ctx, batch).Close()
 }
 
 // ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
 // session-level lock, with the session's default statement_timeout lifted for it alone. conn holds
-// no transaction, and a conn that holds one is refused. The lift and sql go in one simple-protocol
-// message, whose implicit transaction ends with it: PostgreSQL parses each statement of such a
-// message once the one before it has run, and arms statement_timeout for each in turn (PostgreSQL
-// 13 and later), so the lift covers sql's parse and wait. Where sql fails, the server may still
-// have granted the lock, as when a cancel races the grant, so ExecSessionLockWait closes conn's
-// session: pgxpool destroys the connection as its caller releases it, whatever the caller does,
-// and the session's end frees the lock. The request's line counts the message as its two
-// statements in db_calls.
+// no transaction and sql names no relation; either violation is refused before sending anything,
+// without closing the session. pgx sends the lift and sql as one extended-protocol batch with one
+// Sync, so their implicit transaction keeps the lift in force while sql runs. pgx prepares a new
+// statement before the batch under the role's default, so sql must name no relation whose table
+// lock could hold its prepare. Where the batch fails, the server may still have granted the lock,
+// as when a cancel races the grant, so ExecSessionLockWait closes conn's session: pgxpool destroys
+// the connection as its caller releases it, and the session's end frees the lock.
 func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) error {
 	if status := conn.Conn().PgConn().TxStatus(); status != 'I' {
 		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
 	}
-	_, err := conn.Exec(ctx, LiftDefaultStatementTimeout+"; "+sql, append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...)
-	accesslog.TimingOf(ctx).AddDatabase(0, 1)
-	if err != nil {
+	if namesARelation(sql) {
+		return errors.New("a session-level lock wait needs SQL that names no relation: pgx prepares it before the timeout lift")
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(LiftDefaultStatementTimeout)
+	batch.Queue(sql, args...)
+	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 		return closeSession(conn, err)
 	}
 	return nil
+}
+
+func namesARelation(sql string) bool {
+	var stack [16]relationLevel
+	reader := relationReader{levels: stack[:1]}
+	reader.levels[0].query = true
+	valid := pgmigrate.ScanTokens(sql, true, reader.read)
+	return !valid || reader.names || !reader.started || len(reader.levels) != 1 ||
+		!reader.levels[0].complete()
+}
+
+type relationPlace uint8
+
+const (
+	relationBody relationPlace = iota
+	relationItem
+	relationName
+	relationQualifiedName
+	relationSubquery
+	relationItemEnd
+	relationAlias
+	relationAliasEnd
+	relationColumnsEnd
+)
+
+type relationLevel struct {
+	place   relationPlace
+	from    bool
+	query   bool
+	content bool
+}
+
+func (l relationLevel) complete() bool {
+	return (!l.query || l.content) && (l.place == relationBody || l.place == relationItemEnd ||
+		l.place == relationAliasEnd || l.place == relationColumnsEnd)
+}
+
+type relationReader struct {
+	levels  []relationLevel
+	started bool
+	names   bool
+	ended   bool
+}
+
+func (r *relationReader) read(token pgmigrate.SQLToken) {
+	if r.names || token.Kind == pgmigrate.SQLSpace || token.Kind == pgmigrate.SQLComment {
+		return
+	}
+	word := ""
+	if token.Kind == pgmigrate.SQLWord {
+		word = strings.ToLower(token.Text)
+	}
+	if !r.started {
+		r.started = true
+		r.names = word != "select" && word != "perform"
+		return
+	}
+	if r.ended || word == "with" || word == "table" || word == "into" {
+		r.names = true
+		return
+	}
+	switch word {
+	case "update", "insert", "merge", "delete", "lock", "explain", "copy":
+		r.names = true
+		return
+	}
+	if token.Kind == pgmigrate.SQLString && strings.HasPrefix(token.Text, "'") && strings.Contains(token.Text, `\`) {
+		r.names = true
+		return
+	}
+	level := &r.levels[len(r.levels)-1]
+	if token.Kind == pgmigrate.SQLOther && token.Text == ";" {
+		r.names = len(r.levels) != 1 || !level.complete()
+		r.ended = true
+		return
+	}
+	if !level.content && level.place == relationBody && (word == "select" || word == "perform" || word == "values") {
+		level.query = true
+		return
+	}
+	if token.Text != ")" {
+		level.content = true
+	}
+	name := token.Kind == pgmigrate.SQLWord || token.Kind == pgmigrate.SQLQuotedIdentifier
+	switch level.place {
+	case relationItem:
+		switch {
+		case word == "lateral":
+			return
+		case word == "only":
+			r.names = true
+		case name:
+			level.place = relationName
+		case token.Text == "(":
+			level.place = relationItemEnd
+			r.levels = append(r.levels, relationLevel{place: relationSubquery})
+		default:
+			r.names = true
+		}
+		return
+	case relationName:
+		switch token.Text {
+		case ".":
+			level.place = relationQualifiedName
+		case "(":
+			level.place = relationItemEnd
+			r.levels = append(r.levels, relationLevel{})
+		default:
+			r.names = true
+		}
+		return
+	case relationQualifiedName:
+		r.names = !name
+		level.place = relationName
+		return
+	case relationSubquery:
+		r.names = word != "select" && word != "values"
+		level.place, level.query, level.content = relationBody, true, false
+		return
+	case relationItemEnd:
+		switch {
+		case word == "as":
+			level.place = relationAlias
+			return
+		case name && !relationClause(word):
+			level.place = relationAliasEnd
+			return
+		}
+	case relationAlias:
+		r.names = !name
+		level.place = relationAliasEnd
+		return
+	case relationAliasEnd:
+		if token.Text == "(" {
+			level.place = relationColumnsEnd
+			r.levels = append(r.levels, relationLevel{})
+			return
+		}
+	}
+	if level.place != relationBody {
+		if token.Text != "," && token.Text != ")" && !relationClause(word) {
+			r.names = true
+			return
+		}
+		level.place = relationBody
+	}
+	switch {
+	case word == "from" || word == "join":
+		level.place, level.from = relationItem, true
+	case relationFromEnd(word):
+		level.from = false
+	case token.Text == "," && level.from:
+		level.place = relationItem
+	case token.Text == "(":
+		r.levels = append(r.levels, relationLevel{})
+	case token.Text == ")":
+		if !level.complete() {
+			r.names = true
+			return
+		}
+		if len(r.levels) == 1 {
+			r.names = true
+		} else {
+			r.levels = r.levels[:len(r.levels)-1]
+		}
+	}
+}
+
+func relationClause(word string) bool {
+	switch word {
+	case "join", "inner", "left", "right", "full", "cross", "natural", "on", "using":
+		return true
+	}
+	return relationFromEnd(word)
+}
+
+func relationFromEnd(word string) bool {
+	switch word {
+	case "where", "group", "having", "window", "order", "limit", "offset", "fetch", "for",
+		"union", "intersect", "except":
+		return true
+	}
+	return false
 }
 
 // TrySessionLock runs sql with args on conn, a select of pg_try_advisory_lock, and answers whether
@@ -275,7 +459,7 @@ func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
 // a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what
 // names the statement in its failure, which an empty what leaves as Postgres answered it. Send
-// ends a part after the lift, as SendBatch does. It answers the lock's Queued.
+// follows SendBatch's part rule. It answers the lock's Queued.
 func (b *WriteBatch) QueueLockWait(what, sql string, args ...any) Queued {
 	queue := func(sql string) { b.Queue("lift a lock wait's default statement_timeout", sql) }
 	restore := queueAround(queue, LiftDefaultStatementTimeout)

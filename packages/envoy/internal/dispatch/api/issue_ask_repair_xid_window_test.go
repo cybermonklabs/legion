@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
 func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	tracer := xidwindowtest.NewXidTracer()
@@ -31,14 +28,9 @@ func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	awaitQuietDatabase(t, f.database, false)
 
 	report := measureIssueAskRepair(t, f, tracer, func(repair IssueAskRepair) bool { return repair.Withdrawn == len(asks) })
-	ownerLockWaitsAfterFirstWrite := len(asks)
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(xidwindowtest.XidBatchedWindow.Statements+ownerLockWaitsAfterFirstWrite,
-		"the write phase's batch, in one more round trip for each lock wait after its first write, and its COMMIT"))
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
 }
 
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
 func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
 	tracer := xidwindowtest.NewXidTracer()
@@ -61,9 +53,8 @@ func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
 	awaitQuietDatabase(t, f.database, false)
 
 	report := measureIssueAskRepair(t, f, tracer, func(repair IssueAskRepair) bool { return repair.Restored == len(asks) })
-	blockStateAndOwnerLockWaitsAfterFirstWrite := 2 * len(asks)
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(xidwindowtest.XidBatchedWindow.Statements+blockStateAndOwnerLockWaitsAfterFirstWrite,
-		"the write phase's batch, in one more round trip for each lock wait after its first write, and its COMMIT"))
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(3,
+		"the write phase's two parts, split once before both block-state row locks are prepared, and its COMMIT"))
 }
 
 func measureIssueAskRepair(t *testing.T, f repairFixture, tracer *xidwindowtest.XidTracer, repaired func(IssueAskRepair) bool) *xidwindowtest.XidReport {

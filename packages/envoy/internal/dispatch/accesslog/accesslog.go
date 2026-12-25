@@ -243,11 +243,8 @@ func TimingOf(ctx context.Context) *Timing {
 	return &rec.timing
 }
 
-// AddDatabase adds spent to the request's database time and statements to its count of
-// statements. A send adds its time, from its send to its end, and the statements it carried: one
-// for a statement sent on its own, a batch's count of queries. A message that carries more
-// statements than its send counted, as a simple-protocol message of several, adds the rest with no
-// time.
+// AddDatabase adds one send to the database: spent, from its send to its end, and statements, how
+// many statements it sent (one for a statement sent on its own, a batch's count of queries).
 func (t *Timing) AddDatabase(spent time.Duration, statements int) {
 	if t == nil {
 		return
@@ -749,7 +746,8 @@ func NoteSearch(ctx context.Context, key, shape string) {
 // NoteFilePickerUpload records the ID and version Dispatch committed for a marked conversation
 // upload from POST /api/v1/agents/{session_id}/artifacts. Its multipart body must carry exactly
 // one upload_source equal to file-picker; no other upload route notes this source. The line
-// names upload_source, artifact_id and artifact_version only on a signed-in person's 201.
+// names upload_source, artifact_id and artifact_version on a signed-in person's line that is not
+// aborted, whatever its status, since a detached write can commit after its client closed.
 // A keyed replay notes them only when its metadata was kept and the kept response writes without
 // error (api.replayStoredAnswer). It names the original version even if a newer one now exists.
 func NoteFilePickerUpload(ctx context.Context, artifactID string, version int) {
@@ -778,7 +776,8 @@ func FilePickerUpload(ctx context.Context) (artifactID string, version int) {
 // dispatch_message_id; a keyed replay names that same message. liveView reports exactly one
 // Dispatch-Message-Source header equal to live-view, never raw header text. A replay notes
 // message_source only when both the original and the retry carried that marker
-// (api.replayAgentMessage). The fields appear only on a signed-in person's 201.
+// (api.replayAgentMessage). The fields appear on a signed-in person's line that is not aborted,
+// whatever its status.
 func NoteDirectMessage(ctx context.Context, messageID string, liveView bool) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1339,7 +1338,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if logID != "" {
 		attrs = append(attrs, "log_id", logID)
 	}
-	if caller.kind == KindUser && status == http.StatusCreated && !aborted {
+	if caller.kind == KindUser && !aborted {
 		if uploadArtifactID != "" {
 			attrs = append(attrs, fieldUploadSource, contracts.DispatchFilePickerUploadSource, fieldArtifactID, uploadArtifactID, fieldArtifactVersion, uploadArtifactVersion)
 		}

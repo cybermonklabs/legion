@@ -45,13 +45,7 @@ type tracedStatement struct {
 }
 
 func (statement tracedStatement) names(room string) bool {
-	args := statement.args
-	if len(args) > 0 {
-		if _, mode := args[0].(pgx.QueryExecMode); mode {
-			args = args[1:]
-		}
-	}
-	return len(args) > 0 && fmt.Sprint(args[0]) == room
+	return len(statement.args) > 0 && fmt.Sprint(statement.args[0]) == room
 }
 
 func (t *statementTracer) record(conn *pgx.Conn, statements []tracedStatement) {
@@ -1045,14 +1039,24 @@ type endAfterRoomLock struct {
 
 type roomLockStatementKey struct{}
 
-func (e *endAfterRoomLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "pg_advisory_lock(hashtext(") && (tracedStatement{sql: data.SQL, args: data.Args}).names(e.room) {
-		return context.WithValue(ctx, roomLockStatementKey{}, true)
+func (*endAfterRoomLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*endAfterRoomLock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (e *endAfterRoomLock) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		if strings.Contains(queued.SQL, "pg_advisory_lock(hashtext(") && (tracedStatement{sql: queued.SQL, args: queued.Arguments}).names(e.room) {
+			return context.WithValue(ctx, roomLockStatementKey{}, true)
+		}
 	}
 	return ctx
 }
 
-func (e *endAfterRoomLock) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (*endAfterRoomLock) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (e *endAfterRoomLock) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
 	if ctx.Value(roomLockStatementKey{}) != nil && data.Err == nil && e.ended.CompareAndSwap(false, true) {
 		e.end()
 	}

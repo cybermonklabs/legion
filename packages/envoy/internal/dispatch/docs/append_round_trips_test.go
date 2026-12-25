@@ -223,6 +223,9 @@ func pipelineLabel(trip roundTrip, first string) string {
 	if slices.ContainsFunc(trip.sql, isAppendInsert) {
 		return "the append's writes (one batch)"
 	}
+	if takesRoomLock(trip) {
+		return "pg_advisory_lock"
+	}
 	if first == "begin" {
 		return "the append's opening (one batch)"
 	}

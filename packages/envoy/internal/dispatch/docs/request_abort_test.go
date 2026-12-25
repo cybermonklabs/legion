@@ -5,9 +5,11 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,15 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An abort near a document room's session lock leaves no connection the pool kept holding that
-// lock: a request ended while lockRoom waits for the lock or tries it, once the database has
-// granted it and the statement still runs, and a request ended while it holds the lock and runs a
-// statement under it. The lock statements are held deterministically: the pool's connections
-// call lockshadow's lock functions (aborttest.ShadowLocks), which take the real lock and then
-// sleep. Each row ends the request once pg_locks shows the lock granted.
-//
-// Control: lockRoom's wait or try on conn.Exec or conn.QueryRow with no close on its error, and
-// the pool keeps a backend that holds the room's lock.
 func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -84,6 +77,59 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 		}
 		requireNoKeptRoomLockHolder(t, database, plain, granted)
 	})
+
+	for _, wait := range []bool{true, false} {
+		name := "try"
+		if wait {
+			name = "wait"
+		}
+		t.Run("a "+name+" lock granted during a held cancel closes without an unlock error", func(t *testing.T) {
+			releaseGate := aborttest.HoldFinishingLocks(t, database.Pool)
+			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, store.AbortedStatementBound)
+			shadowed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				proxy.Carries(1)(config)
+				aborttest.ShadowedLocks(config)
+			})
+			logs, logger := testLogger(slog.LevelWarn)
+			persistence := NewPgVersioned(shadowed)
+			persistence.logger = logger
+			room := createDocument(t, database, "# First")
+			before := aborttest.AdvisoryLockHolders(t, database.Pool)
+			var entered atomic.Bool
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				return persistence.lockRoom(ctx, room, wait, persistence.pool(), func(*pgxpool.Conn) error {
+					entered.Store(true)
+					return nil
+				})
+			})
+			granted := newRoomLockHolder(t, database, before, "the room's lock to be granted behind the finishing gate")
+			request.End()
+			held := testwait.Receive(t, "the room lock's held cancel", proxy.Held)
+			if held.PID != granted {
+				t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, granted)
+			}
+			made := shadowed.Pool.Stat().NewConnsCount()
+			releaseGate()
+			aborttest.ForwardDuringRelease(t, database.Pool, proxy, held, "select pg_advisory_unlock(")
+			if err := request.Answer(t, "the granted room lock's release"); err != nil {
+				t.Fatalf("the room's lock statement answered %v, want it to finish before its cancel", err)
+			}
+			if !entered.Load() {
+				t.Error("the room's granted lock never entered its protected operation")
+			}
+			aborttest.RequireBackendGone(t, database.Pool, granted)
+			if lines := logs.Lines("dispatch: free the document room lock"); lines != "" {
+				t.Errorf("the room's release logged an error:\n%s", lines)
+			}
+			var next uint32
+			if err := shadowed.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&next); err != nil {
+				t.Fatalf("acquire after the room's release: %v", err)
+			}
+			if next == granted || shadowed.Pool.Stat().NewConnsCount() != made+1 {
+				t.Errorf("the next backend is %d and the pool dialed %d connections, want a replacement for %d", next, shadowed.Pool.Stat().NewConnsCount()-made, granted)
+			}
+		})
+	}
 }
 
 // A document load that a request's client ends rolls its transaction back on the store's own
@@ -135,17 +181,6 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 	}
 }
 
-// A client's close while its request loads a document room's stored history fails no room, though
-// the server's cancel ends that load with 57014 rather than context.Canceled: neither a write's
-// fork of a room no process holds (coldFork) nor a socket's admission to it (loadTree) marks the
-// room failed or evicts it, and the next write to the room is served. Nor does such a load, or a
-// read of the stored document (storedWithUpdates), answer the close as a fault of the document
-// service (ErrServiceUnavailable). Each load is held on the rooms pool behind a lock that a
-// transaction of the test's holds on doc_guarded_ranges, which the load's read of the stored log
-// names and the write's own reads before the load do not.
-//
-// Control: coldFork's and loadTree's readings back on errors.Is(err, context.Canceled) alone, and
-// the room fails.
 func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -204,6 +239,13 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			if answered == nil {
 				t.Fatal("the load its client closed answered no error")
 			}
+			if !errors.Is(answered, context.Canceled) {
+				t.Errorf("the load its client closed answered %v, want context.Canceled in its chain", answered)
+			}
+			if pgErr, ok := errors.AsType[*pgconn.PgError](answered); !ok || pgErr.Code != "57014" {
+				t.Errorf("the load its client closed answered %v, want its PostgreSQL 57014 preserved", answered)
+			}
+			service.logLoadFailure(artifactID, "reader_return", &answered)
 			if errors.Is(answered, ErrServiceUnavailable) {
 				t.Errorf("the load its client closed answered %v, a fault of the document service", answered)
 			}
@@ -220,11 +262,49 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			if lines := logs.Lines("dispatch: a document room failed"); lines != "" {
 				t.Errorf("a load its client closed logged a room failure:\n%s", lines)
 			}
+			if lines := logs.Lines("dispatch: a document room's load failed"); !strings.Contains(lines, "error=canceled") || strings.Contains(lines, "error=postgres") {
+				t.Errorf("the load its client closed did not log canceled:\n%s", lines)
+			}
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Charlie"}}, alice, nil); err != nil {
 				t.Fatalf("the write after the closed load: %v", err)
 			}
 			requireText(t, service, artifactID, "Charlie paragraph.\n")
 		})
+	}
+}
+
+func TestAClientsCloseWhileOnLoadDocumentReadsIsLoggedAsCanceled(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	logs, logger := testLogger(slog.LevelWarn)
+	service, artifactID := newTestServiceTo(t, logger)
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction holding retired clients: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `lock table doc_retired_clients in access exclusive mode`); err != nil {
+		t.Fatalf("hold the load's retired clients read: %v", err)
+	}
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		return service.onLoadDocument(ctx, artifactID, newDocumentCopy())
+	})
+	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+		t.Fatalf("%d backends wait for retired clients, want the load's", waiting)
+	}
+	request.End()
+	answered := request.Answer(t, "the canceled on-load read")
+	if !errors.Is(answered, context.Canceled) {
+		t.Errorf("the on-load read answered %v, want context.Canceled in its chain", answered)
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](answered); !ok || pgErr.Code != "57014" {
+		t.Errorf("the on-load read answered %v, want its PostgreSQL 57014 preserved", answered)
+	}
+	if lines := logs.Lines("dispatch: a document room's load failed"); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "stage=on_load_document error=canceled") || strings.Contains(lines, "error=postgres") {
+		t.Errorf("the on-load read did not log canceled at its existing boundary:\n%s", lines)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let retired clients go: %v", err)
 	}
 }
 

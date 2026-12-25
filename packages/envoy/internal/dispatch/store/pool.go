@@ -1351,7 +1351,7 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 	return func() {
 		defer func() { <-local }()
 		p.forgetGraphQLConnection(lane, index)
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		if err := FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 			slog.Warn("dispatch: release the GitHub GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
 		}
 	}, nil

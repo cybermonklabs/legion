@@ -772,7 +772,7 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 }
 
 func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
-	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+	if err := store.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}
 }

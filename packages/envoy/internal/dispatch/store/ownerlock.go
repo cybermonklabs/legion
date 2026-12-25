@@ -122,38 +122,25 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 		}
 		return held, nil
 	}
-	if err := sendLift(ctx, tx); err != nil {
-		return nil, level.failed(owners, err)
-	}
-	batch := &pgx.Batch{}
-	batch.Queue(level.statement, OwnerLockNamespace, keys)
-	batch.Queue(RestoreStatementTimeout)
+	batch := &LockBatch{}
+	var held []Owner
+	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys).Query(func(rows pgx.Rows) error {
+		var err error
+		held, err = level.scan(rows, owners, keys)
+		return err
+	})
+	readStarted := false
 	if read != nil {
-		batch.Queue(read.sql, read.args...)
+		batch.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
+			readStarted = true
+			return batchRow{rows: rows}.Scan(read.dest...)
+		})
 	}
-	results := tx.SendBatch(ctx, batch)
-	held, err := level.waitFor(results, owners, keys)
-	if err != nil {
-		_ = results.Close()
-		return nil, level.failed(owners, err)
-	}
-	if read != nil {
-		return held, read.scan(results)
-	}
-	return held, results.Close()
-}
-
-func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, keys []string) ([]Owner, error) {
-	rows, err := results.Query()
-	if err != nil {
-		return nil, err
-	}
-	held, err := level.scan(rows, owners, keys)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := results.Exec(); err != nil {
-		return nil, err
+	if err := SendBatch(ctx, tx, batch); err != nil {
+		if !readStarted {
+			return nil, level.failed(owners, err)
+		}
+		return held, err
 	}
 	return held, nil
 }
@@ -171,14 +158,6 @@ type guardedRead struct {
 	sql  string
 	args []any
 	dest []any
-}
-
-func (read *guardedRead) scan(results pgx.BatchResults) error {
-	err := results.QueryRow().Scan(read.dest...)
-	if closeErr := results.Close(); err == nil {
-		err = closeErr
-	}
-	return err
 }
 
 func QueueLockOwner(b *WriteBatch, owner Owner) {

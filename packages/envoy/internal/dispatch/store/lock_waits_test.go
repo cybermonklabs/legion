@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -257,18 +258,15 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 
 // A lock wait's prepare runs under its lift. pgx prepares each statement new to a connection in a
 // round trip of its own, before the batch that holds it runs, so a lift queued in the lock's own
-// batch is not yet in force while the lock's parse waits for a table lock that DDL or `lock table`
-// holds, and the role's default would end that parse. The holder here takes its table in access
-// exclusive mode and keeps it lockWaitPastTheDefault past the waiter's queuing, under a role default
-// of lockWaitRoleDefault. Each row's lock, or the owner lock's guarded read, names that table in a
-// text no connection has prepared, the text of that row alone: ExecLockWait; a LockBatch's
-// QueueLockWait sent through SendBatch; ExecSessionLockWait on a connection that holds no
-// transaction; and LockOwnerAndRead, whose owner lock never waits on a parse, so its read's prepare
-// is what waits. Each wait answers nil, and the bound in force afterwards is the role's default.
-// Two lock waits of one write phase each name a table of their own, which a holder of their own
-// holds, with a read of the bound in force between them, which reads the default: the second
-// lock's prepare queues behind its holder only once the first lock holds its row, so it waits
-// under the second lift, and once the wait answers the waiter holds both rows.
+// batch is not yet in force while the lock's parse waits for a table lock. Each holder keeps
+// its table in access exclusive mode for lockWaitPastTheDefault under a role default
+// of lockWaitRoleDefault. Each transactional lock names that table in SQL no connection has
+// prepared: ExecLockWait and a LockBatch's QueueLockWait sent through SendBatch. A write phase
+// queues two table-naming locks in the same lifted part, whose prepares both outwait the default
+// before either lock executes. An advisory wait before a row-lock wait does not protect that
+// row-lock's prepare until its own lift ends the unlifted part. The session-level row names no
+// relation and waits behind an advisory lock instead. Each wait answers nil, both write-phase
+// rows are locked afterwards, and the bound afterwards is the role's default.
 //
 //nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
@@ -325,9 +323,12 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			QueueLockWait(batch, "take the queued lock", `select 1 from lock_wait_prepare as queued_wait where id = $1 for no key update`, 1)
 			return SendBatch(ctx, tx, batch)
 		}},
-		{name: "an owner lock's guarded read (LockOwnerAndRead)", wait: func(ctx context.Context, tx pgx.Tx) error {
-			var id int
-			return LockOwnerAndRead(ctx, tx, owners.issueA, `select id from lock_wait_prepare as owner_read where id = $1`, []any{1}, &id)
+		{name: "an advisory lock before a write phase's row lock", wait: func(ctx context.Context, tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(b *WriteBatch) error {
+				b.QueueLockWait("take the advisory lock", `select pg_advisory_xact_lock(hashtext('dispatch-test-advisory-before-row'))`)
+				b.QueueLockWait("take the row lock", `select 1 from lock_wait_prepare as after_advisory where id = $1 for no key update`, 1)
+				return nil
+			})
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -359,19 +360,47 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			lockWaitQueued(t, tx, 0)
 			return nil
 		})
-		holder := beginLockWaitSide(t, holding, "hold the table")
-		if err := holdTable(ctx, holder); err != nil {
-			t.Fatalf("hold the table: %v", err)
+		holder := beginLockWaitSide(t, holding, "hold the advisory lock")
+		const lock = `select pg_advisory_lock(hashtext('dispatch-test-session-wait'))`
+		const unlock = `select pg_advisory_unlock(hashtext('dispatch-test-session-wait'))`
+		if _, err := holder.Exec(ctx, lock); err != nil {
+			t.Fatalf("hold the session's lock: %v", err)
 		}
-		const unlock = `select pg_advisory_unlock(hashtext('dispatch-test-session-prepare'))`
+		exited := make(chan struct{})
 		waited := make(chan error, 1)
 		go func() {
-			waited <- ExecSessionLockWait(ctx, waiting, `select pg_advisory_lock(hashtext('dispatch-test-session-prepare')) from lock_wait_prepare where id = $1`, 1)
+			defer close(exited)
+			waited <- ExecSessionLockWait(ctx, waiting, lock)
 		}()
-		waitPastTheDefault(t, holder, waiting.Conn().PgConn().PID(), waited)
+		t.Cleanup(func() {
+			_ = holding.Conn().Close(context.Background())
+			<-exited
+			_ = waiting.Conn().Close(context.Background())
+		})
+		testwait.Until(t, "the session-level waiter to queue behind the holder", func() (bool, bool) {
+			select {
+			case err := <-waited:
+				t.Fatalf("the session-level wait answered %v before it queued behind the holder", err)
+			default:
+			}
+			queued := lockWaitQueued(t, holder, waiting.Conn().PgConn().PID())
+			return queued, queued
+		})
+		testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
+		select {
+		case err := <-waited:
+			t.Fatalf("the session-level wait answered %v while its holder kept the lock past the role's default", err)
+		default:
+		}
 		var unlocked bool
+		if err := holder.QueryRow(ctx, unlock).Scan(&unlocked); err != nil || !unlocked {
+			t.Fatalf("free the holder's session lock: %t, %v", unlocked, err)
+		}
+		if err := testwait.Receive(t, "the session-level wait to take the freed lock", waited); err != nil {
+			t.Fatalf("take the session's lock after its holder released it: %v", err)
+		}
 		if err := waiting.QueryRow(ctx, unlock).Scan(&unlocked); err != nil || !unlocked {
-			t.Fatalf("free the session's lock: %t, %v; want the lock the wait took freed", unlocked, err)
+			t.Fatalf("free the waiter's session lock: %t, %v", unlocked, err)
 		}
 		var milliseconds int64
 		if err := waiting.QueryRow(ctx, boundInForce).Scan(&milliseconds); err != nil {
@@ -423,9 +452,6 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			queued := lockWaitQueued(t, second, pid)
 			return queued, queued
 		})
-		if !rowLocked(t, "lock_wait_prepare") {
-			t.Fatal("the waiter queued behind the second table before its first lock held the first table's row: the second lock was prepared in the first lock's part, before the second lift ran")
-		}
 		waitPastTheDefault(t, second, pid, waited)
 		if got := time.Duration(between) * time.Millisecond; got != lockWaitRoleDefault {
 			t.Fatalf("the statement between the two lock waits ran under statement_timeout %s, want the role's default %s back", got, lockWaitRoleDefault)
@@ -576,8 +602,17 @@ func TestASessionLockWaitRefusesASessionInsideATransaction(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	const key = 41003
+	const before = `select 41003`
+	if _, err := tx.Exec(ctx, before); err != nil {
+		t.Fatalf("leave a known last statement in the transaction: %v", err)
+	}
 	if err := ExecSessionLockWait(ctx, conn, `select pg_advisory_lock($1)`, key); err == nil {
 		t.Fatal("ExecSessionLockWait took a session-level lock inside a transaction, want a refusal")
+	}
+	var last string
+	if err := s.Pool.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`,
+		conn.Conn().PgConn().PID()).Scan(&last); err != nil || last != before {
+		t.Fatalf("the refused session last sent %q, error %v; want %q unchanged", last, err, before)
 	}
 	var held bool
 	if err := s.Pool.QueryRow(ctx, `
@@ -587,6 +622,115 @@ func TestASessionLockWaitRefusesASessionInsideATransaction(t *testing.T) {
 	}
 	if held {
 		t.Fatal("the refused wait left its lock held")
+	}
+	var still uint32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&still); err != nil || still != conn.Conn().PgConn().PID() {
+		t.Fatalf("the refused connection no longer runs its transaction on the same backend: pid %d, error %v", still, err)
+	}
+}
+
+func TestASessionLockWaitRefusesAStatementThatNamesARelation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openEmptyTestStore(t)
+	if _, err := s.Pool.Exec(ctx, `create table session_lock_relation (id int primary key, k bigint);
+		insert into session_lock_relation values (1, 41008)`); err != nil {
+		t.Fatalf("create the relation the refused statement names: %v", err)
+	}
+	conn := lockWaitConnection(t, s.Pool)
+	pid := conn.Conn().PgConn().PID()
+	defer func() { _, _ = conn.Exec(ctx, `select pg_advisory_unlock_all()`) }()
+	const before = `select 41008`
+	if _, err := conn.Exec(ctx, before); err != nil {
+		t.Fatalf("leave a known last statement on the session: %v", err)
+	}
+	err := ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(k) from session_lock_relation where id = $1`, 1)
+	if err == nil || !strings.Contains(err.Error(), "names no relation") {
+		t.Errorf("the relation-naming session lock answered %v, want the refusal's rule", err)
+	}
+	var last string
+	var locks int
+	if err := s.Pool.QueryRow(ctx, `select query,
+		(select count(*) from pg_locks where pid = $1 and locktype = 'advisory')
+		from pg_stat_activity where pid = $1`, pid).Scan(&last, &locks); err != nil {
+		t.Fatalf("read what the refused session sent and locked: %v", err)
+	}
+	if last != before || locks != 0 {
+		t.Errorf("the refused session last sent %q and holds %d advisory locks, want %q and none", last, locks, before)
+	}
+	var still uint32
+	if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&still); err != nil || still != pid {
+		t.Fatalf("the refusal closed its session: pid %d, error %v; want backend %d still usable", still, err, pid)
+	}
+}
+
+type sessionLockBatchTrace struct {
+	queries int
+	batches []*pgx.Batch
+}
+
+func (trace *sessionLockBatchTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	trace.queries++
+	return ctx
+}
+
+func (*sessionLockBatchTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (trace *sessionLockBatchTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	trace.batches = append(trace.batches, data.Batch)
+	return ctx
+}
+
+func (*sessionLockBatchTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*sessionLockBatchTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openEmptyTestStore(t)
+	trace := &sessionLockBatchTrace{}
+	config := s.Pool.Config()
+	config.ConnConfig.Tracer = trace
+	opened, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a pool with the session-lock tracer: %v", err)
+	}
+	pool := NewPool(opened)
+	t.Cleanup(opened.Close)
+	for _, row := range []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{"the decision step", `select pg_advisory_lock($1)`, []any{int64(41009)}},
+		{"a document room", `select pg_advisory_lock(hashtext($1))`, []any{"dispatch-test-session-room"}},
+		{"a GraphQL slot", `select pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(41010), false}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn := lockWaitConnection(t, pool)
+			defer func() { _, _ = conn.Exec(ctx, `select pg_advisory_unlock_all()`) }()
+			trace.queries, trace.batches = 0, nil
+			if err := ExecSessionLockWait(ctx, conn, row.sql, row.args...); err != nil {
+				t.Fatalf("take the session-level lock: %v", err)
+			}
+			if trace.queries != 0 || len(trace.batches) != 1 {
+				t.Fatalf("the session lock sent %d individual queries and %d batches, want one batch", trace.queries, len(trace.batches))
+			}
+			queries := trace.batches[0].QueuedQueries
+			if len(queries) != 2 || queries[0].SQL != LiftDefaultStatementTimeout || queries[1].SQL != row.sql ||
+				len(queries[0].Arguments) != 0 || !slices.Equal(queries[1].Arguments, row.args) {
+				t.Fatalf("the session lock batch = %v, want the lift then %q with arguments %v", queries, row.sql, row.args)
+			}
+			var held int
+			if err := s.Pool.QueryRow(ctx, `select count(*) from pg_locks
+				where pid = $1 and locktype = 'advisory' and granted`, conn.Conn().PgConn().PID()).Scan(&held); err != nil {
+				t.Fatalf("read the session's advisory lock: %v", err)
+			}
+			if held != 1 {
+				t.Fatalf("the session holds %d advisory locks, want the one its statement took", held)
+			}
+		})
 	}
 }
 

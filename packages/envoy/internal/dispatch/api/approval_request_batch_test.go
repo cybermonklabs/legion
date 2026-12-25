@@ -112,102 +112,15 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 	return response
 }
 
-// One approval request on a document with no request open costs at most twenty-six round trips,
-// counted as the issue read's are (roundTrips): one for each statement it runs on its own and one
-// for each batch, whatever that batch holds, beside the sight gate's one resolve of the caller's
-// viewer before the handler, which the count requires once and leaves out (withoutViewerResolve),
-// as it leaves out the sign-in lookup. The budget is a ceiling, and the enumeration below
-// is where it goes today: the first eight read the coverage the answer reports, before the
-// request's transaction opens (approvalCoverage); the sixteen after those are the transaction
-// itself, whose writes are queued and sent as one write phase, in three parts, before the commit,
-// which is what holds its transaction id to its database work. Each of its three lock waits costs
-// a round trip of its own: its lift goes before its lock is prepared. The last two store the
-// display trees of the texts it wrote, after the commit, as
-// work the server detaches from the request (storeTreesDetached): no part of its answer, but run
-// on a context of the request's, so they are its round trips too, and they are counted once that
-// work has ended, as the ask reads count theirs (TestEachAskReadLooksItsCallerUpOnceARequest). In
-// the order it sends them:
+// TestApprovalRequestsCostAtMostTwentyFourRoundTrips counts a batch as one trip, regardless of its
+// statements, and excludes the sight gate's viewer resolution and the sign-in lookup. The count
+// includes detached display-tree stores, so it waits for them before reading the counter.
 //
-//  1. the artifact row the coverage is read for (loadArtifact);
-//  2. a batch of 3: that artifact's versions, its latest review and its open approval request
-//     (loadArtifactDetails, queueArtifactDetails);
-//  3. the issue's spec and whether it has a plan (issueCoverage);
-//  4. the spec's stamp - the version at its head and that row's transaction id - which its text
-//     is read at (docs.Text, through requirementBlocksIn), from no cache, so the read loads it;
-//  5. begin, that load's read-only snapshot;
-//  6. the stamp again, with the count and the bytes of the stored updates up to it
-//     (readStoredLog);
-//  7. those updates, in order (eachUpdateThrough);
-//  8. commit, which ends the text read; this spec marks no requirement, so the coverage asks
-//     nothing further - no descendant walk and no count of what serves each requirement;
-//  9. begin, the request's own transaction;
-//  10. the artifact row (loadArtifact);
-//  11. a batch of 3: that artifact's versions, its latest review and its open approval request
-//     (loadArtifactDetails, queueArtifactDetails);
-//  12. the lift of the session's default statement_timeout for the owning issue's owner lock, in
-//     a round trip of its own (store.LockOwnerAndRead);
-//  13. a batch of 3: the owning issue's owner lock, the restore of the bound in force before it,
-//     and in the statement after it the row that lock guards (requireOpenOwner, through
-//     store.LockOwnerAndRead). The lock assigns no transaction id, and the read is a statement of
-//     its own because a statement's snapshot is taken before it waits;
-//  14. the document's settled version number (settledVersionNumber);
-//  15. a batch of 3: the approval before the write - the latest review and the open request
-//     (queueApprovals) - and, in one statement, the transaction's now(), which
-//     dates the new ask's node and is the default its row's created_at takes, with the spec of the
-//     document's issue, the question map its events name (requestApproval);
-//  16. the open approval ask naming this document, which there is none of
-//     (docs.OpenApprovalAskForDocuments);
-//  17. the person this request reaches, which the answer names (askWaitingOnPerson, the one rule
-//     every read of that person shares), read over the owner before the ask's row is queued;
-//  18. the latest approved review the request carries (docs.LatestApprovedReview); the new ask's
-//     id is drawn in the process (openApprovalAsk) and its time was read in 15, so neither costs
-//     a round trip;
-//  19. the question's references as they stand, which the replacement is planned against
-//     (queueNewAskReferences, through refs.PlanReplace);
-//  20. the ask's block state, read for its parts' plan (refs.PlanAskParts, through
-//     refs.ReadItemIndex);
-//  21. the write phase's first part, which ends after the lift of its first lock wait
-//     (store.WriteBatch.Send ends a part after each lift);
-//  22. its second part, which ends after the lift of its second;
-//  23. its third part. The three hold the whole write phase, sent back to back - the ask's node, in its
-//     document's project, which costs no read of its own since the document was read with its
-//     project, and its author's (graphstore.AskFacts), in the four statements of the store's
-//     node write (graphstore.QueueNodes: the read of the supertags the nodes are typed by, the
-//     insert, the check that no node moves project, and the move); the ask row naming its node;
-//     the references and the row the ask owes the grammar's re-index queue, deleted with them
-//     (refs.Replacement.Queue); its block state, that state's row lock, and the part rows and part
-//     texts of its question and options; the record of those parts as indexed, which deletes the
-//     ask's row of the forms queue, and the clear of the queues that delete relays to
-//     (refs.ItemIndexing.queueRecordIndexed); the ask.opened event in four statements - the
-//     issue's owner lock, which this transaction holds already, the issue's row with the
-//     transaction id (events.lockEventOwner), the insert, which moves the issue's last_seq, and
-//     the event's own id written into its payload; the reference stamps of the references and of
-//     the parts; the ask's authored_by and the base attributes the node write stated - its
-//     visibility, its state and its project - appended under that event (graphstore.QueueCaused);
-//     and the author's follow, its follower row marked for the ask's node in one statement, and
-//     its followed_by stated under that ask.opened in the statement after it (asks.PlanFollowNewAsk,
-//     which reads nothing for an ask this request creates);
-//  24. commit;
-//  25. the display trees of the texts the ask.opened event carries - its question and both option
-//     labels - stored in one statement by the publish path (storeEventDisplayTrees);
-//  26. the display tree of the question the request wrote, stored by the route itself
-//     (storeDisplayTrees): the route stores what it wrote whether or not the event it published
-//     carried the same text, and the table keeps a tree it already holds (`on conflict do
-//     nothing`). Each of these two stores is a goroutine of its own, so they reach the pool in
-//     either order.
-//
-// What it does not send is the document the question's `#id`s would resolve against, which no
-// read of the ask row this transaction has only queued can answer (refs.PendingAskDocument).
-// The question is "Approve <document> (version N)?", with the requester's summary after it when
-// there is one: it holds no `#` candidate, so neither the question nor the parts that carry it
-// ever ask for that document, and the read is not made. A request whose summary writes a `#`
-// pays it once for the two of them.
-//
-// The transaction takes its transaction id at the first write of 21, the insert of the ask's node,
-// and gives it up at 24; the per-route window test measures that window, and this test bounds what
-// the route sends around it. The one-phase route sent thirty-seven, its write statements each a
-// round trip of its own between the reads.
-func TestApprovalRequestsCostAtMostTwentySixRoundTrips(t *testing.T) {
+// The owner lock and its guarded read share one batch, but remain distinct statements: the read
+// needs the snapshot after the lock is granted. The write phase splits once before the block-state
+// row lock's prepare, so the prepare runs under its timeout lift; advisory locks need no split.
+// No question-map read is needed for this ask's question, which has no #id candidate.
+func TestApprovalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
@@ -229,7 +142,7 @@ func TestApprovalRequestsCostAtMostTwentySixRoundTrips(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
 	}
-	const ceiling = 26
+	const ceiling = 24
 	if len(counted) > ceiling {
 		t.Fatalf("the approval request made %d round trips, want at most %d:\n%s",
 			len(counted), ceiling, strings.Join(roundTripLines(counted), "\n"))

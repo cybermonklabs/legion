@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // AbortedStatementBound is how long the server waits, once a request's client has ended the request
@@ -204,6 +205,22 @@ func noteCancelAcknowledged(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 func keepUnaborted(_ context.Context, conn *pgx.Conn) (bool, error) {
 	_, aborted := conn.PgConn().CustomData()[abortedKey]
 	return !aborted, nil
+}
+
+// FreeSessionLock closes an abort-marked session instead of running an unlock that its cancel
+// may still reach, and otherwise frees the lock through duty.FreeSessionLock.
+func FreeSessionLock(conn *pgxpool.Conn, unlock string, args ...any) error {
+	if _, aborted := conn.Conn().PgConn().CustomData()[abortedKey]; !aborted {
+		return duty.FreeSessionLock(conn, unlock, args...)
+	}
+	ctx, cancel := duty.LeaseCall()
+	defer cancel()
+	err := conn.Conn().Close(ctx)
+	conn.Release()
+	if err != nil {
+		return errors.Join(duty.ErrSessionClosed, err)
+	}
+	return duty.ErrSessionClosed
 }
 
 // Rollback rolls tx back on ctx, and once ctx has ended canceled, on a context of its own with

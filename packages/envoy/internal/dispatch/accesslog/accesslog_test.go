@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type lockedBuffer = logtest.Buffer
@@ -390,12 +391,15 @@ func TestMarkClientEndedMarksOnlyARequestItsClientEnded(t *testing.T) {
 			}
 			marked := false
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				watcher := make(chan struct{})
-				go func() {
-					defer close(watcher)
+				if test.closed {
+					go MarkClientEnded(test.of(r))
+					testwait.Until(t, "the request's line to be marked by its context watcher", func() (bool, bool) {
+						closed := MarkedClosedByClient(r.Context())
+						return closed, closed
+					})
+				} else {
 					MarkClientEnded(test.of(r))
-				}()
-				<-watcher
+				}
 				w.WriteHeader(http.StatusOK)
 				marked = MarkedClosedByClient(r.Context())
 			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(request))
@@ -642,6 +646,16 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 				" upload_source=" + contracts.DispatchFilePickerUploadSource + " artifact_id=artifact-1 artifact_version=2 ",
 				" dispatch_message_id=message-2 message_source=" + contracts.DispatchLiveViewMessageSource + " "},
 			want: " inbox_dismissed=3"},
+		{name: "a person's committed write after its client closed", kind: KindUser, status: http.StatusCreated,
+			note: func(ctx context.Context) {
+				NoteFilePickerUpload(ctx, "artifact-closed", 3)
+				NoteDirectMessage(ctx, "message-closed", true)
+			},
+			closed: true,
+			before: []string{
+				" upload_source=" + contracts.DispatchFilePickerUploadSource + " artifact_id=artifact-closed artifact_version=3 ",
+				" dispatch_message_id=message-closed message_source=" + contracts.DispatchLiveViewMessageSource,
+			}},
 		{name: "a person's 204, the state and the page alone", kind: KindUser, status: http.StatusNoContent,
 			note: func(ctx context.Context) {
 				NoteInboxState(ctx, InboxStateInbox)

@@ -74,7 +74,7 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	}
 	const stateLockWaitsAfterWrites = 1
 	shape := xidwindowtest.XidWindowOf(xidwindowtest.XidBatchedWindow.Statements+stateLockWaitsAfterWrites,
-		"the write phase's batch, in one more round trip for each lock wait after its writes, and its COMMIT")
+		"the write phase's two parts, split before its block-state row lock is prepared, and its COMMIT")
 	xidwindowtest.AssertXidWindows(t, report, shape)
 	if len(report.Windows) != 1 {
 		t.Fatalf("windows = %d, unsighted = %d, unjudged = %d; want the re-index's one transaction",

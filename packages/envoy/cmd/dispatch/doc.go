@@ -603,15 +603,18 @@
 // holder may rightly hold the lock past the default: a block-index pass over a large document holds
 // its owner's lock for tens of seconds.
 //
-// The lift runs before the lock is prepared. pgx prepares each statement new to a connection in a
-// round trip of its own before the batch that holds it runs, and the prepare of a statement that
-// names a table waits for a table lock as its run does. So in a transaction the lift goes in a
-// round trip of its own, which the transaction keeps in force for the lock's round trip after it
-// (store.SendBatch and store.WriteBatch.Send end a part after each lift), and each lock wait costs
-// one more round trip. A statement queued after the restore in the lock's round trip is prepared
-// under the lift too and runs under the restored bound. A session-level lock's wait sends the lift
-// and the lock in one simple-protocol message on a connection that holds no transaction, whose
-// statements PostgreSQL parses and bounds one at a time, each once the one before it has run.
+// pgx prepares every statement new to a connection before running the part that holds it. A
+// prepare that names a relation can wait for its table lock, so store.SendBatch and
+// store.WriteBatch.Send end a part after a lift only when the part began without a lift in force
+// and the immediately following lock names a relation. A part that begins lifted needs no
+// further lift end, even if a restore runs inside it: all its prepares already ran under the
+// initial lift. Argument-size ends still apply and preserve the lift in force for the next part.
+// Advisory-only waits need no extra part. A statement after a restore runs under the restored
+// bound even where its prepare ran under a lift. A session-level lock's wait sends the lift
+// and the lock in one extended-protocol batch on a connection that holds no transaction. pgx sends
+// both with one Sync, so the implicit transaction keeps the lift in force while the lock runs.
+// pgx prepares a new statement before that batch under the role's default, so the helper refuses
+// SQL that names a relation, whose table lock could hold the prepare (store.ExecSessionLockWait).
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares

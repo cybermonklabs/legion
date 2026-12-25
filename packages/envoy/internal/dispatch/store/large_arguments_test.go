@@ -8,6 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var largeArgumentRows = []struct {
@@ -53,6 +56,67 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 					float64(grown)/(1<<20))
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it captures the default logger used by argumentReleaser.
+func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
+	database := openTestStore(t)
+	watch := database.Pool
+	releaseGate := aborttest.HoldFinishingLocks(t, watch)
+	ctx := context.Background()
+	if _, err := watch.Exec(ctx, `
+		create function lockshadow.cardinality(anyarray) returns integer language plpgsql as $$
+		begin
+			perform pg_catalog.pg_sleep(30);
+			return pg_catalog.cardinality($1);
+		end
+		$$`); err != nil {
+		t.Fatalf("hold argument overwrites until the late cancel: %v", err)
+	}
+	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+	pool := abortPool(t, database, func(config *pgxpool.Config) {
+		proxy.Carries(1)(config)
+		aborttest.ShadowedLocks(config)
+	})
+	warmConnections(t, pool.pool, 1)
+	before := pool.pool.Stat().NewConnsCount()
+	logs := captureLogs(t)
+	const marker = "abort with large arguments"
+	var next uint32
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		conn, err := pool.pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = conn.Exec(ctx, "select length($1::text), pg_advisory_xact_lock(7287001::bigint) /* "+marker+" */",
+			pgx.QueryExecModeExec, strings.Repeat("x", largeArgumentBytes+1))
+		conn.Release()
+		if err != nil {
+			return err
+		}
+		return pool.pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&next)
+	})
+	backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+	request.End()
+	held := testwait.Receive(t, "the large statement's held cancel", proxy.Held)
+	if held.PID != backend {
+		t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
+	}
+	releaseGate()
+	aborttest.ForwardDuringRelease(t, watch, proxy, held, "select cardinality(array[")
+	if err := request.Answer(t, "the large statement's release"); err != nil {
+		t.Fatalf("the statement or replacement acquire answered %v, want no error", err)
+	}
+	aborttest.RequireBackendGone(t, watch, backend)
+	if lines := logs.Lines("could not give back a large statement's arguments"); lines != "" {
+		t.Errorf("the abort-marked release logged a warning:\n%s", lines)
+	}
+	if next == backend {
+		t.Errorf("the next acquire reused aborted backend %d", next)
+	}
+	if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
+		t.Errorf("the pool dialed %d connections after the release, want 1", after-before)
 	}
 }
 

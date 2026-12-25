@@ -95,50 +95,6 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	}
 }
 
-// ExecSessionLockWait sends its statement with its arguments on the simple protocol, which pgx
-// runs only on a session whose standard_conforming_strings is on and whose client_encoding is
-// UTF8. Each session Dispatch opens sets both, so the wait runs on a database whose own defaults
-// turn the first off and set the second to LATIN1.
-func TestASessionLockWaitRunsWhereTheDatabaseDefaultsToOtherStringSettings(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, url := migratedToOne(t)
-	if _, err := store.Pool.Exec(ctx, `do $$ begin
-		execute format('alter database %I set standard_conforming_strings = off', current_database());
-		execute format('alter database %I set client_encoding = %L', current_database(), 'LATIN1');
-	end $$`); err != nil {
-		t.Fatalf("make the database's own defaults standard_conforming_strings = off and client_encoding = LATIN1: %v", err)
-	}
-	plain, err := pgx.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("control: connect without Dispatch's settings: %v", err)
-	}
-	t.Cleanup(func() { plain.Close(context.Background()) })
-	if standard, encoding := plain.PgConn().ParameterStatus("standard_conforming_strings"), plain.PgConn().ParameterStatus("client_encoding"); standard != "off" || encoding != "LATIN1" {
-		t.Fatalf("control: a plain connection reads standard_conforming_strings = %q and client_encoding = %q, want off and LATIN1: else the row below tests nothing", standard, encoding)
-	}
-	config, err := PoolConfig(url)
-	if err != nil {
-		t.Fatalf("PoolConfig: %v", err)
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool from PoolConfig: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection: %v", err)
-	}
-	defer conn.Release()
-	if err := ExecSessionLockWait(ctx, conn, `select pg_advisory_lock($1)`, int64(41007)); err != nil {
-		t.Fatalf("a session-level lock wait with an argument: %v", err)
-	}
-	if _, err := conn.Exec(ctx, `select pg_advisory_unlock($1)`, int64(41007)); err != nil {
-		t.Fatalf("free the lock: %v", err)
-	}
-}
-
 type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
 
 func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read func(name string, query sessionQuery)) {

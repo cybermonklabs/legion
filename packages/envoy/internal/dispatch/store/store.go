@@ -139,7 +139,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off", "standard_conforming_strings": "on", "client_encoding": "UTF8"}
+var sessionSettings = map[string]string{"jit": "off"}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -148,14 +148,12 @@ func applySessionSettings(config *pgx.ConnConfig) {
 }
 
 // PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
-// starts with jit off, and with standard_conforming_strings on and client_encoding UTF8, which pgx
-// needs to send a statement's arguments on the simple protocol (ExecSessionLockWait). Where the
-// client of a request ends it while one of the request's statements runs (accesslog.ClientEnded),
-// each connection cancels that statement and keeps the connection by the rule of
-// AbortedStatementBound; any other ended context closes the connection, as pgx does. The health
-// pool, whose probes are short reads under bounds of their own, the room-appends pool, which holds
-// a room's session lock that closing the connection frees, and the listen and lease pools, which
-// hand their connections out (Hijack) so that no acquire passes them again, keep pgx's close.
+// starts with jit off. Where the client of a request ends it while one of the request's statements
+// runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
+// the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
+// The health pool, whose probes are short reads under bounds of their own, the room-appends pool,
+// which holds a room's session lock that closing the connection frees, and the listen and lease
+// pools, which hand their connections out (Hijack) so that no acquire passes them again, keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {

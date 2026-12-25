@@ -149,6 +149,94 @@ func ShadowLocks(t testing.TB, q Execer) {
 	}
 }
 
+// HoldFinishingLocks holds shadow lock statements until the returned function releases their gate.
+// Shadow unlocks then wait for a cancel, so a late cancel can interrupt an unsafe release.
+func HoldFinishingLocks(t testing.TB, q interface {
+	Execer
+	Begin(context.Context) (pgx.Tx, error)
+}) func() {
+	t.Helper()
+	ctx := context.Background()
+	gate, err := q.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the lock statement's gate: %v", err)
+	}
+	t.Cleanup(func() { _ = gate.Rollback(ctx) })
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(7287001::bigint)`); err != nil {
+		t.Fatalf("hold the lock statement's gate: %v", err)
+	}
+	if _, err := q.Exec(ctx, `
+		create schema if not exists lockshadow;
+		create or replace function lockshadow.pg_advisory_lock(key bigint) returns void language plpgsql as $$
+		begin
+			perform pg_catalog.pg_advisory_lock(key);
+			perform pg_catalog.pg_advisory_xact_lock(7287001::bigint);
+		end
+		$$;
+		create or replace function lockshadow.pg_try_advisory_lock(key bigint) returns boolean language plpgsql as $$
+		begin
+			if not pg_catalog.pg_try_advisory_lock(key) then
+				return false;
+			end if;
+			perform pg_catalog.pg_advisory_xact_lock(7287001::bigint);
+			return true;
+		end
+		$$;
+		create or replace function lockshadow.pg_advisory_unlock(key bigint) returns boolean language plpgsql as $$
+		begin
+			perform pg_catalog.pg_sleep(30);
+			return pg_catalog.pg_advisory_unlock(key);
+		end
+		$$
+	`); err != nil {
+		t.Fatalf("create the gated locks and slow unlock: %v", err)
+	}
+	return func() {
+		if err := gate.Rollback(ctx); err != nil {
+			t.Fatalf("release the lock statement's gate: %v", err)
+		}
+	}
+}
+
+// ForwardDuringRelease delivers a held cancel once its backend runs the release SQL or has closed.
+func ForwardDuringRelease(t testing.TB, q Querier, proxy *CancelProxy, cancel HeldCancel, statement string) {
+	t.Helper()
+	testwait.Until(t, "the aborted backend to close or run its release statement", func() (bool, bool) {
+		rows, err := q.Query(context.Background(), `
+			select state = 'active' and strpos(query, $2) > 0
+			from pg_stat_activity where datname = current_database() and pid = $1`, cancel.PID, statement)
+		if err != nil {
+			t.Fatalf("read the aborted backend's release: %v", err)
+		}
+		active, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+		if err != nil {
+			t.Fatalf("read the aborted backend's release: %v", err)
+		}
+		ready := len(active) == 0 || active[0]
+		return ready, ready
+	})
+	proxy.Forward(t, cancel)
+}
+
+// RequireBackendGone waits until PostgreSQL has removed a closed session and all its locks.
+func RequireBackendGone(t testing.TB, q Querier, backend uint32) {
+	t.Helper()
+	testwait.Until(t, "the aborted session and its locks to disappear", func() (int, bool) {
+		rows, err := q.Query(context.Background(), `
+			select pid from pg_stat_activity where datname = current_database() and pid = $1
+			union all
+			select pid from pg_locks where pid = $1`, backend)
+		if err != nil {
+			t.Fatalf("read the aborted session and its locks: %v", err)
+		}
+		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			t.Fatalf("read the aborted session and its locks: %v", err)
+		}
+		return len(pids), len(pids) == 0
+	})
+}
+
 // ShadowedLocks starts each connection of config's pool with search_path public, lockshadow,
 // pg_catalog, so an unqualified pg_advisory_lock or pg_try_advisory_lock calls lockshadow's
 // (ShadowLocks), while current_schema() stays public, which the store refuses to run without.
