@@ -149,7 +149,9 @@ test("an issue with only a life has the status, assignee and prerequisites of it
     title: "Life of TEST-2",
     status: "todo",
     owner: "first@example.com",
-    prerequisites: [{ key: "TEST-3", state: "open", recordedAt: iso(at("17:30:00")) }],
+    prerequisites: [
+      { key: "TEST-3", state: "open", recordedAt: iso(at("17:30:00")), eventId: "issue-life" },
+    ],
   });
   expect(Object.fromEntries(openPrerequisites(model.db, ["TEST-2"], cut, observedAt))).toEqual({
     "TEST-2": {
@@ -171,24 +173,27 @@ test("an issue with only a life has the status, assignee and prerequisites of it
   expect(after.issues.rows.map(({ key }) => key)).toEqual(["TEST-1", "TEST-3"]);
 });
 
-test("a life's rows have negative event ids, a receipt time equal to their event time and no ancestors", async () => {
+test("a life's rows have the source life, a receipt time equal to their event time and no ancestors", async () => {
   using model = await modelWith([root], [quiet], ["TEST-1", "TEST-2"]);
   expect<unknown[][]>(
     model.db
       .query(
-        `SELECT at, event_id, observed_at, status, owner, created, ancestors, kind
+        `SELECT at, source, observed_at, status, owner, created, ancestors, kind
         FROM overview_work_snapshot WHERE issue_key = 'TEST-2' ORDER BY at`
       )
       .values()
   ).toEqual([
-    [at("16:00:00"), -1, at("16:00:00"), "triage", null, 1, "[]", "type:task"],
-    [at("16:30:00"), -2, at("16:30:00"), "todo", null, 0, "[]", "type:task"],
-    [at("17:00:00"), -3, at("17:00:00"), "todo", "first@example.com", 0, "[]", "type:task"],
-    [at("17:30:00"), -4, at("17:30:00"), "todo", "first@example.com", 0, "[]", "type:task"],
-    [at("18:30:00"), -5, at("18:30:00"), "todo", "first@example.com", 0, "[]", "type:task"],
-    [at("19:00:00"), -6, at("19:00:00"), "todo", "second@example.com", 0, "[]", "type:task"],
-    [at("19:30:00"), -7, at("19:30:00"), "done", "second@example.com", 0, "[]", "type:task"],
+    [at("16:00:00"), "life", at("16:00:00"), "triage", null, 1, "[]", "type:task"],
+    [at("16:30:00"), "life", at("16:30:00"), "todo", null, 0, "[]", "type:task"],
+    [at("17:00:00"), "life", at("17:00:00"), "todo", "first@example.com", 0, "[]", "type:task"],
+    [at("17:30:00"), "life", at("17:30:00"), "todo", "first@example.com", 0, "[]", "type:task"],
+    [at("18:30:00"), "life", at("18:30:00"), "todo", "first@example.com", 0, "[]", "type:task"],
+    [at("19:00:00"), "life", at("19:00:00"), "todo", "second@example.com", 0, "[]", "type:task"],
+    [at("19:30:00"), "life", at("19:30:00"), "done", "second@example.com", 0, "[]", "type:task"],
   ]);
+  expect(
+    model.db.query("SELECT source FROM overview_work_snapshot WHERE issue_key = 'TEST-1'").values()
+  ).toEqual([["dispatch"]]);
 });
 
 test("an issue with stream records keeps only those and ignores its life", async () => {
@@ -236,4 +241,20 @@ test("open work counts and lists an issue with only a life as open, where withou
       ["TEST-3", "todo"],
     ],
   });
+});
+
+test("an issue filed in its life after the cut is not yet created, while one first recorded by a later update stays unknown", async () => {
+  const updatedLater = snapshot("TEST-4", 2, at("17:00:00"), "todo");
+  using model = await modelWith([root, updatedLater], [quiet], ["TEST-1", "TEST-2", "TEST-4"]);
+  const read = (cut: number) => {
+    const work = readAt(model, cut);
+    return {
+      total: work.counts?.total,
+      open: work.counts?.open,
+      unknown: work.counts?.unknown,
+      series: work.history?.points.map(({ total }) => total),
+    };
+  };
+  expect(read(at("15:30:00"))).toEqual({ total: 2, open: 1, unknown: 1, series: [2, 2] });
+  expect(read(at("16:30:00"))).toEqual({ total: 3, open: 2, unknown: 1, series: [2, 3, 3] });
 });

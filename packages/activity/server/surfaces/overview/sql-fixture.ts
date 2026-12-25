@@ -674,7 +674,7 @@ export function checkWork({ db, reads }: OverviewFixture) {
   assert.deepEqual(
     db
       .query(
-        "SELECT issue_key, at, observed_at, title, state FROM overview_work_snapshot WHERE event_id > 0 ORDER BY issue_key, at"
+        "SELECT issue_key, at, observed_at, title, state FROM overview_work_snapshot WHERE source = 'dispatch' ORDER BY issue_key, at"
       )
       .all(),
     (
@@ -745,10 +745,9 @@ export function checkWork({ db, reads }: OverviewFixture) {
   );
   const lifeRow =
     (life: Life, kind: string | null) =>
-    (at: number, event: number, status: string, owner: string | null, created: number) => ({
+    (at: number, status: string, owner: string | null, created: number) => ({
       issue_key: life.key,
       at,
-      event_id: event,
       observed_at: at,
       title: life.title,
       status,
@@ -762,17 +761,17 @@ export function checkWork({ db, reads }: OverviewFixture) {
   assert.deepEqual(
     db
       .query(
-        `SELECT issue_key, at, event_id, observed_at, title, status, owner, state, created, ancestors, kind
-        FROM overview_work_snapshot WHERE event_id < 0 ORDER BY issue_key, at`
+        `SELECT issue_key, at, observed_at, title, status, owner, state, created, ancestors, kind
+        FROM overview_work_snapshot WHERE source = 'life' ORDER BY issue_key, at`
       )
       .all(),
     [
-      quietRow(quietTimes.filed, -1, "triage", null, 1),
-      quietRow(quietTimes.todo, -2, "todo", null, 0),
-      quietRow(quietTimes.assigned, -3, "todo", person, 0),
-      quietRow(quietTimes.blocked, -4, "todo", person, 0),
-      lifeRow(lives.changedAfterCut, null)(changedFiled, -1, "backlog", null, 1),
-      lifeRow(lives.unreceived, null)(unreceivedFiled, -1, "todo", person, 1),
+      quietRow(quietTimes.filed, "triage", null, 1),
+      quietRow(quietTimes.todo, "todo", null, 0),
+      quietRow(quietTimes.assigned, "todo", person, 0),
+      quietRow(quietTimes.blocked, "todo", person, 0),
+      lifeRow(lives.changedAfterCut, null)(changedFiled, "backlog", null, 1),
+      lifeRow(lives.unreceived, null)(unreceivedFiled, "todo", person, 1),
     ]
   );
   assert.deepEqual(
@@ -839,9 +838,12 @@ if (import.meta.main) {
     checkWork(fixture);
   });
   const rows = recording.recordings();
-  await Bun.write(
-    new URL("./recorded-sql.json", import.meta.url),
-    `${JSON.stringify(rows, null, 2)}\n`
-  );
+  const file = new URL("./recorded-sql.json", import.meta.url);
+  await Bun.write(file, `${JSON.stringify(rows, null, 2)}\n`);
+  const formatted = Bun.spawnSync(["bunx", "biome", "format", "--write", file.pathname], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  assert(formatted.success, `Biome could not format the recording: ${formatted.stderr.toString()}`);
   console.log(`${rows.length} synthetic ClickHouse responses recorded for the Overview.`);
 }

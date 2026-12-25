@@ -19,7 +19,7 @@ type StatusRow = Omit<Issue, "href">;
 type OpenRow = StatusRow & { owner: string | null };
 type EdgeRow = StatusRow & {
   issueKey: string;
-  eventId: number;
+  eventId: string;
   recordedAt: number;
   inScope: number;
   state: Prerequisite["state"];
@@ -108,19 +108,19 @@ export function openPrerequisites(
 
 /**
  * The study reads only Dispatch's own records: a forecast may use only records that arrived before
- * it, and a life row (event id at or below zero) has no receipt time of its own.
+ * it, and a life row (source `life`) has no receipt time of its own.
  */
 function studySql(filter: string) {
   return `WITH starts AS (
     SELECT issue_key, at, observed_at, kind, row_number() OVER (
       PARTITION BY issue_key ORDER BY observed_at, event_id, at) AS n
     FROM overview_work_snapshot
-    WHERE state = 'open' AND event_id > 0 AND at <= $to AND observed_at <= $observedAt ${filter}
+    WHERE state = 'open' AND source = 'dispatch' AND at <= $to AND observed_at <= $observedAt ${filter}
   ), finishes AS (
     SELECT issue_key, at, observed_at, row_number() OVER (
       PARTITION BY issue_key ORDER BY at, event_id, observed_at) AS n
     FROM overview_work_snapshot
-    WHERE state = 'done' AND event_id > 0 AND at <= $to AND observed_at <= $observedAt ${filter}
+    WHERE state = 'done' AND source = 'dispatch' AND at <= $to AND observed_at <= $observedAt ${filter}
   )
   SELECT s.issue_key AS key, json_array(k.project, s.kind) AS stratum, s.at AS startAt,
     s.observed_at AS forecastAt, f.at AS finishAt, f.observed_at AS finishObservedAt
@@ -242,7 +242,8 @@ function readIssuePage(
   const prerequisites = new Map<string, Prerequisite[]>();
   const witnessed = db
     .query<EdgeRow, [Bindings]>(`${scope}
-    SELECT i.issue_key AS issueKey, e.blocker AS key, b.title, b.status, l.event_id AS eventId,
+    SELECT i.issue_key AS issueKey, e.blocker AS key, b.title, b.status,
+      iif(l.source = 'life', 'issue-life', CAST(l.event_id AS TEXT)) AS eventId,
       l.at AS recordedAt, EXISTS (SELECT 1 FROM scoped WHERE issue_key = e.blocker) AS inScope,
       CASE WHEN b.state = 'open' THEN 'open' WHEN b.state = 'done' THEN 'cleared' ELSE 'unknown' END AS state
     FROM work i ${links} ${lookupBlocker}
@@ -250,10 +251,9 @@ function readIssuePage(
     WHERE i.issue_key IN (${withinPage})
     ORDER BY i.issue_key, b.state IS 'done', e.blocker`)
     .all(pageBindings);
-  for (const { issueKey, inScope, eventId, recordedAt, ...row } of witnessed) {
+  for (const { issueKey, inScope, recordedAt, ...row } of witnessed) {
     const item = {
       ...row,
-      eventId: String(eventId),
       recordedAt: iso(recordedAt),
       href: href(row.key),
       evidenceHref: href(issueKey),

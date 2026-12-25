@@ -62,9 +62,10 @@ export function snapshotAt(key: string, at = "$to") {
 /**
  * The scoped issues at the cut, each with its snapshot and its state: open, done, closedOther,
  * unknown (no snapshot at the cut), or notCreated (a creation record after the cut, received by
- * `$observedAt`). It defines `work` as those issues without the notCreated ones, which every
- * Overview count, page, chain and series reads. When the Overview's tables cannot be read, every
- * scoped issue is unknown.
+ * `$observedAt`: Dispatch's `issue.created`, or the creation snapshot of either source, which for an
+ * issue life is its filing). It defines `work` as those issues without the notCreated ones, which
+ * every Overview count, page, chain and series reads. When the Overview's tables cannot be read,
+ * every scoped issue is unknown.
  */
 export function issuesAtCut(read: SelectionRead, readable: boolean) {
   const atCut = readable
@@ -72,6 +73,8 @@ export function issuesAtCut(read: SelectionRead, readable: boolean) {
         CASE WHEN i.rowid IS NOT NULL THEN i.state
           WHEN EXISTS (SELECT 1 FROM checkin_dispatch d WHERE d.issue_key = c.issue_key
             AND d.kind = 'issue.created' AND d.at > $to AND d.observed <= $observedAt) THEN 'notCreated'
+          WHEN EXISTS (SELECT 1 FROM overview_work_snapshot f WHERE f.issue_key = c.issue_key
+            AND f.created = 1 AND f.at > $to AND f.observed_at <= $observedAt) THEN 'notCreated'
           ELSE 'unknown' END AS state
       FROM scoped c LEFT JOIN overview_work_snapshot i ON i.rowid = ${snapshotAt("c.issue_key")}`
     : `SELECT issue_key, NULL AS at, NULL AS event_id, NULL AS observed_at, title, status,
