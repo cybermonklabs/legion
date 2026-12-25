@@ -35,7 +35,7 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		} else if r.State != nil {
 			h.Statuses = append(h.Statuses, r.status(r.Context))
 		}
-		if ruled && gapTo != nil && r.LastMessageAt.Before(*gapTo) {
+		if ruled && gapTo != nil && r.knownAt().Before(*gapTo) {
 			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap, FromStatus: true})
 		}
 		if lane && !madeAfter(r.CreatedAt, cutoff) {
@@ -43,4 +43,14 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		}
 	}
 	return nil
+}
+
+func (r *statusRow) knownAt() time.Time {
+	switch {
+	case r.KnownAt != nil:
+		return *r.KnownAt
+	case r.CreatedAt != nil:
+		return *r.CreatedAt
+	}
+	return time.Time{}
 }

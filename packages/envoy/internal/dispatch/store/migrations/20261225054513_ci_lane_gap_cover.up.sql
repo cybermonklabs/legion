@@ -6,8 +6,7 @@ alter table ci_lane_controls add column published_at timestamptz;
 alter table ci_event_gaps add column unmeasured boolean not null default true;
 update ci_event_gaps set unmeasured = false where operator_purge;
 
-alter table ci_receipt_debts add column receipt_epoch bigint not null default 0;
-alter table ci_receipt_debts add column raw_exact boolean not null default true;
+alter table ci_commit_statuses add column known_at timestamptz;
 
 create table ci_receipt_commits (stream_epoch bigint not null, seq bigint not null, primary key (stream_epoch, seq));
 alter table ci_event_positions add column ack_unproved_at timestamptz;
@@ -57,8 +56,8 @@ returns boolean language sql stable as $$
         ), 0) <= coalesce((p_view ->> 'stream_epoch')::bigint, 0)
         and not exists (
             select from ci_commit_statuses s where lower(s.repo) = lower(p_repo) and s.head_sha = p_head
-                and s.last_message_at >= least(coalesce((p_view #>> '{evidence,gap_to}')::timestamptz, '-infinity'), coalesce(e.gap_to, '-infinity'))
-                and s.last_message_at < greatest(coalesce((p_view #>> '{evidence,gap_to}')::timestamptz, '-infinity'), coalesce(e.gap_to, '-infinity')))
+                and coalesce(s.known_at, s.created_at, '-infinity') >= least(coalesce((p_view #>> '{evidence,gap_to}')::timestamptz, '-infinity'), coalesce(e.gap_to, '-infinity'))
+                and coalesce(s.known_at, s.created_at, '-infinity') < greatest(coalesce((p_view #>> '{evidence,gap_to}')::timestamptz, '-infinity'), coalesce(e.gap_to, '-infinity')))
         and not exists (select from ci_receipt_uncovered d where d.repo = lower(p_repo) and d.head_sha = p_head),
         false)
     from ci_window_evidence_stamp(p_repo, p_head) e

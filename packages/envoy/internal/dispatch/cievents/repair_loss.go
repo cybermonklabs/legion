@@ -247,6 +247,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			}
 			continue
 		}
+		first := c.first
 		if !legacy {
 			if stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark) {
 				continue
@@ -266,6 +267,16 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			if !ready {
 				continue
 			}
+			var applied bool
+			if err := s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
+				where durable=$1 and worker=0 and stream_epoch=$2 and last_applied_seq >= $3)`,
+				copyPositionKey(s.Publisher.CopyStream()), c.epoch, c.watermark).Scan(&applied); err != nil {
+				return err
+			}
+			if !applied {
+				continue
+			}
+			first = 1
 		} else if c.phase == "waiting" {
 			ready, err := s.legacyReceiptsReady(ctx, c, stream)
 			if err != nil {
@@ -275,7 +286,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 				continue
 			}
 		}
-		page, err := s.receiptPage(ctx, c.epoch, c.first, c.last, c.after, scanLeft)
+		page, err := s.receiptPage(ctx, c.epoch, first, c.last, c.after, scanLeft)
 		if err != nil {
 			return err
 		}
