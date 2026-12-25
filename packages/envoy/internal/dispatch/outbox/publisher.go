@@ -924,6 +924,11 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if event.Type == model.ControllerFeedEventType {
+		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
+		d.addRole(role, "controller feed", role)
+		return d, nil
+	}
 	var err error
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
@@ -1368,6 +1373,18 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 }
 
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.Type == model.ControllerFeedEventType {
+		return nil
+	}
+	if event.Type == model.RoleUndeliveredEventType {
+		sourceType := payloadString(event.Payload, "event_type")
+		if payload, ok := event.Payload.(model.RoleUndeliveredEventPayload); ok {
+			sourceType = payload.EventType
+		}
+		if sourceType == model.ControllerFeedEventType {
+			return nil
+		}
+	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
@@ -1482,6 +1499,17 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
 
 func payloadSummary(event model.Event, slug string) string {
+	if event.Type == model.ControllerFeedEventType {
+		body := payloadString(event.Payload, "text")
+		if payload, ok := event.Payload.(model.ControllerFeedEventPayload); ok {
+			body = payload.Text
+		}
+		first, _, _ := strings.Cut(body, "\n")
+		if first == "" {
+			return contracts.DispatchPayloadSummary(event.Project, event.Type+":", "")
+		}
+		return contracts.DispatchPayloadSummary(event.Project, event.Type, first)
+	}
 	detail := ""
 	switch {
 	case event.Type == "ask.answered":
