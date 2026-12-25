@@ -10,11 +10,7 @@ export interface HostGateNeeds {
 
 export interface HostGate {
   readonly missing: boolean;
-  readonly test: (
-    name: string,
-    fn: Parameters<typeof bunTest>[1],
-    options?: Parameters<typeof bunTest>[2]
-  ) => void;
+  readonly test: (name: string, fn: Parameters<typeof bunTest>[1]) => void;
   readonly describe: (name: string, fn: () => void) => void;
 }
 
@@ -45,17 +41,13 @@ export function hostGate(needs: HostGateNeeds): HostGate {
   }
   return {
     missing: reasons.length > 0,
-    test: (name, fn, options) => {
-      if (skips) bunTest.skip(name, fn, options);
+    test: (name, fn) => {
+      if (skips) bunTest.skip(name, fn);
       else if (fails)
-        bunTest(
-          name,
-          () => {
-            throw new Error(failure);
-          },
-          options
-        );
-      else bunTest(name, fn, options);
+        bunTest(name, () => {
+          throw new Error(failure);
+        });
+      else bunTest(name, fn);
     },
     describe: (name, fn) => {
       if (skips) bunDescribe.skip(name, fn);

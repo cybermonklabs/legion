@@ -281,8 +281,7 @@ jetStream.test(
     const left: string[] = [];
     for await (const name of manager.streams.names(stream.subjects[0])) left.push(name);
     expect(left).toEqual([]);
-  },
-  OWN_STREAM_ROW_GUARD_MS
+  }
 );
 
 jetStream.test(
@@ -325,8 +324,7 @@ jetStream.test(
         );
       }
     }
-  },
-  OWN_STREAM_ROW_GUARD_MS
+  }
 );
 
 test.skipIf(skip)(
