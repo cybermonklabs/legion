@@ -68,7 +68,8 @@ func TestAPoolBackedReadSeesTheLaneAndTheFactsAtOneMoment(t *testing.T) {
 	pool, _ := testPool(t)
 	sha := headSHA(85)
 	interleaved := &interleavedPool{pool: pool, between: func() {
-		if err := HoldHead(t.Context(), pool, 1, testRepo, sha, contracts.GithubStatusKind, "backfill:reading:"+testRepo+":"+sha+":1", ""); err != nil {
+		if err := HoldHead(t.Context(), pool, HeadHold{Activation: 1, Repo: testRepo, SHA: sha, Kind: contracts.GithubStatusKind,
+			Cause: "backfill:reading:" + testRepo + ":" + sha + ":1", StreamEpoch: testEpoch, StreamSeq: 1}); err != nil {
 			t.Errorf("hold the head between the read's statements: %v", err)
 		}
 		statusAt(t, pool, sha, "ci/x", 850, time.Now(), 2)

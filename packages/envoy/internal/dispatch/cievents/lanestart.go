@@ -124,10 +124,13 @@ const readLaneState = `with latest as (
 		select generation, recorded_at, backfill_completed_at from ci_lane_controls where op = 'activate' order by generation desc limit 1),
 	held as (
 		select h.kind from ci_lane_head_kind_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
+			and not exists (select 1 from ci_lane_covers c where c.generation = h.generation and c.repo = h.repo and c.head_sha = h.head_sha
+				and (h.read_seq is null or (c.stream_epoch, c.stream_seq) > (h.read_epoch, h.read_seq)))
 		union all
 		select h.cause_kind from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
 			and not exists (select 1 from ci_lane_head_kind_holds k
-				where k.generation = h.generation and k.repo = h.repo and k.head_sha = h.head_sha))
+				where k.generation = h.generation and k.repo = h.repo and k.head_sha = h.head_sha)
+			and not exists (select 1 from ci_lane_covers c where c.generation = h.generation and c.repo = h.repo and c.head_sha = h.head_sha))
 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		coalesce((select generation from latest), 0), (select recorded_at from latest),
 		coalesce((select backfill_completed_at is not null from latest), false),
@@ -166,8 +169,7 @@ func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced
 	return err
 }
 
-const holdingHead = `select coalesce((select generation = $1 and op = 'activate' from ci_lane_controls order by generation desc limit 1), false),
-	exists (select 1 from ci_lane_covers where generation = $1 and repo = lower($2) and head_sha = $3)`
+const holdingLane = `select coalesce((select generation = $1 and op = 'activate' from ci_lane_controls order by generation desc limit 1), false)`
 
 // ErrLaneChanged is HoldHead's answer where the activation it was to hold a head after is no longer
 // the CI lane's latest control, since a suspension or a later activation followed it: it writes
@@ -186,79 +188,93 @@ const takeHeadHolds = `update ci_lane_head_kind_holds set cause_delivery = $4
 
 const endHeadHolds = `delete from ci_lane_head_kind_holds where generation = $1 and repo = lower($2) and head_sha = $3 and cause_delivery = $4`
 
-const addHeadHold = `insert into ci_lane_head_kind_holds (generation, repo, head_sha, kind, held_at, cause_delivery)
-	values ($1, lower($2), $3, $4, clock_timestamp(), $5)
-	on conflict do nothing`
+const addHeadHold = `insert into ci_lane_head_kind_holds (generation, repo, head_sha, kind, held_at, cause_delivery, read_epoch, read_seq)
+	values ($1, lower($2), $3, $4, clock_timestamp(), $5, $6, $7)
+	on conflict (generation, repo, head_sha, kind) do update set held_at = excluded.held_at, cause_delivery = excluded.cause_delivery,
+		read_epoch = excluded.read_epoch, read_seq = excluded.read_seq
+		where ci_lane_head_kind_holds.read_seq is null
+			or (ci_lane_head_kind_holds.read_epoch, ci_lane_head_kind_holds.read_seq) < (excluded.read_epoch, excluded.read_seq)`
 
-// HoldHead holds the head (repo, sha) as a whole after the CI lane's activation generation where a
-// backfill read has not read it whole: the read is about to publish its first answer of the head,
-// which it reads whole and ends with a cover, so a run that stops before that cover leaves the head
-// held; it cut the head's status list at its page cap, so the record may lack a context GitHub holds
-// past the cut; or it could not read the head, since a read of its repository failed or its
-// installation was refused or stopped. kind is the kind of that first answer or of the first objects
-// the read left unread: contracts.GithubStatusKind holds the head by its statuses alone (the gap is
-// Gap.FromStatus where nothing else holds the head), and any other kind by its checks. A head's
-// holds are kept by kind (ci_lane_head_kind_holds), so a hold of its checks and one of its statuses
-// alone stand side by side, and a head reads held by its checks while any hold of its checks stands.
-// While generation is the latest activation the head reads GapHeadBeforeActivation until a complete
-// backfill read made after that activation covers it (ci_lane_covers), which ends its holds of every
-// kind; a head such a read already covers is left as it is.
+// A HeadHold is one hold of a head (Repo, SHA) after the CI lane's activation Activation that
+// HoldHead writes for a backfill read: Kind is the kind of what it holds, Cause names the read,
+// Replaces is the cause of the holds it takes the place of, and StreamEpoch and StreamSeq are the
+// position of the CI lane's notification stream when the read's run began, epoch first.
+type HeadHold struct {
+	Activation      int64
+	Repo, SHA, Kind string
+	Cause, Replaces string
+	StreamEpoch     int64
+	StreamSeq       uint64
+}
+
+// HoldHead holds the head as a whole after the activation where a backfill read has not read it
+// whole: the read is about to publish its first answer of the head, which it reads whole and ends
+// with a cover, so a run that stops before that cover leaves the head held; it cut the head's status
+// list at its page cap, so the record may lack a context GitHub holds past the cut; or it could not
+// read the head, since a read of its repository failed or its installation was refused or stopped.
+// Kind is the kind of that first answer or of the first objects the read left unread:
+// contracts.GithubStatusKind holds the head by its statuses alone (the gap is Gap.FromStatus where
+// nothing else holds the head), and any other kind by its checks. A head's holds are kept by kind
+// (ci_lane_head_kind_holds), so a hold of its checks and one of its statuses alone stand side by
+// side, and a head reads held by its checks while any hold of its checks stands. While Activation is
+// the latest activation the head reads GapHeadBeforeActivation until a cover of that activation
+// (ci_lane_covers) published on the notification stream after the hold's position ends it, with
+// its other holds of every kind before that cover. A hold written after an earlier cover, such as a
+// later run's hold of a status list it cut, holds the head until a later cover.
 //
-// cause names the read. Where replaces is empty, the read is about to publish its first answer of
-// the head and reads the head whole after it, so it takes every hold of the head after that
-// activation as its own (cause) and adds its own of kind. Where replaces is not empty, every hold
-// whose cause is replaces ends and the read holds the head by kind: a read that held the head before
-// its first answer replaces its holds with the hold of what it then left unread, so a read that read
-// every check list and cut the status list leaves the head held by its statuses alone. Each hold is
-// also kept as the release before this one reads holds, one per activation and head
-// (ci_lane_head_holds) whose first writer's kind and cause stand unless replaces is that cause, so
-// that release, serving beside this one during a roll, sees every hold; this release reads such a
-// row as a hold of its kind only where ci_lane_head_kind_holds holds none of the head.
+// Where Replaces is empty, the read is about to publish its first answer of the head and reads the
+// head whole after it, so it takes every hold of the head after the activation as its own (Cause)
+// and adds its own of Kind. Where Replaces is not empty, every hold whose cause is Replaces ends and
+// the read holds the head by Kind: a read that held the head before its first answer replaces its
+// holds with the hold of what it then left unread, so a read that read every check list and cut the
+// status list leaves the head held by its statuses alone. Each hold is also kept as the release
+// before this one reads holds, one per activation and head (ci_lane_head_holds) whose first writer's
+// kind and cause stand unless Replaces is that cause, written only while no cover of the head
+// exists, so that release, serving beside this one during a roll, sees the holds it can read; this
+// release reads such a row as a hold of its kind only where ci_lane_head_kind_holds holds none of
+// the head and no cover of it exists.
 //
-// HoldHead reads the lane's latest control in its own transaction: where it is not the activation
-// generation, it writes nothing and answers ErrLaneChanged, so no hold names an activation that a
-// later one does not read. A hold it adds or ends changes what the head reads with no fact of the
-// head, so the same transaction advances the head's evidence generation (ci_head_evidence), leaving
-// no merge window view of it current, and marks owed the check states of the issues that hold it
-// open (check_states_owe_commit).
-func HoldHead(ctx context.Context, pool *store.Pool, generation int64, repo, sha, kind, cause, replaces string) error {
+// HoldHead reads the lane's latest control in its own transaction: where it is not the activation,
+// it writes nothing and answers ErrLaneChanged, so no hold names an activation that a later one does
+// not read. A hold it adds or ends changes what the head reads with no fact of the head, so the same
+// transaction advances the head's evidence generation (ci_head_evidence), leaving no merge window
+// view of it current, and marks owed the check states of the issues that hold it open
+// (check_states_owe_commit).
+func HoldHead(ctx context.Context, pool *store.Pool, hold HeadHold) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var latest, covered bool
-	if err := tx.QueryRow(ctx, holdingHead, generation, repo, sha).Scan(&latest, &covered); err != nil {
+	var latest bool
+	if err := tx.QueryRow(ctx, holdingLane, hold.Activation).Scan(&latest); err != nil {
 		return err
 	}
-	switch {
-	case !latest:
-		return fmt.Errorf("%w: activation %d", ErrLaneChanged, generation)
-	case covered:
-		return nil
+	if !latest {
+		return fmt.Errorf("%w: activation %d", ErrLaneChanged, hold.Activation)
 	}
-	held, err := tx.Exec(ctx, holdBackfillHead, generation, repo, sha, kind, cause, replaces)
+	held, err := tx.Exec(ctx, holdBackfillHead, hold.Activation, hold.Repo, hold.SHA, hold.Kind, hold.Cause, hold.Replaces)
 	if err != nil {
 		return err
 	}
 	changed := held.RowsAffected()
-	if replaces == "" {
-		if _, err := tx.Exec(ctx, takeHeadHolds, generation, repo, sha, cause); err != nil {
+	if hold.Replaces == "" {
+		if _, err := tx.Exec(ctx, takeHeadHolds, hold.Activation, hold.Repo, hold.SHA, hold.Cause); err != nil {
 			return err
 		}
 	} else {
-		ended, err := tx.Exec(ctx, endHeadHolds, generation, repo, sha, replaces)
+		ended, err := tx.Exec(ctx, endHeadHolds, hold.Activation, hold.Repo, hold.SHA, hold.Replaces)
 		if err != nil {
 			return err
 		}
 		changed += ended.RowsAffected()
 	}
-	added, err := tx.Exec(ctx, addHeadHold, generation, repo, sha, kind, cause)
+	added, err := tx.Exec(ctx, addHeadHold, hold.Activation, hold.Repo, hold.SHA, hold.Kind, hold.Cause, hold.StreamEpoch, int64(hold.StreamSeq))
 	if err != nil {
 		return err
 	}
 	if changed+added.RowsAffected() > 0 {
-		heads, shas := []string{strings.ToLower(repo)}, []string{sha}
+		heads, shas := []string{strings.ToLower(hold.Repo)}, []string{hold.SHA}
 		if err := advanceEvidence(ctx, tx, heads, shas); err != nil {
 			return err
 		}
@@ -267,6 +283,10 @@ func HoldHead(ctx context.Context, pool *store.Pool, generation int64, repo, sha
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func (l laneState) holding() bool {
+	return l.activatedAt != nil && l.op != contracts.LaneSuspend
 }
 
 func (l laneState) cutoff() (time.Time, bool) {
@@ -294,8 +314,9 @@ func madeAfter(source *time.Time, cutoff time.Time) bool {
 
 // LaneStartCoverHandler is the handler of the backfill's lane_start_cover answers
 // (contracts.GithubLaneStartCoverKind), version 1, effect ci_lane_start_cover. It records that a
-// complete backfill read made after an activation covered the head (ci_lane_covers) where every one
-// of these holds, and otherwise writes nothing:
+// complete backfill read made after an activation covered the head (ci_lane_covers), at the
+// answer's own position on the notification stream, where every one of these holds, and otherwise
+// writes nothing:
 //
 //   - the answer is a cold-start read (contracts.RepairColdStart) that says it is complete;
 //   - its read began on the stream epoch it was published on (no stale epoch), at or after the
@@ -308,7 +329,10 @@ func madeAfter(source *time.Time, cutoff time.Time) bool {
 //
 // The cover is of the activation the answer names alone: a read that began before a later
 // activation covers none of it, on the same epoch too, and a cover that arrives after a later
-// activation records nothing, since no read of that activation can count it.
+// activation records nothing, since no read of that activation can count it. A cover of a head the
+// record already covers for that activation takes the row's place where its position is after the
+// row's, or the row has none: a cover ends the head's holds whose position is before its own
+// (HoldHead), so a later cover ends a hold written after an earlier one.
 func LaneStartCoverHandler() Handler {
 	return Handler{Kind: contracts.GithubLaneStartCoverKind, Effect: laneStartCoverEffect, Version: 1, Apply: applyLaneStartCover}
 }
@@ -349,8 +373,13 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied, 
 	case applies < len(components):
 		return Applied{}, fmt.Errorf("%w: %d of the %d answers the cover names are not applied yet", RetryLater, len(components)-applies, len(components))
 	}
-	tag, err := tx.Exec(ctx, `insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery)
-		values ($1, lower($2), $3, $4, $5) on conflict do nothing`, cover.Activation, r.Repo, r.HeadSHA, msg.PublishedAt, msg.ID)
+	tag, err := tx.Exec(ctx, `insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery, stream_epoch, stream_seq)
+		values ($1, lower($2), $3, $4, $5, $6, $7)
+		on conflict (generation, repo, head_sha) do update set covered_at = excluded.covered_at, covered_delivery = excluded.covered_delivery,
+			stream_epoch = excluded.stream_epoch, stream_seq = excluded.stream_seq
+			where ci_lane_covers.stream_seq is null
+				or (ci_lane_covers.stream_epoch, ci_lane_covers.stream_seq) < (excluded.stream_epoch, excluded.stream_seq)`,
+		cover.Activation, r.Repo, r.HeadSHA, msg.PublishedAt, msg.ID, msg.StreamEpoch, int64(msg.StreamSeq))
 	if err != nil {
 		return applied, err
 	}

@@ -82,8 +82,10 @@ const (
 	// the cut, or it could not read the head's repository (ci_lane_head_kind_holds holds the last
 	// four, each by the kind of what it holds, so a hold of the head's checks and one of its statuses
 	// alone stand side by side). It touches every name, and is a gap of the head's statuses alone
-	// (FromStatus) only where nothing but statuses holds the head; only a complete backfill read made
-	// after the activation (ci_lane_covers) clears it.
+	// (FromStatus) only where nothing but statuses holds the head. Only a complete backfill read made
+	// after the activation (ci_lane_covers) clears it: a cover ends the facts' hold and every hold of
+	// the last four written before the cover, and a hold a later run writes holds the head again until
+	// a later cover.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
 )
@@ -382,7 +384,7 @@ func readHeadRecord(ctx context.Context, q store.Queryer, repo, sha string) (Hea
 	if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
 	}
-	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
+	if (ruled && (head.anyBefore || len(head.laneHolds) > 0)) || (lane.holding() && lane.heldRow) {
 		byCheck := lane.heldByCheck || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !gap.FromStatus })
 		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation, FromStatus: !byCheck})
 	}

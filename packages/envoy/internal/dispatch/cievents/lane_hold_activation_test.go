@@ -33,13 +33,17 @@ func TestAHoldOrACoverOfAnActivationNoLongerTheLatestWritesNothing(t *testing.T)
 	}
 	activateBackfilled(t, pool, 3, "again", 3)
 	stale, latest, suspended := headSHA(91), headSHA(92), headSHA(93)
-	if err := HoldHead(t.Context(), pool, 1, testRepo, stale, contracts.GithubCheckRun, "backfill:reading:stale", ""); err == nil {
+	hold := func(activation int64, sha, kind, cause string) error {
+		return HoldHead(t.Context(), pool, HeadHold{Activation: activation, Repo: testRepo, SHA: sha, Kind: kind, Cause: cause,
+			StreamEpoch: testEpoch, StreamSeq: 10})
+	}
+	if err := hold(1, stale, contracts.GithubCheckRun, "backfill:reading:stale"); err == nil {
 		t.Errorf("a hold of activation 1 after activation 3 answered no error, want one that stops the run")
 	}
 	if rows := holdRows(t, pool, stale); rows != 0 {
 		t.Errorf("a hold of activation 1 after activation 3 wrote %d holds, want none", rows)
 	}
-	if err := HoldHead(t.Context(), pool, 3, testRepo, latest, contracts.GithubCheckRun, "backfill:reading:latest", ""); err != nil {
+	if err := hold(3, latest, contracts.GithubCheckRun, "backfill:reading:latest"); err != nil {
 		t.Fatalf("a hold of activation 3, the latest: %v", err)
 	}
 	if rows := holdRows(t, pool, latest); rows != 1 || !headHeld(t, pool, latest) {
@@ -68,7 +72,7 @@ func TestAHoldOrACoverOfAnActivationNoLongerTheLatestWritesNothing(t *testing.T)
 	if err := control(t, pool, contracts.LaneSuspend, 4, "pause-again", 4); err != nil {
 		t.Fatal(err)
 	}
-	if err := HoldHead(t.Context(), pool, 3, testRepo, suspended, contracts.GithubStatusKind, "backfill:status_list:suspended", ""); err == nil {
+	if err := hold(3, suspended, contracts.GithubStatusKind, "backfill:status_list:suspended"); err == nil {
 		t.Errorf("a hold of activation 3 while the lane is suspended answered no error, want one that stops the run")
 	}
 	if rows := holdRows(t, pool, suspended); rows != 0 {

@@ -84,6 +84,8 @@ type ciBackfillRun struct {
 	unreadHeld    map[string]int
 	lastSeq       uint64
 	lastEpoch     int64
+	startSeq      uint64
+	startEpoch    int64
 	failed        bool
 	laneChanged   bool
 }
@@ -110,6 +112,10 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		return 2
 	}
 	r.started = r.pace.clock.Now().UTC()
+	if r.startSeq, r.startEpoch, err = r.lane.answerBoundary(ctx); err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: read the notification stream's position: %v\n", err)
+		return 1
+	}
 	heads, listed, err := listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started)
 	r.listed = listed
 	if err != nil {
@@ -581,7 +587,10 @@ func (r *ciBackfillRun) readingCause(h backfillHead) string {
 }
 
 func (r *ciBackfillRun) hold(ctx context.Context, h backfillHead, kind, cause, replaces string) error {
-	err := cievents.HoldHead(ctx, r.pool, r.generation, h.repo, h.sha, kind, cause, replaces)
+	err := cievents.HoldHead(ctx, r.pool, cievents.HeadHold{
+		Activation: r.generation, Repo: h.repo, SHA: h.sha, Kind: kind, Cause: cause, Replaces: replaces,
+		StreamEpoch: r.startEpoch, StreamSeq: r.startSeq,
+	})
 	if errors.Is(err, cievents.ErrLaneChanged) {
 		r.laneChanged = true
 	}

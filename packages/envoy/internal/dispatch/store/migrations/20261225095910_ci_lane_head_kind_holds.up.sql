@@ -8,8 +8,10 @@
 -- internal/dispatch/cievents (HoldHead, and the intake's hold when a status replaces one made before
 -- the activation).
 --
--- ci_lane_head_kind_holds: one row per activation, head and kind; any row holds the head as a whole
--- (head_before_activation) until a cover of that activation (ci_lane_covers) ends every one of them.
+-- ci_lane_head_kind_holds: one row per activation, head and kind; a row holds the head as a whole
+-- (head_before_activation) until a cover of that activation (ci_lane_covers) whose own stream
+-- position is after the row's read_epoch and read_seq ends it, so a hold written after a cover
+-- holds the head until a later cover.
 --   generation           the activation.
 --   repo, head_sha       the head, the repository lower case.
 --   kind                 the kind of the first answer the read was about to publish, or of what it
@@ -19,12 +21,16 @@
 --   cause_delivery       the read or message that holds it: a backfill read that is about to
 --                        publish its first answer of the head takes every hold of the head as its
 --                        own, and ends them with its cover or with the hold of what it left unread.
+--   read_epoch, read_seq the CI lane's notification stream position when the backfill run that
+--                        holds the head began, epoch first; null for the intake's hold of a head
+--                        whose stored status a newer one replaced, which any cover ends.
 --
 -- A new table: nothing existing is read, locked or rewritten. The release before this one neither
 -- reads nor writes it, and this release still writes ci_lane_head_holds as before (its first
--- writer's kind and cause), so that release, serving beside this one during a roll, sees every hold.
--- This release reads a ci_lane_head_holds row as a hold of its cause_kind where this table holds no
--- row of that activation and head, so a hold the release before writes during the roll counts (see
+-- writer's kind and cause, and only while no cover of the head exists), so that release, serving
+-- beside this one during a roll, sees every hold it reads. This release reads a ci_lane_head_holds
+-- row as a hold of its cause_kind where this table holds no row of that activation and head and no
+-- cover of them exists, so a hold the release before writes during the roll counts (see
 -- internal/dispatch/store/README.md, "Rolling releases"). Its down file drops the table; the release
 -- before reads none of it.
 create table ci_lane_head_kind_holds (
@@ -34,5 +40,7 @@ create table ci_lane_head_kind_holds (
     kind text not null,
     held_at timestamptz not null,
     cause_delivery text not null,
+    read_epoch bigint,
+    read_seq bigint,
     primary key (generation, repo, head_sha, kind)
 );
