@@ -575,6 +575,16 @@ func (b *binary) unlinked(fn *funcNode) *typedPkg {
 	return nil
 }
 
+// conversions is each conversion to an interface in a body the binary's fixpoint reaches, and each
+// conversion it made of a dynamic type to an interface outside the repository.
+func (b *binary) conversions() []conversion {
+	var convs []conversion
+	for _, fn := range b.state.order {
+		convs = append(convs, b.p.template(fn).convs...)
+	}
+	return append(convs, b.state.retyped...)
+}
+
 func (b *binary) seed() *state {
 	if b.seedState != nil {
 		return b.seedState
@@ -635,13 +645,15 @@ func (b *binary) seed() *state {
 // checkSeed stops the run where the seed lacks an object that the binary's fixpoint holds at a
 // shared location: a package-level variable of a repository package the binary links, and each
 // field, element, map key and channel element of a type that a value in a shared location can
-// have, through its declared type and through each dynamic type the binary's fixpoint holds there.
+// have, through its declared type, through each dynamic type the binary's fixpoint holds there,
+// and through each dynamic type a body it reaches converts to an interface type found so.
 // It finds those locations by its own walk, not by held's, so a location held misses is caught. A
 // test's or a layer's state starts on the seed and only adds to it, so it holds them too.
 func (b *binary) checkSeed(seed *state) {
 	p := b.p
 	seenType := map[types.Type]bool{}
 	seenNode := map[*node]bool{}
+	ifaces := map[types.Type]bool{}
 	var nodes []*node
 	var addType func(t types.Type)
 	addNode := func(n *node) {
@@ -681,6 +693,8 @@ func (b *binary) checkSeed(seed *state) {
 			addElem(u.Elem())
 		case *types.Chan:
 			addElem(u.Elem())
+		case *types.Interface:
+			ifaces[t] = true
 		}
 	}
 	for _, t := range b.pkgs {
@@ -692,11 +706,22 @@ func (b *binary) checkSeed(seed *state) {
 			}
 		}
 	}
-	for i := 0; i < len(nodes); i++ {
-		n := nodes[i]
-		for _, o := range b.state.objects(n) {
-			if o.kind == objType {
-				addType(o.typ)
+	convs := b.conversions()
+	converted := make([]bool, len(convs))
+	for i, grew := 0, true; grew; {
+		for ; i < len(nodes); i++ {
+			for _, o := range b.state.objects(nodes[i]) {
+				if o.kind == objType {
+					addType(o.typ)
+				}
+			}
+		}
+		grew = false
+		for j, c := range convs {
+			if !converted[j] && ifaces[p.intern(c.iface)] {
+				converted[j] = true
+				addType(c.typ)
+				grew = true
 			}
 		}
 	}
@@ -711,7 +736,10 @@ func (b *binary) checkSeed(seed *state) {
 
 // held is the shared package state of the binary: the types of the package-level variables of
 // the repository packages it links, their fields and elements, and the fields and elements of each
-// dynamic type the binary's fixpoint holds in one of those locations, closed over.
+// dynamic type the binary's fixpoint holds in one of those locations or converts, in a body it
+// reaches, to an interface one of those locations has, closed over. A conversion to an interface
+// the repository does not declare, such as any, leaves no type tag in the location the value
+// enters, so only the conversion names that dynamic type.
 func (b *binary) held() *heldTypes {
 	if b.heldState != nil {
 		return b.heldState
@@ -729,6 +757,8 @@ func (b *binary) held() *heldTypes {
 			}
 		}
 	}
+	convs := b.conversions()
+	converted := make([]bool, len(convs))
 	fields, elems := 0, 0
 	for {
 		for ; fields < len(h.fields); fields++ {
@@ -741,7 +771,15 @@ func (b *binary) held() *heldTypes {
 				nodes = append(nodes, n)
 			}
 		}
-		if len(nodes) == 0 {
+		grew := false
+		for i, c := range convs {
+			if !converted[i] && h.holdsConversion(c.iface) {
+				converted[i] = true
+				h.add(c.typ)
+				grew = true
+			}
+		}
+		if len(nodes) == 0 && !grew {
 			break
 		}
 		batch := nodes

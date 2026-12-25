@@ -1153,6 +1153,8 @@ type heldTypes struct {
 	fields []*types.Var
 	elems  []types.Type
 	ifaces map[types.Type]bool
+	// empty is whether a shared location has an interface type with no methods, such as any.
+	empty bool
 }
 
 func (h *heldTypes) add(t types.Type) {
@@ -1166,6 +1168,8 @@ func (h *heldTypes) add(t types.Type) {
 				h.ifaces = map[types.Type]bool{}
 			}
 			h.ifaces[h.p.intern(t)] = true
+		} else if !param {
+			h.empty = true
 		}
 	case *types.Pointer:
 		h.add(u.Elem())
@@ -1206,6 +1210,15 @@ func (h *heldTypes) addElem(t types.Type) {
 }
 
 func (h *heldTypes) holdsInterface(t types.Type) bool { return h.ifaces[h.p.intern(t)] }
+
+// holdsConversion is whether a value converted to the interface t can enter a shared location: one
+// with t's own type, or, for an interface with no methods, one with any such interface.
+func (h *heldTypes) holdsConversion(t types.Type) bool {
+	if iface, ok := t.Underlying().(*types.Interface); ok && iface.NumMethods() == 0 {
+		return h.empty
+	}
+	return h.holdsInterface(t)
+}
 
 func (s *state) placesOf(n *node) []place {
 	switch {
