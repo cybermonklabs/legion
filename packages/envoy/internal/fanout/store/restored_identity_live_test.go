@@ -37,7 +37,7 @@ func restoredSession(t *testing.T, partition uint32) string {
 // mark; one context of the session has authority parts and no head key, and a context of a session
 // of partition 1 holds a registration. Owner A checkpoints, ENVOY_NOTIFICATIONS is restored under a
 // new identity, and owner B recovers: each of the six contexts' mailboxes holds one stream_replaced
-// marker naming the replaced identity at the first sequence the restore may have lost, and neither
+// marker naming the new identity at the first sequence the restore may have lost, and neither
 // of the other two mailboxes holds one.
 func TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord(t *testing.T) {
 	r := startRestoreRig(t)
@@ -77,7 +77,6 @@ func TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord(t *testing.T) {
 	r.process(t, aArm, registration.Seq)
 	r.commit(t, a, aw, registration.Seq)
 	snap := r.snapshot(t, bus.Stream)
-	old := r.streamID(t, bus.Stream)
 	link := r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications-1")
 
 	_, bw := r.owner(t, 1, holderB)
@@ -91,7 +90,7 @@ func TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord(t *testing.T) {
 		t.Fatalf("rebuild from the recovery %+v: %v", rec, err)
 	}
 
-	gap := native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: max(registration.Seq, link.RestoredThrough) + 1}
+	gap := native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: link.To, GapFirstSeq: max(registration.Seq, link.RestoredThrough) + 1}
 	for _, c := range []*fanouttest.HeadContext{applied, unapplied, followed, unfollowed, retired, marked, headless, elsewhere} {
 		mailbox := mailboxOf(t, c.SID, c.Ctx)
 		replaced := 0
@@ -122,8 +121,8 @@ func TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord(t *testing.T) {
 // is confirmed, and A decides neither of its records; ENVOY_NOTIFICATIONS is snapshotted, and s2 is
 // stored and lost with the restore, which gives the stream a new identity. Owner B recovers: c1's
 // mailbox holds its registration marker, the copy of s1, the stream_replaced marker and then
-// rebuild_complete; c2's holds its registration marker, the stream_replaced marker naming the
-// replaced identity, and then rebuild_complete.
+// rebuild_complete; c2's holds its registration marker, the stream_replaced marker naming the new
+// identity, and then rebuild_complete.
 func TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegistrationMarker(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -145,7 +144,7 @@ func TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegistrationMa
 		native.MarkerRegistration, copyAt(old, s1), "gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
 	mailbox := mailboxOf(t, c2.SID, c2.Ctx)
 	r.requireLog(t, mailbox, native.MarkerRegistration, "gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
-	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: max(s1, link.RestoredThrough) + 1})
+	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: link.To, GapFirstSeq: max(s1, link.RestoredThrough) + 1})
 }
 
 // A repository_withheld or retention marker that names a position a restore of

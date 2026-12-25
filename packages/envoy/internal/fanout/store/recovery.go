@@ -154,16 +154,18 @@ type Recovery struct {
 	Restores []listenerwire.RecoveryLink
 	// Gaps are the gap markers owed before any later copy, each with no mailbox, in order, each in
 	// every registered mailbox of the partition: a stream_replaced marker naming ENVOY_MAILBOXES' new
-	// identity at the first sequence past its restored tail; a stream_replaced marker naming a
-	// replaced identity of ENVOY_NOTIFICATIONS at the first sequence the restore may have lost that
-	// the partition never decided (replaced); and a retention marker at the first source after the
-	// checkpoint that the stream no longer holds.
+	// identity at the first sequence past its restored tail; a stream_replaced marker naming
+	// ENVOY_NOTIFICATIONS' new identity, after a restore replaced the identity the checkpoint names,
+	// at the first sequence the restore may have lost that the partition never decided (replaced);
+	// and a retention marker at the first source after the checkpoint that the stream no longer
+	// holds. Each marker names the identity its restore gave the stream, so a second restore's marker
+	// has another id than the first's, and lands, though both start at the same sequence.
 	Gaps []Marker
 	// held are the partition's copies of the source the restored mailbox stream's newest copy of the
 	// partition names, which that stream holds at or below its restored tail, each sequence by copy
 	// id: the rebuild decides that source again, and takes each of these as stored.
 	held map[string]uint64
-	// replaced is the stream_replaced marker of a replaced identity of ENVOY_NOTIFICATIONS, nil for
+	// replaced is the stream_replaced marker of a restore of ENVOY_NOTIFICATIONS, nil for
 	// none, which the rebuild also owes each context of the partition whose head key holds a head
 	// and that its core does not hold as registered at its start (StartRebuild); also where the
 	// stored rebuild has settled sources past its start and owes no gap marker before them.
@@ -485,7 +487,7 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 	var sourceGap *Marker
 	if checkpoint.SourceStreamID != source.Identity {
 		restored = true
-		gap := Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: checkpoint.SourceStreamID, Seq: checkpoint.SourceSeq + 1}}
+		gap := Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: source.Identity, Seq: checkpoint.SourceSeq + 1}}
 		links, linked := source.Path(checkpoint.SourceStreamID)
 		if linked {
 			through := lowestRestoredThrough(links)
@@ -606,7 +608,7 @@ type Rebuilding struct {
 
 // StartRebuild starts the rebuild of the partition's copies from rec through arm: it stores rec's
 // gap markers in each registered mailbox of the partition, as arm's core holds it, in rec's order;
-// owes the stream_replaced marker of a replaced identity of ENVOY_NOTIFICATIONS
+// owes the stream_replaced marker of a restore of ENVOY_NOTIFICATIONS
 // (Recovery.replaced) also to each other context of the partition whose head key holds a head, a
 // registration, a follow, an unfollow, a retirement or a loss mark, read before the first copy at
 // the bucket stream's leader on the owner's storage connection (HeadAttempt.PartitionHeads), a

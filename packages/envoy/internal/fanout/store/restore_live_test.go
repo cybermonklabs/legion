@@ -411,7 +411,7 @@ func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuil
 // stored and not yet decided; the stream is snapshotted; s4 is stored, and lost with the restore,
 // which gives the stream a new identity and keeps s1 to s3. A new source n1 takes s4's sequence.
 // Owner B recovers: the rebuild starts after s1 under the new identity and runs to the stream's
-// tail, so c1's mailbox holds the copy of s1, a stream_replaced marker naming the old identity at
+// tail, so c1's mailbox holds the copy of s1, a stream_replaced marker naming the new identity at
 // the first sequence the restore lost, the copies of s2, s3 and n1, and then rebuild_complete. The
 // copies of s2 and s3, which the old identity stored first, carry the digests of positions under
 // that identity; n1's, of its position under the new one, so it is not taken for s4's.
@@ -449,7 +449,7 @@ func TestASourceStreamRestoreRebuildsFromTheMappedPosition(t *testing.T) {
 		"gap "+native.GapKindStreamReplaced,
 		copyAt(restored, s2), copyAt(restored, s3), copyAt(restored, n1),
 		native.MarkerRebuildComplete)
-	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: s3 + 1})
+	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: restored, GapFirstSeq: s3 + 1})
 	for _, seq := range []uint64{s2, s3} {
 		want := digestOf(t, "", native.PositionPublicationID(old, seq), restoreTopic)
 		requireHeader(t, "the copy of the retained source", r.copyIn(t, mailbox, restored, seq), native.HeaderPublicationDigest, want.String())
@@ -1123,7 +1123,7 @@ func TestANotificationsRestoreRebuildsTheNewSourcesBeforeRebuildComplete(t *test
 // restored under a new identity, losing s2, and a new source n1 takes s2's sequence, the
 // checkpoint's own. Owner B recovers: the rebuild starts at restored_through under the new identity,
 // never after the old checkpoint's sequence, and decides n1 before rebuild_complete, with a digest
-// of its own beside s2's copy; each mailbox holds a stream_replaced marker naming the old identity
+// of its own beside s2's copy; each mailbox holds a stream_replaced marker naming the new identity
 // at the first sequence past both the checkpoint and the restored tail, before n1's copy.
 func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 	r := startRestoreRig(t)
@@ -1159,7 +1159,7 @@ func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 			"gap "+native.GapKindStreamReplaced,
 			copyAt(restored, n1),
 			native.MarkerRebuildComplete)
-		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: s2 + 1})
+		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: restored, GapFirstSeq: s2 + 1})
 		lost, later := r.copyIn(t, mailbox, old, s2), r.copyIn(t, mailbox, restored, n1)
 		if natsgo.Header(lost.Header).Get(native.HeaderPublicationDigest) == natsgo.Header(later.Header).Get(native.HeaderPublicationDigest) {
 			t.Fatalf("n1's copy in %s carries the digest of s2's, which the restore lost", mailbox)
