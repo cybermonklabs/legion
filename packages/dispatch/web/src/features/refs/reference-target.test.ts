@@ -439,7 +439,7 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
 });
 
 // If this test fails because it is brittle, delete it.
-test("hovering an issue a page already holds whole warms its spec from that read, sending none", async () => {
+test("hovering an issue a page holds whole warms its spec from that read and refreshes that shape", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();
   queryClient.setQueryData(["issue", "CORE-1", "full"], {
@@ -452,7 +452,9 @@ test("hovering an issue a page already holds whole warms its spec from that read
     ["issue", "CORE-1", "full"],
     ["artifact", "spec-1", "text"],
   ]);
-  expect(reads.getIssue).not.toHaveBeenCalled();
+  // The hover's delay is where the refresh belongs: a card that waits for its mount draws what the
+  // issue said before. It refreshes the shape the page holds, never the other one.
+  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toEqual([undefined]);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -1100,4 +1102,22 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     title: undefined,
   });
   expect(listAgentStates).not.toHaveBeenCalled();
+});
+
+
+// If this test fails because it is brittle, delete it.
+test("hovering an issue whose held answer is old still reads it in the hover's delay", async () => {
+  const reads = spyReads();
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(
+    ["issue", "CORE-1"],
+    { artifacts: [{ id: "spec-1", kind: "doc" }], key: "CORE-1", primary_artifact_id: "spec-1" },
+    { updatedAt: Date.now() - 600_000 }
+  );
+  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await expectKeys(queryClient, [
+    ["issue", "CORE-1"],
+    ["artifact", "spec-1", "text"],
+  ]);
+  expect(reads.getIssue, "the hover left its held answer unrefreshed").toHaveBeenCalledTimes(1);
 });

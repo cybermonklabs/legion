@@ -134,11 +134,15 @@ export const issueQuery = (key: string | undefined, full = false) =>
   });
 
 /** The issue read a page already holds, else the narrow one: a reader that picks the other shape
- *  sends a second read of the same issue. */
+ *  sends a second read of the same issue. Where both are held, the newer answer wins, because a
+ *  reader that took the page's shape over a fresher answer would draw what the issue no longer says. */
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
-  const whole =
-    key !== undefined && client.getQueryData(issueQuery(key, true).queryKey) !== undefined;
-  return issueQuery(key, whole);
+  if (key === undefined) return issueQuery(key);
+  const whole = client.getQueryState(issueQuery(key, true).queryKey);
+  const narrow = client.getQueryState(issueQuery(key).queryKey);
+  if (whole?.data === undefined) return issueQuery(key);
+  if (narrow?.data === undefined) return issueQuery(key, true);
+  return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
 }
 
 export const issueArtifactsQuery = (key: string | undefined) =>

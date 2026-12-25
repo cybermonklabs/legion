@@ -553,14 +553,12 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       void queryClient.prefetchQuery(architectureQuery(route.project));
       return;
     default: {
-      // The new issue page holds the issue whole, and warming its spec is no reason to read the
-      // same issue again in the other shape.
+      // The warm starts here, in the hover's delay, whether or not the page holds an answer: a
+      // held answer can be stale, and a card that waits for its mount to refresh draws what the
+      // issue said before.
       const query = heldIssueQuery(queryClient, route.key);
       const held = queryClient.getQueryData(query.queryKey);
-      if (held !== undefined) {
-        warmText(primarySpec(held), undefined);
-        return;
-      }
+      if (held !== undefined) warmText(primarySpec(held), undefined);
       void queryClient
         .prefetchQuery(query)
         .then(() => warmText(primarySpec(queryClient.getQueryData(query.queryKey)), undefined));

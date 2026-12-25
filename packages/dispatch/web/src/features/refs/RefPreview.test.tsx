@@ -1952,7 +1952,10 @@ test("a reference to a block a standing post never held reads as the words writt
 });
 
 test("the hover card of an issue the page holds whole draws its title at once, in that shape", async () => {
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issues["CORE-1"] as IssueDetails);
+  // The read is held open through the assertions below, so a title drawn here came from the cache
+  // and not from an answer that arrived first.
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue", "CORE-1", "full"], issues["CORE-1"]);
   const view = render(
@@ -1979,6 +1982,42 @@ test("the hover card of an issue the page holds whole draws its title at once, i
       "the card asked for the shape the page does not hold"
     ).toEqual(getIssue.mock.calls.map(() => undefined));
   } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card draws the newer answer when the page's shape is the older one", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const older = issues["CORE-1"] as IssueDetails;
+  client.setQueryData(["issue", "CORE-1", "full"], older, { updatedAt: Date.now() - 60_000 });
+  client.setQueryData(
+    ["issue", "CORE-1"],
+    { ...older, title: "Renamed since" },
+    { updatedAt: Date.now() }
+  );
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    expect(card, "the card drew the older of the two answers it holds").toHaveTextContent(
+      "Renamed since"
+    );
+  } finally {
+    answered.resolve(older);
     view.unmount();
     getIssue.mockRestore();
   }
