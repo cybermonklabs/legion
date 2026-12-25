@@ -46,7 +46,7 @@ test("while the service builds its first data set, the page shows the server's w
     stop();
     fetch.mockRestore();
   }
-}, 10_000);
+});
 
 test("a cancelled wait clears the notice", async () => {
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
