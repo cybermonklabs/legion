@@ -150,7 +150,7 @@ The test changes a fact that the entry reads twice while the write waits for its
 - A create or a PATCH reads the project of a parent or a `blocked_by` target of another project before any lock (`foreignDependencyTargets`).
   It reads that project again under the dependency locks (`readCreateParent`, `validateIssueParent`, `writeBlockedBy`, `writeNeedsChange`).
 
-- A create's P0 check of a new issue with no priority under a parent reads, on the pool and again under the dependency locks, the priority that the parent passes down and, where that is P0, the writer's rights to make the new issue P0 (`refuseNewChildP0WithoutScope`).
+- A create's P0 check of a new issue with no priority under a parent, from a credential without the p0 scope, reads, on the pool and again under the dependency locks, the priority that the parent passes down and, for a credential that names one project, whether it covers the parent's project (`access.CredentialCovers`); unless such a credential does not cover it, it reads, where the parent passes down P0, the writer's rights to make the new issue P0 (`refuseNewChildP0WithoutScope`).
 
 - A PATCH that closes an issue, from a credential without the p0 scope, and that also names priority 0, clears the issue's own priority, or names a parent, reads on the pool what the write does to the priority the issue passes down (`refuseP0BeforeSettlement`), before the close settles the issue's documents.
   It decides that again under the dependency locks, which a PATCH that writes a priority or a parent takes first (`decidePatchP0` in `writeIssueAttempt`, which `writeIssue` runs).
@@ -169,8 +169,8 @@ The test changes a fact that the entry reads twice while the write waits for its
 - Results retraction reads the project of the check's issue before its transaction (`projectOfRetractedCheck`, which `withinProjectScope` asks beside the result's own issue).
   In its transaction it reads the result, takes the owner lock of the check's issue, and reads that project again (`refuseRetractionOfUncoveredCheck`).
 
-- A result record reads the project of the check's issue on the pool (`resolveCheck` and `refuseUncoveredCheck` in `readResultRequest`).
-  It reads that project again under both issues' owner locks (`refuseHiddenResultCheck` in `recordResultUnderOwnerLocks`).
+- A result record reads the project of the check's issue, and the caller's viewer, on the pool (`resolveCheck` and `refuseUncoveredCheck` in `readResultRequest`).
+  It reads that project and the caller's viewer again under both issues' owner locks (`refuseHiddenResultCheck` in `recordResultUnderOwnerLocks`, through `freshResultViewer`).
 
 - A status change reads the project of the issue that its address names at admission (`withinProjectScope`).
   It reads that project again under the issue's owner lock (`issueProject` in `planStatusChangeUnderLocks`).
@@ -191,8 +191,9 @@ No server write changes an ask's kind; of the server and its migrations, only mi
 
 These writes read an access fact before their locks and stand on that read, each for the reason it gives:
 
-- The answer to an external ref that Dispatch already imported (`respondWithExistingExternalIssue` in `createIssueFrom`) writes no issue of the project, and takes only that issue's owner lock, which no change of visibility takes.
+- The answer to an external ref that Dispatch already imported into the create's own project (`respondWithExistingExternalIssue`, through `answerExistingExternalIssue` in `createIssueFrom`) writes no issue of the project, and takes only that issue's owner lock, which no change of visibility takes.
   So it stands on the create's read on the pool of whether its caller may see the project (`projectVisibility` and the viewer's sight, in `createIssueFrom`).
+  A ref imported into another project is refused 400 `EXTERNAL_PROJECT_MISMATCH`, also where another create imports it while this one waits for its locks; where the request read the caller's viewer, the refusal names that issue only if the viewer sees its project.
 
 - A subscriber removal, `DELETE` of an issue's or a document's subscriber in either API version (`unsubscribeIssueSession`, `unsubscribeArtifactSession`, `unsubscribeIssueSessionV2`, `unsubscribeArtifactSessionV2`), decides before any lock whether its caller may see the object's project.
   It decides that at admission, by the route's sight check (`sightPath`) or, for a credential scoped to projects, by `withinProjectScope`; a removal of an issue's subscriber by a caller without the person scope decides it again on the request's viewer, which admission resolved (`requireSeenIssue`).
@@ -213,8 +214,6 @@ These writes read an access fact before their locks and stand on that read, each
   No read under the project's owner lock decides it again.
   The write stands on that admission read: a request admitted before a change of its project's visibility is ordered before that change.
 
-- The agent-token mint and its PATCH (`createAgentToken`, `updateAgentTokenScopes`) read the caller token's scopes at authentication, which is the request's admission.
-
 - A push subscription, `POST /api/v2/me/push-subscriptions`, reads the caller's session generation on the pool and checks that the cookie's session is current (`CurrentSessionGeneration`), which is the cookie's authentication, before `pushstore.Put` stores the subscription with that generation and reads nothing again.
   Each send reads the recipient's generation again, `for share`, and deletes a subscription whose stored generation is lower (`sendOne` in `push/deliveries.go`), so a subscription stored for a session that ended while the write waited never gets a send.
 
@@ -225,7 +224,7 @@ These writes read an access fact before their locks and stand on that read, each
 - A reasoning node reserved for its author is seen by its author alone.
   The write that makes a lens, a finding or a risk mints its id and sets its visibility and its author, and no later write changes either: a change of its state writes the node as the store holds it.
 
-A write that takes no advisory lock, such as the near-copy refusal and the CI result on a project, is outside the order this file publishes.
+A write that takes no advisory lock, such as the near-copy refusal, the CI result on a project, and the agent-token mint and its PATCH (`createAgentToken`, `updateAgentTokenScopes`), which read the caller token's scopes at authentication, is outside the order this file publishes.
 
 `access.LockForAccessWrite` reads one access fact before its locks and stands on it.
 It reads `access.RemovalOwes` once, with no lock, only to choose whether the write takes the removed person's approval lock before the project's owner lock.
@@ -233,16 +232,69 @@ That read never decides what the write writes.
 `store.RecordMachineLoginRevocation` takes the approval lock itself without waiting, and refuses with `store.ErrMachineLoginApprovalInFlight` while another transaction holds it.
 So a read that went stale costs one lock taken for nothing, or one refusal, and no wrong record.
 
-For each write whose address names its project (`scopeProject`) and that neither list above names, `withinProjectScope` (`internal/dispatch/api/project_scope.go`) reads that project at the request's admission for a credential scoped to projects, and no read under a lock reads it again.
-A second read under the project's owner lock would make each such write that does not take that lock already wait on every writer of its project.
-Reads of what a person sees are made at admission too, on the pool before any lock, and for each write that neither list above names, no read under a lock makes them again.
-The sight gate reads, for a route classed `sightPath` or `sightProjectSettings` whose path names its row, whether that row exists and whether the caller sees it (`holdToSightClass`, `internal/dispatch/api/sight.go`), and answers a row the caller does not see as one that does not exist, unless the route lets its caller through without that read, as a route marked `AdminsReach` lets an administrator through.
-`withinSeenTarget` (`seen_target.go`) reads whether the caller sees the ask whose id a path names, as an ask, a thread or a mark of either, or the issue of a comment's create.
-`withinSeenDocument` (`document_project.go`) reads whether the caller sees the document that the path of a route classed `sightUntilPrivate` names, the document of a mark among them.
-Each of the two answers one the caller does not see as one that does not exist.
-`PATCH /api/v2/me/marks` makes the same reads in its handler, before its transaction, for each document that its items name and each ask whose id an item of an ask or a thread names (`markHiddenMarkTargets`).
-An issue's create reads whether the person's viewer sees the project it creates in (`viewer.Sees`, `issue_create.go`); its read under the project's owner lock checks a credential scoped to projects alone.
-Each of these reads is the request's admission: a request admitted before a change of its project's visibility, or of what its caller sees, is ordered before that change, as an authorization at admission is.
+A request's admission reads what its caller sees: the caller's viewer (`requestViewer`, `internal/dispatch/api/graph_reader.go`) and, for some writes, whether the caller sees what the write names.
+A search of the server's code for each call, on a write's path, of the helpers that read the caller's sight or a project's visibility finds these reads, each made before the write's first lock:
+
+- The sight gate (`holdToSight` and `holdToSightClass`, `internal/dispatch/api/sight.go`).
+  For a write classed `sightFiltered`, `sightUntilPrivate` or `sightOpenOnly`, it reads the caller's viewer.
+  For a write classed `sightPath` or `sightProjectSettings`, it reads the viewer, whether the row that the path names exists, and whether the caller sees it, unless `holdToSightClass` lets the route or the caller through without some of those reads, and it answers a row the caller does not see as one that does not exist.
+  Beside the gate, every route classed `sightProjectSettings` also reads, through `holdOpenViewer` (`server.go`), whether the caller is a full member.
+  For a write whose address names its project (`scopeProject`) from a caller whose credential names one project, the gate reads the viewer and runs none of `holdToSightClass`'s reads.
+
+- `withinProjectScope` (`project_scope.go`) reads, for each write whose address names its project (`scopeProject`) from a caller whose credential names one project (`callerProject`), that project and its visibility.
+  Each write it admits stands on that read as its admission; where a write that the first list or the last list below names reads the caller's viewer, or a project's visibility for the caller, again under a lock, its entry says so.
+
+- The result record and its dry run read the visibility of the project of the check's issue, and the caller's viewer again through `freshResultViewer` (`resolveCheck`, `refuseUncoveredCheck`, `refuseHiddenResultCheck` and `refuseHiddenResultProject`, in `results.go` and `results_settled_check.go`); the first list's entry names the record's reads of both under its locks.
+
+- `withinSeenTarget` (`seen_target.go`) reads whether the caller sees the ask whose id a path names, as an ask, a thread or a mark of either, or the issue of a comment's create.
+
+- `withinSeenDocument` (`document_project.go`) reads whether the caller sees the document that the path of a route classed `sightUntilPrivate` names, the document of a mark among them.
+
+- `resolveIDPrefixes` (`id_prefix.go`) reads, for a route whose path names an object by a prefix of its id, the object among those the caller sees.
+
+- `markHiddenTargets` (`seen_target.go`) reads, in their handlers, whether the caller sees each document and each ask that the items of `PATCH /api/v2/me/marks` name (through `markHiddenMarkTargets`), and each ask whose id a thread of the named-thread form of `POST /api/v1/me/inbox/dismiss` names.
+
+- `callerReadsIssue` (`document_project.go`) reads, for an upload to an issue (`POST` of `/api/v1` and `/api/v2/issues/{key}/artifacts`, through `refuseUploadToAClosedIssue`), whether the caller reads the issue's project.
+
+- `requireSeenIssue` (`subscribers.go`) reads, for a removal of an issue's subscriber by a caller without the person scope, whether the caller sees the issue.
+
+- An issue's create (`createIssueFrom`, `issue_create.go`), an outage join's among them, reads whether the person's viewer sees the project it creates in (`viewer.Sees`), the project's visibility for a credential scoped to projects (`projectVisibility`), and, for a new issue with no priority under a parent, whether a credential that names one project covers the parent's project (`refuseNewChildP0WithoutScope`); the first list names the create's reads under its locks, and the last list below names its spec's pointer check.
+
+- `allowedProjectLogin` (`issue_assignee.go`) reads, for a person that a restricted member names in an ask's `asked_of` or as an issue's assignee (`parseIssueAssignee`), whether that person is one of the people of the project that the member sees.
+
+- `readsProjectOf` (`graph_reader.go`) reads, for an ask's rewrite (`POST /api/v2/asks/{id}/rewrites` and `.../instructed-rewrites`), whether the caller sees the ask's project.
+
+- `gateDelegatedWrite` (`delegation_policy.go`) reads, for a write by a delegated credential, the project of each target that the write's request names, such as the comment, ask or message it replies to (`delegationTargets`), and refuses a target outside the credential's one project.
+
+- The document socket, `GET /ws/doc/{room}`, whose appends write the room's document, reads when it opens the caller's viewer (`holdUntilPrivate` with `documentSocketViewer`) and whether the caller reads the room's document (`seenDocumentSocket`, through `roomReadBy` and `callerReads`, `document_project.go`), and, while it stays open, whether the caller's credential still reads the project of that document (`documentSocketStillReadsRoom`, through `canReadRoom`).
+
+- `pointerEnd` (`pointer_routes.go`, through `farEndUnseen` and `nodeSeenBy` in `sight.go`) tests whether the caller sees the far end of a `prevented_by` pointer, or of a `constrained_by` pointer to a constraint, against the viewer read at admission; every such pointer write but the append or retarget of a `prevented_by` pointer tests it before its first lock.
+
+- The first list names the reads that the create and the PATCH make of a parent's or a `blocked_by` target's project (`foreignDependencyTargets`) and the access writes' read of a caller's member kind (`mayChangeAccess`), and the second names the member-kind change's (`requireAdmin`).
+
+A definition (`POST /api/v2/definitions`, through `defineSubject` and `referenceTargets` in `definitions.go` and `reference_targets.go`), the agent-token mint (`tokenProjects`), going requests (`createGoingRequestFrom`, `going_routes.go`), related searches (`answerRelated`) and the delivery rank read what the caller sees too, and take no advisory lock.
+
+Each of these reads is the request's admission, and the write stands on it as on an authorization at admission: a request admitted before a change of its project's visibility, or of what its caller sees, counts as ordered before that change, even where it commits after it.
+A second read under the project's owner lock would make each such write that does not take that lock already wait on every writer of its project; one that takes it, such as `PUT /api/v1/projects/{key}/default-assignee`, stands on its admission read by that rule too, though the lock puts a change of visibility that commits while it waits before it.
+
+These writes read what the caller sees again under one of their locks, as each entry says:
+
+- Of the first list above, the create, the reads of a parent's or a `blocked_by` target's project, the P0 check of a new issue under a parent, the results retraction, the result record, the status change and the parent approval, as each entry says.
+
+- The Inbox's mark-all (`POST /api/v1/me/inbox/read`, `.../read-by-type`, and `PATCH /api/v2/me/marks` with `read_through`) and the filter forms of its dismissal (`POST /api/v1/me/inbox/dismiss`, `.../dismiss-by-type`, and `PATCH /api/v2/me/marks` with `dismissed_through` or `dismissed: false`).
+  Under the person's marks lock (`lockPersonMarks`), the read of the threads they mark computes the caller's visibility in its own snapshot (`access.ResolveArgumentSQL`), so the rows they act on are those the caller sees under the lock.
+
+- A write of a document's text by a caller with a credential, such as a document's new version, a new document's upload or an issue create's spec, whose text adds a pointer to a block of another document that checks the issue tree (`ChecksIssueTree`).
+  In the write's transaction, under the locks it holds by then, `refs.BlockTargets` resolves the caller's viewer again (`access.Resolve`, through `refuseBlockPointers` in `internal/dispatch/docs/mutation.go`) to judge which of the pointer's targets the caller sees.
+
+- A status change and a PATCH.
+  Under their locks, the status change reads the visibility of the projects of the issues it leaves out or conflicts with (`readIssueWriteRows`, `status_change.go`), and the PATCH that of the projects of its parent-status conflicts (`parentStatusConflictOf`) and of its open children in other projects (`refuseOpenForeignChildren`); for a credential that names one project, each judges those issues by whether it covers their projects (`access.CredentialCovers`).
+
+- A document socket's append (`docs/room_appends.go`).
+  Under the room's lock (`advisorystore.LockDocumentRoom`), `checkSocketProjectAccess` reads again whether the caller's credential reads the project of the room's document (`canReadRoom`), in a statement that computes the caller's visibility in its own snapshot (`access.ResolveArgumentSQL`).
+
+Some writes test rows under their locks against the viewer read at admission, without reading the viewer again: a status change's left-out and conflicting issues, a rank neighbour, the far end of a risk or of a `prevented_by` pointer's append or retarget, and a pre-mortem's checks.
+A PATCH that moves an issue's rank tests its neighbours that way before its locks too (`boardrank.PlanMove`, in its transaction in `planBoardMove`, and, for a PATCH that also closes the issue, on the pool in `probeEqualMove`).
 
 ## Timing a take in a batch
 
