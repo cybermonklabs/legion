@@ -9,7 +9,9 @@ body: |-
   among them, and each fact of theirs that the code cannot show is now on its module's page or in
   `packages/envoy/ARCHITECTURE.md`. The migration header notes that cited deleted text keep only
   their replaces lines; no migration statement changes. The running-dispatch, merge-bot, envoy
-  and infrastructure pages say what the code does.
+  and infrastructure pages say what the code does. The usage of `natstail` says that `NATS_URLS`
+  overrides `envoy.natsUrls`, names the service token or Google identity token it connects with
+  beside the nkey seed, and says which of those variables conflict.
 time: 2026-12-22T12:00:00Z
 custom:
     Issue: INFRA-7393
