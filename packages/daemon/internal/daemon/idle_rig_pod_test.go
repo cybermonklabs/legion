@@ -291,12 +291,14 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		t.Fatalf("make the rig's scratch directory: %v", err)
 	}
-	script += "export TMPDIR=" + shellQuote(scratch) + "\n"
+	script += "export TMPDIR=" + shellQuote(scratch) + "\nunset TEST_TIMEOUT\n"
+	timeout := time.Duration(0)
 	if deadline, bounded := t.Deadline(); bounded {
 		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"
+		timeout = max(time.Until(deadline).Truncate(time.Second), time.Second)
 	}
-	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=0 -test.count=1 \"$@\"\n"
+	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=" + timeout.String() + " -test.count=1 \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write the rig's legion stand-in: %v", err)
 	}

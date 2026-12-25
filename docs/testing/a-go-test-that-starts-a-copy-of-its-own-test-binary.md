@@ -8,3 +8,7 @@ So before every start of such a copy, a test asks one function of its package th
 A test that must set a copy's marker in its own process, because a copy started by code under test inherits it from there, starts every copy of its own before it sets it.
 
 A copy started with `-test.run=^Name$`, whose named test reads its marker, is not of this kind: without `TestMain` it still runs that one test.
+
+Under Bazel, rules_go's test main makes a process that has `TEST_TIMEOUT` ignore SIGTERM: before `TestMain` it sets `-test.timeout` from the variable and registers SIGTERM on a channel that nothing reads.
+A copy that inherits the variable acts on a SIGTERM only once it takes the signal itself (`signal.Notify` or `signal.Reset`), and a SIGTERM that comes before then is lost: the copy runs on until something kills it.
+So a copy that a test, or the code under test, stops with SIGTERM starts without `TEST_TIMEOUT` (`unset TEST_TIMEOUT` in the script that execs it, or `TEST_TIMEOUT=` in its environment) and with a `-test.timeout` of its own, unless it takes SIGTERM itself before anything in its test can stop it.
