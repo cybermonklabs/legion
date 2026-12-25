@@ -184,9 +184,6 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 		return
 	}
 	s.publish(ctx, appendedEvents(append(events, removed)...)...)
-	if err := s.deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
-		slog.Error("dispatch: close the editor room of a deleted document", "artifact", artifact.ID, "error", err)
-	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -341,9 +338,12 @@ func (refusal *artifactDeletedRefusal) Error() string {
 }
 
 func (refusal *artifactDeletedRefusal) body(code string, restoreEnabled bool) artifactDeletedBody {
-	suffix := "; this Dispatch does not restore documents yet"
-	if restoreEnabled {
+	var suffix string
+	switch {
+	case restoreEnabled:
 		suffix = "; dispatch artifact-restore brings it back"
+	case refusal.artifact.Project != "":
+		suffix = "; " + documentDeleteOffReason(refusal.artifact.Project)
 	}
 	return artifactDeletedBody{
 		Code: code, DeletedAt: *refusal.artifact.DeletedAt, DeletedBy: refusal.artifact.DeletedBy.Recorded(),
@@ -484,7 +484,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 func artifactRowIsUntouched(artifact model.Artifact) error {
 	switch {
 	case artifact.Kind != "doc":
-		return artifactNotUntouched(artifact, fmt.Sprintf("it is a %s and not a document", artifact.Kind))
+		return artifactNotUntouched(artifact, fmt.Sprintf("it is not a document (kind %s)", artifact.Kind))
 	case artifact.Role != "":
 		return artifactNotUntouched(artifact, fmt.Sprintf("it plays the %s role", artifact.Role))
 	case isSpecDocument(artifact):
@@ -496,6 +496,9 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 }
 
 func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
+	refuse := func(reason string) error {
+		return artifactNotUntouched(artifact, reason+"; "+documentDeleteOffReason(artifact.Project))
+	}
 	var versionCount int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
@@ -511,13 +514,13 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	}
 	switch {
 	case writtenSince:
-		return artifactNotUntouched(artifact, "it holds writing")
+		return refuse("it holds writing")
 	case madeWithContent:
-		return artifactNotUntouched(artifact, "its first version is not empty")
+		return refuse("its first version is not empty")
 	case versionCount > 1:
-		return artifactNotUntouched(artifact, "it holds more than one version")
+		return refuse("it holds more than one version")
 	case versionCount != 1:
-		return artifactNotUntouched(artifact, "it holds no version at all")
+		return refuse("it holds no version at all")
 	}
 	var unsettled bool
 	if err := tx.QueryRow(ctx, `
@@ -526,7 +529,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
 	}
 	if unsettled {
-		return artifactNotUntouched(artifact, "an edit of it has not settled")
+		return refuse("an edit of it has not settled")
 	}
 	var points struct {
 		comment, ask, approval, review, result, read bool
@@ -549,43 +552,47 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	}
 	switch {
 	case points.comment:
-		return artifactNotUntouched(artifact, "a comment points at it")
+		return refuse("a comment points at it")
 	case points.ask:
-		return artifactNotUntouched(artifact, "an ask points at it")
+		return refuse("an ask points at it")
 	case points.approval:
-		return artifactNotUntouched(artifact, "an approval request points at it")
+		return refuse("an approval request points at it")
 	case points.review:
-		return artifactNotUntouched(artifact, "a review points at it")
+		return refuse("a review points at it")
 	case points.result:
-		return artifactNotUntouched(artifact, "a check result points at it")
+		return refuse("a check result points at it")
 	case points.read:
-		return artifactNotUntouched(artifact, "a person has read it")
+		return refuse("a person has read it")
 	}
 	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
 	if err != nil {
 		return err
 	}
 	if cited {
-		return artifactNotUntouched(artifact, "something in Dispatch links to it")
+		return refuse("something in Dispatch links to it")
 	}
 	return nil
 }
 
 func artifactNotUntouched(artifact model.Artifact, reason string) error {
 	return errorf(apicode.ArtifactNotUntouched,
-		"artifact %s (%s) is not untouched: %s; a document is removed only while it holds nothing",
+		"artifact %s (%s) is not untouched: %s",
 		artifact.Slug, artifact.Name, reason)
 }
 
 func projectDocumentRemovalRefusal(artifact model.Artifact) error {
 	return errorf(apicode.ArtifactProjectDocument,
-		"artifact %s (%s) belongs to project %s; a project's document is not removed",
-		artifact.Slug, artifact.Name, artifact.Project)
+		"artifact %s (%s) is not removed: %s",
+		artifact.Slug, artifact.Name, documentDeleteOffReason(artifact.Project))
 }
 
 func restoreNotAvailable(artifact model.Artifact) error {
 	return errorf(apicode.RestoreNotAvailable,
-		"artifact %s (%s) is not restored: this Dispatch does not restore documents yet", artifact.Slug, artifact.Name)
+		"artifact %s (%s) is not restored: %s", artifact.Slug, artifact.Name, documentDeleteOffReason(artifact.Project))
+}
+
+func documentDeleteOffReason(project string) string {
+	return "document delete and restore are off for project " + project + " (Dispatch flag document_delete)"
 }
 
 type artifactClear struct {

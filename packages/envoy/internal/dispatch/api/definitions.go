@@ -620,12 +620,12 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		return defineSubject{}, errorf(apicode.DefinitionInput, "document is not a document's id")
 	}
 	var (
-		kind, project, markdown string
-		agentOwned              bool
-		version                 *int
-		held                    model.Artifact
-		deletedAt               *time.Time
-		deletedBy               []byte
+		kind, markdown string
+		agentOwned     bool
+		version        *int
+		held           model.Artifact
+		deletedAt      *time.Time
+		deletedBy      []byte
 	)
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select a.kind, a.session_id is not null,
@@ -638,12 +638,12 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 			order by av.number desc limit 1
 		) v on true
 		left join artifact_deletions ad on ad.artifact_id = a.id
-		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown,
+		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &held.Project, &version, &markdown,
 		&held.Slug, &held.Name, &deletedAt, &deletedBy)
-	if err == nil && project != "" {
+	if err == nil && held.Project != "" {
 		var viewer model.Viewer
 		viewer, err = s.requestViewer(ctx)
-		if err == nil && !viewerReads(viewer, project) {
+		if err == nil && !viewerReads(viewer, held.Project) {
 			err = pgx.ErrNoRows
 		}
 	}
@@ -672,7 +672,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		Reader:     person,
 	}
 	return defineSubject{
-		subject: subject, answers: fmt.Sprintf("version:%s:%d", document, *version), project: project,
+		subject: subject, answers: fmt.Sprintf("version:%s:%d", document, *version), project: held.Project,
 		artifactID: &document, version: version,
 	}, nil
 }

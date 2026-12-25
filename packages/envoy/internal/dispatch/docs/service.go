@@ -1815,35 +1815,48 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	}
 }
 
-// clears it. A document that build restored keeps its room unless it is still retired. A room of a
-// document marked deleted has every socket closed first, each with its own code, before the room's
-// eviction ends them (closeDeletedRoomSockets). Every close
+// CloseDeletedRoom rechecks removal or retirement under the owner lock and closes only the captured room.
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
+	return s.closeDeletedRoom(ctx, artifactID, s.srv.GetDoc(artifactID))
+}
+
+func (s *Service) closeDeletedRoom(ctx context.Context, artifactID string, live *crdt.Doc) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !s.roomHeld(artifactID) {
+	if live == nil || s.srv.GetDoc(artifactID) != live {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LimitTransactionToDeadline(ctx, tx); err != nil {
+		return fmt.Errorf("set the room close's transaction bound: %w", err)
+	}
 	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
+		if canceled := ctx.Err(); canceled != nil {
+			return errors.Join(err, canceled)
+		}
 		return err
+	case ctx.Err() != nil:
+		return ctx.Err()
 	case !owner.Removed && !owner.Retired:
 		return nil
 	case owner.Removed:
-		if !owner.Retired && s.keepOpenFlagSockets(s.liveInstance(artifactID)) {
+		instance := s.instanceOf(live)
+		if !owner.Retired && s.keepOpenFlagSockets(instance) {
 			return nil
 		}
-		s.closeDeletedRoomSockets(artifactID)
+		s.closeDeletedRoomSockets(ctx, artifactID, instance)
 	}
-	return s.Evict(ctx, artifactID)
+	return s.evictDeletedRoom(ctx, artifactID, live)
 }
 
 func (s *Service) residentLoadedRooms() []string {
@@ -1876,7 +1889,7 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 
 const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-func (s *Service) recheckRemovedRooms(ctx context.Context) {
+func (s *Service) recheckRemovedRooms(ctx context.Context, closeRoom func(context.Context, string)) {
 	rooms := s.residentLoadedRooms()
 	if len(rooms) == 0 {
 		return
@@ -1901,7 +1914,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 	}
 	for _, room := range rooms {
 		if _, there := stands[room]; !there {
-			s.documentRemoved(ctx, room)
+			closeRoom(ctx, room)
 		}
 	}
 }

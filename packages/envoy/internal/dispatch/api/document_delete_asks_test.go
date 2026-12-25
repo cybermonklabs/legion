@@ -13,11 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -442,56 +446,76 @@ func TestTheReopenLeavesAnAskWithdrawnByDeleteUntilRestore(t *testing.T) {
 
 func TestAnEditTypedBeforeTheDeleteComesBackWithTheRestore(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t), settle: time.Hour})
+	clock := clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{
+		documentDeleteFile: documentDeleteOn(t), documentSocket: true, documentClock: clock,
+	})
+	service := deps.Docs.(*docs.Service)
+	runDocumentRoomSync(t, database, service)
 	issue := createInteractionIssue(t, handler, "EDIT", "An edit before the delete", "The spec.\n").Key
-	document := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# The design\n\nThe first words.\n").Artifact
-	path := "/api/v1/artifacts/" + document.ID
-	const stored = "A line typed before the delete."
-	const fresh = "A line typed after the restore."
-	insert := func(text string, count int64) {
+	const original = "The first words."
+	const stored = "The socket typed tarragon before delete."
+	document := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# The design\n\n"+original+"\n").Artifact.ID
+	ctx := testwait.Context(t)
+	latest := func() (number int, markdown string) {
 		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPost, path+"/edits", map[string]any{
-			"ops":          []map[string]any{{"op": "insert", "after": "end", "markdown": text}},
-			"delete_count": count,
-		}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("edit design.md: status=%d body=%s", response.Code, response.Body.String())
+		if err := database.Pool.QueryRow(ctx, `
+			select number, coalesce(markdown, '') from artifact_versions
+			where artifact_id = $1 order by number desc limit 1
+		`, document).Scan(&number, &markdown); err != nil {
+			t.Fatalf("read design.md's latest numbered version: %v", err)
 		}
-	}
-	insert(stored, 0)
-	if !documentOwesSettlement(t, database, document.ID) || documentAppendCount(t, database, document.ID) == 0 {
-		t.Fatal("design.md has no stored, unsettled edit before delete")
-	}
-	versions := specVersionCount(t, database, document.ID)
-
-	removedDocument(t, handler, document.ID)
-	if err := deps.Docs.SettleIssueDocuments(t.Context(), issue); err != nil {
-		t.Fatalf("settle while design.md is deleted: %v", err)
-	}
-	if !documentOwesSettlement(t, database, document.ID) || specVersionCount(t, database, document.ID) != versions {
-		t.Fatalf("settlement while deleted changed design.md's pending row or %d versions", versions)
+		return number, markdown
 	}
 
-	restoredDocument(t, handler, document.ID)
-	if err := deps.Docs.SettleIssueDocuments(t.Context(), issue); err != nil {
-		t.Fatalf("settle after restore: %v", err)
+	peer := openMarkedDeletePeer(t, handler, document, "0", true)
+	fragment := peer.Doc.GetXmlFragment("prosemirror")
+	if _, err := peer.Send(func(tx *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		fragment.InsertElement(tx, fragment.Len(), paragraph)
+		paragraph.SetAttribute(tx, pmdoc.BlockIDAttr, "socket-edit-before-delete")
+		run := crdt.NewYXmlText()
+		paragraph.InsertText(tx, 0, run)
+		run.Insert(tx, 0, stored, nil)
+	}); err != nil {
+		t.Fatalf("send the edit over design.md's socket: %v", err)
 	}
-	awaitSettled(t, database, document.ID)
-	var latest string
-	if err := database.Pool.QueryRow(t.Context(), `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, document.ID).Scan(&latest); err != nil {
-		t.Fatalf("read design.md's latest version: %v", err)
+	testwait.Until(t, "design.md's stored document updates to contain the socket edit", func() (string, bool) {
+		markdown := storedDocumentText(t, database, document)
+		return markdown, strings.Contains(markdown, original) && strings.Contains(markdown, stored)
+	})
+	before, markdown := latest()
+	if before < 1 || !strings.Contains(markdown, original) || strings.Contains(markdown, stored) {
+		t.Fatalf("before delete, design.md's latest version %d reads %q, want the original text without %q", before, markdown, stored)
 	}
-	if !strings.Contains(latest, stored) {
-		t.Fatalf("the latest version after restore is %q, want it to hold %q", latest, stored)
+
+	removedDocument(t, handler, document)
+	requireDeletedBy(t, database, document, "user", "alice")
+	testwait.Receive(t, "the delete to close design.md's socket", peer.Ended)
+	if code := peer.CloseFrame(); code != 4410 {
+		t.Fatalf("design.md's socket closed with %d (%s), want 4410", code, peer.Ending())
 	}
-	insert(fresh, 1)
-	if err := deps.Docs.SettleIssueDocuments(t.Context(), issue); err != nil {
-		t.Fatalf("settle the new edit: %v", err)
+	awaitSettledOn(t, "design.md's deleted room to leave and the document service to go idle", func() (string, bool) {
+		if slices.Contains(service.ResidentRooms(), document) {
+			return "design.md's room is still resident", false
+		}
+		if err := service.IdleForTest(ctx); err != nil {
+			return err.Error(), false
+		}
+		return "idle", true
+	}, clock)
+	if number, got := latest(); number != before || got != markdown {
+		t.Fatalf("while deleted, design.md's latest version changed from %d to %d: %q", before, number, got)
 	}
-	if got := agentText(t, handler, document.ID); !strings.Contains(got, stored) || !strings.Contains(got, fresh) {
-		t.Fatalf("text after a new edit is %q, want both %q and %q", got, stored, fresh)
+	if !documentOwesSettlement(t, database, document) {
+		t.Fatal("while deleted, design.md no longer owes settlement for the socket edit")
+	}
+
+	restoredDocument(t, handler, document)
+	clock.Advance(docs.DefaultSettle)
+	if number, got := latest(); number <= before || !strings.Contains(got, original) || !strings.Contains(got, stored) {
+		t.Fatalf("restore did not write a new numbered version containing %q and %q: latest version is %d (%q), before restore was %d",
+			original, stored, number, got, before)
 	}
 }
 
