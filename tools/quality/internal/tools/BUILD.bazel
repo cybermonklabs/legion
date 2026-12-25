@@ -52,6 +52,11 @@ _TSC_GROUPS = {
         "TestIntegrationTscIdentityRelocatesRootsAndKeepsRootContainingValues",
         "TestIntegrationTscIdentityRefusesCounterfactualInputDifferences",
     ],
+    "tools_tsc_identity_main_test": [
+        "TestIntegrationTscIdentityPreservesRootContainingValuesAtMain",
+        "TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundariesAtMain",
+        "TestIntegrationTscIdentityRefusesCounterfactualInputDifferencesAtMain",
+    ],
 }
 
 _TSC_CASES = anchored([test for tests in _TSC_GROUPS.values() for test in tests])
@@ -75,6 +80,7 @@ go_test(
         "sqruff_test.go",
         "testmain_test.go",
         "tsc_composite_test.go",
+        "tsc_identity_main_test.go",
         "tsc_identity_test.go",
         "tsc_test.go",
         "unread_test.go",
