@@ -246,7 +246,6 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 	thaw := h.cluster.FreezeRoutes(t)
 	t.Cleanup(thaw)
 	time.AfterFunc(electionHold, thaw)
-	h.awaitReadable(t, settings, h.cluster.Name(stopped), "KV_"+bus.RoleClaimBucket)
 
 	errs := make(chan error, 64)
 	conn := h.connect(t, measureInbox, errs)
