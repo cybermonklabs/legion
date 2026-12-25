@@ -901,17 +901,14 @@ func (b BlockIndexing) Held() BlockIndex {
 // whose row the fence's statement refuses fails the batch there (queueStand). Whether the stand
 // clears the document's mark is the stand's own statement's to decide, and none of the statements
 // after it reads the mark, so a pass whose stand leaves a mark of a higher rule writes what it
-// writes otherwise and no statement of it assumes the mark gone. A pass over part of a version
-// (PlanQuestionCitations) queues neither the fence nor the version recorded as indexed, since the
-// version's other blocks stay owed to the block-index reconciliation.
+// writes otherwise and no statement of it assumes the mark gone.
 //
 // A pair (block, target) that survives keeps its created version, time and source event. A new
 // pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
 // and the source event QueueStamp gives it, except where the document's own refs row for that
 // target exists and, on a late pass, no block of the document held that target before it. Then the
-// pair takes that row's created_at on the document's first indexing (no block rows yet, or none a
-// pass over a whole version recorded), and that row's source_seq on a first indexing or a late
-// pass.
+// pair takes that row's created_at on the document's first indexing (no block rows yet), and that
+// row's source_seq on a first indexing or a late pass.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
