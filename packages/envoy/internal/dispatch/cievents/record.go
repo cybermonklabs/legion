@@ -76,9 +76,10 @@ const (
 	GapBeforeActivation = "before_activation"
 	// GapHeadBeforeActivation: the head as a whole is held after the latest activation (INFRA-7179
 	// spec v26): it holds a fact made before the activation by its GitHub source time, or held one
-	// that a newer fact replaced (ci_lane_head_holds), so deliveries of it may have been lost before
-	// the activation. It touches every name, and only a complete backfill read made after the
-	// activation (ci_lane_covers) clears it.
+	// that a newer fact replaced, so deliveries of it may have been lost before the activation; or
+	// a backfill read cut its status list at its page cap (HoldCutHead), so the record may lack a
+	// context past the cut (ci_lane_head_holds holds the last two). It touches every name, and only
+	// a complete backfill read made after the activation (ci_lane_covers) clears it.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
 )

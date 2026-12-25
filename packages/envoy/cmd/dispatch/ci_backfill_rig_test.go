@@ -393,12 +393,12 @@ func (r *backfillRig) run(args ...string) (int, string) {
 	return code, out.String()
 }
 
-var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*)`)
+var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*?); (full backfill of activation \d+ (?:recorded|not recorded: .*))`)
 
 type backfillLastLine struct {
 	started, lastCall                                                                                      string
 	listed, read, wholeBefore, covered, held, published, calls, notWhole, running, noCI, unreached, capped int
-	window, installations                                                                                  string
+	window, installations, completion                                                                      string
 }
 
 func lastLine(t *testing.T, out string) backfillLastLine {
@@ -414,7 +414,7 @@ func lastLine(t *testing.T, out string) backfillLastLine {
 	return backfillLastLine{
 		started: match[1], lastCall: match[2], listed: n(3), read: n(4), wholeBefore: n(5), covered: n(6), held: n(7), published: n(8),
 		calls: n(9), notWhole: n(10), running: n(11), noCI: n(12), unreached: n(13), capped: n(14), window: strings.TrimSpace(match[15]),
-		installations: match[16],
+		installations: match[16], completion: match[17],
 	}
 }
 

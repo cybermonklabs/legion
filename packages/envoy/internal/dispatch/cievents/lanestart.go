@@ -156,6 +156,43 @@ func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced
 	return err
 }
 
+const holdCut = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
+	select $1, lower($2), $3, clock_timestamp(), $4, $5
+	where not exists (select 1 from ci_lane_covers c where c.generation = $1 and c.repo = lower($2) and c.head_sha = $3)
+	on conflict do nothing`
+
+// HoldCutHead holds the head (repo, sha) as a whole after the CI lane's activation generation
+// (ci_lane_head_holds) where a backfill read cut the head's status list at its page cap, so the
+// record may lack a context GitHub holds past the cut. While generation is the latest activation
+// the head reads GapHeadBeforeActivation, held by its statuses (cause_kind status, so the gap is
+// Gap.FromStatus where nothing else holds the head), until a complete backfill read made after
+// that activation covers it (ci_lane_covers). cause names the read that cut the list. A head such
+// a read already covers, or one already held after that activation, is left as it is. A hold it
+// adds changes what the head reads with no fact of the head, so the same transaction advances the
+// head's evidence generation (ci_head_evidence), leaving no merge window view of it current, and
+// marks owed the check states of the issues that hold it open (check_states_owe_commit).
+func HoldCutHead(ctx context.Context, pool *store.Pool, generation int64, repo, sha, cause string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, holdCut, generation, repo, sha, contracts.GithubStatusKind, cause)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		heads, shas := []string{strings.ToLower(repo)}, []string{sha}
+		if err := advanceEvidence(ctx, tx, heads, shas); err != nil {
+			return err
+		}
+		if err := oweHeads(ctx, tx, heads, shas); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 func (l laneState) cutoff() (time.Time, bool) {
 	if l.activatedAt == nil || l.op == contracts.LaneSuspend || l.covered {
 		return time.Time{}, false

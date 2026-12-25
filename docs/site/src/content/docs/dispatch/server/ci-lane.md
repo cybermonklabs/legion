@@ -183,8 +183,9 @@ When the copies are to carry every delivery again:
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
    Until a full run records its completion, every check CI proves reads unread (`lane_not_backfilled`), as while the lane was suspended.
-   Heads with older facts stay held (`head_before_activation`) until a full run covers them.
-   Run it again until a run records the completion: its last line shows `0 heads still not whole`, `0 open heads still held`, `0 status contexts the list did not reach` and `0 heads whose status list stopped at 10 pages`, with a nonempty scope, and it exits 0 ([CI backfill](/legion/dispatch/server/ci-backfill/)).
+   Run it again until a run records the completion: it exits 0 and its last line ends `full backfill of activation <N> recorded` ([CI backfill](/legion/dispatch/server/ci-backfill/)).
+   A run that reads every head it lists records it, though some heads stay not whole.
+   Each such head stays not whole on its own: a head with older facts stays held (`head_before_activation`) until a full run covers it, and so does a head whose status list a run stopped at 10 pages.
 
 ## An outage nobody planned
 

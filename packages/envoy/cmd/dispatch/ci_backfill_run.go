@@ -67,6 +67,7 @@ type ciBackfillRun struct {
 	out, err     io.Writer
 
 	started       time.Time
+	generation    int64
 	installations map[string]*backfillInstallation
 	listed        int
 	covered       int
@@ -89,7 +90,8 @@ type backfillRead struct {
 
 func (r *ciBackfillRun) run(ctx context.Context) int {
 	ctx = githubrate.WithCaller(ctx, ciBackfillCaller)
-	generation, err := laneAdmits(ctx, r.pool)
+	var err error
+	r.generation, err = laneAdmits(ctx, r.pool)
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
 		return 2
@@ -183,22 +185,33 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		return 1
 	}
 	r.stillHeld = held
-	r.writeLastLine(len(reads), notWhole, running, noCI)
 	for _, inst := range r.installations {
 		if inst.refused || inst.stopped() != nil {
 			r.failed = true
 		}
 	}
+	code, completion := r.recordCompletion(ctx)
+	r.writeLastLine(len(reads), notWhole, running, noCI, completion)
+	return code
+}
+
+func (r *ciBackfillRun) recordCompletion(ctx context.Context) (int, string) {
+	code := 0
 	if r.failed {
-		return 1
+		code = 1
 	}
-	if !r.statusesOnly && r.listed > 0 && notWhole == 0 && held == 0 && r.unreached == 0 && r.capped == 0 {
-		if err := cievents.RecordFullBackfill(ctx, r.pool, generation, r.lane.durable, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel); err != nil {
-			fmt.Fprintf(r.err, "ci-backfill: record full backfill completion: %v\n", err)
-			return 1
-		}
+	switch {
+	case r.statusesOnly:
+		return code, "not recorded: a --statuses-only run records none"
+	case r.failed:
+		return code, "not recorded: a read failed, or an installation was refused or stopped"
+	case r.listed == 0:
+		return code, "not recorded: the run listed no head"
 	}
-	return 0
+	if err := cievents.RecordFullBackfill(ctx, r.pool, r.generation, r.lane.durable, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel); err != nil {
+		return 1, "not recorded: " + err.Error()
+	}
+	return code, "recorded"
 }
 
 func (r *ciBackfillRun) owners() []string {
@@ -355,6 +368,10 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		}
 		if listErr == nil {
 			r.capped++
+			cause := fmt.Sprintf("backfill:status_list:%s:%s:%d", h.repo, h.sha, r.started.UnixNano())
+			if err := cievents.HoldCutHead(ctx, r.pool, r.generation, h.repo, h.sha, cause); err != nil {
+				return fail(fmt.Sprintf("hold the head, its status list stopped at %d pages", backfillStatusPages), err)
+			}
 		}
 	}
 	if listErr != nil {
@@ -526,7 +543,7 @@ func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {
 	}
 }
 
-func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
+func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int, completion string) {
 	last := "none"
 	if at, sent := r.wire.lastCall(); sent {
 		last = at.UTC().Format(time.RFC3339)
@@ -550,7 +567,7 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 			fmt.Fprintf(r.out, ", %d heads not read", inst.unread)
 		}
 	}
-	fmt.Fprintln(r.out)
+	fmt.Fprintf(r.out, "; full backfill of activation %d %s\n", r.generation, completion)
 }
 
 func statusAnswerBody(status github.RepoStatus) (json.RawMessage, error) {

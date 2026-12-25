@@ -99,10 +99,11 @@ func countsOf(line backfillLastLine) stepCounts {
 // a suspension and a second activation B6's third context reads incomplete by the rule, and a third
 // full run reads every open head again, B4 among them, never B5 or B6. Each row a run adds or
 // rewrites holds one of that run's own lane messages (backfill:<kind>:…), and every call counts
-// under ci_backfill. Neither full run records its completion, since each cuts B9's list at 10
-// pages, so every head also holds the lane's gap of an activation with no recorded full backfill
-// (lane_not_backfilled) to the end; a head reads whole here as the backfill judges it, that gap
-// left out.
+// under ci_backfill. The --statuses-only run records no completion, so every head still reads the
+// lane's gap of an activation with no recorded full backfill (lane_not_backfilled); each full run
+// records its activation's, though it cuts B9's list at 10 pages, and B9 alone stays held
+// (head_before_activation) while B4 reads no lane_not_backfilled. A head reads whole here as the
+// backfill judges it, the lane's gap left out.
 //
 // Mutants (each fails): the rule applied after the first activation alone, so the second marks
 // nothing and the third run reads no head, B4 among them; a cover of any activation counted after
@@ -117,8 +118,8 @@ func countsOf(line backfillLastLine) stepCounts {
 // incomplete; a full run of B4, which is whole; B5, merged 31 days before, read; merge-group heads
 // listed, so B6 is read; a full run skipping heads whose only gaps are lane gaps (B3, B7); an answer
 // equal to the held status ending no incomplete read (B3); no activation rule at a merge-group head
-// (B6's second context); a full run that cut a status list recording its completion, so B4 reads
-// no lane_not_backfilled after it.
+// (B6's second context); a full run that cut a status list recording no completion, so B4 still
+// reads lane_not_backfilled after it.
 func TestTheBackfillStep(t *testing.T) {
 	start := time.Now().UTC().Truncate(time.Second)
 	rig := newBackfillRig(t, start)
@@ -364,6 +365,10 @@ func TestTheBackfillStep(t *testing.T) {
 	if got, want := countsOf(only.line), (stepCounts{listed: 11, read: 8, held: 6, published: 7, notWhole: 7}); got != want {
 		t.Errorf("the --statuses-only run's last line counts %+v, want %+v", got, want)
 	}
+	if only.line.completion != "full backfill of activation 1 not recorded: a --statuses-only run records none" || !rig.laneNotBackfilled(b4) {
+		t.Errorf("the --statuses-only run's last line ends %q and B4 reads %s %t, want no completion recorded and that gap",
+			only.line.completion, cievents.GapLaneNotBackfilled, rig.laneNotBackfilled(b4))
+	}
 
 	rig.recordLaneGap()
 	if gap, ok := rig.touched(b7, "ci/b7"); !ok || gap.Reason != cievents.GapStatusBeforeLaneGap {
@@ -398,8 +403,9 @@ func TestTheBackfillStep(t *testing.T) {
 	if rig.whole(b9) {
 		t.Errorf("after the full run B9 reads whole; its status list was cut at 10 pages")
 	}
-	if !rig.laneNotBackfilled(b4) {
-		t.Errorf("after the full run B4 reads no %s, want it: the run cut B9's status list, so it completed no full backfill", cievents.GapLaneNotBackfilled)
+	if full.line.completion != "full backfill of activation 1 recorded" || rig.laneNotBackfilled(b4) {
+		t.Errorf("the full run's last line ends %q and B4 reads %s %t, want the completion recorded though the run cut B9's status list, and no such gap",
+			full.line.completion, cievents.GapLaneNotBackfilled, rig.laneNotBackfilled(b4))
 	}
 	for _, c := range []struct {
 		sha, name string
@@ -433,8 +439,9 @@ func TestTheBackfillStep(t *testing.T) {
 	if got := rig.ownGaps(b6, b6Between); !slices.Equal(got, []string{cievents.GapBeforeActivation}) {
 		t.Errorf("after the second activation B6's third context has the gaps %v, want %s alone", got, cievents.GapBeforeActivation)
 	}
-	if rig.whole(b4) {
-		t.Errorf("after the second activation B4 reads whole")
+	if rig.whole(b4) || !rig.laneNotBackfilled(b4) {
+		t.Errorf("after the second activation B4 reads whole %t and %s %t, want not whole and that gap: no full run of activation 3 has completed",
+			rig.whole(b4), cievents.GapLaneNotBackfilled, rig.laneNotBackfilled(b4))
 	}
 
 	rig.clock.Advance(time.Hour)
@@ -451,8 +458,9 @@ func TestTheBackfillStep(t *testing.T) {
 			t.Errorf("after the third run head %s reads not whole", sha)
 		}
 	}
-	if !rig.laneNotBackfilled(b4) {
-		t.Errorf("after the third run B4 reads no %s, want it: the run cut B9's status list, so it completed no full backfill", cievents.GapLaneNotBackfilled)
+	if third.line.completion != "full backfill of activation 3 recorded" || rig.laneNotBackfilled(b4) {
+		t.Errorf("the third run's last line ends %q and B4 reads %s %t, want the completion recorded though the run cut B9's status list, and no such gap",
+			third.line.completion, cievents.GapLaneNotBackfilled, rig.laneNotBackfilled(b4))
 	}
 	if got, want := countsOf(third.line), (stepCounts{listed: 11, read: 11, covered: 10, held: 1, published: 37, notWhole: 1, capped: 1}); got != want {
 		t.Errorf("the third run's last line counts %+v, want %+v", got, want)

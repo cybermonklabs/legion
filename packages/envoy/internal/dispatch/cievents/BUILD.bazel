@@ -57,6 +57,7 @@ go_test(
         "helpers_test.go",
         "lane_backfill_test.go",
         "lane_backfill_window_gap_test.go",
+        "lane_cut_hold_test.go",
         "lanestart_test.go",
         "lock_test.go",
         "lock_waits_test.go",
