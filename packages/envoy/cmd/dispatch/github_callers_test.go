@@ -239,9 +239,17 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
-	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil)
+	stopIntakes, err := delivery.StartIntakes(intakeCtx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:       database.Pool,
+		Leases:     intakeLeasesOf(t, database.Pool),
+		GitHub:     appCtx.GitHub(),
+		Broker:     broker,
+		Pushes:     appCtx.Architecture(),
+		Attributor: attributor,
+	})
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
