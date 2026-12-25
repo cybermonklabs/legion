@@ -269,14 +269,19 @@ const itemBlockCurrent = `b.position is not null`
 // view answers the store's own relations into the block from the tuples alone, a lens invoked on
 // it and a risk whose check it is, which this reads by the tuple's far end (keyedStoreArm). Each
 // edge comes once: a node's block ids are distinct, document_blocks being keyed by document and
-// block and an item's blocks table holding one row for each item and block id.
-func keyedBlockArm(blockKind, ids, source string) string {
+// block and an item's blocks table holding one row for each item and block id. A read held to the
+// writers of block links (written) leaves out the two arms that answer a document block's link by
+// its address, block_refs' and its tuple arm, and reads those links by their writers instead
+// (readableLinks).
+func keyedBlockArm(blockKind, ids, source string, written bool) string {
 	arms := []string{
 		`select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
 				from refs r where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id`,
-		`select 'block', b.from_node, b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq
-				from block_refs b where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id
-				and (b.to_types is null or block_ref_listed(b.to_types, b.to_id)) and ` + rowNamesNoNode(`b.node_kind`),
+	}
+	if !written {
+		arms = append(arms, `select 'block', b.from_node, b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq
+				from block_refs b where b.to_kind = '`+blockKind+`' and b.to_id = k.node_id
+				and (b.to_types is null or block_ref_listed(b.to_types, b.to_id)) and `+rowNamesNoNode(`b.node_kind`))
 	}
 	for _, item := range itemKinds {
 		arms = append(arms, `select '`+item.BlockKind()+`', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
@@ -289,7 +294,10 @@ func keyedBlockArm(blockKind, ids, source string) string {
 			arms = append(arms, blockRepliesArm(item))
 		}
 	}
-	arms = append(arms, keyedTupleArm(blockKind), keyedStoreArm(blockKind))
+	if !written {
+		arms = append(arms, keyedTupleArm(blockKind))
+	}
+	arms = append(arms, keyedStoreArm(blockKind))
 	return `select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id, null::text
 			from ` + ids + ` k (node_id)
 			cross join lateral (
@@ -591,7 +599,12 @@ const EdgesTag = "/* refs.Edges */"
 // author reservation beside that rule: an inbound read holds a citing block to its own reservation
 // and its document's (blockSourceReadable), so a block the loader withholds never reaches that
 // batch, as the data without it holds no such citer; an outbound read holds a tie to a block to its
-// document's.
+// document's. Such a reader reads a document block's link by the documents that wrote it, not by
+// the address it was written from, which two documents can hold (readableLinks): an inbound read's
+// citing block and a block's own links out each stand while a writer the reader may read wrote
+// them, at the newest tuple such a writer wrote; the store's relations out of a block take the same
+// rule (readableBlockNodeRows), and a block's membership of its document stands while a document
+// whose block that node is may be read (blockNodeHeld).
 //
 // The node's own kind is written into the statement as a literal and only its id is bound, as
 // the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
@@ -643,6 +656,8 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	// The acting credential, bound once and named by every predicate this read renders.
 	seen := "$" + strconv.Itoa(len(args)+1)
 	args = append(args, VisibilityArg(who))
+	written := viewer != nil && (query.Direction == "in" && !(document && query.WholeDocuments) ||
+		query.Direction == "out" && query.Kind == BlockNodeKind)
 	var arms string
 	switch {
 	case query.Direction == "in":
@@ -660,13 +675,28 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		if itemBlocks {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
+		target := `(select ` + id + `::text)`
+		if written {
+			own += ` and not (g.from_kind = '` + BlockNodeKind + `' and g.kind <> '` + graphstore.TuplePartOf + `')`
+		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
-		switch {
-		case document:
+			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = ` + target + ` and ` + own
+		if written {
+			// graph_edges' own arm over refs answers a link a block holds there, which names no
+			// writer and keeps the rule of its address.
 			arms += `
 			union all
-			` + keyedBlockArm("block", documentBlockIDs(id), source+` and `+gatedKind("block", "g.to_id", seen))
+			select r.kind, r.from_kind, r.from_id, r.created_at, r.source_seq, null::text, null::text
+			from refs r where r.to_kind = ` + kind + ` and r.to_id = ` + target + ` and r.from_kind = '` + BlockNodeKind + `'
+			and r.kind <> '` + graphstore.TuplePartOf + `' and ` + gatedEnd("r.from_kind", "r.from_id", false, seen)
+		}
+		keyed, keyedIDs := "", ""
+		switch {
+		case document:
+			keyed, keyedIDs = BlockNodeKind, documentBlockIDs(id)
+			arms += `
+			union all
+			` + keyedBlockArm(keyed, keyedIDs, source+` and `+gatedKind(keyed, "g.to_id", seen), written)
 			if query.WholeDocuments {
 				// An ask's row holds its question's links alone, so the only edge from an ask
 				// that cites the document in an option or in its answer is that part's.
@@ -675,9 +705,28 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			` + asksCitingTheDocument(id, seen)
 			}
 		case itemBlocks:
+			keyed, keyedIDs = item.BlockKind(), itemBlockIDs(item, blocks)
 			arms += `
 			union all
-			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source+` and `+gatedKind(item.BlockKind(), "g.to_id", seen))
+			` + keyedBlockArm(keyed, keyedIDs, source+` and `+gatedKind(keyed, "g.to_id", seen), written)
+		}
+		if written {
+			links := `select link.kind, '` + BlockNodeKind + `', link.from_id, link.at, link.seq, null::text, null::text, true
+			from (` + readableLinks(kind, target, seen, viewer) + `) link where ` + blockLinkKind("link.kind") + `
+			union all
+			select node.kind, '` + BlockNodeKind + `', node.from_id, node.at, node.legacy_source_seq, null::text, null::text, true
+			from (` + readableBlockNodeRows(`t.to_kind = `+kind+` and t.to_id = `+target, `t.kind, t.from_kind, t.from_id`, seen, viewer) + `) node`
+			if keyed != "" {
+				links += `
+			union all
+			select link.kind, '` + BlockNodeKind + `', link.from_id, link.at, link.seq, k.node_id, null::text, true
+			from ` + keyedIDs + ` k (node_id)
+			cross join lateral (` + readableLinks(`'`+keyed+`'`, `k.node_id`, seen, viewer) + `) link
+			where ` + blockLinkKind("link.kind") + ` and ` + gatedKind(keyed, "k.node_id", seen)
+			}
+			arms = `select edge.*, false from (` + arms + `) edge
+			union all
+			` + links
 		}
 	case query.Direction == "out" && document:
 		// The document's own edges name it by its uuid, but the one the store states out of it
@@ -709,12 +758,32 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
+		if written {
+			arms += ` and g.kind = '` + graphstore.TuplePartOf + `'
+			union all
+			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, null::text, null::text
+			from refs r where r.from_kind = ` + kind + ` and r.from_id = ` + id + ` and r.kind <> '` + graphstore.TuplePartOf + `'
+				and ` + gatedEnd("r.to_kind", "r.to_id", true, seen) + `
+			union all
+			select link.kind, link.to_kind, link.to_id, link.at, link.seq, null::text, null::text
+			from (` + readableLinksOut(id, seen, viewer) + `) link
+			where ` + blockLinkKind("link.kind") + ` and ` + gatedEnd("link.to_kind", "link.to_id", true, seen) + `
+			union all
+			select node.kind, node.to_kind, node.to_id, node.at, node.legacy_source_seq, null::text, null::text
+			from (` + readableBlockNodeRows(`t.from_id = `+id+` and t.to_kind <> '`+graphstore.KindValue+`'`, `t.kind, t.to_kind, t.to_id`, seen, viewer) + `) node
+			where ` + gatedEnd("node.to_kind", "node.to_id", true, seen)
+		}
 	default:
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
+	columns := "kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind"
+	writtenIn := written && query.Direction == "in"
+	if writtenIn {
+		columns += ", written"
+	}
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
-		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)
+		as e (` + columns + `) where true`)
 	switch {
 	case query.Direction == "out":
 		args = append(args, pmdoc.LinkKinds())
@@ -729,10 +798,19 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		if viewer == nil {
 			citer += ` and ` + blockSourceReadable("e.other_id", seen, false, nil)
 		}
-		sql.WriteString(" and (e.other_kind <> '" + BlockNodeKind + "' or (" + citer + "))")
+		rule := "(e.other_kind <> '" + BlockNodeKind + "' or (" + citer + "))"
 		if viewer != nil {
-			sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, false, viewer))
+			rule += " and " + sourceReadable("e.other_kind", "e.other_id", seen, false, viewer)
 		}
+		if writtenIn {
+			// A block's link and its store relations, read by their writers, were held to them
+			// (readableLinks, readableBlockNodeRows), and a block's membership of its document is
+			// held to the documents whose block that node is.
+			membership := `e.other_kind = '` + BlockNodeKind + `' and e.kind = '` + graphstore.TuplePartOf + `'`
+			rule = "(e.written or " + membership + " and " + blockNodeHeld("e.other_id", seen, viewer) +
+				" or not (" + membership + ") and " + rule + ")"
+		}
+		sql.WriteString(" and " + rule)
 	}
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)

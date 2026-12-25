@@ -249,7 +249,15 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 					}
 				}
 			}
-			if len(carries(withoutKind[key], []edgeSource{edgeUnheldSource})) == 0 {
+			if argument, err := readerAccess(who); err != nil {
+				t.Fatalf("read the access of %s: %v", edgeReaderName(who), err)
+			} else if argument != nil {
+				// A reader who does not see every row reads a block's links from block_refs by
+				// their writers (readableLinks), so the view's probe is no part of that read.
+				if strings.Join(withoutKind[key], "\n") != strings.Join(now, "\n") {
+					t.Errorf("the edges into %s through the view with its probe's test of the kind taken out differ from the migrated view's", key)
+				}
+			} else if len(carries(withoutKind[key], []edgeSource{edgeUnheldSource})) == 0 {
 				t.Errorf("the edges into %s through the view with its probe's test of the kind taken out carry no link from %s, so the kind control cannot fail the comparison",
 					key, edgeUnheldSource.what)
 			}
