@@ -12,13 +12,15 @@ export interface PagingState {
 }
 
 export type PagingEvent =
-  | { readonly type: "drawn"; readonly drawn: boolean }
+  | {
+      readonly type: "observed";
+      readonly drawn: boolean;
+      readonly query: PagingQuery;
+      readonly cursor: string | undefined;
+    }
   | { readonly type: "show-more" }
   | { readonly type: "retry" }
-  | { readonly type: "settled"; readonly ok: boolean }
-  | { readonly type: "query"; readonly query: PagingQuery }
-  | { readonly type: "cursor"; readonly cursor: string | undefined }
-  | { readonly type: "live"; readonly cursor: string | undefined };
+  | { readonly type: "settled"; readonly cursor: string; readonly ok: boolean };
 
 export interface PagingStep {
   readonly state: PagingState;
@@ -40,8 +42,17 @@ export function pagingStart(cursor: string | undefined): PagingState {
 
 function absorb(state: PagingState, event: PagingEvent): PagingState {
   switch (event.type) {
-    case "drawn":
-      return event.drawn === state.drawn ? state : { ...state, drawn: event.drawn };
+    case "observed": {
+      const moved = event.cursor !== state.cursor;
+      if (!moved && event.drawn === state.drawn && event.query === state.query) return state;
+      return {
+        ...state,
+        cursor: event.cursor,
+        drawn: event.drawn,
+        pressed: moved ? undefined : state.pressed,
+        query: event.query,
+      };
+    }
     case "show-more":
       if (state.refused) return absorb(state, { type: "retry" });
       return state.cursor === undefined || state.pressed === state.cursor
@@ -57,15 +68,8 @@ function absorb(state: PagingState, event: PagingEvent): PagingState {
         refused: false,
       };
     case "settled":
-      if (state.inFlight === undefined) return state;
+      if (state.inFlight === undefined || state.inFlight !== event.cursor) return state;
       return { ...state, inFlight: undefined, pressed: undefined, refused: !event.ok };
-    case "query":
-      return event.query === state.query ? state : { ...state, query: event.query };
-    case "cursor":
-    case "live":
-      return event.cursor === state.cursor
-        ? state
-        : { ...state, cursor: event.cursor, pressed: undefined };
   }
 }
 
@@ -101,4 +105,36 @@ export function pagingShown(state: PagingState): PagingShown {
   if (state.inFlight !== undefined) return "loading";
   if (state.refused) return "failed";
   return state.cursor === undefined ? "end" : "more";
+}
+
+export interface InfinitePages<Page, Param> {
+  readonly pages: readonly Page[];
+  readonly pageParams: readonly Param[];
+}
+
+export function nextCursorOf<Page, Param>(
+  data: InfinitePages<Page, unknown> | undefined,
+  nextParam: (
+    last: Page,
+    pages: Page[],
+    lastParam: Param,
+    params: Param[]
+  ) => Param | null | undefined,
+  cursorOf: (param: NonNullable<Param>) => string
+): string | undefined {
+  const last = data?.pages.at(-1);
+  if (data === undefined || last === undefined || data.pageParams.length === 0) return undefined;
+  const params = data.pageParams as Param[];
+  const param = nextParam(last, [...data.pages], params[params.length - 1] as Param, [...params]);
+  return param === null || param === undefined ? undefined : cursorOf(param);
+}
+
+export async function fetchPageAt(
+  cursor: string,
+  nextCursor: () => string | undefined,
+  fetchNext: () => Promise<{ readonly isFetchNextPageError: boolean }>
+): Promise<boolean | undefined> {
+  if (nextCursor() !== cursor) return undefined;
+  const result = await fetchNext();
+  return !result.isFetchNextPageError;
 }

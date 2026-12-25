@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 
-import { type PagingEvent, type PagingState, pagingStart, pagingStep } from "./row-paging";
+import {
+  type PagingEvent,
+  type PagingQuery,
+  type PagingState,
+  pagingStart,
+  pagingStep,
+} from "./row-paging";
 
 interface Rules<State> {
   readonly name: string;
@@ -8,10 +14,7 @@ interface Rules<State> {
   readonly step: (
     state: State,
     event: PagingEvent
-  ) => {
-    readonly state: State;
-    readonly request: string | undefined;
-  };
+  ) => { readonly state: State; readonly request: string | undefined };
   readonly pressed?: (state: State) => string | undefined;
 }
 
@@ -25,7 +28,6 @@ const reducer: Rules<PagingState> = {
 interface Kept {
   readonly cursor: string | undefined;
   readonly drawn: boolean;
-  readonly query: "idle" | "fetching" | "paused";
   readonly lastAutomatic: string | undefined;
   readonly refusedAfterRender: boolean;
   readonly inFlight: string | undefined;
@@ -38,7 +40,6 @@ const keptAtCc842b86: Rules<Kept> = {
     drawn: false,
     inFlight: undefined,
     lastAutomatic: undefined,
-    query: "idle",
     refusedAfterRender: false,
   }),
   step: (state, event) => {
@@ -46,15 +47,8 @@ const keptAtCc842b86: Rules<Kept> = {
     let request: string | undefined;
     let latch = false;
     switch (event.type) {
-      case "drawn":
-        next = { ...next, drawn: event.drawn };
-        break;
-      case "query":
-        next = { ...next, query: event.query };
-        break;
-      case "cursor":
-      case "live":
-        next = { ...next, cursor: event.cursor };
+      case "observed":
+        next = { ...next, cursor: event.cursor, drawn: event.drawn };
         break;
       case "show-more":
       case "retry":
@@ -86,6 +80,73 @@ const keptAtCc842b86: Rules<Kept> = {
   },
 };
 
+type Shown = "more" | "loading" | "failed" | "end";
+
+class Spec {
+  cursor: string | undefined;
+  drawn = false;
+  query: PagingQuery = "idle";
+  refused = false;
+  attempt = 0;
+  inFlight: string | undefined;
+  pressed: string | undefined;
+  readonly asked = new Set<string>();
+
+  shown(): Shown {
+    if (this.inFlight !== undefined) return "loading";
+    if (this.refused) return "failed";
+    return this.cursor === undefined ? "end" : "more";
+  }
+
+  offers(event: PagingEvent): boolean {
+    switch (event.type) {
+      case "observed":
+        return true;
+      case "show-more":
+        return this.shown() === "more";
+      case "retry":
+        return this.shown() === "failed";
+      case "settled":
+        return this.inFlight !== undefined && event.cursor === this.inFlight;
+    }
+  }
+
+  apply(event: PagingEvent): void {
+    switch (event.type) {
+      case "observed":
+        if (event.cursor !== this.cursor) this.pressed = undefined;
+        this.cursor = event.cursor;
+        this.drawn = event.drawn;
+        this.query = event.query;
+        break;
+      case "show-more":
+        this.pressed = this.cursor;
+        break;
+      case "retry":
+        this.refused = false;
+        this.attempt += 1;
+        this.pressed = this.cursor;
+        break;
+      case "settled":
+        this.inFlight = undefined;
+        this.pressed = undefined;
+        this.refused = !event.ok;
+        break;
+    }
+  }
+
+  wants(): boolean {
+    return (
+      this.cursor !== undefined &&
+      this.drawn &&
+      this.query === "idle" &&
+      !this.refused &&
+      this.inFlight === undefined &&
+      !this.asked.has(`${this.attempt}:${this.cursor}`)
+    );
+  }
+}
+
 type Invariant = "I1" | "I2" | "I3" | "I4" | "I5";
 
 interface Violation {
@@ -94,97 +155,58 @@ interface Violation {
   readonly words: string;
 }
 
-function judge<State>(rules: Rules<State>, events: readonly PagingEvent[]): Violation | undefined {
+type Verdict = Violation | "invalid" | undefined;
+
+function judge<State>(rules: Rules<State>, events: readonly PagingEvent[]): Verdict {
   let state = rules.start(undefined);
-  let cursor: string | undefined;
-  let drawn = false;
-  let query: "idle" | "fetching" | "paused" = "idle";
-  let refused = false;
-  let attempt = 0;
-  let inFlight: string | undefined;
-  let pressed: string | undefined;
-  const asked = new Set<string>();
-  const press = () => {
-    if (refused) {
-      refused = false;
-      attempt += 1;
-      pressed = cursor;
-    } else if (cursor !== undefined) {
-      pressed = cursor;
-    }
-  };
+  const spec = new Spec();
   for (const [at, event] of events.entries()) {
-    switch (event.type) {
-      case "drawn":
-        drawn = event.drawn;
-        break;
-      case "query":
-        query = event.query;
-        break;
-      case "cursor":
-      case "live":
-        if (event.cursor !== cursor) pressed = undefined;
-        cursor = event.cursor;
-        break;
-      case "show-more":
-      case "retry":
-        press();
-        break;
-      case "settled":
-        if (inFlight !== undefined) {
-          inFlight = undefined;
-          pressed = undefined;
-          refused = !event.ok;
-        }
-        break;
-    }
+    if (!spec.offers(event)) return "invalid";
+    spec.apply(event);
     const stepped = rules.step(state, event);
     state = stepped.state;
     const { request } = stepped;
     if (request !== undefined) {
-      if (refused) {
+      if (spec.refused) {
         return {
           at,
           invariant: "I2",
           words: `asked for ${request} after a refusal, with no Retry`,
         };
       }
-      if (query !== "idle" || inFlight !== undefined || (!drawn && pressed !== request)) {
+      if (
+        spec.query !== "idle" ||
+        spec.inFlight !== undefined ||
+        (!spec.drawn && spec.pressed !== request)
+      ) {
         return {
           at,
           invariant: "I3",
-          words: `asked for ${request} with the query ${query}, ${inFlight === undefined ? "nothing" : inFlight} in flight, the end ${drawn ? "drawn" : "not drawn"} and the press on ${pressed ?? "nothing"}`,
+          words: `asked for ${request} with the query ${spec.query}, ${spec.inFlight ?? "nothing"} in flight, the end ${spec.drawn ? "drawn" : "not drawn"} and the press on ${spec.pressed ?? "nothing"}`,
         };
       }
-      if (request !== cursor || asked.has(`${attempt}:${request}`)) {
+      if (request !== spec.cursor || spec.asked.has(`${spec.attempt}:${request}`)) {
         return {
           at,
           invariant: "I1",
-          words: `asked for ${request} again in attempt ${attempt} (cursor ${cursor ?? "none"})`,
+          words: `asked for ${request} again in attempt ${spec.attempt} (cursor ${spec.cursor ?? "none"})`,
         };
       }
-      asked.add(`${attempt}:${request}`);
-      inFlight = request;
-      pressed = undefined;
-    } else if (
-      cursor !== undefined &&
-      drawn &&
-      query === "idle" &&
-      !refused &&
-      inFlight === undefined &&
-      !asked.has(`${attempt}:${cursor}`)
-    ) {
+      spec.asked.add(`${spec.attempt}:${request}`);
+      spec.inFlight = request;
+      spec.pressed = undefined;
+    } else if (spec.wants()) {
       return {
         at,
         invariant: "I5",
-        words: `the end is drawn and idle, and ${cursor} was not asked for`,
+        words: `the end is drawn and idle, and ${spec.cursor} was not asked for`,
       };
     }
-    if (rules.pressed !== undefined && rules.pressed(state) !== pressed) {
+    if (rules.pressed !== undefined && rules.pressed(state) !== spec.pressed) {
       return {
         at,
         invariant: "I4",
-        words: `the press is on ${rules.pressed(state) ?? "nothing"}, and the next request, a settle or a cursor change left it on ${pressed ?? "nothing"}`,
+        words: `the press is on ${rules.pressed(state) ?? "nothing"}, where the next request, a settle or a cursor change left it on ${spec.pressed ?? "nothing"}`,
       };
     }
   }
@@ -203,22 +225,39 @@ function seeded(seed: number): () => number {
 }
 
 const CURSORS = [undefined, "1", "2", "3", "4", "5"] as const;
+const QUERIES: readonly PagingQuery[] = ["idle", "idle", "fetching", "paused"];
 
-function sequence(seed: number, length: number): PagingEvent[] {
+function sequence<State>(rules: Rules<State>, seed: number, length: number): PagingEvent[] {
   const random = seeded(seed);
   const pick = <Item>(items: readonly Item[]): Item =>
     items[Math.floor(random() * items.length)] as Item;
   const events: PagingEvent[] = [];
-  for (let index = 0; index < length; index += 1) {
-    const roll = random();
-    if (roll < 0.15) events.push({ drawn: random() < 0.7, type: "drawn" });
-    else if (roll < 0.25) events.push({ type: "show-more" });
-    else if (roll < 0.35) events.push({ type: "retry" });
-    else if (roll < 0.55) events.push({ ok: random() < 0.5, type: "settled" });
-    else if (roll < 0.7)
-      events.push({ query: pick(["idle", "idle", "fetching", "paused"]), type: "query" });
-    else if (roll < 0.85) events.push({ cursor: pick(CURSORS), type: "cursor" });
-    else events.push({ cursor: pick(CURSORS), type: "live" });
+  let state = rules.start(undefined);
+  const spec = new Spec();
+  while (events.length < length) {
+    const offered: PagingEvent[] = [
+      {
+        cursor: random() < 0.6 ? spec.cursor : pick(CURSORS),
+        drawn: random() < 0.6,
+        query: pick(QUERIES),
+        type: "observed",
+      },
+    ];
+    if (spec.shown() === "more") offered.push({ type: "show-more" });
+    if (spec.shown() === "failed") offered.push({ type: "retry" });
+    if (spec.inFlight !== undefined) {
+      offered.push({ cursor: spec.inFlight, ok: random() < 0.5, type: "settled" });
+    }
+    const event = pick(offered);
+    events.push(event);
+    spec.apply(event);
+    const stepped = rules.step(state, event);
+    state = stepped.state;
+    if (stepped.request !== undefined) {
+      spec.asked.add(`${spec.attempt}:${stepped.request}`);
+      spec.inFlight = stepped.request;
+      spec.pressed = undefined;
+    }
   }
   return events;
 }
@@ -233,7 +272,8 @@ function shortest<State>(
     changed = false;
     for (let index = kept.length - 1; index >= 0; index -= 1) {
       const without = [...kept.slice(0, index), ...kept.slice(index + 1)];
-      if (judge(rules, without)?.invariant === invariant) {
+      const verdict = judge(rules, without);
+      if (typeof verdict === "object" && verdict.invariant === invariant) {
         kept = without;
         changed = true;
       }
@@ -261,12 +301,13 @@ function firstCounterexample<State>(
   | { readonly events: PagingEvent[]; readonly violation: Violation; readonly seed: number }
   | undefined {
   for (let seed = 1; seed <= runs; seed += 1) {
-    const events = sequence(seed, length);
-    const violation = judge(rules, events);
-    if (violation === undefined || (only !== undefined && violation.invariant !== only)) continue;
-    const short = shortest(rules, events, violation.invariant);
+    const events = sequence(rules, seed, length);
+    const verdict = judge(rules, events);
+    if (typeof verdict !== "object") continue;
+    if (only !== undefined && verdict.invariant !== only) continue;
+    const short = shortest(rules, events, verdict.invariant);
     const again = judge(rules, short);
-    if (again !== undefined) return { events: short, seed, violation: again };
+    if (typeof again === "object") return { events: short, seed, violation: again };
   }
   return undefined;
 }
@@ -280,7 +321,27 @@ test("useRowWindow's paging reducer keeps I1 to I5 after every step of 3,000 see
   }
 });
 
-test("the model finds cc842b86's paging asking again after a failed Retry (I2), and prints the shortest case", () => {
+test("the model offers only the controls the list draws: no press while loading or at the end, and settles only the request in flight", () => {
+  let events = 0;
+  for (let seed = 1; seed <= 300; seed += 1) {
+    const generated = sequence(reducer, seed, 120);
+    events += generated.length;
+    expect(
+      judge(reducer, generated),
+      `seed ${seed} offered an event the list cannot draw`
+    ).not.toBe("invalid");
+  }
+  expect(events).toBe(36_000);
+  expect(judge(reducer, [{ type: "retry" }])).toBe("invalid");
+  expect(
+    judge(reducer, [
+      { cursor: "1", drawn: false, query: "idle", type: "observed" },
+      { type: "retry" },
+    ])
+  ).toBe("invalid");
+});
+
+test("the model finds cc842b86's paging asking again after a refused page (I2), and prints the shortest case", () => {
   const found = firstCounterexample(keptAtCc842b86, 3_000, 120, "I2");
   expect(
     found,
@@ -296,14 +357,12 @@ test("the model finds cc842b86's paging asking again after a failed Retry (I2), 
 
 test("the review's case: after a failed Retry the reducer asks for nothing until the next Retry", () => {
   const events: PagingEvent[] = [
-    { cursor: "1", type: "cursor" },
-    { drawn: true, type: "drawn" },
-    { ok: false, type: "settled" },
-    { cursor: "3", type: "live" },
+    { cursor: "1", drawn: true, query: "idle", type: "observed" },
+    { cursor: "1", ok: false, type: "settled" },
+    { cursor: "3", drawn: true, query: "idle", type: "observed" },
     { type: "retry" },
-    { ok: false, type: "settled" },
-    { drawn: true, type: "drawn" },
-    { query: "idle", type: "query" },
+    { cursor: "3", ok: false, type: "settled" },
+    { cursor: "3", drawn: true, query: "idle", type: "observed" },
   ];
   let state = pagingStart(undefined);
   const requests: string[] = [];
@@ -314,5 +373,6 @@ test("the review's case: after a failed Retry the reducer asks for nothing until
   }
   expect(requests).toEqual(["1", "3"]);
   expect(judge(reducer, events)).toBeUndefined();
-  expect(judge(keptAtCc842b86, events)?.invariant).toBe("I2");
+  const legacy = judge(keptAtCc842b86, events);
+  expect(typeof legacy === "object" ? legacy.invariant : legacy).toBe("I2");
 });

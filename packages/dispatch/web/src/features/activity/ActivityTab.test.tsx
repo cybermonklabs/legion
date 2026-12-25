@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -435,6 +435,44 @@ test("a Retry that fails is not sent again without a second press, after a refre
   } finally {
     view.unmount();
     layout.restore();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("Load older fetches no page but the one the window asked for, while the drawn list lags the cache", async () => {
+  const user = userEvent.setup();
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.before === undefined ? firstPage : [message(0)]
+  );
+  const olderReads = () =>
+    getIssueEvents.mock.calls
+      .map(([, options]) => options?.before)
+      .filter((before) => before !== undefined);
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
+  const held: (() => void)[] = [];
+
+  try {
+    await screen.findByRole("button", { name: "Load older" });
+    notifyManager.setScheduler((callback) => {
+      held.push(callback);
+    });
+    act(() => {
+      queryClient.setQueryData(["events", "CORE-1"], {
+        pageParams: [null],
+        pages: [Array.from({ length: 200 }, (_, index) => message(202 - index))],
+      });
+    });
+    await user.click(screen.getByRole("button", { name: "Load older" }));
+    await afterFrameAndTasks();
+    expect(olderReads(), "a page the window did not ask for was fetched").toEqual([]);
+  } finally {
+    notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+    act(() => {
+      for (const callback of held.splice(0)) callback();
+    });
+    view.unmount();
     getIssueEvents.mockRestore();
   }
 });
