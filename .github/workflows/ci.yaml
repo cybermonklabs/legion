@@ -429,7 +429,7 @@ jobs:
           [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
           TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
           export TESTLOGS
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import hashlib
           import http.client
           import json
