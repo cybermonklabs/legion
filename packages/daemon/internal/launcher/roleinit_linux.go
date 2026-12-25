@@ -139,7 +139,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	homes := filepath.Join(cfg.RolesDir, RoleHomesDir, cfg.Role)
 	stage := filepath.Join(homes, "stage")
 	works := filepath.Join(homes, "work")
-	if err := privateMounts(); err != nil {
+	if err := isolateRoleMounts(cfg); err != nil {
 		return fmt.Errorf("hold this role's mounts to itself: %w", err)
 	}
 	if err := rolefile.RemoveTree(stage); err != nil {
@@ -815,6 +815,14 @@ func mountPointBeneath(root, target string, dir bool, replaced func(link string)
 
 func privateMounts() error {
 	return unix.Mount("none", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")
+}
+
+func isolateRoleMounts(cfg RoleInitConfig) error {
+	if cfg.MicroVM && cfg.AdminDir != "" {
+		// The vws sidecar can mount another tree after this role has started.
+		return unix.Mount("none", "/", "", unix.MS_REC|unix.MS_SLAVE, "")
+	}
+	return privateMounts()
 }
 
 func hideAdminSocket(dir string) error {

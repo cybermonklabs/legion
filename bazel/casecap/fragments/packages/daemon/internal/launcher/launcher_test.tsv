@@ -244,6 +244,7 @@
 ["TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath"]	300
 ["TestAnOwnConfigHomeWithoutItsMarkerIsMadeAgain"]	300
 ["TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval"]	300
+["TestAuxiliaryWorktreeBrokerBoundsRequests"]	15
 ["TestCheckTestPostgresRunsEveryStepAndStopsTheServer"]	300
 ["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300
 ["TestControllerClassifierMarksNoAgent"]	300

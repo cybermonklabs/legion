@@ -148,7 +148,23 @@ Git checks the content of dirty paths and retrieves blobs when a command needs t
 If a command disables optional Git locks or uses a version 4 index, Git checks the worktree with its ordinary stat and content checks.
 When the image provides a virtual Git executable, the wrapper uses it in the mounted worktree.
 Checkout pods use system Git.
-An unrestricted `git grep` reads the files it searches, and `git worktree add` with checkout downloads and writes the requested tree.
+An unrestricted `git grep` reads the files it searches.
+
+## Additional Git worktrees
+
+`git worktree add` mounts another tree of the same repository and makes the requested path a symlink to the mount.
+Git and Jujutsu share the issue's repository stores in the new tree.
+Git's `--no-checkout` mode registers a stock worktree without a mount.
+If the launcher cannot serve another mount, Git says why and makes an ordinary checkout.
+
+`git worktree list` shows the mounted directories.
+`git worktree remove` checks that the tree is clean before unmounting it and removing its symlink.
+Removing the symlink with `rm -rf` preserves the mount and any work in it.
+`git worktree prune` reports a worktree whose symlink is missing, and its canonical mount is still reachable.
+
+The launcher restores the auxiliary mounts when it restarts on the same volumes.
+The workspace reads that guard pod release also read the auxiliary worktrees.
+A replacement pod gets new virtual-workspace storage.
 
 ## The warm pool
 

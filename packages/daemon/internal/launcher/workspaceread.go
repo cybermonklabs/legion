@@ -113,13 +113,31 @@ type workspaceReadAnswer struct {
 }
 
 func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
-	attr, err := roleNamespaceAttr(microVM)
-	if err != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
-	}
 	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
+	}
+	data, err := runWorkspaceReadProcess(ctx, guard, microVM, argv, extra, budget)
+	if err != nil {
+		return "", false, nil, err
+	}
+	var answer workspaceReadAnswer
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return "", false, nil, fmt.Errorf("launcher: the workspace read's answer cannot be read: %w", err)
+	}
+	if answer.Error != "" {
+		return "", false, nil, errors.New(answer.Error)
+	}
+	if answer.AllHeads != allHeads {
+		return "", false, nil, fmt.Errorf("launcher: the workspace read answered the read of scope allHeads=%t, not the allHeads=%t this read asked for", answer.AllHeads, allHeads)
+	}
+	return answer.Head, answer.Changed, answer.Work, nil
+}
+
+func runWorkspaceReadProcess(ctx context.Context, guard *pidGuard, microVM bool, argv, extra []string, budget time.Duration) ([]byte, error) {
+	attr, err := roleNamespaceAttr(microVM)
+	if err != nil {
+		return nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
 	}
 	bounded, cancel := context.WithTimeout(ctx, budget+workspaceReadSetup)
 	defer cancel()
@@ -130,7 +148,7 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	stdout, stderr := newAnswerBuffer(workspaceReadAnswerBytes), newAnswerBuffer(workspaceReadAnswerBytes)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if _, err := guard.start(cmd); err != nil {
-		return "", false, nil, fmt.Errorf("launcher: start the workspace read in a namespace of its own: %w", err)
+		return nil, fmt.Errorf("launcher: start the workspace read in a namespace of its own: %w", err)
 	}
 	var user *os.File
 	if microVM {
@@ -141,7 +159,7 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 			}
 			_ = cmd.Wait()
 			guard.done(cmd.Process.Pid)
-			return "", false, nil, refusal
+			return nil, refusal
 		}
 		defer func() { _ = user.Close() }()
 	}
@@ -149,27 +167,17 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	guard.done(cmd.Process.Pid)
 	if user != nil {
 		if err := sweepUserNamespace(user); err != nil {
-			return "", false, nil, fmt.Errorf("launcher: end the processes the workspace read left: %w", err)
+			return nil, fmt.Errorf("launcher: end the processes the workspace read left: %w", err)
 		}
 	}
 	said := strings.TrimSpace(redact.Read(stderr.buf.String(), true))
 	if waited != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process ended: %w: %s", waited, said)
+		return nil, fmt.Errorf("launcher: the workspace read's own process ended: %w: %s", waited, said)
 	}
 	if stdout.over() {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read answered %d bytes, more than the %d an answer holds", stdout.written, workspaceReadAnswerBytes)
+		return nil, fmt.Errorf("launcher: the workspace read answered %d bytes, more than the %d an answer holds", stdout.written, workspaceReadAnswerBytes)
 	}
-	var answer workspaceReadAnswer
-	if err := json.Unmarshal(stdout.buf.Bytes(), &answer); err != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's answer cannot be read: %w: %s", err, said)
-	}
-	if answer.Error != "" {
-		return "", false, nil, errors.New(answer.Error)
-	}
-	if answer.AllHeads != allHeads {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read answered the read of scope allHeads=%t, not the allHeads=%t this read asked for", answer.AllHeads, allHeads)
-	}
-	return answer.Head, answer.Changed, answer.Work, nil
+	return stdout.buf.Bytes(), nil
 }
 
 type answerBuffer struct {

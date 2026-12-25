@@ -37,6 +37,8 @@ go_library(
         "virtual.go",
         "virtual_fetch.go",
         "virtual_git.go",
+        "virtual_worktree_attach.go",
+        "virtual_worktree_rpc.go",
         "work.go",
     ],
     embedsrcs = ["stale-git-lock-note.txt"],
