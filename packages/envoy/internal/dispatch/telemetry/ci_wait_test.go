@@ -65,16 +65,18 @@ func TestIssueCIWaitIntervals(t *testing.T) {
 	t.Run("TestIssueCIWaitTracksQueuedStatus", func(t *testing.T) {
 		issueCIWaitTracksQueuedStatus(t, store)
 	})
-	for _, test := range []storeCase{
-		{"TestIssueCIWaitUnsplitOverlap", issueCIWaitUnsplitOverlap},
-		{"TestIssueCIWaitClassifiesOpenParentAttempt", issueCIWaitClassifiesOpenParentAttempt},
-		{"TestIssueCIWaitClassifiesNonRunningAndInvalid", issueCIWaitClassifiesNonRunningAndInvalid},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			test.run(t, store)
-		})
-	}
+	t.Run("independent_scenarios", func(t *testing.T) {
+		for _, test := range []storeCase{
+			{"TestIssueCIWaitUnsplitOverlap", issueCIWaitUnsplitOverlap},
+			{"TestIssueCIWaitClassifiesOpenParentAttempt", issueCIWaitClassifiesOpenParentAttempt},
+			{"TestIssueCIWaitClassifiesNonRunningAndInvalid", issueCIWaitClassifiesNonRunningAndInvalid},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				t.Parallel()
+				test.run(t, store)
+			})
+		}
+	})
 }
 
 func TestIssueCIWaitReceipts(t *testing.T) {
