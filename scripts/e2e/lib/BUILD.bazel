@@ -282,6 +282,7 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
+        "plugin_pack.bzl",
         "step-models-check.ts",
     ],
     visibility = [

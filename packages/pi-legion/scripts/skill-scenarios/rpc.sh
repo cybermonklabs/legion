@@ -60,16 +60,23 @@ rpc_ms='def ms: capture("^(?<s>[^.Z]+)(\\.(?<f>[0-9]+))?Z$") | ((.s + "Z") | fro
 
 rpc_turn() {
   jq -rs --argjson since "$1" '
-    [.[] | select((.got | type) == "object" and (.got.type == "agent_start" or .got.type == "agent_end"))] as $turns
+    [.[] | select((.got | type) == "object")] as $frames
+    | [$frames[] | select(.got.type == "agent_start" or .got.type == "agent_end")] as $turns
     | ($turns | last) as $last | ([$turns[] | select(.got.type == "agent_start")] | last) as $start
-    | if $last == null then "none 0 0"
-      elif $last.got.type == "agent_start" then "running 0 \($start.ms)"
+    | ([range($frames | length) | select($frames[.].got.type == "message_end"
+        and (try $frames[.].got.message.customType catch null) == "envoy-message"
+        and ((try $frames[.].got.message.content catch null) | type == "string"
+          and test("^[0-9]+ Envoy messages? above arrived with no turn to read (it|them): read (it|them) and act on (it|them)\\.$")))]
+      | last) as $wake
+    | ($wake != null and any($frames[$wake + 1:][]; .got.type == "agent_end")) as $wake_ended
+    | if $last == null then "none 0 0 \($wake_ended)"
+      elif $last.got.type == "agent_start" then "running 0 \($start.ms) \($wake_ended)"
       elif $last.ms >= $since and $start.ms >= $since then
-        "ended \($last.ms) \($start.ms)" +
+        "ended \($last.ms) \($start.ms) \($wake_ended)" +
         (if $last.got.awaitingAsyncWork == true then " awaitingAsyncWork"
          elif $last.got.willContinue == true then " willContinue"
          else "" end)
-      else "before \($last.ms) \($start.ms // 0)" end' "$R/rpc-events.jsonl"
+      else "before \($last.ms) \($start.ms // 0) \($wake_ended)" end' "$R/rpc-events.jsonl"
 }
 
 rpc_activity() {
@@ -83,11 +90,12 @@ rpc_activity() {
 }
 
 rpc_settled() {
-  local state ended started continuation activity
-  read -r state ended started continuation < <(rpc_turn "$1")
+  local snapshot state ended started wake_ended continuation activity
+  snapshot=$(rpc_turn "$1") || fail "could not read turn and wake evidence from $R/rpc-events.jsonl"
+  read -r state ended started wake_ended continuation <<<"$snapshot"
   [ "$state" = ended ] || return 1
   [ -z "${2:-}" ] || [ "$ended" -lt "$2" ] || return 1
-  [ -z "$rpc_controller_start" ] || { rpc_woke && rpc_wake_turn_ended; } || return 1
+  [ -z "$rpc_controller_start" ] || { rpc_woke && [ "$wake_ended" = true ]; } || return 1
   [ "$(rpc_state)" = false ] || return 1
   if [ "$rpc_reports_activity" = 0 ]; then
     [ -z "$continuation" ]
@@ -104,16 +112,6 @@ rpc_card_held() {
 
 rpc_woke() {
   [ -f "$rpc_card_wakes" ] && jq -e -s 'any(.[]; .woke == 1)' "$rpc_card_wakes" >/dev/null 2>&1
-}
-
-rpc_wake_turn_ended() {
-  jq -e -s '[.[] | select((.got | type) == "object")] as $frames
-    | ([range($frames | length) | select($frames[.].got.type == "message_end"
-        and (try $frames[.].got.message.customType catch null) == "envoy-message"
-        and ((try $frames[.].got.message.content catch null) | type == "string"
-          and test("^[0-9]+ Envoy messages? above arrived with no turn to read (it|them): read (it|them) and act on (it|them)\\.$")))]
-      | last) as $wake
-    | $wake != null and any($frames[$wake + 1:][]; .got.type == "agent_end")' "$R/rpc-events.jsonl" >/dev/null
 }
 
 rpc_await() {
@@ -247,8 +245,9 @@ rpc_reminders() {
 }
 
 rpc_bound() {
-  local state ended started continuation activity running at kinds reason
-  read -r state ended started continuation < <(rpc_turn "$2")
+  local snapshot state ended started wake_ended continuation activity running at kinds reason
+  snapshot=$(rpc_turn "$2") || fail "could not read turn and wake evidence from $R/rpc-events.jsonl"
+  read -r state ended started wake_ended continuation <<<"$snapshot"
   activity=none
   if [ "$rpc_reports_activity" != 0 ] && [ "$state" != none ]; then
     activity=$(rpc_activity "$started")
@@ -260,7 +259,7 @@ rpc_bound() {
     reason="a turn running"
   elif [ -n "$rpc_controller_start" ] && ! rpc_woke; then
     reason="the card wake wrote no {\"woke\":1} line to $rpc_card_wakes"
-  elif [ -n "$rpc_controller_start" ] && ! rpc_wake_turn_ended; then
+  elif [ -n "$rpc_controller_start" ] && [ "$wake_ended" != true ]; then
     reason="no turn that opened on the card wake's message ended"
   elif [ "$running" = true ]; then
     reason="background work running: ${kinds:-of no kind it names}"
@@ -296,7 +295,8 @@ rpc_end() {
   [ -z "$rpc_answered" ] || { exec {rpc_answered}>&- && rpc_answered=''; }
   [ -z "$rpc_ended" ] || { exec {rpc_ended}<&- && rpc_ended=''; }
   rm -f "$R/rpc.wake" "$R/rpc.answer" "$R/rpc.ended"
-  jq -cs 'sort_by(.ms)[]' "$R/rpc-sent.jsonl" "$R/rpc-events.jsonl" >"$R/rpc.jsonl"
+  jq -cs 'sort_by(.ms)[]' "$R/rpc-sent.jsonl" "$R/rpc-events.jsonl" >"$R/rpc.jsonl" ||
+    fail "could not merge $R/rpc-sent.jsonl and $R/rpc-events.jsonl into $R/rpc.jsonl"
   return "$stopped"
 }
 

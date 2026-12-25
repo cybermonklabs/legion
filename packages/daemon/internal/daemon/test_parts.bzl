@@ -2,7 +2,7 @@
 
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_tagged_inner", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
+load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",

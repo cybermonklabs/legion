@@ -168,6 +168,7 @@ const DECLARED: Readonly<Record<string, string>> = {
 const LABEL_TEST = "label-texts.sh, the label's test by its package and file";
 
 const SCORED_RUN_DECLARED: Readonly<Record<string, string>> = {
+  "packages/pi-envoy/package.json": "install-plugin-profile.sh, the requested package's manifest",
   "packages/pi-shared/src": BUN_LISTS,
   skills:
     "find in rig.sh profile, which lists the whole tree below it for the skills digest, so skills stands for each directory under it",
@@ -253,6 +254,7 @@ for (const label of checkedCases()) {
     ["named", "packages/envoy/scripts/lib/pg-url.sh"],
     ["declared", PLANTED_DECLARED[label]],
     ["declared", "packages/pi-legion/src"],
+    ...(label === "T37" ? [] : ([["declared", "packages/pi-envoy/package.json"]] as const)),
   ];
 
   test.each(planted)(

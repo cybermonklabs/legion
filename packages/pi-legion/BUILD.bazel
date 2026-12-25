@@ -3,7 +3,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "b
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
-load("//packages/daemon/internal/daemon:plugin_pack.bzl", "plugin_pack")
+load("//scripts/e2e/lib:plugin_pack.bzl", "plugin_pack")
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
 
@@ -164,6 +164,7 @@ _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
     "//packages/contracts:reads_controller_p0_scored_run",
     "//packages/daemon/internal/api:rig_test_files",
     "//packages/daemon/internal/daemon:rig_test_files",
+    "//packages/pi-envoy:package.json",
     "//packages/pi-shared:reads_controller_p0_scored_run",
     "//skills:tree",
 ]
@@ -358,7 +359,10 @@ bun_test(
         size = "small",
         srcs = _CONTROLLER_P0_TESTS,
         before = _IDS_BEFORE + "\n",
-        bun_args = ["--test-name-pattern=^controller-p0.%s:" % case.upper()] + _CONTROLLER_P0_TESTS,
+        bun_args = [
+            "--timeout=60000",
+            "--test-name-pattern=^controller-p0.%s:" % case.upper(),
+        ] + _CONTROLLER_P0_TESTS,
         data = data + _RIG_BINARIES.values(),
         deadline = 60,
         env = _RIG_ENV,

@@ -443,8 +443,7 @@ test.skipIf(skip)(
     } finally {
       dropRunDatabases(work);
     }
-  },
-  1_800_000
+  }
 );
 
 const T38_STARTUP_TURN_CAP_MS = 3000;
@@ -454,20 +453,30 @@ test.skipIf(skip)(
   () => {
     const work = path.join(workRoot, "start-cap");
     try {
-      const { paneEnv, ready, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work, {
+      const { paneEnv, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work, {
         SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: String(T38_STARTUP_TURN_CAP_MS),
       });
       expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T38_STARTUP_TURN_CAP_MS}\n`);
       expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
-      const holds = cardWakes.flatMap((step) =>
-        typeof step.heldFor === "number" && typeof step.at === "number"
-          ? [step.at + step.heldFor]
-          : []
+      const releases = cardWakes.filter((step) => "startupReleased" in step);
+      expect(releases).toHaveLength(1);
+      const release = releases[0]?.startupReleased;
+      if (
+        typeof release !== "object" ||
+        release === null ||
+        !("sentAt" in release) ||
+        typeof release.sentAt !== "number" ||
+        !("capMs" in release) ||
+        typeof release.capMs !== "number" ||
+        !("at" in release) ||
+        typeof release.at !== "number"
+      )
+        throw new Error("the run lacks a startup release decision with sentAt, capMs and at");
+      expect(release.capMs).toBe(T38_STARTUP_TURN_CAP_MS);
+      expect(release.at).toBeGreaterThanOrEqual(release.sentAt + release.capMs);
+      expect(cardWakes.findIndex((step) => "startupReleased" in step)).toBeLessThan(
+        cardWakes.findIndex((step) => step.woke === 1)
       );
-      expect(holds.length).toBeGreaterThan(0);
-      expect(
-        holds.filter((until) => until > Date.parse(ready.at) + T38_STARTUP_TURN_CAP_MS)
-      ).toEqual([]);
       expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
       if (assistants.length !== 1)
         throw new Error(`expected one controller reply, got ${assistants.length}`);
@@ -476,8 +485,7 @@ test.skipIf(skip)(
     } finally {
       dropRunDatabases(work);
     }
-  },
-  1_800_000
+  }
 );
 
 const captureInline = "Inline notes from the capture.\n";

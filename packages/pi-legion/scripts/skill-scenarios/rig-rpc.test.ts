@@ -133,12 +133,16 @@ while IFS= read -r line; do
     ;;
   esac
 done
+if jq -e .malformedOnExit "$plan" >/dev/null; then
+  echo '{'
+fi
 `;
 
 interface FakeOmpPlan {
   reports?: { running: boolean; next?: string }[];
   turnSeconds?: number;
   turnBeforePromptReply?: boolean;
+  malformedOnExit?: boolean;
   reminders?: number;
   notice?: { acts?: number; ends: number; held?: boolean };
   controller?: { card: boolean };
@@ -146,7 +150,8 @@ interface FakeOmpPlan {
 
 let fakeOmpRelease: FakeRelease | undefined;
 
-const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
+const realJq = hostTool("jq");
+const paneTools = hostToolsBin("rig-pane-tools", { jq: realJq });
 
 function rpcRun(
   name: string,
@@ -287,6 +292,24 @@ describe("launch_rpc", () => {
     const evidence = readFileSync(path.join(run.evidence, "daemon.log"), "utf8");
     expect(evidence).toContain("/legion/v1/claims/ready");
     expect(evidence).toContain("/legion/v1/claims/activity");
+  });
+
+  test("malformed RPC evidence fails launch_rpc without appending a clean exit marker", () => {
+    const run = rpcRun(
+      "rpc-malformed-exit",
+      { reports: [{ running: false }], malformedOnExit: true },
+      ["Do the work.\n"],
+      {}
+    );
+    expect({
+      code: run.code,
+      refusal: run.stderr.trimEnd().split("\n").at(-1),
+      out: run.out,
+    }).toEqual({
+      code: 1,
+      refusal: `skill-scenarios: could not merge ${run.R}/rpc-sent.jsonl and ${run.R}/rpc-events.jsonl into ${run.R}/rpc.jsonl`,
+      out: "",
+    });
   });
 
   const sentOf = (R: string) =>
@@ -638,4 +661,92 @@ describe("launch_rpc", () => {
     expect(run.stderr).toContain(`the owner's catch-up publisher exited 3; see ${notice}`);
     expect(Date.now() - started).toBeLessThan(20_000);
   });
+});
+
+describe("rpc_settled", () => {
+  for (const [name, end, deadline] of [
+    ["awaiting async work", { awaitingAsyncWork: true }, 50],
+    ["continuing", { willContinue: true }, 50],
+    ["at the deadline", {}, 40],
+  ] as const) {
+    test(`settlement never combines an older turn with a newly appended wake turn: ${name}`, () => {
+      const R = freshDir("rpc-snapshot");
+      const bin = freshDir("rpc-snapshot-bin");
+      const events = path.join(R, "rpc-events.jsonl");
+      const append = path.join(R, "append.jsonl");
+      writeFileSync(
+        events,
+        [
+          { ms: 10, got: { type: "agent_start" } },
+          { ms: 20, got: { type: "agent_end" } },
+        ]
+          .map((frame) => JSON.stringify(frame))
+          .join("\n") + "\n"
+      );
+      writeFileSync(
+        append,
+        [
+          {
+            ms: 30,
+            got: {
+              type: "message_end",
+              message: {
+                role: "custom",
+                customType: "envoy-message",
+                content:
+                  "1 Envoy message above arrived with no turn to read it: read it and act on it.",
+                details: { localNotice: true },
+              },
+            },
+          },
+          { ms: 31, got: { type: "agent_start" } },
+          { ms: 40, got: { type: "agent_end", ...end } },
+        ]
+          .map((frame) => JSON.stringify(frame))
+          .join("\n") + "\n"
+      );
+      writeFileSync(path.join(R, "card-wake.jsonl"), '{"woke":1}\n');
+      writeFileSync(
+        path.join(bin, "jq"),
+        [
+          "#!/usr/bin/env bash",
+          `answer=$(${JSON.stringify(realJq)} "$@") || exit "$?"`,
+          'for arg in "$@"; do',
+          '  if [ "$arg" = "$RPC_EVENTS" ] && [ ! -e "$RPC_APPENDED" ]; then',
+          '    cat "$RPC_APPEND" >>"$RPC_EVENTS" || exit "$?"',
+          '    : >"$RPC_APPENDED"',
+          "  fi",
+          "done",
+          'printf "%s\\n" "$answer"',
+          "",
+        ].join("\n"),
+        { mode: 0o755 }
+      );
+      const run = bash(
+        [
+          "R=$1",
+          defs("fail"),
+          `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
+          "rpc_controller_start=controller rpc_card_wakes=$R/card-wake.jsonl rpc_reports_activity=0",
+          "rpc_state() { echo false; }",
+          'if rpc_settled 1 "$2"; then echo first=settled; else echo first=pending; fi',
+          'if rpc_settled 1 "$2"; then echo next=settled; else echo next=pending; fi',
+          `printf '%s\\n' '{"ms":41,"got":{"type":"agent_start"}}' '{"ms":42,"got":{"type":"agent_end"}}' >>"$R/rpc-events.jsonl"`,
+          "if rpc_settled 1 50; then echo clean=settled; else echo clean=pending; fi",
+        ].join("\n"),
+        [R, String(deadline)],
+        {
+          PATH: `${bin}:${callerPath}`,
+          RPC_EVENTS: events,
+          RPC_APPEND: append,
+          RPC_APPENDED: path.join(R, "appended"),
+        }
+      );
+      expect(run).toEqual({
+        code: 0,
+        stdout: "first=pending\nnext=pending\nclean=settled\n",
+        stderr: "",
+      });
+    });
+  }
 });

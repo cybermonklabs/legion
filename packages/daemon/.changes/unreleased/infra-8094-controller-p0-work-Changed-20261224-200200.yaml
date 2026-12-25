@@ -6,7 +6,7 @@ body: |-
     `TestRigLaunch` and `TestRigPlanCheck` from `rig_test_binaries` through the rig's own
     `label-texts.sh build`, against its own Postgres, since the rig only compiles those binaries for
     a scenario whose runs read no world texts. `daemon_step_models_chain_plugins` packs the plugins
-    through `plugin_pack.bzl`, which pi-legion's `rig_plugins` shares.
+    through `scripts/e2e/lib/plugin_pack.bzl`, which pi-legion's `rig_plugins` shares.
 time: 2026-12-24T20:02:00Z
 custom:
     Issue: INFRA-8094

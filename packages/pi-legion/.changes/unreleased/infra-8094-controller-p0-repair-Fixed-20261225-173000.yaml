@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    Controller-p0's scored cases declare the pi-envoy manifest used during profile installation,
+    and their input guard checks that computed read. T36 and T38 inherit the case command's
+    60-second timeout instead of declaring longer timeouts. RPC settlement reads turn and wake
+    evidence from one snapshot, and a failed evidence merge fails the run instead of reporting
+    a clean exit.
+time: 2026-12-25T17:30:00Z
+custom:
+    Issue: INFRA-8094
