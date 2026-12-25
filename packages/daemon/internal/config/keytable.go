@@ -428,7 +428,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Positive:    &positiveKey{Value: 2, Count: func(c *Config) *int { return &c.PromptRetireLimit }},
 		},
 		{
-			Name: stallBackstopKey, Default: "the larger of twice the role's call bound and the daemon backstop minimum. With the default call bounds, eight hours for an implementer and a reviewer and two hours for other roles and the controller",
+			Name: stallBackstopKey, RequiredBy: "no",
+			Default:     "the larger of twice the role's call bound and the daemon backstop minimum. With the default call bounds, eight hours for an implementer and a reviewer and two hours for other roles and the controller",
 			Description: "How many hours the daemon waits after a role's last recorded step before ending an open turn and resuming its session. The backstop does not charge the claim and resends any task still owed. A value of `0` switches the backstop off for the role. The daemon validates positive bounds against a minimum that also accommodates installed worker plugins.",
 			Read:        reads(readStallBackstops, func(f *fileConfig, v map[claim.Role]time.Duration) { f.WorkerStallBackstops = v }),
 		},

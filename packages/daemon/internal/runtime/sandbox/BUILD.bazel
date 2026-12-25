@@ -231,6 +231,7 @@ go_test(
         "reviewer_launch_test.go",
         "rig_test.go",
         "roleconfig_test.go",
+        "rolesession_omp_test.go",
         "schema_test.go",
         "session_fault_test.go",
         "session_store_test.go",

@@ -106,7 +106,7 @@ func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
 				spec := drawnIntoBoth(t, dir, role, tc.reversed)
 				worker := workerOf(t, r, spec)
 				launches++
-				want := strings.Join(slices.Concat([]string{operator}, baselineRoleFiles[role], tc.overlays), ":")
+				want := workerSettingsValue(spec.Generation, slices.Concat([]string{operator}, baselineRoleFiles[role], tc.overlays)...)
 				if got := envOf(worker)["PI_CONFIG_FILES"]; got != want {
 					t.Errorf("the %s's PI_CONFIG_FILES = %q, want %q", role, got, want)
 				}

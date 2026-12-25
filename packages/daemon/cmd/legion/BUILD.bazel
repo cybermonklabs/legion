@@ -179,7 +179,6 @@ go_test(
         "git",
         "go",
         "jj",
-        "omp",
         "tmux",
     ],  # keep
     deps = [

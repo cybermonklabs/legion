@@ -1609,15 +1609,13 @@ A name in no row of this table is the pane's as the daemon holds it.
   value. One such member costs the pane every attribute of the variable, the operator's own among
   them, because the detector's caller catches the throw with an empty hand.
 - **`pi_config_files`** paths resolve against `legion.yaml`'s directory and may not hold `:`.
-  Legion adds no overlay of its own to the list, since it writes none. The operator's come first,
-  then a role's own (`role_config_files`), then those of each experiment arm the pane's unit was
-  drawn into. The
-  boot plugin gate probes Oh My Pi under the same overlays and variables.
+  The boot plugin check reads the configured overlays and variables. See `role_config_files` for the launch order.
 - **`role_config_files`**, a top-level key beside the block, gives one role's panes overlays no
   other role's get (`role_config_files: {implementer: [/etc/legion-operator/fallback.yml]}`, the
-  controller's pane under `controller: daemon` too). Such a pane's `PI_CONFIG_FILES` is
-  `pi_config_files`, then the role's own in order, then those of each experiment arm its unit was
-  drawn into. Each
+  controller's pane under `controller: daemon` too). The runtime lists `pi_config_files` first,
+  then the role's own files, then any experiment overlays. For an Oh My Pi issue role, it stages
+  a pane-readable settings file and lists it last. That file sets `eval.autoBackground.enabled`
+  to `true`, including when an earlier overlay explicitly sets it to `false`. Each configured
   path must be absolute; boot and `legion config check` refuse one the host does not hold
   as a file a pane can read, naming the role and the path, and a pane of a role the key
   leaves out is told what it was told without it.

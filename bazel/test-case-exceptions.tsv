@@ -7904,7 +7904,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestALaunchUnderAPaneUserChangesNothingAPaneUsersSymlinkLeadsTo"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestALaunchedPaneIsToldTheOperatorsBlock"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered"]	300	-
-//packages/daemon/internal/runtime/tmux:tmux_test	go	["TestAMemoryGroupPaneNamesTheMemoryOverlaysLast"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestAMessageAboutATimedOutClientNamesTheTimeoutAndNoExit"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestAMissingMemoryInstructionsRefusesTheLaunch"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestAPaneGetsNoURLWhosePasswordIsInItsQuery"]	300	-
@@ -7966,7 +7965,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestDescribeVerdict"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestEachLauncherNamesWhereItsPaneKeepsSessions"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestEveryPaneCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole"]	300	-
-//packages/daemon/internal/runtime/tmux:tmux_test	go	["TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestIncarnationRoundTrip"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestInnerCommand"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestKillUnrecordedNamesItsTimeoutNotAnExit"]	300	-
@@ -8004,7 +8002,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestPaneUserCutoverReportsAReplacementOnlyOnceItsProcessEnded"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestPaneUserCutoverStopsARetainedDaemonUserPane"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestPaneVariablesCarryTheMemoryOverlays"]	300	-
-//packages/daemon/internal/runtime/tmux:tmux_test	go	["TestPaneVariablesNamesNoOverlayOfLegionsOwn"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestPaneVariablesOfThePaneUsersAccountAreRefused"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestParseProcStatStartTicks"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestParseShellEnvironmentNamesEveryEntry"]	300	-

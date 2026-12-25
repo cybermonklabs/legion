@@ -176,36 +176,53 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 
 func TestTheStallBackstopRefusalNamesANumberOfATokensRunByItsKeyOrVariable(t *testing.T) {
 	for _, tc := range []struct {
-		name, body, key, arithmetic string
-		env                         map[string]string
-		hideBound                   bool
+		name, body, key string
+		env             map[string]string
+		visible         []string
+		hidden          []string
 	}{
 		{
 			name: "a bound of many places", body: "worker_stall_backstop_hours: {implementer: 1.0123456789}\n",
-			key: "worker_stall_backstop_hours.implementer", arithmetic: "4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s",
-			hideBound: true,
+			key:     "worker_stall_backstop_hours.implementer",
+			visible: []string{"4h0m0s", "5m0s", "2m0s", "4h9m0s"},
+			hidden:  []string{"1.0123456789", "1h0m44.44444404s"},
 		},
 		{
 			name: "a grace of many digits", body: "worker_stall_backstop_hours: {implementer: 6}\n",
-			env: map[string]string{"LEGION_STALL_CALL_GRACE_MS": "36000000000"},
-			key: "worker_stall_backstop_hours.implementer (6h0m0s)", arithmetic: "4h0m0s + LEGION_STALL_CALL_GRACE_MS + 2 × 2m0s = their sum",
+			env:     map[string]string{"LEGION_STALL_CALL_GRACE_MS": "36000000000"},
+			key:     "worker_stall_backstop_hours.implementer",
+			visible: []string{"6h0m0s", "4h0m0s", "LEGION_STALL_CALL_GRACE_MS", "2m0s"},
+			hidden:  []string{"36000000000", "10000h0m0s", "10004h4m0s"},
 		},
 		{
 			name: "a call bound of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n",
-			env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "36000000000"},
-			key: "worker_stall_backstop_hours.tester (5h0m0s)", arithmetic: "LEGION_STALL_CALL_BOUND_MS + 5m0s + 2 × 2m0s = their sum",
+			env:     map[string]string{"LEGION_STALL_CALL_BOUND_MS": "36000000000"},
+			key:     "worker_stall_backstop_hours.tester",
+			visible: []string{"5h0m0s", "LEGION_STALL_CALL_BOUND_MS", "2m0s"},
+			hidden:  []string{"36000000000", "10000h0m0s", "10000h9m0s"},
 		},
 		{
 			name: "a step of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n",
-			env: map[string]string{"LEGION_STALL_STEP_MS": "36000000000"},
-			key: "worker_stall_backstop_hours.tester (5h0m0s)", arithmetic: "1h0m0s + 5m0s + 2 × LEGION_STALL_STEP_MS = their sum",
+			env:     map[string]string{"LEGION_STALL_STEP_MS": "36000000000"},
+			key:     "worker_stall_backstop_hours.tester",
+			visible: []string{"5h0m0s", "1h0m0s", "LEGION_STALL_STEP_MS"},
+			hidden:  []string{"36000000000", "10000h0m0s", "20001h5m0s"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(backstopFile(t, tc.body), envMap(tc.env))
-			requireBackstopMinimum(t, err, tc.key, tc.arithmetic)
-			if tc.hideBound && strings.HasPrefix(err.Error(), tc.key+" (") {
-				t.Errorf("Load exposed the configured bound in %v", err)
+			if err == nil || !strings.HasPrefix(err.Error(), tc.key+" ") {
+				t.Fatalf("Load = %v, want the refusal to identify %s", err, tc.key)
+			}
+			for _, value := range tc.visible {
+				if !strings.Contains(err.Error(), value) {
+					t.Errorf("Load = %v, want visible field or duration %q", err, value)
+				}
+			}
+			for _, value := range tc.hidden {
+				if strings.Contains(err.Error(), value) {
+					t.Errorf("Load exposed numeric value %q in %v", value, err)
+				}
 			}
 		})
 	}

@@ -544,6 +544,10 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 	return c
 }
 
+func workerSettingsValue(generation uint64, overlays ...string) string {
+	return strings.Join(append(overlays, generationDir(generation)+"/omp-worker-settings.yml"), ":")
+}
+
 func envOf(container corev1.Container) map[string]string {
 	env := map[string]string{}
 	for _, v := range container.Env {
@@ -1634,9 +1638,6 @@ func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
 	if envOf(worker)["LEGION_WORKSPACE"] == "" {
 		t.Fatalf("the shim is told --warm-codegraph with no LEGION_WORKSPACE to warm; env %v", worker.Env)
 	}
-	if got := envOf(worker)["LEGION_OMP_WORKER_SETTINGS"]; got != "1" {
-		t.Errorf("the worker shim received LEGION_OMP_WORKER_SETTINGS=%q, want 1", got)
-	}
 	at := slices.Index(shim, "--stop-grace")
 	if at < 0 || at+1 >= len(shim) || shim[at+1] != r.terminationGrace.String() {
 		t.Fatalf("the shim runs as %v, want --stop-grace %s, the launcher's own", shim, r.terminationGrace)
@@ -1773,8 +1774,12 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 					t.Errorf("%s mounts %+v, want %+v among them", agent.Name, agent.VolumeMounts, want)
 				}
 			}
-			if got := envOf(agent)["PI_CONFIG_FILES"]; got != opts.Pod.Env["PI_CONFIG_FILES"] {
-				t.Errorf("%s's PI_CONFIG_FILES = %q, want the operator's %q", agent.Name, got, opts.Pod.Env["PI_CONFIG_FILES"])
+			want := opts.Pod.Env["PI_CONFIG_FILES"]
+			if tc.name == "root" || tc.name == "worker" {
+				want = workerSettingsValue(1, want)
+			}
+			if got := envOf(agent)["PI_CONFIG_FILES"]; got != want {
+				t.Errorf("%s's PI_CONFIG_FILES = %q, want %q", agent.Name, got, want)
 			}
 			for _, init := range tc.pod.InitContainers {
 				for _, mount := range init.VolumeMounts {

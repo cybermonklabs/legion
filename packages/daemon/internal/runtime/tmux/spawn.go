@@ -61,9 +61,8 @@ var runtimeOwned = map[string]bool{
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
 	ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
-	runtime.PersonTradeVariable:  true,
-	runtime.OMPWorkerSettingsEnv: true,
-	leakguard.CheckerVar:         true,
+	runtime.PersonTradeVariable: true,
+	leakguard.CheckerVar:        true,
 }
 
 var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
@@ -215,9 +214,6 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		}
 	}
 	add("LEGION_ROLE", string(spec.Role))
-	if spec.UsesOMPWorkerSettings() {
-		add(runtime.OMPWorkerSettingsEnv, "1")
-	}
 	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
 	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)
@@ -253,7 +249,12 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add(ompsessions.DSNFileVariable, in.SessionDSNFile)
 	}
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
-	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
+	overlays := slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants))
+	if spec.UsesOMPWorkerSettings() {
+		name := runtime.ClaimFile(spec.Claim, runtime.OMPWorkerSettingsFile)
+		overlays = append(overlays, runtime.SecretFilePath(in.StateDir, name))
+	}
+	add("PI_CONFIG_FILES", strings.Join(overlays, ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
 	add(runtime.PersonTradeVariable, runtime.PersonTradeOff)
 	if in.LeakCheck != "" {
@@ -435,6 +436,12 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	if spec.UsesOMPWorkerSettings() {
+		name := runtime.ClaimFile(spec.Claim, runtime.OMPWorkerSettingsFile)
+		if _, err := runtime.WriteSecretFile(r.stateDir, name, "Oh My Pi worker settings", runtime.OMPWorkerSettingsYAML, r.pane.Modes()); err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
 	}
 	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, r.pane.Modes())
 	if err != nil {

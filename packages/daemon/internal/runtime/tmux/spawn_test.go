@@ -126,7 +126,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_GH_OWNERS_DIR=/state/secrets/legion-omp-legion-43-tester-gh",
 		"-e", "LEGION_GH_PATH=/usr/bin/gh",
 		"-e", "PI_SHELL_PREFIX=" + shellprefix.For("/state/bin"),
-		"-e", "PI_CONFIG_FILES=",
+		"-e", "PI_CONFIG_FILES=/state/secrets/legion-omp-legion-43-tester-omp-worker-settings.yml",
 		"-e", "GIT_TERMINAL_PROMPT=0",
 		"-e", "PERSON_SIGNIN_TRADE=off",
 		"-e", "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-43,legion.role=tester",
@@ -260,15 +260,17 @@ func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 	}
 }
 
-func TestPaneVariablesNamesNoOverlayOfLegionsOwn(t *testing.T) {
+func TestPaneVariablesNamesTheWorkerOverlayWithoutWritingIt(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: stateDir}, nil)
+	spec := testSpec()
+	variables, err := PaneVariables(spec, PaneInputs{StateDir: stateDir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(variables, "PI_CONFIG_FILES=") {
-		t.Errorf("a pane's variables = %q, want an empty PI_CONFIG_FILES among them", variables)
+	want := "PI_CONFIG_FILES=" + workerOverlayPath(stateDir, spec.Claim)
+	if !slices.Contains(variables, want) {
+		t.Errorf("a pane's variables = %q, want %q among them", variables, want)
 	}
 	var settings []string
 	if err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {

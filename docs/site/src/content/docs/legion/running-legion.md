@@ -1650,8 +1650,10 @@ What each part is for:
   pod, and a controller pod with no role running is replaced at the first launch into it. So add a
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
-  The worker shim adds `eval.autoBackground.enabled: true` after the configured overlays for
-  issue roles on Oh My Pi. The controller keeps its configured settings.
+  The runtime stages a settings file for each Oh My Pi issue role launch and lists it last,
+  after the operator, role, and experiment overlays. It sets `eval.autoBackground.enabled` to
+  `true`, including when an earlier overlay sets it to `false`. This works when a role starts
+  in a kept pod. The controller keeps its configured settings.
 - **`worker_stall_backstop_hours`** (optional) is the daemon's own backstop under a worker whose
   turn has stopped: how long after a role's last recorded step the daemon ends the turn that step
   belongs to, so the task that turn was serving goes back to waiting and the session comes back

@@ -128,7 +128,10 @@ func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
 			t.Fatalf("the %s's pane command names no --append-system-prompt word:\n%s", role, inner)
 		}
 		atState := shellprefix.Word(strings.Replace(promptFile, stateDir, baselineStateDir, 1))
-		baseline[string(role)] = launchBaseline{PiConfigFiles: told, AppendSystemPrompt: strings.Replace(word, shellprefix.Word(promptFile), atState, 1)}
+		baseline[string(role)] = launchBaseline{
+			PiConfigFiles:      strings.Replace(told, stateDir, baselineStateDir, 1),
+			AppendSystemPrompt: strings.Replace(word, shellprefix.Word(promptFile), atState, 1),
+		}
 	}
 	if len(baseline) != len(baselineRoles()) {
 		t.Fatalf("the baseline holds %d roles, want %d", len(baseline), len(baselineRoles()))
