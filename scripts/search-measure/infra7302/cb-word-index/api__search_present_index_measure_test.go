@@ -414,7 +414,8 @@ func (p *presentIndexTracer) awaitQuiet(quiet time.Duration) {
 }
 
 // note keeps sent for conn: a transaction's begin and settings in the connection's setup, any
-// other statement, but its end, in the request's statements.
+// other statement, but its end and a savepoint's set, release or rollback, in the request's
+// statements. A savepoint statement cannot run under EXPLAIN, and leaves the transaction open.
 func (p *presentIndexTracer) note(conn *pgx.Conn, sent presentIndexSent) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -428,6 +429,8 @@ func (p *presentIndexTracer) note(conn *pgx.Conn, sent presentIndexSent) {
 		return
 	case "end":
 		delete(p.settings, conn)
+		return
+	case "savepoint":
 		return
 	}
 	sent.setup = slices.Clone(p.settings[conn])
@@ -559,10 +562,13 @@ func presentIndexShapeOf(sql string) string {
 }
 
 // presentIndexControlOf answers "begin", "set" or "end" for a transaction's begin, a setting and a
-// transaction's end, and "" for any other statement.
+// transaction's end, "savepoint" for a savepoint's set, release or rollback, and "" for any other
+// statement.
 func presentIndexControlOf(sql string) string {
 	head := strings.ToLower(strings.TrimSpace(sql))
 	switch {
+	case strings.HasPrefix(head, "savepoint "), strings.HasPrefix(head, "release "), strings.HasPrefix(head, "rollback to "):
+		return "savepoint"
 	case strings.HasPrefix(head, "begin"), strings.HasPrefix(head, "start transaction"):
 		return "begin"
 	case strings.HasPrefix(head, "set "), strings.HasPrefix(head, "select set_config("):
