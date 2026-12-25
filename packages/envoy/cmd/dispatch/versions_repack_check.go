@@ -310,16 +310,17 @@ func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, erro
 		return cluster, fmt.Errorf("lock the cluster's directory: %w", err)
 	}
 	socketName := ".s.PGSQL." + repackPort
-	cluster.socket = filepath.Join(dir, "socket")
-	if len(filepath.Join(cluster.socket, socketName)) > repackSocketPathMax {
-		cluster.socket = filepath.Join(repackSocketBase, repackSocketPrefix+strings.TrimPrefix(filepath.Base(dir), repackRunPrefix))
+	socket := filepath.Join(dir, "socket")
+	if len(filepath.Join(socket, socketName)) > repackSocketPathMax {
+		socket = filepath.Join(repackSocketBase, repackSocketPrefix+strings.TrimPrefix(filepath.Base(dir), repackRunPrefix))
 	}
-	if len(filepath.Join(cluster.socket, socketName)) > repackSocketPathMax {
-		return cluster, fmt.Errorf("no directory leaves room for the socket's path within the %d bytes a unix socket path holds: %s is too long", repackSocketPathMax, cluster.socket)
+	if len(filepath.Join(socket, socketName)) > repackSocketPathMax {
+		return cluster, fmt.Errorf("no directory leaves room for the socket's path within the %d bytes a unix socket path holds: %s is too long", repackSocketPathMax, socket)
 	}
-	if err := os.Mkdir(cluster.socket, 0o700); err != nil {
+	if err := os.Mkdir(socket, 0o700); err != nil {
 		return cluster, fmt.Errorf("make the socket's directory: %w", err)
 	}
+	cluster.socket = socket
 
 	data := filepath.Join(dir, "data")
 	var initdbOutput bytes.Buffer
@@ -427,15 +428,18 @@ func removeDeadRepackRuns(out, errOut io.Writer) {
 	}
 	for _, entry := range entries {
 		suffix, ok := strings.CutPrefix(entry.Name(), repackRunPrefix)
-		if !ok || !entry.IsDir() {
+		if !ok {
 			continue
 		}
 		dir := filepath.Join(os.TempDir(), entry.Name())
-		if !repackRunGone(dir) {
+		if !ownDirectory(dir) || !repackRunGone(dir) {
 			continue
 		}
-		err := errors.Join(os.RemoveAll(filepath.Join(repackSocketBase, repackSocketPrefix+suffix)), os.RemoveAll(dir))
-		if err != nil {
+		var socketErr error
+		if socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix); ownDirectory(socket) {
+			socketErr = os.RemoveAll(socket)
+		}
+		if err := errors.Join(socketErr, os.RemoveAll(dir)); err != nil {
 			repackSay(errOut, "versions-repack-check: delete an earlier run's directory %s: %v\n", dir, err)
 			continue
 		}
@@ -443,8 +447,17 @@ func removeDeadRepackRuns(out, errOut io.Writer) {
 	}
 }
 
+func ownDirectory(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Getuid()
+}
+
 func repackRunGone(dir string) bool {
-	lock, err := os.Open(dir)
+	lock, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return false
 	}
@@ -452,7 +465,7 @@ func repackRunGone(dir string) bool {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return false
 	}
-	pidFile, err := os.ReadFile(filepath.Join(dir, "data", "postmaster.pid"))
+	pidFile, err := readPidFile(filepath.Join(dir, "data", "postmaster.pid"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return true
 	}
@@ -465,4 +478,20 @@ func repackRunGone(dir string) bool {
 		return false
 	}
 	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+func readPidFile(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is no regular file", path)
+	}
+	return io.ReadAll(io.LimitReader(file, 4096))
 }

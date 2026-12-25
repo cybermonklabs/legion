@@ -1,0 +1,107 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func earlierRepackRun(t *testing.T) (dir, suffix string) {
+	t.Helper()
+	random := make([]byte, 6)
+	if _, err := rand.Read(random); err != nil {
+		t.Fatal(err)
+	}
+	suffix = "test" + hex.EncodeToString(random)
+	dir = filepath.Join(os.TempDir(), repackRunPrefix+suffix)
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o700); err != nil {
+		t.Fatalf("make an earlier run's directory: %v", err)
+	}
+	return dir, suffix
+}
+
+// TestAnEarlierRunWhoseServerIsGoneIsDeletedWithItsSocketDirectory: a run directory of this user
+// whose server left no pid file and one whose pid file names a process that is gone are deleted,
+// each with its socket directory, and a run whose pid file names a live process stays.
+func TestAnEarlierRunWhoseServerIsGoneIsDeletedWithItsSocketDirectory(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	noPidFile, noPidSuffix := earlierRepackRun(t)
+	exited, exitedSuffix := earlierRepackRun(t)
+	live, _ := earlierRepackRun(t)
+	gone := exitedPid(t)
+	if err := os.WriteFile(filepath.Join(exited, "data", "postmaster.pid"), []byte(strconv.Itoa(gone)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(live, "data", "postmaster.pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var sockets []string
+	for _, suffix := range []string{noPidSuffix, exitedSuffix} {
+		socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix)
+		if err := os.Mkdir(socket, 0o700); err != nil {
+			t.Fatalf("make an earlier run's socket directory: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(socket) })
+		sockets = append(sockets, socket)
+	}
+
+	removeDeadRepackRuns(io.Discard, io.Discard)
+
+	for _, path := range append([]string{noPidFile, exited}, sockets...) {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s is still there after the cleanup (%v), want it deleted", path, err)
+		}
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Errorf("the run whose server is live is gone after the cleanup: %v", err)
+	}
+}
+
+// TestAnEarlierRunWhosePidFileIsNoRegularFileIsLeftAlone: a pid file that is a FIFO, which another
+// user of a shared temporary directory can plant, neither holds up the cleanup nor marks the run
+// dead.
+func TestAnEarlierRunWhosePidFileIsNoRegularFileIsLeftAlone(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir, _ := earlierRepackRun(t)
+	fifo := filepath.Join(dir, "data", "postmaster.pid")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("make a FIFO: %v", err)
+	}
+	t.Cleanup(func() {
+		if writer, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = writer.Close()
+		}
+	})
+
+	done := make(chan struct{})
+	go func() {
+		removeDeadRepackRuns(io.Discard, io.Discard)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the cleanup did not return within 10s of a run whose pid file is a FIFO")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("the run whose pid file is a FIFO is gone after the cleanup: %v", err)
+	}
+}
+
+func exitedPid(t *testing.T) int {
+	t.Helper()
+	process, err := os.StartProcess("/bin/true", []string{"true"}, &os.ProcAttr{})
+	if err != nil {
+		t.Fatalf("start /bin/true: %v", err)
+	}
+	if _, err := process.Wait(); err != nil {
+		t.Fatalf("wait for /bin/true: %v", err)
+	}
+	return process.Pid
+}
