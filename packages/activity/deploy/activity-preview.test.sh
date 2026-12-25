@@ -45,16 +45,19 @@ EOF
 cat > "$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-header= status_only= url=
+header= status_only= read_out= url=
 while (( $# )); do
     case "$1" in
         --header) header=$2; shift ;;
-        --write-out) [[ $2 == '%{http_code}' ]]; status_only=yes; shift ;;
+        --write-out)
+            if [[ $2 == '%{http_code}' ]]; then status_only=yes; else
+                [[ $2 == $'\n%{http_code} %header{retry-after}' ]]; read_out=yes; fi
+            shift ;;
         --noproxy) [[ $2 == '*' ]]; shift ;;
         --output) [[ $2 == /dev/null ]]; shift ;;
         --max-time|--retry|--retry-max-time) shift ;;
         --disable|--silent|--show-error|--fail|--retry-connrefused) ;;
-        http://127.0.0.1:8790/api/preview) url=$1 ;;
+        http://127.0.0.1:8790/api/preview | 'http://127.0.0.1:8790/api/timeline/summary?hours=24') url=$1 ;;
         *) exit 2 ;;
     esac
     shift
@@ -69,6 +72,24 @@ check test "$temporary" = "$ACTIVITY_PREVIEW_MEMORY_DIR/tmp"
 check test -d "$temporary"
 check test ! -L "$temporary"
 check test "$port" = 8790
+# The Timeline read of the activation. FIXTURE_SUMMARY: ok, crash (read workers fail),
+# warming-once, warming, or model-unavailable (no generation yet).
+if [[ $read_out == yes ]]; then
+    [[ $url == *'/api/timeline/summary?hours=24' ]]
+    [[ $header == 'Tailscale-User-Login: activity-preview-probe@localhost' ]]
+    mode=${FIXTURE_SUMMARY:-ok}
+    if [[ $mode == warming-once ]]; then
+        if [[ -e $FIXTURE_STATE/.summary-warmed ]]; then mode=ok; else : > "$FIXTURE_STATE/.summary-warmed"; mode=warming; fi
+    fi
+    case $mode in
+        ok) printf '{"receipt":{"generation":"g1"}}\n200 ' ;;
+        crash) printf '{"error":{"code":"unavailable","message":"No read worker."}}\n503 ' ;;
+        warming) printf '{"error":{"code":"warming","message":"Building."}}\n503 1' ;;
+        model-unavailable) printf '{"error":{"code":"model_unavailable","message":"No refresh."}}\n503 ' ;;
+    esac
+    exit 0
+fi
+[[ $url == http://127.0.0.1:8790/api/preview ]]
 # FIXTURE_OPEN: a server that answers a request without identity. FIXTURE_CALLER: a server that
 # reports another caller than the one the probe sent.
 if [[ $status_only == yes ]]; then
@@ -243,6 +264,10 @@ case ${FIXTURE_TOKEN_MODE:-good} in
     fail) printf 'fixture-token-ignored\n'; exit 3 ;;
     empty) printf '\n' ;;
     lines) printf 'fixture-token-a\nfixture-token-b\n' ;;
+    fail-noisy)
+        printf 'fixture-token-%s\n' "$FIXTURE_TOKEN_VALUE" >&2
+        exit 3
+        ;;
     noisy)
         printf 'fixture-token-%s\n' "$FIXTURE_TOKEN_VALUE" >&2
         printf 'a line for the journal\n' >&2
@@ -282,6 +307,16 @@ if grep -q fixture-token "$tmp/refresh.out" || ! grep -q 'a line for the journal
     printf 'FAIL: the refresh leaked the token or dropped the source messages\n' >&2
     exit 1
 fi
+# A source that writes a token to its error output and then fails must not leak it either.
+if refresh FIXTURE_TOKEN_MODE=fail-noisy FIXTURE_TOKEN_VALUE=5 > "$tmp/refresh.out" 2>&1; then
+    printf 'FAIL: the refresh accepted a failing token source\n' >&2
+    exit 1
+fi
+if grep -q fixture-token-5 "$tmp/refresh.out"; then
+    printf 'FAIL: the refresh leaked the token of a failing source\n' >&2
+    exit 1
+fi
+[[ $(cat -- "$token_file") == fixture-token-3 ]]
 # A token path that is a link to a directory is replaced by the token file; the token never
 # moves into the directory.
 mkdir "$tmp/token-directory"
@@ -296,6 +331,45 @@ rm -f -- "$token_file"
 mkdir -p "$state/.activation.abcdefgh"
 run activate "$(head -1 "$state/current")" > /dev/null
 [[ ! -e $state/.activation.abcdefgh ]]
+
+# Activation reads the Timeline as the page does: the summary of all projects over one day.
+active=$(head -1 "$state/current")
+other=$(sed -n 2p "$state/current")
+current_before=$(cat -- "$state/current")
+if FIXTURE_SUMMARY=crash run activate "$other" 2>/dev/null; then
+    printf 'FAIL: activated a release whose Timeline read fails\n' >&2
+    exit 1
+fi
+[[ $(cat -- "$state/current") == "$current_before" ]]
+expect_running "$active"
+fixture systemctl --user reset-failed legion-activity-preview.service
+rm -f -- "$state/.summary-warmed"
+FIXTURE_SUMMARY=warming-once run activate "$other" > /dev/null
+expect_current "$other" "$active"
+if FIXTURE_SUMMARY=warming ACTIVITY_PREVIEW_READ_SECONDS=2 run activate "$active" 2>/dev/null; then
+    printf 'FAIL: activated a release that stays warming on a kept read model\n' >&2
+    exit 1
+fi
+expect_current "$other" "$active"
+fixture systemctl --user reset-failed legion-activity-preview.service
+# On an empty read model, a release that is still building its first data set is accepted.
+mv -- "$memory/read-model.sqlite" "$tmp/model.saved"
+FIXTURE_SUMMARY=warming ACTIVITY_PREVIEW_READ_SECONDS=2 run activate "$active" > /dev/null
+expect_current "$active" "$other"
+FIXTURE_SUMMARY=model-unavailable ACTIVITY_PREVIEW_READ_SECONDS=2 run activate "$other" > /dev/null
+expect_current "$other" "$active"
+mv -- "$tmp/model.saved" "$memory/read-model.sqlite"
+
+# Staging and activation share one lock on the state directory.
+exec {held}<"$state"
+flock "$held"
+if run activate "$active" 2> "$tmp/lock.err"; then
+    printf 'FAIL: activated while the state directory was locked\n' >&2
+    exit 1
+fi
+grep -q 'Another preview staging or activation is in progress' "$tmp/lock.err"
+exec {held}<&-
+expect_current "$other" "$active"
 
 # A server that answers without identity, or reports another caller, is not verified.
 current_before=$(cat -- "$state/current")

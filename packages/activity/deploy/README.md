@@ -50,7 +50,7 @@ release="$state/releases/$revision"
     systemctl --user enable legion-activity-preview.service legion-activity-git-token.timer
 ```
 
-`activate` checks the release's checksums and that it holds no other file and no link, restarts the service on it, and checks that `/api/preview` reports the commit and the probe caller and that a request without identity gets `401`. Only then does one rename record the new active and previous commits in `$state/current`. A failed activation clears the unit's start limit and restarts the last verified release. If an activation stops part way, a restart of the service selects the last verified release. The service checks the release's checksums again at each start and refuses to run a changed file.
+`activate` checks the release's checksums and that it holds no other file and no link, restarts the service on it, and checks that `/api/preview` reports the commit and the probe caller, that a request without identity gets `401`, and that a real Timeline read (the summary of all projects over 24 hours) answers 200 with a generation. That read may answer `busy` or `warming` for up to 30 s after the start (`ACTIVITY_PREVIEW_READ_SECONDS`); on a read model that was empty before the start, `warming` or `model_unavailable` passes, because the writer is building the first generation. Only then does one rename record the new active and previous commits in `$state/current`. A failed activation clears the unit's start limit and restarts the last verified release. If an activation stops part way, a restart of the service selects the last verified release. The service checks the release's checksums again at each start and refuses to run a changed file.
 
 ## Check, restart and roll back
 
@@ -65,13 +65,17 @@ bash "$state/activity-preview.sh" activate "$revision"
 
 If `$state/current` is damaged, `serve`, `activate` and `rollback` refuse to guess. Stop the service, write the active and previous commits into `$state/current` (two lines, the second may be empty), and activate again.
 
-A restart and a rollback change only the artifact. The read model, the candidates, the decisions and the mirrors stay where they are. A rollback does not undo a migration that the newer release applied. To roll back past a read-model migration, stop the service and remove `/dev/shm/legion-activity-preview/read-model.sqlite*` after the rollback; the writer builds it again. `rollback` works also when the active release no longer matches its checksums.
+A restart and a rollback change only the artifact. The read model, the candidates, the decisions and the mirrors stay where they are. A rollback does not undo a migration that the newer release applied. To roll back past a read-model migration, first stop the service and move the read model aside (`mv /dev/shm/legion-activity-preview/read-model.sqlite /dev/shm/legion-activity-preview/read-model.sqlite-wal /dev/shm/legion-activity-preview/read-model.sqlite-shm` to a scratch directory), then run `rollback`. The older release starts on an empty read model, the activation's Timeline read accepts `warming`, and the writer builds the read model again. Check one Timeline read after the first generation. The candidates and decisions stay as they are. `rollback` works also when the active release no longer matches its checksums.
 
 The first useful paint of the Timeline, from `packages/activity` with `agent-browser` on `PATH`:
 
 ```bash
 bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=VLX-5003&related=VLX-5011&hours=168' 2000 result
 ```
+
+It waits for the rows and the density chart's bars (`rows` for a window with no activity, `empty` for the empty result). `ACTIVITY_HOSTED_DELAY_ROWS_MS=3000` or `ACTIVITY_HOSTED_DELAY_CHART_MS=3000` delays the rows or the chart, and must make the check fail. The Bazel test `preview_api_budget` is a budget for the API read on the built artifact, not the page's speed.
+
+Staging and activation take one lock on the state directory. Staging waits for an activation to end; an activation refuses while a staging runs, with a plain message.
 
 ## Publish
 

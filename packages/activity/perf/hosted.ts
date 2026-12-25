@@ -1,11 +1,16 @@
 // First useful paint of the Timeline on a running preview, in headless Chromium at the two sizes
 // the requirements name. Usage:
-//   bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>] [result|empty]
+//   bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>] [result|rows|empty]
 // The origin is the preview's HTTPS address on the private network, or http://127.0.0.1:<port>
 // on the preview host, where the script sends the probe caller header that the edge would set.
 // Each size opens a new browser session (no cache), then reloads once (warm). A page records the
-// time from navigation start until the Timeline shows its rows and the density chart has drawn
-// data, or shows the empty result; the browser's own clock measures it, not this script.
+// time from navigation start until the expected page shows; the browser's own clock measures it.
+//   result: the Timeline's rows and the density chart's bars (ink on its canvas).
+//   rows:   the rows and a drawn chart without bars, for a window with no activity.
+//   empty:  the empty result.
+// Failing controls: ACTIVITY_HOSTED_DELAY_ROWS_MS holds the rows' request back, and
+// ACTIVITY_HOSTED_DELAY_CHART_MS holds the chart's drawing back, by that many milliseconds. A
+// 3,000 ms delay of either must make a 2,000 ms budget fail.
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,10 +18,12 @@ import { join } from "node:path";
 
 const [origin, revision, query, budgetText, expected = "result"] = Bun.argv.slice(2);
 assert.ok(
-  origin && revision && query && (expected === "result" || expected === "empty"),
-  "Usage: bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>] [result|empty]"
+  origin && revision && query && ["result", "rows", "empty"].includes(expected),
+  "Usage: bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>] [result|rows|empty]"
 );
 const budgetMs = Number(budgetText ?? 2_000);
+const delayRowsMs = Number(process.env.ACTIVITY_HOSTED_DELAY_ROWS_MS ?? 0);
+const delayChartMs = Number(process.env.ACTIVITY_HOSTED_DELAY_CHART_MS ?? 0);
 const base = new URL(origin);
 const loopback = base.protocol === "http:" && base.hostname === "127.0.0.1";
 assert.ok(base.protocol === "https:" || loopback, "Use HTTPS, or HTTP on 127.0.0.1.");
@@ -32,7 +39,39 @@ assert.equal(preview.status, 200, "The preview did not answer /api/preview.");
 const served = (await preview.json()) as { revision?: string; caller?: string };
 assert.equal(served.revision, revision, "The preview serves another revision.");
 
-// Runs before the page's own scripts. It stops at the first frame that shows a usable result.
+// The controls run before the page's own scripts.
+const controls = `(() => {
+  const rowsMs = ${delayRowsMs}, chartMs = ${delayChartMs};
+  if (rowsMs > 0) {
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (/\\/api\\/timeline\\?/.test(url)) await new Promise((done) => setTimeout(done, rowsMs));
+      return fetch(input, init);
+    };
+  }
+  if (chartMs > 0) {
+    // Drawing calls before chartMs wait and run in order at chartMs; reads are not delayed.
+    const reads = new Set(["getImageData", "measureText", "isPointInPath", "isPointInStroke",
+      "getTransform", "getLineDash", "getContextAttributes", "createLinearGradient",
+      "createRadialGradient", "createConicGradient", "createPattern", "createImageData"]);
+    const prototype = CanvasRenderingContext2D.prototype;
+    const queue = [];
+    setTimeout(() => { for (const call of queue.splice(0)) call(); }, chartMs);
+    for (const name of Object.getOwnPropertyNames(prototype)) {
+      const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+      if (reads.has(name) || typeof descriptor.value !== "function" || name === "constructor") continue;
+      const original = descriptor.value;
+      prototype[name] = function (...args) {
+        if (performance.now() >= chartMs) return original.apply(this, args);
+        queue.push(() => original.apply(this, args));
+      };
+    }
+  }
+})();
+`;
+
+// It stops at the first frame that shows the expected page.
 const recorder = `(() => {
   const record = (kind, ink) => {
     if (!window.__activityPaint) window.__activityPaint = { ms: performance.now(), kind, ink };
@@ -46,14 +85,14 @@ const recorder = `(() => {
   };
   const check = () => {
     if (window.__activityPaint) return;
-    if (document.querySelector('[data-testid="timeline-empty"]')) return record("empty");
+    if (document.querySelector('[data-testid="timeline-empty"]')) return record("empty", false);
     const result = document.querySelector('[data-testid="timeline-result"]');
     const canvas = result?.querySelector(".minimap-plot canvas");
-    // A scope with no activity in the window draws an empty chart, so ink is reported, not awaited
-    // past the first second.
     if (result && canvas && result.querySelector("button")) {
       if (inked(canvas)) return record("result", true);
-      if (performance.now() > 1_000 && canvas.width && canvas.height) return record("result", false);
+      if (${JSON.stringify(expected)} === "rows" && canvas.width && canvas.height) {
+        return record("rows", false);
+      }
     }
     requestAnimationFrame(check);
   };
@@ -81,7 +120,7 @@ const address = new URL(`/timeline?${query}`, base).href;
 const results: { size: string; phase: string; ms: number; kind: string }[] = [];
 try {
   const script = join(directory, "recorder.js");
-  await writeFile(script, recorder);
+  await writeFile(script, controls + recorder);
   for (const [width, height] of [
     [1280, 800],
     [390, 844],

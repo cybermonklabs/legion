@@ -8,6 +8,8 @@ set -euo pipefail
 umask 077
 # A local replacement object must not stand in for the pushed commit.
 export GIT_NO_REPLACE_OBJECTS=1
+# Nor may a local graft file change a commit's parents.
+export GIT_GRAFT_FILE=/dev/null
 
 commit=${1:-}
 branch=${2:-INFRA-9398/activity-v4}
@@ -33,7 +35,9 @@ git merge-base --is-ancestor "$commit" "$tip" 2>/dev/null ||
 state=${XDG_STATE_HOME:-$HOME/.local/state}/legion-activity-preview
 releases=$state/releases
 mkdir -p "$releases"
-exec 9>"$releases/.stage.lock"
+# Staging and activation take one lock on the state directory, so a staging cannot prune a
+# release that an activation is about to start. Staging waits for an activation to end.
+exec 9<"$state"
 flock 9
 check_artifact() {
   [[ -x "$1/activity-server" && -s "$1/web/index.html" &&
@@ -84,10 +88,18 @@ check_tree() {
 # Keep the active and the previous release (from the launcher's record) and the one just
 # staged. Before the first activation there is no record, and every release stays.
 prune() {
-  local keep=() old name
+  local keep=() old name record
   [[ -f $state/current ]] || return 0
-  mapfile -t keep < <(head -n 2 -- "$state/current")
-  keep+=("$commit")
+  mapfile -t record < "$state/current"
+  # Prune only on a record the launcher would accept: an active commit, then a previous one or
+  # nothing, each naming a staged release.
+  if ((${#record[@]} < 1 || ${#record[@]} > 2)) || [[ ! ${record[0]} =~ ^[0-9a-f]{40}$ ]] ||
+     [[ ! -d $releases/${record[0]} ]] ||
+     { [[ -n ${record[1]:-} ]] && [[ ! ${record[1]} =~ ^[0-9a-f]{40}$ || ! -d $releases/${record[1]} ]]; }; then
+    printf 'Kept every release: %s is not a valid record of the active release.\n' "$state/current" >&2
+    return 0
+  fi
+  keep=("${record[@]}" "$commit")
   for old in "$releases"/*; do
     name=${old##*/}
     [[ -d $old && $name =~ ^[0-9a-f]{40}$ ]] || continue

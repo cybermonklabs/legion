@@ -1,3 +1,7 @@
+// The API read budget of the built artifact: identity on every built file, the served revision,
+// the large Timeline read within 300 ms, the wrong-scope control, the project-index
+// plan control, and one listening server with its writer in refresh mode. It measures the API
+// read only, not the page's speed; perf/hosted.ts measures the page on a running preview.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { timelineSchema } from "../shared/timeline";
@@ -97,7 +101,41 @@ async function verifyAssets(base: URL, artifact: string) {
     );
     await assertDenied(base, url.pathname);
   }
-  console.log(`Identity and bytes verified for the HTML and ${files.length} other built files`);
+  // Every file the page can load, its lazily loaded chunks included, must be in the artifact.
+  // Follow the references from the HTML through each script and stylesheet, so a chunk that
+  // packaging dropped from the artifact fails here even though the artifact cannot list it.
+  const shipped = new Set(files);
+  const pending = [...references(body.toString(), "")];
+  const reached = new Set<string>();
+  while (pending.length > 0) {
+    const path = pending.pop() as string;
+    if (reached.has(path)) continue;
+    reached.add(path);
+    assert.ok(shipped.has(path), `The page references ${path}, which the artifact does not ship`);
+    if (/\.(js|css)$/.test(path))
+      pending.push(...references(await Bun.file(join(web, path)).text(), path));
+  }
+  assert.ok(
+    [...reached].some((path) => path.endsWith(".js")),
+    "The page references no script"
+  );
+  console.log(
+    `Identity and bytes verified for the HTML and ${files.length} other built files; the page references ${reached.size} of them, each shipped`
+  );
+}
+
+/** Paths of the built files that `text` (HTML, JavaScript or CSS at `from`) refers to. */
+function references(text: string, from: string): string[] {
+  const found: string[] = [];
+  // Only an explicit path counts: "./x.js", "../x.js", "/assets/x.js" or "assets/x.js".
+  const pattern = /["'`(]((?:\.{1,2}\/|\/assets\/|assets\/)[\w.-]+\.(?:js|css))["'`)]/g;
+  for (const [, reference] of text.matchAll(pattern)) {
+    const resolved = new URL(reference as string, new URL(from || "index.html", "http://web/"));
+    const path = resolved.pathname.replace(/^\//, "");
+    // Vite writes every built script and stylesheet under assets/.
+    if (resolved.host === "web" && path.startsWith("assets/")) found.push(path);
+  }
+  return found;
 }
 
 const artifact = artifactDirectory();
@@ -142,4 +180,4 @@ await withFixture(async (fixture) => {
     await verifyAssets(base, artifact);
   });
 });
-assert.deepEqual(slowReads, [], "Timeline reads over the budget");
+assert.deepEqual(slowReads, [], "Timeline API reads over the read budget");

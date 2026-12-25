@@ -156,4 +156,28 @@ printf '%s\n%s\n' "$expected" "$first" > "$XDG_STATE_HOME/legion-activity-previe
 [[ $(bash "$script" "$fourth") == "$fourth" ]]
 [[ $(find "$releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort) == \
   "$(printf '%s\n' "$expected" "$first" "$fourth" | sort)" ]]
+# A malformed record of the active release stops pruning: no release is removed.
+before=$(find "$releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort)
+printf 'not-a-commit\n' > "$XDG_STATE_HOME/legion-activity-preview/current"
+[[ $(bash "$script" "$first") == "$first" ]]
+[[ $(find "$releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort) == "$before" ]]
+printf '%s\n%s\n' "$expected" "$first" > "$XDG_STATE_HOME/legion-activity-preview/current"
+
+# A local graft must not make an unpushed commit look pushed.
+printf '%s %s\n' "$expected" "$unpushed" > "$(git rev-parse --git-common-dir)/info/grafts"
+refuse 'an unpushed commit grafted onto the branch' "$unpushed"
+rm -f -- "$(git rev-parse --git-common-dir)/info/grafts"
+
+# Staging waits while an activation holds the state directory, then builds.
+exec {held}<"$XDG_STATE_HOME/legion-activity-preview"
+flock "$held"
+builds=$(wc -l < "$XDG_STATE_HOME/workspaces")
+# The staging must not inherit the open lock, or it would hold the lock it waits for.
+bash "$script" "$third" {held}<&- > "$work/staged.out" 2>&1 &
+staging=$!
+sleep 2
+[[ $(wc -l < "$XDG_STATE_HOME/workspaces") == "$builds" && ! -e "$releases/$third" ]]
+exec {held}<&-
+wait "$staging"
+[[ $(tail -n 1 "$work/staged.out") == "$third" && -d "$releases/$third" ]]
 printf 'PASS: staged exact pushed commits in memory-backed build directories, pruned old releases and refused unpushed commits, other branches, changed releases, tags, replacements and changed archives\n'

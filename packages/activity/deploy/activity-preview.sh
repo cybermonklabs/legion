@@ -9,7 +9,13 @@ memory=${ACTIVITY_PREVIEW_MEMORY_DIR:-/dev/shm/legion-activity-preview}
 unit=legion-activity-preview.service
 port=8790
 url="http://127.0.0.1:$port/api/preview"
+# The read the page makes first: the summary of all projects over one day.
+summary_url="http://127.0.0.1:$port/api/timeline/summary?hours=24"
 probe_caller=activity-preview-probe@localhost
+# How long a started service may answer "busy" or "warming" to that read. A restart on a kept
+# read model answered within 6 s on the preview host.
+read_seconds=${ACTIVITY_PREVIEW_READ_SECONDS:-30}
+[[ $read_seconds =~ ^[1-9][0-9]*$ ]] || { printf 'ACTIVITY_PREVIEW_READ_SECONDS must be a positive number.\n' >&2; exit 1; }
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -123,8 +129,39 @@ probe() {
     fi
 }
 
+# One real Timeline read with the probe caller. It must answer 200 with a generation. It may
+# answer 503 "busy" or "warming" for a while after a start; the read waits as Retry-After says,
+# up to read_seconds. On a read model that was empty before the start, "warming" or
+# "model_unavailable" (no generation yet) is accepted: the writer builds the first one.
+read_probe() {
+    local empty=$1 deadline=$((SECONDS + read_seconds)) response status retry body code
+    while true; do
+        response=$(curl --disable --noproxy '*' --silent --show-error --max-time 10 \
+            --header "Tailscale-User-Login: $probe_caller" \
+            --write-out $'\n%{http_code} %header{retry-after}' "$summary_url") || response=$'\n000 '
+        read -r status retry <<< "${response##*$'\n'}"
+        body=${response%$'\n'*}
+        if [[ $status == 200 ]] && jq -e '.receipt.generation | strings' <<< "$body" > /dev/null 2>&1; then
+            return 0
+        fi
+        code=$(jq -r '.error.code // empty' <<< "$body" 2> /dev/null || true)
+        if [[ $status == 503 && $empty == yes && ($code == warming || $code == model_unavailable) ]]; then
+            return 0
+        fi
+        if [[ $status == 503 && ($code == busy || $code == warming) ]] && ((SECONDS < deadline)); then
+            [[ $retry =~ ^[0-9]+$ && $retry -gt 0 ]] || retry=1
+            sleep "$((retry < deadline - SECONDS ? retry : deadline - SECONDS > 0 ? deadline - SECONDS : 1))"
+            continue
+        fi
+        printf 'The local preview did not answer a Timeline read (HTTP %s %s).\n' "$status" "${code:-}" >&2
+        return 1
+    done
+}
+
 restart_and_probe() {
-    systemctl --user restart "$unit" && probe "$1"
+    local empty=no
+    [[ -s $memory/read-model.sqlite ]] || empty=yes
+    systemctl --user restart "$unit" && probe "$1" && read_probe "$empty"
 }
 
 discard_candidate() {
@@ -161,7 +198,8 @@ refresh_git_token() {
     mkdir -p -- "$(dirname -- "$file")"
     messages=$(mktemp -- "$file.messages.XXXXXX")
     if ! token=$("$source" 2> "$messages"); then
-        cat -- "$messages" >&2
+        # The output may hold a token even on failure, so only lines without one are kept.
+        if [[ -n $token ]]; then grep -vF -- "$token" "$messages" >&2 || true; fi
         rm -f -- "$messages"
         fail "The git token source failed. $file keeps its last token."
     fi
@@ -208,8 +246,10 @@ case "${1:-}" in
     *) fail 'Usage: activity-preview.sh activate <full Git commit hash> | rollback | serve | refresh-git-token' ;;
 esac
 
-exec {lock_fd}>"$state/.activation.lock"
-flock -n "$lock_fd" || fail 'Another preview activation is in progress.'
+# Staging and activation take one lock on the state directory, so a staging cannot prune a
+# release that an activation is about to start.
+exec {lock_fd}<"$state"
+flock -n "$lock_fd" || fail 'Another preview staging or activation is in progress. Try again when it ends.'
 # Holding the lock, no other activation runs, so a scratch directory left by a killed one goes.
 for stale in "$state"/.activation.????????; do
     [[ -d $stale && ! -L $stale ]] && rm -rf -- "$stale"

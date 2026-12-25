@@ -49,7 +49,9 @@ def activity_preview_targets():
     )
 
     bun_script_test(
-        name = "preview_perf",
+        # A budget for the API read on the built artifact, not the page's speed: the page is
+        # measured on the running preview with perf/hosted.ts.
+        name = "preview_api_budget",
         command = ["bun", "perf/preview.ts"],
         data = app + native.glob(["perf/*.ts"]) + [":preview"],
         env = _PREVIEW_RUNFILE,
