@@ -523,7 +523,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // non-transactional file, before it sends a statement: a runner that plans baselines runs one with
 // ExecBaseline, and one that plans none, the broker's, applies none.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
+	if migration.NonTransactional || NonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
 	if migration.Baseline != nil || IsBaselineText(migration.SQL) {
