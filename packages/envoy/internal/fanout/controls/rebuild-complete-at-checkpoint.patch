@@ -7,17 +7,17 @@ TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -690,11 +690,8 @@
- 			return err
+@@ -760,11 +760,8 @@
+ 			return 0, false, err
  		}
  	}
 -	status, err := r.w.owner.h.status(ctx, bus.Stream, "")
 -	if err != nil {
--		return err
+-		return 0, false, err
 -	}
--	r.rec.bound(status.LastSequence)
+-	return status.LastSequence, true, nil
 +	// Control rebuild-complete-at-checkpoint: the boundary is the rebuild's start, the checkpoint mapped through the chain.
-+	r.rec.bound(r.rec.After.Seq)
- 	return nil
++	return r.rec.After.Seq, true, nil
  }
  
+ // setHeld sets the copies the rebuild under way takes as stored (Recovery.held); nil outside one.
