@@ -95,6 +95,11 @@ type TaskLaunch struct {
 	Launch  uint64 `json:"launch"`
 }
 
+type TaskLaunchProof struct {
+	TeamRun   string `json:"team_run"`
+	BindingID string `json:"binding_id"`
+}
+
 type TaskDeliveryRequest struct {
 	BootCaller
 	Generation uint64     `json:"generation"`

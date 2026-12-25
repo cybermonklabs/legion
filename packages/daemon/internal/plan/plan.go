@@ -80,6 +80,7 @@ const DefaultTask = "default"
 
 type Task struct {
 	ID, BlockID   string
+	Authored      *AuthoredTask
 	Needs         []string
 	ElementNeeds  []string
 	Unresolved    []string
@@ -140,6 +141,25 @@ type Plan struct {
 	Tasks      []Task
 	Elements   []Element
 	Roles      []PlanRole
+}
+
+type AuthoredTask struct {
+	Role        string
+	Agent       string
+	Model       string
+	Attests     []string
+	Workspace   *string
+	Merge       *bool
+	PullRequest string
+}
+
+func (p Plan) TaskForm() bool {
+	for _, task := range p.Tasks {
+		if task.Authored != nil {
+			return true
+		}
+	}
+	return false
 }
 
 type Deployment struct {

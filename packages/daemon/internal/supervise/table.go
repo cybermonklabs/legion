@@ -351,6 +351,8 @@ type RequestForgetSession struct {
 type RequestDeliver struct {
 	Claim                claim.Token
 	Task                 string
+	TaskLaunch           *claim.TaskLaunch
+	TaskLaunchProof      claim.TaskLaunchProof
 	Reason               string
 	MinPluginContract    int
 	OwnerStep            *OwnerStepRun

@@ -150,6 +150,27 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 			"task_attempt", taskAttempt(run), "head", head, "delivery", body.DeliveryID, "rule", rule, "at", s.now().UTC())
 		s.writeAnswer(w, r, AnswerClaimTask, http.StatusOK, body)
 	}
+	answerTask := func(c supervise.Claim) bool {
+		if c.Pending == nil || c.Pending.TaskLaunch == nil {
+			return false
+		}
+		launch := *c.Pending.TaskLaunch
+		if err := s.currentTaskDelivery(r.Context(), c, launch); err != nil {
+			answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
+			return true
+		}
+		current := m.View().Claim
+		if !matchesTaskDelivery(current, c.Generation, c.Pending.ID, launch) || !sameWorkerProof(c, current) {
+			answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
+			return true
+		}
+		d := current.Pending
+		answer(taskRulePending, nil, "", ClaimTaskResponse{Task: d.Task, DeliveryID: d.ID})
+		return true
+	}
+	if answerTask(c) {
+		return
+	}
 	architect := c.Role == claim.RoleArchitect
 	if (!isPhaseWorker(c.Role) && !architect) || (architect && s.pool == nil) {
 		answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
@@ -198,6 +219,9 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	if ended() {
 		return
 	}
+	if answerTask(m.View().Claim) {
+		return
+	}
 	if asked.DeliveryID != "" {
 		answer(taskRulePending, run, asked.Head, ClaimTaskResponse{Task: asked.Task, DeliveryID: asked.DeliveryID})
 		return
@@ -239,7 +263,7 @@ func (s *server) authorizeTaskDelivery(w http.ResponseWriter, r *http.Request, r
 	if !ok {
 		return
 	}
-	c := machine.View()
+	c := machine.View().Claim
 	if !matchesTaskDelivery(c, req.Generation, req.DeliveryID, *req.TaskLaunch) {
 		s.writeFailure(w, r, http.StatusConflict, "TASK_DELIVERY_STALE", "the claim no longer holds that task delivery")
 		return
@@ -248,8 +272,8 @@ func (s *server) authorizeTaskDelivery(w http.ResponseWriter, r *http.Request, r
 		s.writeFailure(w, r, http.StatusConflict, "TASK_DELIVERY_STALE", err.Error())
 		return
 	}
-	current := machine.View()
-	if !matchesTaskDelivery(current, req.Generation, req.DeliveryID, *req.TaskLaunch) || current.Session != c.Session {
+	current := machine.View().Claim
+	if !matchesTaskDelivery(current, req.Generation, req.DeliveryID, *req.TaskLaunch) || !sameWorkerProof(c, current) {
 		s.writeFailure(w, r, http.StatusConflict, "TASK_DELIVERY_STALE", "the claim changed while the daemon checked the delivery")
 		return
 	}
@@ -257,8 +281,12 @@ func (s *server) authorizeTaskDelivery(w http.ResponseWriter, r *http.Request, r
 }
 
 func matchesTaskDelivery(c supervise.Claim, generation uint64, delivery string, launch claim.TaskLaunch) bool {
-	return c.Generation == generation && c.Issue == launch.Issue && c.Session != "" &&
+	return c.Generation == generation && c.Issue == launch.Issue && c.Session != "" && c.State != supervise.StateRetired &&
 		c.Pending != nil && c.Pending.ID == delivery && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch
+}
+
+func sameWorkerProof(before, after supervise.Claim) bool {
+	return before.Session == after.Session && before.Pending.TaskLaunchProof == after.Pending.TaskLaunchProof
 }
 
 func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, launch claim.TaskLaunch) error {
@@ -266,7 +294,7 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
 	if !ok || s.pause == nil {
 		return errors.New("the daemon has no current task delivery authority")
 	}
-	eligible, err := client.TaskLaunchEligible(ctx, launch, c.Session)
+	eligible, err := client.TaskLaunchEligible(ctx, launch, c.Session, c.Pending.TaskLaunchProof)
 	if err != nil || !eligible {
 		return errors.New("Dispatch could not confirm this task delivery for the claim's session")
 	}

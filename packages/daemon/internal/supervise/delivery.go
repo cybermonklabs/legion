@@ -83,6 +83,7 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 type Delivery struct {
 	ID                      string
 	TaskLaunch              *claim.TaskLaunch
+	TaskLaunchProof         claim.TaskLaunchProof
 	Task                    string
 	Reason                  string
 	MinPluginContract       int
@@ -365,6 +366,10 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt}
+	if request.TaskLaunch != nil {
+		launch := *request.TaskLaunch
+		d.TaskLaunch, d.TaskLaunchProof = &launch, request.TaskLaunchProof
+	}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		stored := m.stored()
 		if request.PhaseAssignment {

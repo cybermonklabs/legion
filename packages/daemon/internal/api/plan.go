@@ -38,6 +38,9 @@ type RegisteredPlan struct {
 
 type RegisteredTask struct {
 	ID      string        `json:"id"`
+	Role    string        `json:"role,omitempty"`
+	Agent   string        `json:"agent,omitempty"`
+	Model   string        `json:"model,omitempty"`
 	Steps   []string      `json:"steps"`
 	Needs   *[]string     `json:"needs,omitempty"`
 	Running []RunningStep `json:"running,omitempty"`
@@ -119,6 +122,10 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	reference := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
 	given, ok := s.planAt(w, r, artifactID, reference, req.Version, req.Issue)
 	if !ok {
+		return
+	}
+	if given.TaskForm() {
+		s.registerTaskPlan(w, r, req.Issue, generation, given)
 		return
 	}
 	held, pinned, ok := s.heldAt(w, r, req.Issue, generation, given, reference)

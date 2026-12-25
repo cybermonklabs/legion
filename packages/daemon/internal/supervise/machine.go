@@ -3861,6 +3861,10 @@ func copyClaim(c Claim) Claim {
 	}
 	if c.Pending != nil {
 		d := *c.Pending
+		if d.TaskLaunch != nil {
+			launch := *d.TaskLaunch
+			d.TaskLaunch = &launch
+		}
 		c.Pending = &d
 	}
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)

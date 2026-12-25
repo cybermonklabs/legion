@@ -74,6 +74,9 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	for i, task := range read {
 		block, place := taskBlocks[i], places[task.ID]
 		if place.Kind == PlaceElement {
+			if task.Authored != nil {
+				return Plan{}, fmt.Errorf("detail block %s cannot declare a runnable role", task.ID)
+			}
 			p.Elements = append(p.Elements, elementOf(block, task, place, parents[block.ID]))
 			continue
 		}
@@ -83,7 +86,32 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 		task.PartOf = place.Task
 		p.Tasks = append(p.Tasks, task)
 	}
-	return resolveNeeds(elementNeeds(p, document), document), nil
+	p = resolveNeeds(elementNeeds(p, document), document)
+	if err := readTaskAttestations(p, document); err != nil {
+		return Plan{}, err
+	}
+	return p, nil
+}
+
+func readTaskAttestations(p Plan, document string) error {
+	if !p.TaskForm() {
+		return nil
+	}
+	ids := make(map[string]bool, len(p.Tasks))
+	for _, task := range p.Tasks {
+		ids[task.ID] = true
+	}
+	for _, task := range p.Tasks {
+		if task.Authored == nil {
+			return fmt.Errorf("task %s needs one role in a task-form plan", task.ID)
+		}
+		attests, unresolved, outside := resolved(task.Authored.Attests, ids, document, issueOf(document))
+		if len(unresolved) > 0 || len(outside) > 0 {
+			return fmt.Errorf("task %s attests a task outside this plan: %s", task.ID, strings.Join(slices.Concat(unresolved, outside), ", "))
+		}
+		task.Authored.Attests = attests
+	}
+	return nil
 }
 
 func taskOf(block Block) (Task, error) {
@@ -101,6 +129,28 @@ func taskOf(block Block) (Task, error) {
 	}
 	if merges, ok := attributes["merges"]; ok && merges != "false" {
 		task.Merges = true
+	}
+	role, taskForm := attributes["role"]
+	if taskForm {
+		if role == "" || strings.TrimSpace(attributes["steps"]) != "" || task.Owner != "" {
+			return Task{}, fmt.Errorf("task %s needs one role without steps or an owner attribute", task.ID)
+		}
+		authored := AuthoredTask{
+			Role: role, Agent: attributes["agent"], Model: attributes["model"],
+			Attests: strings.Fields(attributes["attests"]), PullRequest: attributes["pull_request"],
+		}
+		if workspace, explicit := attributes["workspace"]; explicit {
+			authored.Workspace = &workspace
+		}
+		if merge, explicit := attributes["merges"]; explicit {
+			value, err := strconv.ParseBool(merge)
+			if err != nil {
+				return Task{}, fmt.Errorf("task %s needs merges to be true or false", task.ID)
+			}
+			authored.Merge = &value
+		}
+		task.Authored = &authored
+		return task, nil
 	}
 	steps, err := ParseSteps(attributes["steps"])
 	if err != nil {

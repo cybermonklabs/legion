@@ -85,6 +85,7 @@ type ConsumerSpec struct {
 	DispatchGivenUp func(issue string)
 
 	DispatchGap func()
+	HandoffIssue func(context.Context, IssueHint, func(error)) bool
 	GitHubGap   func(context.Context) error
 
 	HandlerLimit time.Duration
@@ -124,6 +125,7 @@ type Consumers struct {
 	js       jetstream.JetStream
 	stream   jetstream.Stream
 	dispatch jetstream.Consumer
+	dispatchStarted jetstream.ConsumeContext
 	github   jetstream.Consumer
 
 	wake jetstream.Consumer
@@ -242,7 +244,13 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 }
 
 func (c *Consumers) Close() {
-	if c != nil && c.names != nil {
+	if c == nil {
+		return
+	}
+	if c.dispatchStarted != nil {
+		c.dispatchStarted.Stop()
+	}
+	if c.names != nil {
 		c.names.close()
 	}
 }
@@ -682,12 +690,30 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 
 var errFirstStoredFound = errors.New("the first stored message was found")
 
+func (c *Consumers) StartDispatch(ctx context.Context, handlers ...Handler) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dispatchStarted != nil {
+		return errors.New("the Dispatch receiver is already started")
+	}
+	consuming, err := c.beginConsumer(ctx, c.dispatch, c.progress.dispatch, handlers)
+	if err != nil {
+		return err
+	}
+	c.dispatchStarted = consuming
+	return nil
+}
+
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	c.mu.Lock()
 	dispatch, github := c.dispatch, c.github
+	dispatchStarted := c.dispatchStarted
 	c.mu.Unlock()
 	group, consumeContext := errgroup.WithContext(ctx)
 	group.Go(func() error {
+		if dispatchStarted != nil {
+			return waitConsumer(consumeContext, dispatch, dispatchStarted)
+		}
 		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, handlers)
 	})
 	group.Go(func() error {
@@ -707,25 +733,36 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 }
 
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
+	consuming, err := c.beginConsumer(ctx, consumer, progress, handlers)
+	if err != nil {
+		return err
+	}
+	return waitConsumer(ctx, consumer, consuming)
+}
+
+func (c *Consumers) beginConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) (jetstream.ConsumeContext, error) {
 	lag := &lagWatch{consumer: progress.name, logger: c.spec.Logger, now: c.spec.Clock.Now}
 	names := &issueNames{}
 	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	applied := newAppliedEvents()
-	consuming, err := consumer.Consume(func(message jetstream.Msg) {
+	return consumer.Consume(func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
 			metadata = nil
 		}
 		lag.observe(message, metadata)
+		if c.handoffIssue(ctx, message, progress) {
+			return
+		}
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Clock.Now())
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
-	if err != nil {
-		return err
-	}
+}
+
+func waitConsumer(ctx context.Context, consumer jetstream.Consumer, consuming jetstream.ConsumeContext) error {
 	select {
 	case <-ctx.Done():
 		consuming.Stop()

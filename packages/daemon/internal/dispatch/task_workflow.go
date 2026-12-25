@@ -2,10 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -16,9 +16,34 @@ type TaskWorkflowClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
 	TakeTask(context.Context, string, string, TaskTake) (TaskGrant, error)
 	ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error)
-	TaskLaunchEligible(context.Context, claim.TaskLaunch, string) (bool, error)
+	TaskLaunchEligible(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (bool, error)
 	CloseTaskRelease(context.Context, string, string, TaskReleaseClose) (TaskRelease, error)
 	OpenTaskRelease(context.Context, string, string, TaskReleaseOpen) (TaskRelease, error)
+}
+
+type TaskPlanClient interface {
+	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
+	PutTaskPlan(context.Context, string, string, TaskPlanWrite) (WorkflowPlan, error)
+}
+
+type TaskPlanWrite struct {
+	Generation uint64 `json:"generation"`
+	Source     string `json:"source"`
+	Group      string `json:"plan_group,omitempty"`
+	*PlanDocument
+	Tasks []WorkflowTask `json:"tasks"`
+}
+
+func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
+	var selected WorkflowPlan
+	err := c.request(ctx, http.MethodPut, workflowIssuePath(issue)+"/plans/"+url.PathEscape(id), struct {
+		TaskPlanWrite
+		Actor actor `json:"actor"`
+	}{TaskPlanWrite: plan, Actor: c.actor(issue)}, &selected)
+	if err == nil && (selected.ID != id || selected.Generation != int64(plan.Generation)) {
+		err = fmt.Errorf("Dispatch returned another task plan for %s", issue)
+	}
+	return selected, err
 }
 
 type WorkflowSnapshot struct {
@@ -164,6 +189,7 @@ type WorkflowCIFailure struct {
 type WorkflowPeople struct {
 	Status    WorkflowStatus     `json:"status"`
 	Approvals []WorkflowApproval `json:"approvals"`
+	Asks      []WorkflowAsk      `json:"asks"`
 	Waits     []WorkflowWait     `json:"waits"`
 	Notices   []WorkflowNotice   `json:"notices"`
 }
@@ -171,6 +197,45 @@ type WorkflowPeople struct {
 type WorkflowStatus struct {
 	Value         string `json:"value"`
 	IssueRevision int64  `json:"issue_revision"`
+	Changed       *WorkflowPeopleSource `json:"changed"`
+	WriteID       *string               `json:"write_id,omitempty"`
+	WriterRole    *string               `json:"writer_role,omitempty"`
+}
+
+type WorkflowPeopleSource struct {
+	EventID  int64     `json:"event_id"`
+	Sequence int64     `json:"sequence"`
+	At       time.Time `json:"at"`
+	Actor    Actor     `json:"actor"`
+}
+
+type WorkflowAsk struct {
+	ID        string                `json:"id"`
+	Link      string                `json:"link"`
+	Kind      string                `json:"kind"`
+	State     string                `json:"state"`
+	Revision  int64                 `json:"revision"`
+	Author    Actor                 `json:"author"`
+	WaitingOn string                `json:"waiting_on,omitempty"`
+	Opened    *WorkflowPeopleSource `json:"opened"`
+	Answered  *WorkflowPeopleSource `json:"answered"`
+	Answer    *WorkflowAskAnswer    `json:"answer"`
+	Resolution *WorkflowAskResolution `json:"resolution"`
+}
+
+type WorkflowAskAnswer struct {
+	ID       string    `json:"id,omitempty"`
+	User     string    `json:"user"`
+	Selected []string  `json:"selected"`
+	Text     *string   `json:"text"`
+	At       time.Time `json:"at"`
+}
+
+type WorkflowAskResolution struct {
+	Kind   string    `json:"kind"`
+	Reason string    `json:"reason"`
+	Actor  Actor     `json:"actor"`
+	At     time.Time `json:"at"`
 }
 
 type WorkflowApproval struct {
@@ -179,12 +244,27 @@ type WorkflowApproval struct {
 	Review        *Approval `json:"review"`
 	Sequence      *int64    `json:"sequence"`
 	Retired       bool      `json:"retired"`
+	Gates         []WorkflowPublishedGate `json:"gates"`
+}
+
+type WorkflowPublishedGate struct {
+	Step        string     `json:"step"`
+	Holds       *bool      `json:"holds"`
+	PublishedAt *time.Time `json:"published_at"`
 }
 
 type WorkflowWait struct {
 	ID                  string    `json:"id"`
+	AskID               string                `json:"ask_id"`
+	AskRevision         int64                 `json:"ask_revision"`
+	Deadline            *time.Time            `json:"deadline,omitempty"`
 	Link                string    `json:"link"`
 	Current             bool      `json:"current"`
+	Declared            *WorkflowPeopleSource `json:"declared"`
+	Answered            *WorkflowPeopleSource `json:"answered"`
+	Answer              *WorkflowAskAnswer    `json:"answer"`
+	Resolution          *WorkflowAskResolution `json:"resolution"`
+	Acknowledged        *WorkflowPeopleSource `json:"acknowledged"`
 	AcknowledgedEventID *int64    `json:"acknowledged_event_id,omitempty"`
 	Disposition         string    `json:"disposition,omitempty"`
 }
@@ -198,6 +278,10 @@ type WorkflowNotice struct {
 	SourceEvent *int64    `json:"source_event_id,omitempty"`
 	OwedAt      time.Time `json:"owed_at"`
 	State       string    `json:"state"`
+	OriginalSession string `json:"original_session,omitempty"`
+	Attempt         int    `json:"attempt,omitempty"`
+	Sequence        *int64 `json:"sequence,omitempty"`
+	ThreadVersion   *int64 `json:"thread_version,omitempty"`
 }
 
 type TaskTake struct {
@@ -265,21 +349,26 @@ func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt strin
 	return result, err
 }
 
-func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string) (bool, error) {
-	query := url.Values{"task": []string{launch.Task}}
-	if session != "" {
-		query.Set("session", session)
+func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
+		return false, fmt.Errorf("the current claim has no exact task launch proof")
+	}
+	headers := http.Header{}
+	headers.Set("X-Dispatch-Task-Session", session)
+	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
+	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
+	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
+	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
+	if err != nil {
+		return false, err
 	}
 	var answer struct {
 		Eligible bool `json:"eligible"`
 	}
-	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?" + query.Encode()
-	err := c.request(ctx, http.MethodGet, path, nil, &answer)
-	return answer.Eligible, err
-}
-
-func workflowLaunchPath(issue, attempt string, launch uint64) string {
-	return workflowIssuePath(issue) + "/runs/" + url.PathEscape(attempt) + "/launches/" + strconv.FormatUint(launch, 10)
+	if err := json.Unmarshal(payload, &answer); err != nil {
+		return false, fmt.Errorf("decode the task launch authorization: %w", err)
+	}
+	return answer.Eligible, nil
 }
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {

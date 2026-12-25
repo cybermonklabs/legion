@@ -1073,6 +1073,7 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 type storedTaskLaunch struct {
 	DeliveryID string `json:"delivery_id"`
 	claim.TaskLaunch
+	claim.TaskLaunchProof
 }
 
 func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
@@ -1115,7 +1116,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	}
 	var taskLaunch *storedTaskLaunch
 	if d.TaskLaunch != nil {
-		taskLaunch = &storedTaskLaunch{DeliveryID: d.ID, TaskLaunch: *d.TaskLaunch}
+		taskLaunch = &storedTaskLaunch{DeliveryID: d.ID, TaskLaunch: *d.TaskLaunch, TaskLaunchProof: d.TaskLaunchProof}
 	}
 	unconfirmed := d.ConfirmedAt.IsZero()
 	if unconfirmed {
@@ -1577,6 +1578,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		}
 		if taskLaunch != nil && taskLaunch.DeliveryID == *deliveryID {
 			c.Pending.TaskLaunch = &taskLaunch.TaskLaunch
+			c.Pending.TaskLaunchProof = taskLaunch.TaskLaunchProof
 		}
 		if !c.Pending.PhaseAssignment {
 			c.Pending.PhaseAssignmentRevision = 0

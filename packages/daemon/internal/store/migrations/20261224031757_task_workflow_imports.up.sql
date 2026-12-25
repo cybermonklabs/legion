@@ -30,7 +30,7 @@ with active as (
     or exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = 0
       and t.state in ('waiting', 'running', 'held', 'stopped'))
 ), roles as (
-  select t.issue, t.generation, t.task, t.block_id, t.needs, t.block_text, t.part_of, t.merges,
+  select t.issue, t.generation, t.task, t.block_id, t.needs, t.block_text, t.merges,
     s.position, s.role, s.type, s.agent_key,
     first_value(s.position) over (
       partition by t.issue, t.generation, t.task order by (s.type = 'implementation') desc, s.position
