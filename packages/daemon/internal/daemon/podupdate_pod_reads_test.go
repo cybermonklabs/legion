@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -20,10 +22,14 @@ import (
 
 type perPodReadsRuntime struct {
 	*fake.Runtime
-	task string
-	made map[string]sandbox.PodContract
-	kept map[string]bool
-	cold map[string]bool
+	task      string
+	made      map[string]sandbox.PodContract
+	kept      map[string]bool
+	cold      map[string]bool
+	drift     map[string]runtime.DriftReasons
+	slots     map[string]runtime.DriftReasons
+	lacks     map[claim.Role]string
+	namedActs bool
 }
 
 func (r *perPodReadsRuntime) resolved(name string) string {
@@ -104,6 +110,63 @@ func (r *perPodReadsRuntime) CheckIssueRepositoryCache(ctx context.Context, issu
 
 func (r *perPodReadsRuntime) CheckIssueRepositoryCacheOf(_ context.Context, issue, name string, repo ghrepo.Repository) error {
 	return r.IssueRepositoryCacheWaitOf(issue, name, repo)
+}
+
+func (r *perPodReadsRuntime) IssuePodDrift(ctx context.Context, issue, name, pod string, roles []claim.Role) (runtime.DriftReasons, error) {
+	if r.drift == nil {
+		return r.Runtime.IssuePodDrift(ctx, issue, name, pod, roles)
+	}
+	if live := r.resolved(name); live == "" || live != pod {
+		return nil, runtime.ErrPodGone
+	}
+	return r.drift[pod], nil
+}
+
+func (r *perPodReadsRuntime) PodDrift(ctx context.Context, known runtime.Known) (runtime.DriftReasons, error) {
+	if r.drift == nil || known.Locator == nil || known.Locator.Sandbox == nil {
+		return r.Runtime.PodDrift(ctx, known)
+	}
+	loc := known.Locator.Sandbox
+	return r.IssuePodDrift(ctx, "", loc.Name, loc.PodUID, nil)
+}
+
+func (r *perPodReadsRuntime) PodSlotsDrift(_ context.Context, _, name, pod string) (runtime.DriftReasons, error) {
+	if live := r.resolved(name); live != "" && live == pod {
+		return r.slots[pod], nil
+	}
+	return nil, nil
+}
+
+func (r *perPodReadsRuntime) PodLacksOf(_, name string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	pod := r.resolved(name)
+	if pod == "" {
+		return "", runtime.PodLack{}
+	}
+	return pod, runtime.PodLacks(func(role claim.Role) bool { return r.lacks[role] == pod }, slot, role)
+}
+
+func (r *perPodReadsRuntime) ReadAct(ctx context.Context, issue, name string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if !r.namedActs || name == "" {
+		return r.Runtime.ReadAct(ctx, issue, name, act, decide)
+	}
+	return r.readNamedPodAct(ctx, name, act, decide)
+}
+
+func (r *perPodReadsRuntime) ReadSharedAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if !r.namedActs {
+		return r.Runtime.ReadSharedAct(ctx, issue, act, decide)
+	}
+	return r.readNamedPodAct(ctx, "", act, decide)
+}
+
+func (r *perPodReadsRuntime) readNamedPodAct(ctx context.Context, name string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if act.Takes != runtime.TakesPod {
+		return fmt.Errorf("the read rig only models pod acts, not %q", act.Takes)
+	}
+	if r.resolved(name) == act.Target {
+		return decide(ctx, runtime.ActNotMade)
+	}
+	return decide(ctx, runtime.ActMade)
 }
 
 var sharedAndTaskPods = []string{podUpdatePod, podUpdateKeyedPod}
@@ -284,5 +347,89 @@ func TestATaskPodsRoundReadsTheReviewCommitGateOfItsOwnPod(t *testing.T) {
 				t.Errorf("the shared implementer records round %q, want none", c.UpdateRound)
 			}
 		})
+	}
+}
+
+func TestAnOpenTaskRoundSweepsOnlyItsOwnPodsLiveDrift(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), keyedWorker(t, taskRoundRole))
+	name, round := keyedSandboxOf(t), supervise.PodRound(podUpdateKeyedPod)
+	task, shared := rig.claimOf(taskRoundRole), rig.claimOf(claim.RoleImplementer)
+	for _, member := range []*supervise.Claim{&task, &shared} {
+		member.UpdateRound, member.UpdateSandbox = round, name
+	}
+	want := driftOf(runtime.DriftImage)
+	rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, task: name, drift: map[string]runtime.DriftReasons{
+		podUpdateKeyedPod: {want}, podUpdatePod: {driftOf(runtime.DriftAccount)},
+	}}
+	got := rig.s.groupDrift(rig.ctx, podUpdateIssue, []supervise.Claim{shared, task}, podUpdateKeyedPod, nil)
+	if got.reading != podRead || !slices.Equal(got.reasons, runtime.DriftReasons{want}) {
+		t.Errorf("the task round's live drift = %v; want only %q, not drift from its member's newer shared pod", got.reasons, want.Text)
+	}
+}
+
+func TestASweepReadsSlotDriftFromTheRecordedTaskSandbox(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(taskRoundRole))
+	name, round := keyedSandboxOf(t), supervise.PodRound(podUpdateKeyedPod)
+	member := rig.claimOf(taskRoundRole)
+	member.UpdateRound, member.UpdateSandbox = round, name
+	want := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "the task pod lacks the plan's implementer-2 slot"}
+	rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, task: name, slots: map[string]runtime.DriftReasons{podUpdateKeyedPod: {want}}}
+	got := rig.s.groupDrift(rig.ctx, podUpdateIssue, []supervise.Claim{member}, podUpdateKeyedPod, nil)
+	if got.reading != podRead || !slices.Contains(got.reasons, want) {
+		t.Errorf("the task round's sweep found slot drift %v; want %q", got.reasons, want.Text)
+	}
+}
+
+func TestBootReadsDriftFromTheRecordedTaskSandbox(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(taskRoundRole))
+	name, round := keyedSandboxOf(t), supervise.PodRound(podUpdateKeyedPod)
+	member := rig.claimOf(taskRoundRole)
+	member.UpdateRound, member.UpdateSandbox = round, name
+	config := driftOf(runtime.DriftImage)
+	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "the task pod lacks the plan's implementer-2 slot"}
+	entry := api.DaemonAPIWorkspaceMergedHeads()
+	rt := &perPodReadsRuntime{
+		Runtime: rig.rt, task: name,
+		drift: map[string]runtime.DriftReasons{podUpdateKeyedPod: {config}},
+		slots: map[string]runtime.DriftReasons{podUpdateKeyedPod: {slot}},
+		made: map[string]sandbox.PodContract{
+			podUpdatePod: madeAtContract(podUpdatePod, entry), podUpdateKeyedPod: madeAtContract(podUpdateKeyedPod, entry-1),
+		},
+		lacks: map[claim.Role]string{checkerRole: podUpdateKeyedPod},
+	}
+	rig.s.runtime = rt
+	recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
+	waiting := []record.WaitingStart{{Role: checkerRole, Slot: claim.Agent(checkerRole), Since: podUpdateStart}}
+	got, err := rig.s.bootIssuePodDrift(rig.ctx, rt, podUpdateIssue, []supervise.Claim{member}, round, podUpdateKeyedPod, waiting)
+	for _, tc := range []struct {
+		source string
+		want   runtime.DriftReason
+	}{
+		{"configuration", config},
+		{"slots", slot},
+		{"merged_heads", runtime.DriftReason{Kind: runtime.DriftMergedHeads, Text: mergedHeadsReason(podUpdateKeyedPod, 1)}},
+		{"waiting_role", runtime.DriftReason{Kind: runtime.DriftRoles, Text: "start of checker waits for pod " + podUpdateKeyedPod + ", built without checker"}},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			if err != nil || !slices.Contains(got, tc.want) {
+				t.Errorf("boot found %s drift %v, %v; want %q from the recorded task Sandbox", tc.source, got, err, tc.want.Text)
+			}
+		})
+	}
+}
+
+func TestATaskPodsStartReadsTheSlotItsOwnPodLacks(t *testing.T) {
+	t.Parallel()
+	name := keyedSandboxOf(t)
+	rt := &perPodReadsRuntime{Runtime: fake.NewRuntime(), task: name, lacks: map[claim.Role]string{checkerRole: podUpdateKeyedPod}}
+	want := runtime.PodLack{Role: true}
+	if got := startPodLack(rt, podUpdateIssue, podUpdateKeyedPod, claim.Agent(checkerRole), checkerRole, podPlanRoles{sandbox: name}); got != want {
+		t.Errorf("the start in the task Sandbox reads %+v; want the role missing from that pod", got)
+	}
+	if got := startPodLack(rt, podUpdateIssue, podUpdatePod, claim.Agent(checkerRole), checkerRole, podPlanRoles{sandbox: sharedSandboxOfUpdateRig()}); got.Any() {
+		t.Errorf("the start in the shared Sandbox reads %+v; want no missing role there", got)
 	}
 }

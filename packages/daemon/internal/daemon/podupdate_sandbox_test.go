@@ -381,3 +381,53 @@ func TestBootReadsTheReviewPlanGateOfTheRecordedTaskSandbox(t *testing.T) {
 		t.Errorf("boot gate read %v, %v; want the task Sandbox's review-commit gap %v", reasons, err, want)
 	}
 }
+
+func TestTheClaimRowKeepsItsSandboxFromRoundOpeningToEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, pod string }{{"shared", podUpdatePod}, {"task", podUpdateKeyedPod}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			role, pod := taskRoundRole, tc.pod
+			name, round := sandboxOfUpdateRig(t, pod), supervise.PodRound(pod)
+			var rig *podUpdateRig
+			if pod == podUpdateKeyedPod {
+				rig = openTaskRound(t)
+			} else {
+				rig = newPodUpdateRig(t, readyWorker(role))
+				rig.drifts(roundBreakingDrift)
+				rig.tick()
+				rig.awaitRound(role, round)
+			}
+			check := func(when string, want string) {
+				t.Helper()
+				rig.settleAll()
+				var stored *string
+				if err := rig.pool.QueryRow(rig.ctx, `select update_sandbox from claims where project = $1 and token = $2`,
+					podUpdateProject, rig.tokens[role]).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				if stored == nil {
+					if want != "" {
+						t.Fatalf("%s: claims.update_sandbox = NULL; want %q", when, want)
+					}
+				} else if want == "" {
+					t.Errorf("%s: claims.update_sandbox = %q; want NULL", when, *stored)
+				} else if *stored != want {
+					t.Errorf("%s: claims.update_sandbox = %q; want %q", when, *stored, want)
+				}
+			}
+			check("after opening", name)
+			rig.suspendByOperator(role)
+			check("after suspension", name)
+			rig = rig.restart()
+			check("after restart", name)
+			if c := rig.claimOf(role); c.UpdateRound != round || c.UpdateSandbox != name || c.Locator != nil {
+				t.Errorf("restored member has round %q, Sandbox %q, and locator %+v; want %q, %q, and no locator",
+					c.UpdateRound, c.UpdateSandbox, c.Locator, round, name)
+			}
+			rig.s.endPodUpdates(podUpdateIssue, []supervise.Claim{rig.claimOf(role)}, round)
+			rig.awaitClaim(role, "the recorded round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			check("after ending the round", "")
+		})
+	}
+}
