@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	parkedAnswerCopiesRetiredVersion = 20261225012814
+	parkedAnswerCopiesRetiredVersion = 20261225151321
 	parkedAnswerCopiesRetiredRelease = "the release that keeps no copy of a parked root's answer"
 )
 
@@ -74,8 +74,8 @@ func TestTheUpgradeRetiresStoredParkedAnswerCopies(t *testing.T) {
 			maps.Copy(start, extra)
 			return start
 		}
-		firstPublishOf := func(notice map[string]any) string {
-			return asJSON(map[string]any{"message": "catch-up", "payload": asJSON(notice), "dedupe_key": "legion-outbox:7"})
+		firstPublishOf := func(notice map[string]any, key string) string {
+			return asJSON(record.FirstPublish{Message: "architect catch-up", Payload: asJSON(notice), DedupeKey: key})
 		}
 
 		exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
@@ -118,10 +118,23 @@ func TestTheUpgradeRetiresStoredParkedAnswerCopies(t *testing.T) {
 			map[string]any{"decided": answered + " " + approval, "kept": keptBoth})), "")
 		catchUpAlone := queue("notice", "LEGION-303", asJSON(catchUpOf("LEGION-303", 1,
 			map[string]any{"decided": answeredAlone, "kept": keptAlone})), "")
-		frozenNotice := catchUpOf("LEGION-303", 1, map[string]any{"decided": answeredAlone, "kept": keptAlone})
-		frozen := queue("notice", "LEGION-303", asJSON(frozenNotice), firstPublishOf(frozenNotice))
+		queuedTree := map[string]any{
+			"gates":  []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Artifact: "spec-301", Version: 3, Approved: 2}},
+			"issues": []record.CatchUpIssue{{Key: "LEGION-301", Title: "Queued snapshot", Phase: "admitted", Status: "todo"}},
+		}
+		frozenTree := maps.Clone(queuedTree)
+		frozenTree["issues"] = []record.CatchUpIssue{{Key: "LEGION-301", Title: "Recomposed before send", Phase: "planning", Status: "in_progress"}}
+		mixedCatchUp := func(tree map[string]any, decided string, kept map[string]any) map[string]any {
+			fields := maps.Clone(tree)
+			fields["decided"], fields["kept"] = decided, kept
+			return catchUpOf("LEGION-301", 2, fields)
+		}
+		const frozenKey = "legion-outbox:71"
+		frozen := queue("notice", "LEGION-301", asJSON(mixedCatchUp(queuedTree, answered+" "+approval, keptBoth)),
+			firstPublishOf(mixedCatchUp(frozenTree, answered+" "+approval, keptBoth), frozenKey))
+		exec(`update readmitted_approvals set claimed_by = $1 where issue = 'LEGION-301'`, frozen)
 		frozenOrdinaryNotice := catchUpOf("LEGION-302", 1, nil)
-		frozenOrdinary := queue("notice", "LEGION-302", asJSON(frozenOrdinaryNotice), firstPublishOf(frozenOrdinaryNotice))
+		frozenOrdinary := queue("notice", "LEGION-302", asJSON(frozenOrdinaryNotice), firstPublishOf(frozenOrdinaryNotice, "legion-outbox:72"))
 
 		const untouched = `select id::text || ' ' || payload::text || ' ' || coalesce(first_publish::text, '') from outbox where id = any($1) order by id`
 		standing := []int64{nearby, ordinaryStart, frozenOrdinary}
@@ -140,8 +153,17 @@ func TestTheUpgradeRetiresStoredParkedAnswerCopies(t *testing.T) {
 			}
 		}
 		expect("parked_decisions after the upgrade", `select (to_regclass('parked_decisions') is null)::text`, []string{"true"})
-		expect("the controller's copy and the catch-up that froze the answer", `select id::text from outbox where id = any($1)`, nil,
-			[]int64{parkedCopy, frozen})
+		expect("the controller's copy", `select id::text from outbox where id = $1`, nil, parkedCopy)
+		expect("the mixed catch-up frozen before send",
+			`select (kind = 'notice' and issue = 'LEGION-301' and attempts = 1
+				and payload = $2::jsonb and first_publish->>'message' = 'architect catch-up'
+				and (first_publish->>'payload')::jsonb = $3::jsonb
+				and first_publish->>'dedupe_key' = $4 and not first_publish ? 'notice_recorded')::text
+			 from outbox where id = $1`,
+			[]string{"true"}, frozen, asJSON(mixedCatchUp(queuedTree, approval, keptApproval)),
+			asJSON(mixedCatchUp(frozenTree, approval, keptApproval)), frozenKey)
+		expect("the approval claimed by that catch-up",
+			`select (claimed_by is not distinct from $1)::text from readmitted_approvals where issue = 'LEGION-301'`, []string{"true"}, frozen)
 		expect("the rows that copy no answer", untouched, before, standing)
 		payloadIs := func(what string, id int64, want map[string]any) {
 			t.Helper()
