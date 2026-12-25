@@ -3,8 +3,10 @@ package admit
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -305,6 +307,69 @@ func TestFlowPassAtHoldsSwitch(t *testing.T) {
 	if entries, held := firstHold(); entries != 1 || held != 1 {
 		t.Fatalf("after enabling the holds: got %d hold entries and %d flow_held rows of %s, want the switch's pass to record its first hold at the flow limit once",
 			entries, held, next)
+	}
+}
+
+func TestFlowHoldsSwitchedOffWhilePausedEndTheHold(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	var lines strings.Builder
+	a := ruledAdmission(t, 8, record.MainRule, slog.New(slog.NewTextHandler(&lines, nil)))
+	clock := fixedNow
+	a.now = func() time.Time { return clock }
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	const waiter = "ACME-200"
+	flowQueue(t, db, acmeProject, waiter, flowRepoA, "A")
+	holdEntries := func() []time.Time {
+		t.Helper()
+		rows, err := db.Query(t.Context(), `select at from admission_flow_entries where project=$1 and issue=$2 and kind='hold' order by id`,
+			acmeProject, waiter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	flowPass(t, db, a, "held")
+	if got := holdEntries(); len(got) != 1 || !got[0].Equal(fixedNow) {
+		t.Fatalf("before the pause: got hold entries of %s at %v, want one at %s", waiter, got, fixedNow)
+	}
+	clock = clock.Add(time.Minute)
+	pause := pauseProjectAt(t, db, acmeProject, clock)
+	switchHolds := func(id string, holds bool) {
+		t.Helper()
+		clock = clock.Add(time.Minute)
+		applyThrough(t, db, a, "flow-proof", id, intake.FlowHoldsChanged{Holds: holds, By: store.PauseActor{Kind: store.PauseByOperator},
+			At: clock, Reason: "review the flow target"})
+	}
+	switchHolds("holds-off", false)
+	switchHolds("holds-on", true)
+	switchedOn := clock
+	clock = clock.Add(time.Minute)
+	endTestPause(t, db, pause, clock)
+	mark := lines.Len()
+	flowPass(t, db, a, "resumed")
+	if got := holdEntries(); len(got) != 2 || !got[1].Equal(clock) {
+		t.Fatalf("hold entries of %s: got %v, want the one at %s and a new first hold at the resume's pass, %s: the holds were off between them",
+			waiter, got, fixedNow, clock)
+	}
+	var logged []string
+	for line := range strings.SplitSeq(lines.String()[mark:], "\n") {
+		if strings.Contains(line, `msg="admit: flow hold"`) && strings.Contains(line, " issue="+waiter+" ") {
+			logged = append(logged, line)
+		}
+	}
+	if len(logged) != 1 {
+		t.Fatalf("admit: flow hold lines of %s at the resume's pass: got %q, want one", waiter, logged)
+	}
+	var since time.Time
+	if err := db.QueryRow(t.Context(), `select min(since) from flow_held where project=$1 and repo=$2`, acmeProject, flowRepoA).Scan(&since); err != nil ||
+		since.Before(switchedOn) {
+		t.Fatalf("since of %s's holds: got %s (%v), want at or after the switch-on at %s", flowRepoA, since, err, switchedOn)
 	}
 }
 
