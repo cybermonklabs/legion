@@ -16,6 +16,21 @@ const searchBuiltinWords = `builtin_words as materialized (
   select array_agg(('''' || replace(replace(word, '\', '\\'), '''', '''''') || '''')::tsquery) as each
     from unnest(tsvector_to_array(to_tsvector('english', $1))) word)`
 
+const searchBuiltinNameFits = `(case
+  when pg_column_size(w.search) + pg_column_size(w.name) - 3 * (length(w.search) + length(w.name)) < %[1]d then true
+  else (select coalesce(sum(letters + case when run > 0 then mod(letters, 2) + 2 + 2 * places else 0 end), 0) < %[1]d
+          from (select run, sum(octet_length(lexeme)) as letters, sum(places) as places
+                  from (select lexeme, places, count(*) filter (where places > 0) over (order by lexeme desc) as run
+                          from (select lexeme, least(256, count(distinct least(16383, place)) filter (where place is not null)) as places
+                                  from (select lexeme collate "C" as lexeme, place::int as place
+                                          from unnest(w.name) left join lateral unnest(positions) p(place) on true
+                                        union all
+                                        select lexeme collate "C", place::int + (select coalesce(max(p.place), 0) from unnest(w.name), unnest(positions) p(place))
+                                          from unnest(w.search) left join lateral unnest(positions) p(place) on true) placed
+                                 group by lexeme) merged) entries
+                 group by run) runs)
+  end)`
+
 func searchBuiltinScore(vector string) string {
 	return `-(select count(*) from unnest((select each from builtin_words)) word where ` + vector + ` @@ word)::float8 as first,
             -ts_rank(` + vector + `, ` + searchBM25AnyWord("$1") + `)::float8 as second`
@@ -30,14 +45,14 @@ func searchBuiltinMatched(projects searchProjectScope, kinds searchKinds, p sear
    cross join lateral (
      select %[1]s,
             %[2]s as titled
-       from (select w.name, case when s.kind = 'document' and pg_column_size(w.search) - 4 * length(w.search) + pg_column_size(w.name) < %[3]d
+       from (select w.name, case when s.kind = 'document' and %[3]s
                                  then setweight(w.name, 'A') || w.search else w.search end as search
-               from (select s.search || ''::tsvector as search, to_tsvector('english', s.name) as name offset 0) w
+               from (select setweight(s.search, 'D', '{}'::text[]) as search, to_tsvector('english', s.name) as name offset 0) w
              offset 0) v
      offset 0) scored
    where %[4]s and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ %[5]s%[6]s
      and not (s.kind = 'comment' and %[7]s))`,
-		searchBuiltinScore("v.search"), titled, searchVectorByteLimit, searchBM25Label(projects), searchBM25AnyWord("$1"),
+		searchBuiltinScore("v.search"), titled, fmt.Sprintf(searchBuiltinNameFits, searchVectorByteLimit), searchBM25Label(projects), searchBM25AnyWord("$1"),
 		searchBM25Filters(projects, kinds, p), searchBM25StatusComment(searchParam(p.viewer)))
 }
 

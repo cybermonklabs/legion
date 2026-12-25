@@ -109,16 +109,16 @@ func TestAClientImageBelowTheServersMajorIsRefused(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestDatabaseClientImageDefaultsToTheDumpsDigest(t *testing.T) {
 	for _, row := range []struct {
-		name            string
-		run             func(t *testing.T) (map[string]pulumitest.Registration, error)
-		dump, bootstrap string
+		name                     string
+		run                      func(t *testing.T) (map[string]pulumitest.Registration, error)
+		dump, bootstrap, restore string
 	}{
 		{"dispatch", func(t *testing.T) (map[string]pulumitest.Registration, error) {
 			return runDefaultDispatch(t, minimalDispatchArgs())
-		}, "dispatch-backup-task/dispatch-backup-dump", "dispatch-bootstrap-task/dispatch-database-bootstrap"},
+		}, "dispatch-backup-task/dispatch-backup-dump", "dispatch-bootstrap-task/dispatch-database-bootstrap", "dispatch-restore-task/dispatch-restore"},
 		{"broker", func(t *testing.T) (map[string]pulumitest.Registration, error) {
 			return runDefaultBroker(t, minimalBrokerArgs())
-		}, "agent-secrets-backup-task/agent-secrets-backup-dump", "agent-secrets-db-bootstrap-task/agent-secrets-db-bootstrap"},
+		}, "agent-secrets-backup-task/agent-secrets-backup-dump", "agent-secrets-db-bootstrap-task/agent-secrets-db-bootstrap", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			children, err := row.run(t)
@@ -126,6 +126,9 @@ func TestDatabaseClientImageDefaultsToTheDumpsDigest(t *testing.T) {
 			images := taskImages(t, children)
 			require.NotEmpty(t, images[row.dump])
 			require.Equal(t, images[row.dump], images[row.bootstrap])
+			if row.restore != "" {
+				require.Equal(t, images[row.dump], images[row.restore])
+			}
 		})
 	}
 }

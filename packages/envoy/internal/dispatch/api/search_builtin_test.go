@@ -104,15 +104,26 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 
 	for _, row := range []struct {
 		name       string
+		prefix     string
 		others     int
+		stripped   bool
 		countsName bool
 	}{
-		{"a vector with room for the name", 75_000, true},
-		{"a vector with no room for the name", 87_380, false},
+		{"a vector with room for the name", "lease ", 75_000, false, true},
+		{"a vector that still fits the name", "lease ", 87_378, false, true},
+		{"the first vector that cannot fit the name", "lease ", 87_379, false, false},
+		{"a vector with no room for the name", "lease ", 87_380, false, false},
+		{"a vector that fits after merging a shared word", "lease w01 ", 87_378, false, true},
+		{"a vector whose UTF-8 bytes leave no room", "lease ééé ", 87_378, false, false},
+		{"a vector with stripped filler and a fitting name", "lease ", 149_792, true, true},
+		{"a vector with stripped filler and no room for the name", "lease ", 149_793, true, false},
 	} {
-		seedExec(t, database, row.name, `update search_items set search = to_tsvector('english', 'lease ' ||
-			(select string_agg('w' || lpad(n::text, 6, '0'), ' ') from generate_series(1, $2::int) n)) where kind = 'document' and id = $1`,
-			everyWordInName, row.others)
+		seedExec(t, database, row.name, `update search_items set search =
+			(select case when $4::bool then to_tsvector('english', $3::text) || array_to_tsvector(array_agg(word))
+			             else to_tsvector('english', $3::text || string_agg(word, ' ')) end
+			   from (select 'w' || lpad(n::text, 6, '0') as word from generate_series(1, $2::int) n) words)
+			where kind = 'document' and id = $1`,
+			everyWordInName, row.others, row.prefix, row.stripped)
 		want := []string{twoInBody, everyWordInName}
 		if row.countsName {
 			want = []string{everyWordInName, twoInBody}
@@ -121,6 +132,59 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 			t.Errorf("%s: the text list orders the documents %v, want %v", row.name, got, want)
 		}
 	}
+
+	for _, row := range []struct {
+		name       string
+		vector     string
+		others     int
+		countsName bool
+	}{
+		{"a shared word with 256 stored positions", `(select '''leas'':' || string_agg(n::text, ',') from generate_series(1, 256) n)::tsvector || 'w01'::tsvector`, 149_719, true},
+		{"a shared word whose positions reach the cap", `'''leas'':16380,16381,16382,16383'::tsvector`, 149_792, true},
+		{"a shared word without positions", `'''leas'''::tsvector`, 149_792, true},
+		{"mixed stripped words at the string-area limit", `'''aaa'' ''leas'' ''rrrrrrr'''::tsvector`, 149_791, true},
+		{"mixed stripped words one byte past the string-area limit", `'''aaa'' ''leas'' ''rrrrrrr'' ''z'''::tsvector`, 149_791, false},
+	} {
+		seedExec(t, database, row.name, `update search_items set search = (`+row.vector+`) ||
+			array_to_tsvector((select array_agg('w' || lpad(n::text, 6, '0')) from generate_series(1, $2::int) n))
+			where kind = 'document' and id = $1`, everyWordInName, row.others)
+		want := []string{twoInBody, everyWordInName}
+		if row.countsName {
+			want = []string{everyWordInName, twoInBody}
+		}
+		if got := documents(); !slices.Equal(got, want) {
+			t.Errorf("%s: the text list orders the documents %v, want %v", row.name, got, want)
+		}
+	}
+
+	t.Run("a fitting boundary vector counts its name over HTTP", func(t *testing.T) {
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+		requireBuiltinRanker(t, database)
+		createInteractionIssue(t, handler, "VEDGE", "Filler", "Nothing here.")
+		boundary := createProjectDocument(t, handler, "VEDGE", "Xenon", "w000001").ID
+		competitor := createProjectDocument(t, handler, "VEDGE", "Notes", "xenon w000001").ID
+		awaitBackgroundWrites(t, served)
+		drainSearchItems(t, t.Context(), database)
+		seedExec(t, database, "a boundary vector that fits the name", `update search_items set search = to_tsvector('english',
+			(select string_agg('w' || lpad(n::text, 6, '0'), ' ') from generate_series(1, 87380) n))
+			where kind = 'document' and id = $1`, boundary)
+		kinds, _ := parseSearchKinds([]string{"document"})
+		read := builtinReadAnswered(t, database, searchParameters{text: "xenon w000001", kinds: kinds, limit: searchDefaultLimit,
+			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer})
+		want := []string{boundary, competitor}
+		if got := idsListed(read, searchListKeyword, "document"); !slices.Equal(got, want) {
+			t.Errorf("the text list orders the documents %v, want %v: the fitting name counts", got, want)
+		}
+		answer := searchResponse(t, handler, url.Values{"q": {"xenon w000001"}, "kind": {"document"}, "keywords_only": {"true"}}.Encode())
+		var got []string
+		for _, hit := range answer.Results {
+			got = append(got, hit.ID)
+		}
+		if !slices.Equal(got, want) || answer.Total != 2 || answer.Reachable != 2 || answer.Degraded != "" {
+			t.Errorf("the HTTP search answers %v, total %d, reachable %d, degraded %q; want %v, total 2, reachable 2, not degraded",
+				got, answer.Total, answer.Reachable, answer.Degraded, want)
+		}
+	})
 }
 
 func TestABuiltinReadPastItsBoundAnswersSearchTimeout(t *testing.T) {

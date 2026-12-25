@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func requireStoredTree(t *testing.T, database *store.Store, what, text string) {
@@ -33,9 +31,10 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 	if text == "" {
 		t.Fatalf("%s: the test's text is empty, which has no tree and stores no row", what)
 	}
-	tree := testwait.Until(t, fmt.Sprintf("%s: the table to hold the display tree of its text in mode %d", what, mode), func() (json.RawMessage, bool) {
-		return tableTreeIn(t, database, mode, text)
-	})
+	tree, held := storedTreeIn(t, database, mode, text)
+	if !held {
+		t.Fatalf("%s: the table holds no display tree of %q in mode %d", what, text, mode)
+	}
 	if want := pmdoc.DisplayJSON(text, mode); !bytes.Equal(tree, want) {
 		t.Errorf("%s: the stored tree of %q is\n\t%s\nwant\n\t%s", what, text, tree, want)
 	}

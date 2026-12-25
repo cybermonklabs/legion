@@ -2,8 +2,11 @@ kind: Added
 body: |-
   Dispatch runs on a PostgreSQL 17 or later that does not offer `pg_textsearch`, such as Aurora
   PostgreSQL. There, keyword search ranks with PostgreSQL's built-in text search: first the items
-  that hold most of the query's words, then by `ts_rank`, then the newest. The boot logs which
-  ranking it took and why. Once the server loads `pg_textsearch`, the next boot creates the extension,
+  that hold most of the query's words, then by `ts_rank`, then the newest.
+  A document's name keeps title weight whenever PostgreSQL can join its name and body vectors;
+  only a vector with no room for the name ranks on its body alone.
+  The boot logs which ranking it took and why.
+  Once the server loads `pg_textsearch`, the next boot creates the extension,
   builds the BM25 indexes and moves to BM25 by itself, and a search during the build misses no item.
   A database that already ranks with BM25 changes nothing. Dispatch now refuses to start, and says
   how to repair it, where the database holds `pg_textsearch` and its server no longer loads the

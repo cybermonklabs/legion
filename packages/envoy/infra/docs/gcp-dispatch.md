@@ -246,6 +246,7 @@ On Cloud SQL that is the database flag `cloudsql.enable_pg_textsearch` set to `o
 on `POSTGRES_17` and `POSTGRES_18` and which restarts the instance when it is set. The component
 declares the flag on its own instance; on an instance that `existingDatabaseInstance` names, the
 program that owns the instance sets it.
+With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
 
 The component declares its instance's whole list of database flags. The next apply that updates
 the instance removes any flag set outside the program, such as a `max_connections` raised by

@@ -222,6 +222,7 @@ Before that update:
 
   - A parameter group that a person attached to the cluster or to its writer.
     Attach the default group of the cluster's present version again.
+    If the database holds `pg_textsearch`, first follow the [drop-before-unload sequence](#loading-pg_textsearch) below.
 
   - A prepared transaction.
     `SELECT * FROM pg_prepared_xacts` lists them.
@@ -264,7 +265,10 @@ If AWS offers it later, load it by hand:
    To create the extension sooner, run the statement that Dispatch logs, as the master login in Dispatch's database.
 
 If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues without it.
-Before a later major upgrade, attach the default parameter group again.
+Before a later major upgrade, stop all Dispatch processes.
+While the server still loads the library, run `DROP EXTENSION pg_textsearch CASCADE` in Dispatch's database.
+Only then attach the default parameter group and perform the required restart and upgrade.
+After the upgrade, repeat the loading procedure above with the new PostgreSQL family's parameter group to return to BM25, including `pg_textsearch.compress_segments=off` below version 1.6.0 and creation of the extension.
 
 ### Moving an existing deployment onto it
 
