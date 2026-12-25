@@ -15,6 +15,8 @@ go_library(
 
 go_test(
     name = "answerswindow_test",
+    size = "small",
+    timeout = "short",
     srcs = ["answerswindow_test.go"],
     services = ["postgres"],
     deps = [
