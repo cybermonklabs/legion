@@ -32,14 +32,15 @@ def changed_go_actions(graph, actions, changes):
 
 
 def base_go_names(root, base, label, files=()):
-    """The base's case names in the label's package and in each directory of its census files.
+    """The base's case names in the label's package and in its own census test files.
 
     A test can compile test files that another package exports, so its own package can hold none.
+    Those files are read by path: another target's test files can sit beside them.
     """
-    directories = {label[2:].partition(":")[0], *map(posixpath.dirname, files)}
+    package = label[2:].partition(":")[0]
     paths = [
-        f":(top,glob){directory}/*_test.go" if directory else ":(top,glob)*_test.go"
-        for directory in sorted(directories)
+        f":(top,glob){package}/*_test.go" if package else ":(top,glob)*_test.go",
+        *(f":(top,literal){file}" for file in files if file.endswith("_test.go")),
     ]
     pattern = r"^func[[:space:]]+((Test|Fuzz|Example)[[:alnum:]_]*)[[:space:]]*\("
     result = subprocess.run(

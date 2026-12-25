@@ -289,15 +289,21 @@ class CaseGraphTests(unittest.TestCase):
 
     def test_a_capped_case_in_another_packages_test_file_is_found_at_the_base(self):
         retained = rows(row(case='["TestKept"]', limit=300))
-        for name, base_names, want in (
-            ("the case is at the base", ["TestKept"], 0),
-            ("the case is not at the base", ["TestOther"], 1),
+        for name, base_files, want in (
+            ("the case is at the base", {"b/b_test.go": ["TestKept"]}, 0),
+            ("the case is not at the base", {"b/b_test.go": ["TestOther"]}, 1),
+            (
+                "only another target's file beside it has the case",
+                {"b/b_test.go": ["TestOther"], "b/other_test.go": ["TestKept"]},
+                1,
+            ),
         ):
             with self.subTest(name), TemporaryDirectory() as temp:
                 root = Path(temp)
-                base = commit_base(root, {"b/b_test.go": "package b\n" + "".join(
-                    f"func {test}(t *testing.T) {{}}\n" for test in base_names
-                )})
+                base = commit_base(root, {
+                    path: "package b\n" + "".join(f"func {test}(t *testing.T) {{}}\n" for test in names)
+                    for path, names in base_files.items()
+                })
                 problems, warnings = [], []
                 with (
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["b/b_test.go"]}),
