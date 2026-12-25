@@ -752,11 +752,13 @@ const (
 	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
 )
 
-func fullMarginPartOf(index int, name string) fullMarginPart {
-	if index%2 == 0 {
-		return fullMarginHeaviest
-	}
+func fullMarginPartOf(name string) fullMarginPart {
 	switch name {
+	case ")_", "a two-column table", "headings", "hard breaks of two spaces",
+		"HTML spans", "images", "empty list items", "empty footnote definitions":
+		return fullMarginHeaviest
+	case "list items":
+		return fullMarginOther
 	case "a_b*":
 		return fullMarginDelimiters
 	case "a four-column table", "autolinks":
@@ -766,7 +768,7 @@ func fullMarginPartOf(index int, name string) fullMarginPart {
 	case "empty quotes":
 		return fullMarginLast
 	default:
-		return fullMarginOther
+		return ""
 	}
 }
 
@@ -804,8 +806,12 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	t.Helper()
 	builds := heaviestAdmittedBuilds()
 	selected := builds[:0]
-	for index, build := range builds {
-		if fullMarginPartOf(index, build.name) == part {
+	for _, build := range builds {
+		group := fullMarginPartOf(build.name)
+		if group == "" {
+			t.Fatalf("no full-margin test group for %q", build.name)
+		}
+		if group == part {
 			selected = append(selected, build)
 		}
 	}
@@ -855,12 +861,18 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 							return fmt.Errorf("encode the suggestion: %w", err)
 						}
 						answer := postMemoryFixture(ctx, handler, "/api/v1/issues/"+h.issue+"/comments", bytes.NewReader(body), "X-Dispatch-User", "alice")
-						if answer.Code == http.StatusCreated && taken < 8 {
+						if taken < 4 {
+							if answer.Code != http.StatusCreated {
+								return fmt.Errorf("suggestion %d answered %d %.300s, want 201", taken+1, answer.Code, answer.Body.Bytes())
+							}
 							taken++
 							continue
 						}
-						if answer.Code != http.StatusRequestEntityTooLarge || !bytes.Contains(answer.Body.Bytes(), []byte("a document's margin holds at most 1 MiB")) {
-							return fmt.Errorf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.Code, answer.Body.Bytes())
+						var refusal struct {
+							Code string `json:"code"`
+						}
+						if answer.Code != http.StatusRequestEntityTooLarge || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil || refusal.Code != "CAP_EXCEEDED" {
+							return fmt.Errorf("suggestion %d answered %d %.300s, want 413 CAP_EXCEEDED", taken+1, answer.Code, answer.Body.Bytes())
 						}
 						return nil
 					}
