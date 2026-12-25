@@ -18,6 +18,7 @@
       "!!packages/contracts/fixtures/dispatch-api",
       "!!packages/contracts/fixtures/dispatch-events",
       "!!packages/contracts/fixtures/dispatch-results",
+      "!!packages/contracts/fixtures/envoy-json/malformed-json/envoy.json",
       "!!packages/contracts/fixtures/hash-gate",
       "!!packages/contracts/fixtures/historical-tree",
       "!!packages/contracts/fixtures/live",

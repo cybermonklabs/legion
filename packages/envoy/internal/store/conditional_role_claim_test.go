@@ -34,6 +34,9 @@ func (kv *racingUpdateKeyValue) Update(key string, value []byte, revision uint64
 func raceConditionalClaim(t *testing.T, role, seed, winner, claimant string) (*Registry, error, uint64) {
 	t.Helper()
 	reg, _, _, _ := clockedColdRegistry(t)
+	for _, session := range []string{seed, winner, claimant} {
+		registerBeforeClaim(t, reg, session, "example-host")
+	}
 
 	if _, _, err := reg.SetRole(seed, "example-host", role, false); err != nil {
 		t.Fatalf("seed %s's claim on %s: %v", seed, role, err)

@@ -1990,6 +1990,7 @@ function ComposerControls({
       ) : null}
       <ComposerFoot
         compact={compact}
+        docked={docked}
         footId={controls.footId}
         held={controls.sending}
         hint={

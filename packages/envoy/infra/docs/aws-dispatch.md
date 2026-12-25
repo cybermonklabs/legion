@@ -27,7 +27,13 @@ an Aurora PostgreSQL Serverless v2 database `<prefix><N>-db` (storage encrypted,
 only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
 an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic encrypted
 under a key of its own. The bootstrap task then makes Dispatch's database and login inside the
-server, whichever server it is. S3 bucket names are unique across the whole partition, so with no
+server, whichever server it is, and the read role `dispatch_reader`, whose columns Dispatch's
+migrations grant: Dispatch's login is `NOCREATEROLE`, so its migration
+`20261224052013_dispatch_reader_columns` cannot make the role. The bootstrap runs again only when an
+apply changes its task definition, and `image` is a separate input, so apply the component version
+that makes the role before moving `image` to a Dispatch release that holds that migration; a
+Dispatch that boots first fails each boot with `permission denied to create role`, which its log
+explains. S3 bucket names are unique across the whole partition, so with no
 `namePrefix` each bucket's name ends in `-<account id>-<region>`
 (`dispatch-files-000000000000-us-west-2`); with a `namePrefix` the names are exactly
 `<namePrefix><N>-<part>`.
