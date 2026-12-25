@@ -429,14 +429,7 @@ func TestPauseRouteGoldens(t *testing.T) {
 		golden(t, name, refused)
 	}
 
-	refusing := &store.ProjectPausedError{Project: "legion", Pause: apifixture.Pause(false)}
-	release := &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", refusing)}
-	var refused PauseFailure
-	operatorRouteAnswer(t, Options{ProjectRelease: release}, ProjectReleaseRoute, ProjectReleaseRequest{}, http.StatusConflict, &refused)
-	if refused.Code != "PROJECT_PAUSED" || refused.Pause == nil || refused.Pause.ID != refusing.Pause.ID {
-		t.Fatalf("POST %s answered %+v, want PROJECT_PAUSED naming pause %d", ProjectReleaseRoute, refused, refusing.Pause.ID)
-	}
-	golden(t, "project-release-paused.json", refused)
+	golden(t, "project-release-paused.json", releasePausedRefusal(apifixture.Pause(false)))
 }
 
 func golden(t *testing.T, name string, value any) {

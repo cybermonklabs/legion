@@ -11,10 +11,17 @@ import (
 )
 
 const (
-	KindChange    = "state_change"
-	KindAdmission = "state_admission"
-	KindBoot      = "state_boot"
+	KindChange             = "state_change"
+	KindAdmission          = "state_admission"
+	KindBoot               = "state_boot"
+	KindReleaseDisposition = "release_disposition"
 )
+
+type ReleaseDisposition struct {
+	Project string `json:"project"`
+	Episode int64  `json:"episode"`
+	State   string `json:"state"`
+}
 
 type Change struct {
 	Project string        `json:"project"`

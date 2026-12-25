@@ -56,18 +56,22 @@ users:
 
 Then move the pods in this order:
 
-1. Release the project: `legion project release --operator-token-file <file>`.
-   The release must end with no pod of the project left: the command exits 0, or `GET /legion/v1/operator/project/release` answers a `finishedAt`, no `endedAt`, no `result.failure`, and every line of `result.sandboxes` deleted.
-   Recover a pod it left first ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
-   A daemon process that has run no release refuses the release `409 PROJECT_PAUSED` while the project is paused, and moves nothing: resume the project first, as that section says.
+1. Pause the project: `legion project pause --reason "moving pods to another cluster" --operator-token-file <file>`.
+   Keep the pause open until the daemon is running against the destination.
 
-2. Run `legion probe-boot --config <the configuration that names the other cluster>` as the daemon's identity ([Probing a configuration before the daemon boots on it](probing-a-configuration-before-the-daemon-boots-on-it.md#probing-a-configuration-before-the-daemon-boots-on-it)).
-   It refuses, as the boot would, a pod the other cluster would not admit, mount or start.
+2. Release the project: `legion project release --operator-token-file <file>`.
+   Check that the command exits 0 and that the source cluster has no Sandboxes for the project: `kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`.
+   Do not move if any Sandbox remains.
+   See [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods).
 
-3. Restart the daemon on that configuration.
-   The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
-   Its boot ends the release and starts each claim the release stopped in the other cluster, each on its own session (the controller's in a fresh session where the controller keeper replaces its session), except the claims the boot leaves stopped, as [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods) says.
-   Each claim starts in a new pod, which builds its workspace from the issue's pushed branch and restores no copy of the old pod's workspace.
+3. Run `legion probe-boot --config <the configuration that names the destination cluster>` as the daemon's identity.
+   See [Probing a configuration before the daemon boots on it](probing-a-configuration-before-the-daemon-boots-on-it.md#probing-a-configuration-before-the-daemon-boots-on-it).
 
-No role of the project runs between the release and the restart.
-The move back is the same three steps, with the first cluster's configuration in the last two.
+4. Restart the daemon on that configuration and check that the same project is still paused.
+   The daemon uses the same database, so the pause survives the restart.
+
+5. Resume the project: `legion project resume --operator-token-file <file>`.
+   Eligible roles start on the destination.
+   Each new pod builds its workspace from the issue's pushed branch and restores no copy of the old pod's workspace.
+
+To move the pods back, follow the same procedure with the source and destination reversed.

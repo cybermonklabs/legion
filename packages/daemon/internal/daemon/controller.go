@@ -36,6 +36,7 @@ type controllerKeeper struct {
 	retryAt                time.Time
 	backoff                time.Duration
 	release                *projectRelease
+	releaseEnded           chan struct{}
 	heldLogged, heldReason string
 	turnBound              time.Duration
 	confirm                func(ctx context.Context, c supervise.Claim) error
@@ -45,7 +46,7 @@ type controllerKeeper struct {
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst, turnBound time.Duration, log *slog.Logger) *controllerKeeper {
 	return &controllerKeeper{supervisor: sup, project: project, ctx: ctx, log: log, now: time.Now, retryFirst: retryFirst,
-		turnBound: turnBound}
+		turnBound: turnBound, releaseEnded: make(chan struct{}, 1)}
 }
 
 func (k *controllerKeeper) recordLaunchesIn(rt runtime.Runtime, st *store.Store) {
@@ -81,6 +82,7 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-k.releaseEnded:
 		}
 	}
 }

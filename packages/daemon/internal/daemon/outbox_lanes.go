@@ -420,8 +420,15 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		return nil
 	}
 	if r.releaseHolds(row) {
-		r.holdForRelease(ctx, row)
-		return nil
+		r.release.publishMu.Lock()
+		held := r.release.held()
+		if held {
+			r.holdForRelease(ctx, row)
+		}
+		r.release.publishMu.Unlock()
+		if held {
+			return nil
+		}
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)

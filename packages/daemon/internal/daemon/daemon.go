@@ -257,7 +257,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if ended > 0 {
-		log.Info("legion daemon: the boot ended the project releases an earlier process left; it starts the claims they stopped",
+		log.Info("legion daemon: boot suspended the previous process's active project release",
 			"project", cfg.Project, "releases", ended)
 	}
 	if cfg.DispatchURL != "" {

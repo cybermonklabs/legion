@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -20,7 +18,6 @@ type fakeProjectRelease struct {
 	mu      sync.Mutex
 	noPod   bool
 	noFlow  bool
-	paused  error
 	started *ProjectReleaseResponse
 	starts  []time.Duration
 	dryRuns int
@@ -36,9 +33,6 @@ func (f *fakeProjectRelease) Start(_ context.Context, bound time.Duration, dryRu
 	}
 	if f.noFlow {
 		return ProjectReleaseResponse{}, false, ErrProjectReleaseRunsNoWorkflow
-	}
-	if f.paused != nil {
-		return ProjectReleaseResponse{}, false, f.paused
 	}
 	if f.started != nil {
 		return *f.started, false, nil
@@ -209,33 +203,6 @@ func TestProjectReleaseRouteRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 			t.Fatalf("POST %+v with no workflow answered %+v, want %s and %q", body, failure, projectReleaseNoWorkflow, ProjectReleaseRunsNoWorkflow)
 		}
 	}
-}
-
-func TestProjectReleaseRouteAnswersPausedWhileTheProjectIsPaused(t *testing.T) {
-	t.Parallel()
-	standing := store.Pause{ID: 7, Project: "LEGION", Since: fakeReleaseStarted, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "an outage"}
-	release := &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", &store.ProjectPausedError{Project: "legion", Pause: standing})}
-	h := projectReleaseRouteHarness(t, release)
-	for _, body := range []ProjectReleaseRequest{{DryRun: true}, {}} {
-		recorder := h.operator(http.MethodPost, ProjectReleaseRoute, body)
-		if recorder.Code != http.StatusConflict {
-			t.Fatalf("POST %+v = %d, want 409; body %s", body, recorder.Code, recorder.Body)
-		}
-		var refused PauseFailure
-		decodeInto(t, recorder, &refused)
-		if refused.Code != projectPaused || refused.Pause == nil || refused.Pause.ID != standing.ID {
-			t.Fatalf("POST %+v answered %+v, want PROJECT_PAUSED naming pause %d", body, refused, standing.ID)
-		}
-		for _, want := range []string{"the project is paused (pause 7", "Resume the project first (legion project resume)", "nothing was"} {
-			if !strings.Contains(refused.Error, want) {
-				t.Fatalf("POST %+v answered the sentence %q, which does not say %q", body, refused.Error, want)
-			}
-		}
-	}
-	if len(release.starts) != 0 || release.dryRuns != 0 {
-		t.Fatalf("a refused release started %d releases and %d dry runs, want none", len(release.starts), release.dryRuns)
-	}
-	wantRefusal(t, h.operator(http.MethodGet, ProjectReleaseRoute, nil), http.StatusNotFound, "no project release of this project was recorded")
 }
 
 func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) {

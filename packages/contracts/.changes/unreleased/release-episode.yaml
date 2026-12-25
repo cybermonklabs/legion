@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The release-episode contract (entry 20261225104239, fixture
+  `fixtures/daemon-api/contracts/20261225104239_release-episode.json`) changes no answer's shape.
+  A stopped claim's `bootStarts` in `LegionProjectReleaseResponse` and the state's
+  `projectRelease` now says that the claim is eligible to start again when the release ends,
+  without a daemon boot, unless a project pause holds it. `POST /legion/v1/operator/project/release`
+  no longer answers `PROJECT_PAUSED`; `project-release-paused.json` keeps the body that daemons
+  below this entry served.

@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -33,88 +32,6 @@ func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 	}
 	if mark.held() {
 		t.Fatal("the refused release set the mark")
-	}
-}
-
-type pausePreCheckSkipped struct{ *store.Store }
-
-func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string) error {
-	return nil
-}
-
-func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	st := outboxTreeStore(t, isolatedOutboxPool(t))
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	running := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Generation: 1, Session: "ses_implementer", State: supervise.StateIdle}
-	if _, err := st.PutClaim(ctx, running); err != nil {
-		t.Fatal(err)
-	}
-	paused, asked, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator},
-		Reason: "a provider outage", At: time.Now(), StopRow: pause.StopRow})
-	if err != nil || len(asked) != 1 {
-		t.Fatalf("pause = %d stops asked, %v; want the implementer's", len(asked), err)
-	}
-	stopped := running
-	stopped.State = supervise.StateQueued
-	if _, err := st.PutClaim(ctx, stopped); err != nil {
-		t.Fatal(err)
-	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
-		Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}}
-	mark := &projectRelease{}
-	r := testReleaser(ctx, mark, st, sup, pods)
-
-	refused := func(when string, dryRuns ...bool) {
-		t.Helper()
-		for _, dryRun := range dryRuns {
-			_, started, err := r.Start(ctx, time.Second, dryRun)
-			var held *store.ProjectPausedError
-			if !errors.As(err, &held) || started || held.Pause.ID != paused.ID {
-				t.Fatalf("%s, Start(dryRun %v) = started %v, %v (%+v); want the pause's refusal naming pause %d",
-					when, dryRun, started, err, held, paused.ID)
-			}
-		}
-		if mark.held() {
-			t.Fatalf("%s, the refused release set the mark", when)
-		}
-		pods.mu.Lock()
-		touched := pods.storeLists + pods.lists + len(pods.deleted) + len(pods.removed) + len(pods.released)
-		pods.mu.Unlock()
-		if touched != 0 {
-			t.Fatalf("%s, the refused release listed, stopped or deleted Sandboxes: %d acts of the runtime's pods, want none", when, touched)
-		}
-		if release, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
-			t.Fatalf("%s, the refused release left the record %+v (%v), want none", when, release, err)
-		}
-		if c, ok, err := st.ReadClaim(ctx, token); err != nil || !ok || c.State != supervise.StateQueued || c.ProjectReleaseStopped {
-			t.Fatalf("%s, the claim the pause stopped is stored %s with the release mark %t (%t, %v), want it as the pause left it", when, c.State, c.ProjectReleaseStopped, ok, err)
-		}
-	}
-	refused("while the project is paused", true, false)
-
-	r.store = pausePreCheckSkipped{st}
-	refused("with a pause committed after the release's first read", false)
-	r.store = st
-
-	if _, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now()}); err != nil {
-		t.Fatalf("resume: %v", err)
-	}
-	if view, started, err := r.Start(ctx, time.Second, false); err != nil || !started || view.ID == 0 {
-		t.Fatalf("Start once the project resumed = %+v, started %v, %v; want the release recorded", view, started, err)
-	}
-	testwait.Eventually(t, "the release taken once the project resumed finished", func() bool {
-		release, found, err := st.ReadProjectRelease(ctx, "legion")
-		return err == nil && found && !release.FinishedAt.IsZero()
-	})
-	pods.mu.Lock()
-	defer pods.mu.Unlock()
-	if !slices.Equal(pods.deleted, []string{"LEGION-208"}) {
-		t.Fatalf("the release taken once the project resumed deleted the pods of %v, want LEGION-208's", pods.deleted)
 	}
 }
 

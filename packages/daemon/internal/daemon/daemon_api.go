@@ -90,6 +90,12 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
+		p.release.publishMu.Lock()
+		p.release.unmarked = func() {
+			s.supervisor.sendHeldTasks()
+			nudge(keeper.releaseEnded)
+		}
+		p.release.publishMu.Unlock()
 	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}

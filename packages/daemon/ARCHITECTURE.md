@@ -236,9 +236,9 @@ The daemon is one pipeline, and each stage has one home:
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
 
-- An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
-  The daemon closes the pod of a child that left the workflow while its tree runs on, subject to the operation's claim, activity, project and pod identity checks; the close deletes the pod and its volume.
-  The daemon neither inspects checkouts nor asks for consent before an authorized close or replacement.
+- An admitted issue's pod is not released for idle time.
+  The issue's done event queues teardown subject to the operation's stop and launch fences.
+  Pod deletion and replacement use no checkout inspection or consent.
   Durable work belongs in pushed commits or Dispatch; a Sandbox-owned microVM volume can outlive the pod, but not deletion of the Sandbox.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.

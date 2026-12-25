@@ -102,6 +102,28 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 	return intake.Result{}, e.startQueuedOwners(ctx, tx, owners, "resume")
 }
 
+func (e *Engine) projectReleaseEnded(ctx context.Context, tx pgx.Tx, episode int64) error {
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	current, found, err := store.ReleaseEpisodeTx(ctx, tx, project)
+	if err != nil || !found || current.ID != episode || current.Runs() {
+		return err
+	}
+	if err := store.WakeReleaseHeldRows(ctx, tx, e.cfg.Project, e.now().UTC()); err != nil {
+		return err
+	}
+	owners, err := e.queuedPhaseOwners(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := e.startQueuedOwners(ctx, tx, owners, "project release"); err != nil {
+		return err
+	}
+	return e.startReleaseStopped(ctx, tx, owners)
+}
+
 func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
 	for _, owner := range owners.queued {
 		issue, at := owner.scope.issue, owner.scope.at()

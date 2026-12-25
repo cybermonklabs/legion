@@ -12,6 +12,26 @@ SINGLE_NODE_REVIEW_APP_ID=<review App id> SINGLE_NODE_REVIEW_APP_SECRET=<its bro
 # → "single-node acceptance two-merges: PASS (evidence: <dir>)", exit 0
 ```
 
+## Project release episodes
+
+Use an isolated loopback PostgreSQL instance and a disposable loopback JetStream server.
+Do not point these settings at any shared server: the tests create databases and delete the JetStream server's streams.
+
+```sh
+LEGION_TEST_PG_DSN='<local test database DSN>' \
+  LEGION_TEST_NATS_URL='nats://127.0.0.1:<client-port>' \
+  LEGION_TEST_NATS_MONITOR_URL='http://127.0.0.1:<monitor-port>' \
+  bash scripts/e2e/single-node-acceptance.sh --scenario release-episode --source <checkout>
+```
+
+This scenario uses the real daemon, `legion project release`, and controlled Kubernetes and role fixtures.
+It needs no model route or GitHub Apps.
+It checks the process start after a live completion and after the consumer-gap callback repairs a missed completion.
+The move case pauses the project first, releases its pods, restarts against the destination, and confirms that a worker starts there only after the operator resumes.
+The results are in `release-episode.log` under `SINGLE_NODE_EVIDENCE_DIR`; a case that did not run does not pass.
+
+## Model-driven scenarios
+
 **CI does not run this script.**
 It runs on a devbox from the operator's own Oh My Pi session, whose `gh` is the proof human (`require_proof_human`, [`lib/workflow.sh`](lib/workflow.md#libworkflowsh)).
 Run it in the foreground of that session, or as a service the session holds: each App's `token_command` asks the secrets broker as that session, and a run detached from it (`setsid nohup … &`) loses that identity and is refused.

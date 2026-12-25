@@ -1306,14 +1306,11 @@ func (r *upgradeRun) releaseProject(s *upgradeStep) {
 		s.fail("real project release sent no stop to the running role")
 	}
 	for _, claim := range result.Result.Claims {
-		if claim.Token == string(r.implementer) && claim.Ended != "" {
+		if claim.Token == string(r.implementer) && claim.Ended == "project_release" {
 			s.await(time.Minute, "the released root pod to disappear", func() (bool, string) {
 				return r.podGone(s, r.pod2), r.pod2.UID
 			})
 			r.requireKubeAct(s, firstOp, r.pod2)
-			if role := r.listed(r.implementer); role == nil || role["locator"] != nil || role["inTurn"] != false {
-				s.fail("the stopped claim did not stand without a process: %+v", role)
-			}
 			r.noInspection(s)
 			s.note("release %d asked the role nothing, stopped it at the bound and deleted pod %s", result.ID, r.pod2.UID)
 			return

@@ -106,6 +106,7 @@ type idleRigOptions struct {
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
 	releaseTiming            projectReleaseTiming
+	holdOutbox               func(record.OutboxRow) bool
 	parallelStarts           bool
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
@@ -556,6 +557,7 @@ func (r *idleWakeRig) boot() {
 		noWakeJitter:  r.options.noWakeJitter,
 		wakePaceClock: r.options.wakePaceClock,
 		releaseTiming: r.options.releaseTiming,
+		holdOutbox:    r.options.holdOutbox,
 	}
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep

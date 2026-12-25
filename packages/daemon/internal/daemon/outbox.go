@@ -972,6 +972,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.forwardMergeRead(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
+	case record.ReleaseDisposition:
+		return r.reconcileRelease(ctx, &value)
 	case record.WorkerEvent:
 		if r.notices == nil {
 			return errors.New("worker event executor has no Envoy publisher")

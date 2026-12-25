@@ -12,12 +12,53 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func (r *outbox) reconcileRelease(ctx context.Context, event *record.ReleaseDisposition) error {
+	if r.release == nil {
+		return nil
+	}
+	r.release.publishMu.Lock()
+	defer r.release.publishMu.Unlock()
+	current, err := store.ReadOnly(ctx, r.pool, "read the current project release", func(ctx context.Context, tx pgx.Tx) (store.ProjectRelease, error) {
+		release, _, err := store.ReleaseEpisodeTx(ctx, tx, r.project)
+		return release, err
+	})
+	if err != nil || current.ID == 0 {
+		return err
+	}
+	if event != nil && (event.Project != current.Project || event.Episode != current.ID) {
+		return nil
+	}
+	held := r.release.episode.Load()
+	if held < 0 || held > current.ID {
+		return nil
+	}
+	if current.Runs() {
+		r.release.episode.CompareAndSwap(held, current.ID)
+		return nil
+	}
+	id := fmt.Sprintf("%s:%d", current.Project, current.ID)
+	if _, err := intake.ApplyFact(ctx, r.pool, "release-disposition", id, intake.ProjectReleaseEnded{Episode: current.ID}, r.handlers...); err != nil {
+		return err
+	}
+	if held != 0 && r.releaseStopped != nil {
+		if view, err := api.ProjectReleaseResponseOf(current); err == nil {
+			r.releaseStopped.add(view.Result.Claims)
+		}
+	}
+	if held != 0 && r.release.episode.CompareAndSwap(held, 0) && r.release.unmarked != nil {
+		r.release.unmarked()
+	}
+	r.wakeUnfinished(ctx)
+	return nil
+}
 
 const roleTakenMargin = 15 * time.Second
 
@@ -43,7 +84,11 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 			stopSet[line.Token] = true
 		}
 	}
-	return newReleaseStoppedClaims(claims, stopSet, release.EndedAt), nil
+	endedAt := release.EndedAt
+	if endedAt.Before(release.FinishedAt) {
+		endedAt = release.FinishedAt
+	}
+	return newReleaseStoppedClaims(claims, stopSet, endedAt), nil
 }
 
 func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]bool, endedAt time.Time) *releaseStoppedClaims {
@@ -54,6 +99,16 @@ func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]b
 		}
 	}
 	return stopped
+}
+
+func (s *releaseStoppedClaims) add(claims []api.ReleasedClaim) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range claims {
+		if c.Ended == api.ReleasedClaimStopped && c.BootStarts {
+			s.tokens[c.Token] = struct{}{}
+		}
+	}
 }
 
 func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, relaunchOwed bool, now func() time.Time) (until time.Time, waits bool) {

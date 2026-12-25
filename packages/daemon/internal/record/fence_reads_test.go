@@ -283,7 +283,6 @@ var silentRefusals = []string{
 	"store Store.FinishProjectRelease",
 	"store Store.IssueSuspension",
 	"store Store.MintControllerThen",
-	"store Store.PauseRefusesProjectRelease",
 	"store Store.RecordPodReplacement",
 	"store Store.RecordProjectRelease",
 	"store Store.ReleaseIdleIssue",

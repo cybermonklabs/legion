@@ -46,7 +46,7 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
 
-var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
+var ErrProjectReleased = errors.New("the active project release holds the project's pods")
 
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 

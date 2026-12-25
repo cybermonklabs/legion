@@ -396,6 +396,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := stateevent.Boot(value).Validate(); err != nil {
 			return err
 		}
+	case ReleaseDisposition:
+		if value.Project == "" || value.Episode <= 0 {
+			return fmt.Errorf("a release disposition names its project and episode")
+		}
 	case WorkerEvent:
 		if err := value.validate(); err != nil {
 			return err
