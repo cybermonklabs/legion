@@ -1028,7 +1028,8 @@ func withSlot(slots listenerwire.CatchupSlotRecord, cid, change string) listener
 // whose digests are accepted, with parts authority parts and the pair it captured: registered, with
 // no position yet, following its accepted set, touching each topic of that set and each the context
 // followed before that the set leaves out, and with no lost member. Both its identities name the
-// new commit, under origin, the bucket's logical generation, and no witness.
+// new commit, under origin, the bucket's logical generation, and no witness. An activation's names
+// the transfer and, as its place, the place of the latch the same batch writes.
 func registrationHead(h head, change, origin string, accepted []string, parts uint64, pair capture, activated *activation) listenerwire.CatchupContextHead {
 	before := []string{}
 	statusBefore := listenerwire.CatchupStatusUnknown
@@ -1057,8 +1058,8 @@ func registrationHead(h head, change, origin string, accepted []string, parts ui
 		Parts:   parts,
 	}
 	if activated != nil {
-		transfer := activated.transfer
-		value.Registration.Transfer = &transfer
+		transfer, place := activated.transfer, activated.latch.Place
+		value.Registration.Transfer, value.Registration.Place = &transfer, &place
 	}
 	return value
 }
@@ -1294,8 +1295,9 @@ func (s *Service) registrationOfChange(ctx context.Context, conn *bus.Client, h 
 // registrationResult is the answer of change, a registration of context cid of session sid, under
 // reg, whose resolved pair is resolved: its commit answer, whose seq and registration_seq are both
 // that pair's sequence, the triple reg captured, its mailbox_stream_id included, never a capture of
-// today, the transfer reg activated, and the first watermark (firstWatermark) anchored at anchor. A
-// retry of a registration so returns the triple its descriptor holds.
+// today, the transfer reg activated with its place and reg's accepted set, and the first watermark
+// (firstWatermark) anchored at anchor. A retry of a registration so returns the triple and the
+// place its descriptor holds.
 func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid, cid, change string, anchor uint64, resolved native.ContextRetirementPair, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupRegisterResult, error) {
 	accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, anchor, resolved.Seq, reg)
 	if err != nil {
@@ -1311,6 +1313,7 @@ func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid,
 		AccountedSeq:    accountedSeq,
 		AccountedAt:     accountedAt,
 		Transfer:        reg.Transfer,
+		Place:           reg.Place,
 		Accepted:        accepted,
 	}, nil
 }

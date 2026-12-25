@@ -340,14 +340,14 @@ const activationFields: readonly CatchupField[] = [
     go: "Transfer",
     type: { of: "object", shape: "CatchupHeadTransfer" },
     optional: true,
-    doc: "The transfer the registration activated, present exactly with accepted, including a no-op answer of that registration.",
+    doc: "The transfer the registration activated, present exactly with place and accepted, including a no-op answer of that registration.",
   },
   {
     name: "place",
     go: "Place",
     type: seq(),
     optional: true,
-    doc: "The transfer's place in the session's transition chain, which the latch its activation wrote holds: beside transfer, never inside it.",
+    doc: "The transfer's place in the session's transition chain, which the latch its activation wrote holds: beside transfer, never inside it, and present exactly with it.",
   },
   {
     name: "accepted",
@@ -361,7 +361,7 @@ const activationFields: readonly CatchupField[] = [
       sorted: true,
     },
     optional: true,
-    doc: "The registration descriptor's accepted digests, never its current follows, each once in ascending order; present exactly with transfer.",
+    doc: "The registration descriptor's accepted digests, never its current follows, each once in ascending order; present exactly with transfer and place.",
   },
 ];
 
@@ -620,7 +620,7 @@ export const CATCHUP_SHAPES = {
         go: "SessionPlace",
         type: seq(),
         optional: true,
-        doc: "The place that latch holds, or on a restored answer the place in that key's transition, beside session_transfer.",
+        doc: "The place that latch holds, or on a restored answer the place in that key's transition, present exactly with session_transfer.",
       },
       ...activationFields,
       {
@@ -711,7 +711,7 @@ export const CATCHUP_SHAPES = {
         go: "SessionPlace",
         type: seq(),
         optional: true,
-        doc: "The place that latch holds, beside session_transfer.",
+        doc: "The place that latch holds, present exactly with session_transfer.",
       },
       {
         name: "follows",
@@ -1554,7 +1554,7 @@ export const CATCHUP_SHAPES = {
         go: "Place",
         type: seq(),
         optional: true,
-        doc: "The transfer's place in the session's transition chain, the place of the latch the same batch wrote.",
+        doc: "The transfer's place in the session's transition chain, the place of the latch the same batch wrote; present exactly with transfer.",
       },
     ],
   },

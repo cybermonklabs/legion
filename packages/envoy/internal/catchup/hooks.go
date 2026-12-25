@@ -284,6 +284,8 @@ type hooks struct {
 	keyDrop         time.Duration
 	keySightingRead func(sid string, outcome keyOutcome)
 
+	transferKeyReadFails func(ctx context.Context, sid string) error
+
 	workDropping func(ctx context.Context)
 	workSettled  func(ctx context.Context, running bool)
 }
