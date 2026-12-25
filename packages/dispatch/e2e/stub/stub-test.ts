@@ -2,8 +2,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
-import { stubProjects } from "../configurations";
 import { isLiveSocketUrl } from "../live-socket-watch";
+import {
+  type KnownMisses,
+  knownMisses,
+  readKey,
+  type SentRead,
+  unknownMisses,
+} from "./known-misses";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import {
   type Har,
@@ -50,7 +56,12 @@ async function answerTheLiveSocket(page: Page): Promise<void> {
 
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
-  return base.extend<{ scene: Scene; deadRecordingGuard: undefined }>({
+  return base.extend<{
+    abortsUnanswered: KnownMisses;
+    scene: Scene;
+    deadRecordingGuard: undefined;
+  }>({
+    abortsUnanswered: [knownMisses(), { option: true }],
     deadRecordingGuard: [
       // biome-ignore lint/correctness/noEmptyPattern: this fixture takes no other fixture.
       async ({}, use, test) => {
@@ -73,7 +84,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       },
       { auto: true },
     ],
-    scene: async ({ page, context, baseURL }, use, test) => {
+    scene: async ({ page, context, baseURL, abortsUnanswered }, use, test) => {
       scened.add(test.testId);
       if (!stubRecording()) {
         const har = recordingPath(test, ".har");
@@ -94,9 +105,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
         await answerTheLiveSocket(page);
-        const unanswered: string[] = [];
+        const unanswered: SentRead[] = [];
         await page.route(replayedRoutes, (route) => {
-          unanswered.push(`${route.request().method()} ${route.request().url()}`);
+          unanswered.push({ method: route.request().method(), url: route.request().url() });
           return route.abort();
         });
         await page.routeFromHAR(retargetedHar, {
@@ -123,18 +134,17 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
         );
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
-        if (
-          unanswered.length > 0 &&
-          test.status !== "skipped" &&
-          stubProjects[test.project.name]?.engine !== "chromium"
-        ) {
+        const row = test.titlePath.slice(1).join(" › ");
+        const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
+        if (missed.length > 0 && test.status !== "skipped") {
           throw new Error(
             `${har} answers none of these requests, which ${test.project.name} made and the ` +
               `replay aborted: record the row again in this project with \`bun run e2e:stub:record\`. ` +
-              "A request whose URL changes from run to run has no recording that answers it: make " +
-              "that read the same in every run, or keep the row out of the WebKit and Firefox " +
-              "projects.\n  " +
-              unanswered.join("\n  ")
+              "A request whose URL changes from run to run, or that the page sends only at some " +
+              "speeds, has no recording that answers it: make that read the same in every run, " +
+              "or name it in this file's `test.use({ abortsUnanswered })` (e2e/stub/known-misses.ts) " +
+              `under the row ${JSON.stringify(row)}.\n  ` +
+              missed.map(({ method, url }) => readKey(method, url)).join("\n  ")
           );
         }
         return;

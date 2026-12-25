@@ -35,7 +35,31 @@ import {
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
+    read: "GET /api/v1/artifacts/{uuid}",
+  },
+  {
+    project: "stub",
+    row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
+    read: "PUT /api/v1/me/agents/{uuid}/state",
+  },
+  {
+    project: "stub",
+    row: "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
+    read: "GET /api/v1/agents/pods?id={uuid}",
+  },
+  {
+    project: "stub",
+    row: "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
+    read: "GET /api/v1/agents/{uuid}/messages",
+  }
+);
 
 const repliesList = stubbed(async () => {
   await setLiveSessions([THREAD_SESSION]);
@@ -72,6 +96,8 @@ const repliesList = stubbed(async () => {
   await seedAgentThread({ body: "What is the rollout status?", replies: ["Green."] });
   return { comment, counted: 6, message };
 });
+
+repliesList.use({ abortsUnanswered });
 
 repliesList(
   "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",

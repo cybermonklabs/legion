@@ -2173,8 +2173,9 @@ viewport. Each twin records and replays its own rows, under its own directory of
 asked and serves a row its Chromium project skips or does not select. A row only the twins run
 carries `@engine-only`, which the Chromium stub projects exclude. The Bazel group runs
 `//packages/dispatch:e2e_stub_webkit`, `:e2e_stub_webkit_iphone` and `:e2e_stub_firefox` separately
-from the Chromium shards. In a twin's replay, a request its recording does not answer fails the row
-at teardown, naming the request (e2e/stub/stub-test.ts). `e2e/stub-engines.stub.e2e.ts` holds
+from the Chromium shards. In the replay of every stub project, a request its recording does not answer
+fails the row at teardown, naming the request, unless the file's `abortsUnanswered` names it
+(e2e/stub/stub-test.ts, e2e/stub/known-misses.ts). `e2e/stub-engines.stub.e2e.ts` holds
 the layer's own rows, which read the engine the page runs in against the one `stubProjects`
 names; `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`; and
 `e2e/stub-engines.test.ts` holds each project to the rows it lists.

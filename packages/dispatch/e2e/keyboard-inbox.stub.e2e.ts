@@ -33,12 +33,28 @@ import {
   session,
 } from "./keyboard-inbox";
 import { hasReadingPane } from "./reading-pane";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "j from inside the reading pane leaves the focus on a row, not on the body",
+    read: "GET /api/v1/artifacts/{uuid}",
+  },
+  {
+    project: "stub",
+    row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
+    read: "GET /api/v1/artifacts/{uuid}",
+  }
+);
 
 const test = stubbed(async () => {
   await seedInbox();
   return { rows: 3 };
 });
+
+test.use({ abortsUnanswered });
 
 const twinsTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

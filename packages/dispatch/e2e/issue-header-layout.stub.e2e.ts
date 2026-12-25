@@ -10,9 +10,25 @@ import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { routeLayoutSockets } from "./layout-sockets";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
+    read: "GET /api/v1/issues/CORE-1/map",
+  },
+  {
+    project: "stub",
+    row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
+    read: "PUT /api/v1/me/issues/CORE-1/state",
+  }
+);
+
 const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
+
+test.use({ abortsUnanswered });
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 

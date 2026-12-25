@@ -17,7 +17,14 @@ import { expect } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
 import { expectTextOnlyDecisions, seedDecisionBody } from "./decision-bodies";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  row: "a comment's ask block shows the decision card",
+  read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+});
 
 const author = { id: "e2e-text-blocks-agent", kind: "session" as const };
 
@@ -31,6 +38,8 @@ const test = stubbed(async () => {
   });
   return { comment, issue: issue.key };
 });
+
+test.use({ abortsUnanswered });
 
 test("a comment's ask block shows the decision card", async ({ page, scene }) => {
   await page.goto(`/issues/${scene.issue}/conversation`);

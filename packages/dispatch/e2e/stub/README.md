@@ -15,6 +15,13 @@ real stack: what the server decides, a read of the row's own write, a frame the 
 a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
+A request to the API that the recording does not answer is aborted, and the row fails at
+teardown in every stub project, naming each such request in `readKey`'s form
+(`e2e/stub/known-misses.ts`). A recording answers only what one run sent, so a read the page sends
+only at some speeds has no recorded answer. A file names each such read it is known to miss in
+`test.use({ abortsUnanswered })`, by row, project, method, path and query; any other unanswered
+request still fails the row.
+
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.
 

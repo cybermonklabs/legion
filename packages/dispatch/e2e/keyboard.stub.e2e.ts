@@ -13,9 +13,25 @@ import { openAgents } from "./agents";
 import { recordClipboard } from "./clipboard";
 import { openBoard, openInbox, seedBoard, seedInbox } from "./keyboard";
 import { modKey } from "./keyboard-palette";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes",
+    read: "GET /api/v1/issues?open=true&project=CORE",
+  },
+  {
+    project: "stub",
+    row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
+    read: "GET /api/v1/issues/CORE-1?artifacts=documents&versions=latest",
+  }
+);
+
 const chordTest = stubbed(async () => ({ agents: "/agents", inbox: "/" }));
+
+chordTest.use({ abortsUnanswered });
 
 const inboxTest = stubbed(seedInbox);
 

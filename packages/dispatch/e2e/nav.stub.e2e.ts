@@ -18,7 +18,21 @@ import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createAsk, createIssue, createProject } from "./api";
 import { stubProjects } from "./configurations";
 import { engineOf } from "./stub/engine";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
+    read: "GET /api/v1/issues/CORE-1/map",
+  },
+  {
+    project: "stub",
+    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
+    read: "GET /api/v1/issues/CORE-999/asks?state=open",
+  }
+);
 
 const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
 
@@ -29,6 +43,8 @@ const test = stubbed(async () => {
   await createIssue({ parent: issue.key, project: "CORE", title: "Child task" });
   return { issueKey: issue.key, issueTitle: issue.title, project: "CORE" };
 });
+
+test.use({ abortsUnanswered });
 
 const badgeTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

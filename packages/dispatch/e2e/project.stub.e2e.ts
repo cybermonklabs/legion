@@ -10,8 +10,15 @@ import {
   patchIssue,
 } from "./api";
 import { chooseDisplay, pickFilterOption } from "./filters";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import { assertPageFits } from "./unclipped";
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
+  read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+});
 
 const session = { actor: { id: "e2e-project", kind: "session" as const }, as: "agent" as const };
 
@@ -20,6 +27,8 @@ const filterTest = stubbed(async () => {
   await createIssue({ project: "CORE", title: "Core work" });
   return { project: "CORE", query: "x".repeat(1_000) };
 });
+
+filterTest.use({ abortsUnanswered });
 
 const referencesTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

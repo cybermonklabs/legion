@@ -6,7 +6,14 @@
 import { expect, type Response } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createPlanReview, createProject } from "./api";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  row: "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
+  read: "GET /api/v1/issues/PLN-1/asks?document={uuid}&include_issue_open=1&state=all",
+});
 
 const spec = `:::requirement{#r1}
 Every issue page shows a Plan tab.
@@ -37,6 +44,8 @@ Draw the panel.
   await createPlanReview(plan.artifact.id, 1);
   return { issue: issue.key };
 });
+
+test.use({ abortsUnanswered });
 
 // SLOW(>=2s): 2.0 s on replay - one load of the Plan tab, which opens the plan's live document
 test("the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({

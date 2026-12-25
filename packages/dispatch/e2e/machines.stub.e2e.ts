@@ -40,7 +40,14 @@ import {
   WIDTH_HOST,
   widthMachineSessions,
 } from "./machines";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  row: "@machines-honesty › a machine whose sessions are all outside tmux lists each by its title and draws no server",
+  read: "GET /api/v1/agents/pods?id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}",
+});
 
 const CLUSTER_HOST = "cluster-pool";
 const SHARED_NAME_HOST = "legion-infra";
@@ -204,6 +211,8 @@ const test = stubbed(async () => {
     widthHost: WIDTH_HOST,
   };
 });
+
+test.use({ abortsUnanswered });
 
 const oneMachine = stubbed(async () => {
   await setLiveSessions(drawnMachineSessions(Date.now()));

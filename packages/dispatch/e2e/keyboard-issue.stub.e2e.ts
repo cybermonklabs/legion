@@ -13,7 +13,31 @@ import { expect, type Page } from "@playwright/test";
 import { createIssue, createProject, patchIssue } from "./api";
 import { focusThePage } from "./issue-page-g";
 import { onBody, openIssue } from "./keyboard-issue";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
+  },
+  {
+    project: "stub",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
+  },
+  {
+    project: "stub",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
+  },
+  {
+    project: "stub",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
+  }
+);
 
 const listTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -27,6 +51,8 @@ const listTest = stubbed(async () => {
   await seed("Charlie");
   return { alpha: alpha.key, bravo: bravo.key, project: "CORE" };
 });
+
+listTest.use({ abortsUnanswered });
 
 const bandsTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

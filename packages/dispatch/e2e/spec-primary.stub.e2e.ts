@@ -8,7 +8,14 @@ import { expect } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";
 import { needsYouCards } from "./editor";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses({
+  project: "stub-phone",
+  row: "on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only",
+  read: "GET /api/v1/issues/SPEC-1/asks?state=all",
+});
 
 const session = {
   actor: { id: "e2e-spec-primary", kind: "session" as const },
@@ -33,6 +40,8 @@ const test = stubbed(async () => {
   );
   return { issue: issue.key };
 });
+
+test.use({ abortsUnanswered });
 
 test("issue landing keeps Spec primary and puts open asks in Needs you", async ({
   page,

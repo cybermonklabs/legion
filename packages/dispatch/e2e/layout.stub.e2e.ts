@@ -7,7 +7,26 @@
 import { expect } from "@playwright/test";
 
 import { createComment, createIssue, createProject } from "./api";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "a comment deep link keeps the compact review-panel toggle hit-testable",
+    read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+  },
+  {
+    project: "stub",
+    row: "a comment deep link keeps the compact review-panel toggle hit-testable",
+    read: "PUT /api/v1/me/issues/CORE-1/state",
+  },
+  {
+    project: "stub",
+    row: "tablet keeps the Conversation readable and exposes the review sheet",
+    read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+  }
+);
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -19,6 +38,8 @@ const test = stubbed(async () => {
   const comment = await createComment(issue.key, { body: "Open this review item." });
   return { comment: comment.id, issue: issue.key };
 });
+
+test.use({ abortsUnanswered });
 
 test("tablet keeps the Conversation readable and exposes the review sheet", async ({
   page,

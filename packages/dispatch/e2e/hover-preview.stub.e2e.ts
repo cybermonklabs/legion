@@ -15,9 +15,85 @@ import {
 } from "../web/src/features/refs/ref-preview-timing";
 import { seedReference } from "./hover-preview";
 import { pauseClock } from "./page-clock";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "a card survives a held-button drag that leaves its reference and comes back",
+    read: "GET /api/v1/issues/CORE-2/asks?document={uuid}&include_issue_open=1&state=all",
+  },
+  {
+    project: "stub",
+    row: "a card survives a held-button move from the card back onto its reference",
+    read: "GET /api/v1/issues/CORE-2/asks?document={uuid}&include_issue_open=1&state=all",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v1/artifacts/{uuid}/blocks",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v1/issues/CORE-1/coverage",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v1/issues/CORE-1/decisions?view=spec-marks",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v1/issues/CORE-1/subscribers",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v1/issues?open=true&project=CORE",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v1/me/documents/{uuid}/read",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
+  },
+  {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
+  },
+  {
+    project: "stub",
+    row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
+    read: "GET /api/v1/issues/CORE-2/asks?document={uuid}&include_issue_open=1&state=all",
+  },
+  {
+    project: "stub",
+    row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
+    read: "PUT /api/v1/me/issues/CORE-2/state",
+  }
+);
+
 const test = stubbed(seedReference);
+
+test.use({ abortsUnanswered });
 
 const DWELL_MS = 1_000;
 

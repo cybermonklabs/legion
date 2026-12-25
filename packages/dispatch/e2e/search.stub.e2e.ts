@@ -20,7 +20,36 @@ import {
   searchTerm,
   seedSearchFixture,
 } from "./search";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    row: "each palette group is named by its owner row",
+    read: "GET /api/v1/search?q=conversation",
+  },
+  {
+    project: "stub",
+    row: "no results and short queries are stated, not silent",
+    read: "GET /api/v1/search?q=zzqqxx",
+  },
+  {
+    project: "stub",
+    row: "the rail Search control opens the palette and Escape returns focus to it",
+    read: "GET /api/v1/search?q=astrolabe",
+  },
+  {
+    project: "stub-phone",
+    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
+    read: "GET /api/v1/issues/CORE-2/asks?document={uuid}&include_issue_open=1&state=all",
+  },
+  {
+    project: "stub-phone",
+    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
+    read: "POST /api/v1/search-records/{uuid}/opened-hits",
+  }
+);
 
 const ownerSearchTerm = "conversation";
 
@@ -29,6 +58,8 @@ const test = stubbed(async () => ({
   hits: 3,
   missing: "zzqqxx",
 }));
+
+test.use({ abortsUnanswered });
 
 const phoneTest = stubbed(async () => {
   const fixture = await seedSearchFixture();
