@@ -304,6 +304,7 @@ func TestCaptureTailPreservesTheWritePosition(t *testing.T) {
 
 func requireTools(t *testing.T, programs ...string) {
 	t.Helper()
+	row154Mark(t)
 	if os.Getenv("QUALITY_REQUIRE_TOOLS") != "1" {
 		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("Bazel did not enable the declared quality-tool integrations")
