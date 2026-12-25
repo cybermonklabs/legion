@@ -1908,13 +1908,6 @@ export const LegionHandoffCompleteRequest = z
       .min(1)
       .refine((tasks) => new Set(tasks).size === tasks.length)
       .optional(),
-    mergedPullRequest: z
-      .strictObject({
-        repo: nonEmptyString,
-        number: z.number().int().positive(),
-        mergeCommit: z.string().regex(COMMIT_ID_PATTERN),
-      })
-      .optional(),
   })
   .refine(
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
@@ -1935,20 +1928,7 @@ export const LegionHandoffCompleteRequest = z
   )
   .refine((request) => request.lookId === undefined || request.checkOpenedAt !== undefined, {
     message: "lookId is carried only by a report naming checkOpenedAt",
-  })
-  .refine(
-    (request) =>
-      request.mergedPullRequest === undefined ||
-      (request.commit !== undefined &&
-        COMMIT_ID_PATTERN.test(request.commit) &&
-        request.verdict === "" &&
-        request.report === undefined &&
-        request.checkOpenedAt === undefined &&
-        request.wakeAt === undefined &&
-        request.planRating === undefined &&
-        request.failedTasks === undefined),
-    { message: "a merge report names the pull request, its head and its merge commit alone" }
-  );
+  });
 
 export function legionReviewBodyMissing(event: string, body: string | undefined): boolean {
   return event !== "approve" && goBlankPattern.test(body ?? "");
